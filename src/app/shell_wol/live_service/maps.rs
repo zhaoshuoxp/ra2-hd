@@ -1,7 +1,8 @@
-//! Bounded, cancellable transfers of the selected physical map/seed and preview.
+//! Bounded, cancellable downloads of official rules and transfers of maps, seeds and previews.
 //! Existing source, staging, generation and UI owners decide what those bytes mean.
 use super::{LiveService, http};
 use crate::app::PlatformState;
+use crate::app::frontend::shell_art::ShellArt;
 use crate::app::frontend::shell_layout::ShellLayout;
 use crate::app::frontend::state::FrontendState;
 use crate::app::maps::Maps;
@@ -19,7 +20,7 @@ use crate::util::time::{Duration, Instant};
 use anyhow::{Result, anyhow, ensure};
 use std::path::PathBuf;
 use std::sync::Arc;
-/// The lobby's map transfer chunk (docs/lobby-protocol.md, `map_upload`):
+/// The lobby's map transfer chunk (docs/en/lobby-protocol.md, `map_upload`):
 /// each chunk but a transfer's last holds exactly this many bytes, which
 /// [`Transfer::append_chunk`] alone checks.
 const MAP_CHUNK_BYTES: usize = 32768;
@@ -27,6 +28,8 @@ const MAP_PROGRESS_TIMEOUT: Duration = Duration::from_secs(300);
 
 #[derive(PartialEq, Eq)]
 struct Key {
+    host: bool,
+    rules: Option<crate::rules::room_inis::RoomIniManifest>,
     room: String,
     digest: String,
     total: usize,
@@ -34,8 +37,29 @@ struct Key {
     random: Option<GeneratedMapManifest>,
 }
 impl Key {
+    // Authored campaign maps are checked by the campaign loader. They need only
+    // the official rules transfer, so their map has no transfer length here.
+    fn selection(session: &MatchSession) -> Result<Option<(&str, usize, &str)>> {
+        if let Some(campaign) = session.campaign_room() {
+            let (digest, effective) =
+                crate::app::shell_network_setup::campaign_room::online_agreement(campaign);
+            return Ok(Some((digest, 0, effective)));
+        }
+        let Some(map) = session.network_map_metadata() else {
+            return Ok(None);
+        };
+        Ok(Some((
+            &map.source_sha256,
+            shared_maps::transfer_length(map)?,
+            &map.effective_digest,
+        )))
+    }
+
     fn asset(&self, resource: TransferResource) -> (&str, usize) {
-        if resource == TransferResource::Preview {
+        if resource == TransferResource::Rules {
+            let rules = self.rules.as_ref().expect("selected rules manifest");
+            (&rules.source_sha256, rules.byte_length)
+        } else if resource == TransferResource::Preview {
             let preview = &self.random.as_ref().expect("random preview").preview;
             (&preview.source_sha256, preview.byte_length)
         } else {
@@ -105,6 +129,7 @@ enum FailureNotice<'a> {
 
 #[derive(Default)]
 pub(super) struct Transfers {
+    syncing_rules: bool,
     active: bool,
     generation: u64,
     key: Option<Key>,
@@ -121,7 +146,7 @@ pub(super) struct Transfers {
     /// player's answer to the room's missing-map offer.
     asking: bool,
     /// VERA: the match whose map a watcher's game downloads, which takes
-    /// the room's place (docs/lobby-protocol.md "Watching").
+    /// the room's place (docs/en/lobby-protocol.md "Watching").
     watching: Option<String>,
 }
 
@@ -156,6 +181,7 @@ pub(super) fn cancel(
     session: &MatchSession,
     service: &mut LiveService,
 ) {
+    service.maps.syncing_rules = false;
     service.maps.active = false;
     service.maps.watching = None;
     service.maps.generation = service.maps.generation.wrapping_add(1);
@@ -181,28 +207,30 @@ pub(super) fn poll(
     platform: &PlatformState,
     config: &crate::app::config::Config,
     match_state: &mut MatchState,
-    process_assets: &ProcessAssets,
+    rules_source: crate::app::shell_rules::RulesSource,
+    shell_rules: &crate::app::shell_rules::ShellRules,
+    process_assets: &mut ProcessAssets,
     strings: &Strings,
     renderer: &RendererState,
     service: &mut LiveService,
 ) {
     let mut transfers = std::mem::take(&mut service.maps);
-    if transfers
-        .poll(
-            frontend,
-            dialogs,
-            shell_layout,
-            maps,
-            platform,
-            config,
-            match_state,
-            process_assets,
-            strings,
-            renderer,
-            service,
-        )
-        .is_err()
-    {
+    if let Err(error) = transfers.poll(
+        frontend,
+        dialogs,
+        shell_layout,
+        maps,
+        platform,
+        config,
+        match_state,
+        rules_source,
+        shell_rules,
+        process_assets,
+        strings,
+        renderer,
+        service,
+    ) {
+        log::warn!("Online room file transfer failed: {error:#}");
         transfers.fail(
             frontend,
             dialogs,
@@ -210,6 +238,11 @@ pub(super) fn poll(
             maps,
             &platform.window,
             match_state,
+            crate::app::shell_rules::active_rules(
+                rules_source,
+                shell_rules,
+                &match_state.sim_runtime,
+            ),
             process_assets,
             strings,
             renderer,
@@ -223,13 +256,15 @@ impl Transfers {
     }
 
     fn matches_selection(&self, session: &MatchSession, wol: Option<&WolVisit>) -> bool {
-        let Some(metadata) = session.network_map_metadata() else {
+        let Ok(Some((digest, total, effective))) = Key::selection(session) else {
             return false;
         };
         self.key.as_ref().is_some_and(|key| {
-            key.digest == metadata.source_sha256
-                && key.total == usize::try_from(metadata.byte_length).unwrap_or(0)
-                && key.effective_digest == metadata.effective_digest
+            key.digest == digest
+                && key.total == total
+                && key.effective_digest == effective
+                && key.host == (session.host() && self.watching.is_none())
+                && key.rules.as_ref() == session.room_inis()
                 && key.random == self.generated
                 && self.scope(wol).is_some_and(|scope| scope == key.room)
         })
@@ -253,6 +288,7 @@ impl Transfers {
         maps: &Maps,
         window: &crate::app::state::PlatformWindow,
         match_state: &MatchState,
+        rules: Option<&crate::rules::ruleset::RuleSet>,
         process_assets: &ProcessAssets,
         strings: &Strings,
         renderer: &RendererState,
@@ -295,6 +331,7 @@ impl Transfers {
                     maps,
                     window,
                     match_state,
+                    rules,
                     process_assets,
                     strings,
                     renderer,
@@ -315,6 +352,7 @@ impl Transfers {
             return None;
         }
         let notice = match retry_map {
+            _ if self.syncing_rules => FailureNotice::Notice("VERA:OfficialInisUnavailable"),
             // The guest's source lookup and final verification can fail on either
             // side of the chunk phase, when no transfer buffer exists.
             Some(name) => FailureNotice::Retry(name),
@@ -344,7 +382,9 @@ impl Transfers {
         platform: &PlatformState,
         config: &crate::app::config::Config,
         match_state: &mut MatchState,
-        process_assets: &ProcessAssets,
+        rules_source: crate::app::shell_rules::RulesSource,
+        shell_rules: &crate::app::shell_rules::ShellRules,
+        process_assets: &mut ProcessAssets,
         strings: &Strings,
         renderer: &RendererState,
         service: &mut LiveService,
@@ -357,7 +397,7 @@ impl Transfers {
             self.transfer = None;
             return Ok(());
         }
-        let Some(metadata) = match_state.session.network_map_metadata().cloned() else {
+        let Some((digest, total, effective)) = Key::selection(&match_state.session)? else {
             return Ok(());
         };
         let Some(scope) = self.scope(frontend.wol.as_ref()) else {
@@ -368,10 +408,12 @@ impl Transfers {
             return Ok(());
         }
         let key = Key {
+            host: match_state.session.host() && self.watching.is_none(),
+            rules: match_state.session.room_inis().cloned(),
             room: scope,
-            digest: metadata.source_sha256.clone(),
-            total: shared_maps::transfer_length(&metadata)?,
-            effective_digest: metadata.effective_digest.clone(),
+            digest: digest.to_owned(),
+            total,
+            effective_digest: effective.to_owned(),
             random: self.generated.clone(),
         };
         if self.select_map(
@@ -385,9 +427,37 @@ impl Transfers {
                 &mut frontend.multiplayer_setup,
             );
         }
-        self.recheck_lost_source(&match_state.session, seed);
+        let campaign = match_state.session.campaign_room().is_some();
+        if !campaign {
+            self.recheck_lost_source(&match_state.session, seed);
+        }
         if self.failed || self.complete {
             return Ok(());
+        }
+        if match_state.session.verified_room_inis().is_some() {
+            process_assets.sync_room_inis(&match_state.session)?;
+            if campaign {
+                self.complete = true;
+                self.transfer = None;
+                self.next_resource = None;
+                self.syncing_rules = false;
+                if let Some(protocol) = &mut frontend.network_setup_protocol {
+                    let verified =
+                        crate::app::shell_network_setup::campaign_room::local_map_verified(
+                            &match_state.session,
+                        ) == Some(true);
+                    protocol.finish_campaign_rules(verified, self.watching.is_some());
+                }
+                return Ok(());
+            }
+            if self.next_resource != Some(TransferResource::Rules)
+                && self
+                    .transfer
+                    .as_ref()
+                    .is_none_or(|t| t.resource != TransferResource::Rules)
+            {
+                self.syncing_rules = false;
+            }
         }
         if let Some(resource) = self.next_resource.take() {
             self.begin_resource(
@@ -398,6 +468,8 @@ impl Transfers {
                 platform,
                 config,
                 match_state,
+                rules_source,
+                shell_rules,
                 process_assets,
                 strings,
                 renderer,
@@ -415,7 +487,7 @@ impl Transfers {
             set_network_map_progress(
                 &mut frontend.network_setup_protocol,
                 &match_state.session,
-                Some((0, metadata.byte_length.max(0) as u32)),
+                Some((0, total as u32)),
             );
         }
         let Some(transfer) = self.transfer.as_mut() else {
@@ -444,6 +516,17 @@ impl Transfers {
                     bytes: transfer.bytes[transfer.offset..end].to_vec(),
                 }
             }
+            Direction::Download if transfer.resource == TransferResource::Rules => {
+                let pin = match_state
+                    .session
+                    .official_ruleset()
+                    .ok_or_else(|| anyhow!("no official ruleset"))?;
+                http::MapIo::OfficialRulesChunk {
+                    version: pin.version.clone(),
+                    digest: digest.to_owned(),
+                    offset: transfer.offset,
+                }
+            }
             Direction::Download => http::MapIo::MapChunk {
                 resource: transfer.resource,
                 seed_digest: key.digest.clone(),
@@ -466,7 +549,10 @@ impl Transfers {
             self.transfer = None;
             self.complete = false;
             self.failed = false;
-            self.next_resource = Some(if key.random.is_some() {
+            self.syncing_rules = key.rules.is_some();
+            self.next_resource = Some(if key.rules.is_some() {
+                TransferResource::Rules
+            } else if key.random.is_some() {
                 TransferResource::Seed
             } else {
                 TransferResource::Map
@@ -484,6 +570,8 @@ impl Transfers {
         platform: &PlatformState,
         config: &crate::app::config::Config,
         match_state: &mut MatchState,
+        rules_source: crate::app::shell_rules::RulesSource,
+        shell_rules: &crate::app::shell_rules::ShellRules,
         process_assets: &ProcessAssets,
         strings: &Strings,
         renderer: &RendererState,
@@ -492,19 +580,127 @@ impl Transfers {
     ) -> Result<()> {
         let key = self.key.as_ref().expect("transfer key");
         let (digest, total) = key.asset(resource);
+        if resource == TransferResource::Rules {
+            let session = &mut match_state.session;
+            let pin = session
+                .official_ruleset()
+                .ok_or_else(|| anyhow!("the lobby has no official ruleset"))?;
+            let mode = &session
+                .network_setup()
+                .ok_or_else(|| anyhow!("no setup"))?
+                .mode
+                .override_file;
+            if session.verified_room_inis().is_none() {
+                let assets = process_assets
+                    .manager()
+                    .ok_or_else(|| anyhow!("room assets are loading"))?;
+                if let Some(local) = pin.local_pack(assets, mode)? {
+                    session.accept_room_inis(Arc::new(local))?;
+                }
+            }
+            if session.verified_room_inis().is_some() {
+                self.next_resource = Some(if key.random.is_some() {
+                    TransferResource::Seed
+                } else {
+                    TransferResource::Map
+                });
+                return Ok(());
+            }
+            crate::app::shell_network_setup::room_notice(
+                renderer,
+                frontend,
+                dialogs,
+                shell_layout,
+                maps,
+                match_state,
+                crate::app::shell_rules::active_rules(
+                    rules_source,
+                    shell_rules,
+                    &match_state.sim_runtime,
+                ),
+                process_assets,
+                strings,
+                &crate::i18n::tr("VERA:SyncingOfficialInis"),
+            );
+            let now = Instant::now();
+            self.transfer = Some(Transfer {
+                active: Arc::new(()),
+                resource,
+                direction: Direction::Download,
+                bytes: Vec::new(),
+                offset: 0,
+                in_flight: false,
+                retry_at: now,
+                deadline: now + MAP_PROGRESS_TIMEOUT,
+                retries: 0,
+                directory: PathBuf::new(),
+            });
+            set_network_map_progress(
+                &mut frontend.network_setup_protocol,
+                &match_state.session,
+                Some((0, total as u32)),
+            );
+            return Ok(());
+        }
         let game_config = config
             .game_config()
             .ok_or_else(|| anyhow!("no asset directory"))?;
         let directory = game_config.paths.settings_dir().join("NetworkMaps");
-        let host = match_state.session.host();
-        let local = shared_maps::local_transfer_source(
-            config.game_config(),
-            frontend,
-            maps,
-            &match_state.session,
-            process_assets,
-            resource,
-        )?;
+        let host = key.host;
+        let local = if resource == TransferResource::Map
+            && host
+            && match_state.session.official_ruleset().is_some()
+        {
+            let session = &mut match_state.session;
+            let file = session
+                .network_setup()
+                .and_then(|setup| setup.selected_map_file.as_deref())
+                .ok_or_else(|| anyhow!("no selected online map"))?;
+            let metadata = session
+                .network_map_metadata()
+                .ok_or_else(|| anyhow!("no selected map metadata"))?;
+            let assets = process_assets
+                .manager()
+                .ok_or_else(|| anyhow!("assets missing"))?;
+            let ares = process_assets.reads_ares_way();
+            let loaded = maps.catalog().recheck_host_map(
+                file,
+                metadata,
+                &game_config.paths.ra2_dir,
+                assets,
+                ares,
+                session.network_local_map_source(),
+            );
+            if let Some(loaded) = loaded {
+                let effective =
+                    crate::map::source::effective_network_map_digest(&loaded.ini, false, ares);
+                if shared_maps::republish_changed_map(
+                    effective.clone(),
+                    session,
+                    &mut frontend.network_setup_protocol,
+                )? {
+                    session.accept_external_network_map_source(loaded.source, effective)?;
+                    self.active = false;
+                    return Ok(());
+                }
+                shared_maps::install_authored_preview(
+                    &mut frontend.network_setup_protocol,
+                    &loaded,
+                )?;
+                Some(loaded.source)
+            } else {
+                None
+            }
+        } else {
+            shared_maps::local_transfer_source(
+                config.game_config(),
+                frontend,
+                maps,
+                &match_state.session,
+                process_assets,
+                resource,
+            )?
+        };
         let assets = process_assets
             .manager()
             .ok_or_else(|| anyhow!("assets missing"))?;
@@ -543,6 +739,8 @@ impl Transfers {
                     maps,
                     &platform.window,
                     match_state,
+                    rules_source,
+                    shell_rules,
                     process_assets,
                     strings,
                     renderer,
@@ -649,6 +847,8 @@ impl Transfers {
         maps: &Maps,
         window: &crate::app::state::PlatformWindow,
         match_state: &mut MatchState,
+        rules_source: crate::app::shell_rules::RulesSource,
+        shell_rules: &crate::app::shell_rules::ShellRules,
         process_assets: &ProcessAssets,
         strings: &Strings,
         renderer: &RendererState,
@@ -676,6 +876,8 @@ impl Transfers {
                     maps,
                     window,
                     match_state,
+                    rules_source,
+                    shell_rules,
                     process_assets,
                     strings,
                     renderer,
@@ -693,12 +895,23 @@ impl Transfers {
         maps: &Maps,
         window: &crate::app::state::PlatformWindow,
         match_state: &mut MatchState,
+        rules_source: crate::app::shell_rules::RulesSource,
+        shell_rules: &crate::app::shell_rules::ShellRules,
         process_assets: &ProcessAssets,
         strings: &Strings,
         renderer: &RendererState,
         resource: TransferResource,
     ) -> Result<()> {
         self.transfer = None;
+        if resource == TransferResource::Rules {
+            let key = self.key.as_ref().expect("room files");
+            self.next_resource = Some(if key.random.is_some() {
+                TransferResource::Seed
+            } else {
+                TransferResource::Map
+            });
+            return Ok(());
+        }
         if resource != TransferResource::Preview
             && self.key.as_ref().is_some_and(|key| key.random.is_some())
         {
@@ -722,6 +935,8 @@ impl Transfers {
             shell_layout,
             maps,
             match_state,
+            rules_source,
+            shell_rules,
             process_assets,
             strings,
             source,
@@ -737,6 +952,7 @@ impl Transfers {
     }
     fn accept_download(
         &mut self,
+        shell_art: &mut ShellArt,
         frontend: &mut FrontendState,
         dialogs: &mut DialogController,
         shell_layout: &ShellLayout,
@@ -744,6 +960,8 @@ impl Transfers {
         platform: &PlatformState,
         config: &crate::app::config::Config,
         match_state: &mut MatchState,
+        rules_source: crate::app::shell_rules::RulesSource,
+        shell_rules: &crate::app::shell_rules::ShellRules,
         process_assets: &ProcessAssets,
         strings: &Strings,
         renderer: &RendererState,
@@ -754,6 +972,7 @@ impl Transfers {
             platform,
             config,
             renderer,
+            shell_art,
             frontend,
             maps,
             &mut match_state.session,
@@ -769,6 +988,8 @@ impl Transfers {
             maps,
             &platform.window,
             match_state,
+            rules_source,
+            shell_rules,
             process_assets,
             strings,
             renderer,
@@ -784,6 +1005,7 @@ impl Transfers {
     }
     fn response(
         &mut self,
+        shell_art: &mut ShellArt,
         frontend: &mut FrontendState,
         dialogs: &mut DialogController,
         shell_layout: &ShellLayout,
@@ -791,6 +1013,8 @@ impl Transfers {
         platform: &PlatformState,
         config: &crate::app::config::Config,
         match_state: &mut MatchState,
+        rules_source: crate::app::shell_rules::RulesSource,
+        shell_rules: &crate::app::shell_rules::ShellRules,
         process_assets: &ProcessAssets,
         strings: &Strings,
         renderer: &RendererState,
@@ -827,6 +1051,7 @@ impl Transfers {
                 ..
             }
             | http::Response::MapInstalled { loaded, .. } => self.accept_download(
+                shell_art,
                 frontend,
                 dialogs,
                 shell_layout,
@@ -834,6 +1059,8 @@ impl Transfers {
                 platform,
                 config,
                 match_state,
+                rules_source,
+                shell_rules,
                 process_assets,
                 strings,
                 renderer,
@@ -927,6 +1154,8 @@ impl Transfers {
                         maps,
                         &platform.window,
                         match_state,
+                        rules_source,
+                        shell_rules,
                         process_assets,
                         strings,
                         renderer,
@@ -949,7 +1178,33 @@ impl Transfers {
                     &match_state.session,
                     Some((transfer.offset as u32, total as u32)),
                 );
-                if complete {
+                if complete && resource == TransferResource::Rules {
+                    let bytes = std::mem::take(&mut transfer.bytes);
+                    let session = &mut match_state.session;
+                    let pin = session
+                        .official_ruleset()
+                        .ok_or_else(|| anyhow!("the official ruleset changed"))?;
+                    let mode = &session
+                        .network_setup()
+                        .ok_or_else(|| anyhow!("no room"))?
+                        .mode
+                        .override_file;
+                    session.accept_room_inis(Arc::new(pin.verify_download(&bytes, mode)?))?;
+                    self.finish_resource(
+                        frontend,
+                        dialogs,
+                        shell_layout,
+                        maps,
+                        &platform.window,
+                        match_state,
+                        rules_source,
+                        shell_rules,
+                        process_assets,
+                        strings,
+                        renderer,
+                        resource,
+                    )?;
+                } else if complete {
                     service.request_map(
                         self.generation,
                         &transfer.active,
@@ -981,6 +1236,7 @@ impl Transfers {
     }
 }
 pub(super) fn response(
+    shell_art: &mut ShellArt,
     frontend: &mut FrontendState,
     dialogs: &mut DialogController,
     shell_layout: &ShellLayout,
@@ -988,6 +1244,8 @@ pub(super) fn response(
     platform: &PlatformState,
     config: &crate::app::config::Config,
     match_state: &mut MatchState,
+    rules_source: crate::app::shell_rules::RulesSource,
+    shell_rules: &crate::app::shell_rules::ShellRules,
     process_assets: &ProcessAssets,
     strings: &Strings,
     renderer: &RendererState,
@@ -995,23 +1253,24 @@ pub(super) fn response(
     response: http::Response,
 ) {
     let mut transfers = std::mem::take(&mut service.maps);
-    if transfers
-        .response(
-            frontend,
-            dialogs,
-            shell_layout,
-            maps,
-            platform,
-            config,
-            match_state,
-            process_assets,
-            strings,
-            renderer,
-            service,
-            response,
-        )
-        .is_err()
-    {
+    if let Err(error) = transfers.response(
+        shell_art,
+        frontend,
+        dialogs,
+        shell_layout,
+        maps,
+        platform,
+        config,
+        match_state,
+        rules_source,
+        shell_rules,
+        process_assets,
+        strings,
+        renderer,
+        service,
+        response,
+    ) {
+        log::warn!("Online room file transfer failed: {error:#}");
         transfers.fail(
             frontend,
             dialogs,
@@ -1019,6 +1278,11 @@ pub(super) fn response(
             maps,
             &platform.window,
             match_state,
+            crate::app::shell_rules::active_rules(
+                rules_source,
+                shell_rules,
+                &match_state.sim_runtime,
+            ),
             process_assets,
             strings,
             renderer,
@@ -1033,6 +1297,8 @@ pub(super) fn available(
     maps: &Maps,
     window: &crate::app::state::PlatformWindow,
     match_state: &mut MatchState,
+    rules_source: crate::app::shell_rules::RulesSource,
+    shell_rules: &crate::app::shell_rules::ShellRules,
     process_assets: &ProcessAssets,
     strings: &Strings,
     renderer: &RendererState,
@@ -1051,6 +1317,8 @@ pub(super) fn available(
             maps,
             window,
             match_state,
+            rules_source,
+            shell_rules,
             process_assets,
             strings,
             renderer,
@@ -1067,6 +1335,11 @@ pub(super) fn available(
             maps,
             window,
             match_state,
+            crate::app::shell_rules::active_rules(
+                rules_source,
+                shell_rules,
+                &match_state.sim_runtime,
+            ),
             process_assets,
             strings,
             renderer,
@@ -1141,6 +1414,8 @@ mod tests {
         let digest = "a".repeat(64);
         let mut maps = Transfers {
             key: Some(Key {
+                host: false,
+                rules: None,
                 room: "room".into(),
                 digest: digest.clone(),
                 total: 9,
@@ -1166,6 +1441,8 @@ mod tests {
         maps.key = Some(key);
         assert!(maps.lobby_holds(TransferResource::Map));
         let other = Key {
+            host: false,
+            rules: None,
             room: "room".into(),
             digest: "c".repeat(64),
             total: 9,
@@ -1218,6 +1495,8 @@ mod tests {
             .unwrap();
         let mut maps = Transfers {
             key: Some(Key {
+                host: false,
+                rules: None,
                 room: "room".into(),
                 digest: digest.clone(),
                 total,
@@ -1265,6 +1544,8 @@ mod tests {
         let now = Instant::now();
         let mut maps = Transfers {
             key: Some(Key {
+                host: false,
+                rules: None,
                 room: "room".into(),
                 digest: "a".repeat(64),
                 total: 9,
@@ -1289,6 +1570,8 @@ mod tests {
     #[test]
     fn retry_in_the_same_room_starts_a_fresh_attempt_for_the_selected_map() {
         let map = |room: &str| Key {
+            host: false,
+            rules: None,
             room: room.into(),
             digest: "a".repeat(64),
             total: 9,
@@ -1345,8 +1628,95 @@ mod tests {
         assert!(transfer.retry_after_failure(false).is_err());
     }
     #[test]
+    fn authored_campaign_rules_can_sync_before_the_campaign_map_is_ready() {
+        use crate::app::match_runtime::session::{MatchSession, NetworkReturnContext};
+        use crate::sim::campaign_carry_over::StageCarryOver;
+        let fixture = crate::test_fixture::json("tools/map_observation.command-bar.example.json");
+        let launch = serde_json::from_value(fixture["launch"].clone()).unwrap();
+        let mut session = MatchSession::default();
+        session.enter_network(NetworkReturnContext::Wol);
+        session
+            .accept_network_setup(launch, true, None, false)
+            .unwrap();
+        let room = serde_json::from_value(serde_json::json!({"series":"Test","stage":"First","manifest_sha256":"a".repeat(64),
+            "map_sha256":"b".repeat(64),"effective_map_digest":"c".repeat(64),"attempt":1,"player_limit":2,"difficulty":1,
+            "playing_sources":[{"player":"Guest","role":"A"},{"player":"Host","role":"B"}],"carry_over":StageCarryOver::default()})).unwrap();
+        session.accept_campaign_room(Some(room), 2).unwrap();
+        let battle = crate::skirmish_launch::SkirmishLaunchMode::stock(1).unwrap();
+        session.apply_published_mode(&battle).unwrap();
+        let pin: crate::rules::room_inis::OfficialRuleset = serde_json::from_value(
+            crate::test_fixture::json("tests/fixtures/lobby/official_ruleset.json")["pin"].clone(),
+        )
+        .unwrap();
+        session.select_official_ruleset(pin).unwrap();
+        assert!(session.network_map_metadata().is_none());
+        let (source, transferred_map_bytes, effective) = Key::selection(&session).unwrap().unwrap();
+        assert_eq!(
+            (source, transferred_map_bytes, effective),
+            ("b".repeat(64).as_str(), 0, "c".repeat(64).as_str())
+        );
+        assert!(session.verified_room_inis().is_none());
+    }
+
+    #[test]
+    fn official_inis_use_their_own_digest_and_cancel_stale_chunks_when_the_host_changes() {
+        let bytes = vec![3; MAP_CHUNK_BYTES + 2];
+        let manifest = crate::rules::room_inis::RoomIniManifest {
+            source_sha256: crate::util::sha256::sha256_hex(&bytes),
+            byte_length: bytes.len(),
+        };
+        let selection = |host| Key {
+            host,
+            rules: Some(manifest.clone()),
+            room: "room".into(),
+            digest: "a".repeat(64),
+            total: 9,
+            effective_digest: "b".repeat(64),
+            random: None,
+        };
+        let mut transfers = Transfers::default();
+        transfers.select_map(selection(false), false);
+        assert_eq!(transfers.next_resource, Some(TransferResource::Rules));
+        let generation = transfers.generation;
+        let key = selection(false);
+        let mut file = download(TransferResource::Rules);
+        assert!(
+            file.append_chunk(
+                &key,
+                &key.digest,
+                bytes.len(),
+                0,
+                &bytes[..MAP_CHUNK_BYTES],
+                false
+            )
+            .is_err()
+        );
+        for (index, chunk) in bytes.chunks(MAP_CHUNK_BYTES).enumerate() {
+            file.append_chunk(
+                &key,
+                &manifest.source_sha256,
+                bytes.len(),
+                index * MAP_CHUNK_BYTES,
+                chunk,
+                index == 1,
+            )
+            .unwrap();
+        }
+        manifest.verify(&file.bytes).unwrap();
+        transfers.transfer = Some(file);
+        assert!(transfers.select_map(selection(true), false));
+        assert!(transfers.transfer_for_response(generation).is_none());
+        assert!(matches!(
+            transfers.stop_failed(Some("map")),
+            Some(FailureNotice::Notice("VERA:OfficialInisUnavailable"))
+        ));
+    }
+
+    #[test]
     fn download_rejects_oversized_or_duplicate_chunks_and_changed_identity_without_appending() {
         let key = Key {
+            host: false,
+            rules: None,
             room: "room".into(),
             digest: "a".repeat(64),
             total: MAP_CHUNK_BYTES + 2,
@@ -1421,7 +1791,7 @@ mod tests {
                 "about": "Each Game Speed a room can select (`launch.options.game_speed`) \
                     with the rate a match at that speed runs at, which the lobby signs \
                     as the ordering certificate's `tick_hz`, and the map transfer's \
-                    chunk size (docs/lobby-protocol.md). The game's test in \
+                    chunk size (docs/en/lobby-protocol.md). The game's test in \
                     src/app/shell_wol/live_service/maps.rs writes this file.",
                 "game_speeds": game_speeds,
                 "map_chunk_bytes": MAP_CHUNK_BYTES,

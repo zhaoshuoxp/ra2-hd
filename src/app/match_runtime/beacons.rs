@@ -87,6 +87,7 @@ pub(crate) enum Deletion {
     /// it stays in its slot (`0x00431237..0x00431254`).
     Hidden,
     Removed {
+        active_coord: Option<[i32; 3]>,
         house: usize,
         slot: usize,
         /// Found by the `(-1, -1)` search, the only kind that is sent.
@@ -191,8 +192,10 @@ impl BeaconManager {
             beacon.selected = false;
             return Deletion::Hidden;
         }
+        let active_coord = beacon.active.then_some(beacon.coord);
         *record = None;
         Deletion::Removed {
+            active_coord,
             house,
             slot,
             searched,
@@ -379,6 +382,8 @@ pub(crate) fn place_beacon(
     diag: &crate::app::diagnostics::state::DiagnosticsState,
     frontend: &crate::app::frontend::state::FrontendState,
     match_state: &mut crate::app::match_runtime::state::MatchState,
+    rules_source: crate::app::shell_rules::RulesSource,
+    shell_rules: &crate::app::shell_rules::ShellRules,
     strings: &crate::app::strings::Strings,
     sounds: &mut UiSounds,
     settings: &crate::app::persistence::options_profile::RetailOptionsProfile,
@@ -420,6 +425,8 @@ pub(crate) fn place_beacon(
                 diag,
                 frontend,
                 match_state,
+                rules_source,
+                shell_rules,
                 strings,
                 sounds,
                 settings,
@@ -431,6 +438,8 @@ pub(crate) fn place_beacon(
                 diag,
                 frontend,
                 match_state,
+                rules_source,
+                shell_rules,
                 strings,
                 sounds,
                 settings,
@@ -440,10 +449,12 @@ pub(crate) fn place_beacon(
                 &mut match_state.match_audio,
                 EVA_BEACON_PLACED,
             );
-            if let Some(sound_id) =
-                crate::app::state::active_rules(frontend, match_state).and_then(|rules| {
-                    Some(rules.sound_name(rules.general.place_beacon_sound.as_deref()?))
-                })
+            if let Some(sound_id) = crate::app::shell_rules::active_rules(
+                rules_source,
+                shell_rules,
+                &match_state.sim_runtime,
+            )
+            .and_then(|rules| Some(rules.sound_name(rules.general.place_beacon_sound.as_deref()?)))
             {
                 match_state
                     .match_audio
@@ -505,16 +516,23 @@ pub(crate) fn delete_beacon(
     target: BeaconTarget,
 ) {
     let local = local_house_index(&match_state.sim_runtime);
-    // The visible record's radar redraw (`0x00431269..0x004312E6`) has no
-    // VERA counterpart: the radar recomposes its beacons every pass.
-    if let Deletion::Removed {
+    let Deletion::Removed {
+        active_coord,
         house,
         slot,
-        searched: true,
+        searched,
     } = match_state.match_presentation.beacons.delete(target, local)
-        && Some(house) == local
-        && feedback_mode(match_state.session_mode())
+    else {
+        return;
+    };
+    if let Some(coord) = active_coord
+        && visible_to_player(&match_state.sim_runtime, house, &Beacon::placed(coord))
+        && let Some(art) = &match_state.match_presentation.beacon_art
+        && let Some(minimap) = &mut match_state.match_presentation.minimap
     {
+        minimap.erase_beacon(art, coord);
+    }
+    if searched && Some(house) == local && feedback_mode(match_state.session_mode()) {
         send(
             &mut match_state.session,
             BeaconRecord::Deleted {
@@ -615,6 +633,8 @@ pub(crate) fn local_player_defeated(
     diag: &crate::app::diagnostics::state::DiagnosticsState,
     frontend: &crate::app::frontend::state::FrontendState,
     match_state: &mut crate::app::match_runtime::state::MatchState,
+    rules_source: crate::app::shell_rules::RulesSource,
+    shell_rules: &crate::app::shell_rules::ShellRules,
     strings: &crate::app::strings::Strings,
     sounds: &mut UiSounds,
     settings: &crate::app::persistence::options_profile::RetailOptionsProfile,
@@ -628,6 +648,8 @@ pub(crate) fn local_player_defeated(
         diag,
         frontend,
         match_state,
+        rules_source,
+        shell_rules,
         strings,
         sounds,
         settings,
@@ -644,6 +666,8 @@ pub(crate) fn receive(
     diag: &crate::app::diagnostics::state::DiagnosticsState,
     frontend: &crate::app::frontend::state::FrontendState,
     match_state: &mut crate::app::match_runtime::state::MatchState,
+    rules_source: crate::app::shell_rules::RulesSource,
+    shell_rules: &crate::app::shell_rules::ShellRules,
     strings: &crate::app::strings::Strings,
     sounds: &mut UiSounds,
     settings: &crate::app::persistence::options_profile::RetailOptionsProfile,
@@ -661,6 +685,8 @@ pub(crate) fn receive(
                     diag,
                     frontend,
                     match_state,
+                    rules_source,
+                    shell_rules,
                     strings,
                     sounds,
                     settings,
@@ -750,6 +776,7 @@ mod tests {
         assert_eq!(
             beacons.delete(BeaconTarget::Slot { house: 1, slot: 0 }, Some(1)),
             Deletion::Removed {
+                active_coord: Some([0, 0, 0]),
                 house: 1,
                 slot: 0,
                 searched: false
@@ -780,6 +807,7 @@ mod tests {
         assert_eq!(
             beacons.delete(BeaconTarget::Selected, Some(0)),
             Deletion::Removed {
+                active_coord: Some([128, 128, 0]),
                 house: 0,
                 slot: 0,
                 searched: true

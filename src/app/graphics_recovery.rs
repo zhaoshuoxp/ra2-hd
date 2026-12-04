@@ -217,7 +217,7 @@ impl App {
     /// atlas, which the next passes draw. `None` when no match is shown.
     fn start_rebuild(state: &mut AppState, gpu: GpuContext) -> anyhow::Result<Option<PendingArt>> {
         let started = js_sys::Date::now();
-        if state.frontend.loading_session.is_some() {
+        if state.loading.is_loading() {
             anyhow::bail!("lost while a match was loading");
         }
         if state.movie_player.is_playing() || state.startup.shows_splash() {
@@ -253,6 +253,17 @@ impl App {
                 &parts.batch_renderer,
             ),
         };
+        if crate::util::ra2_launch::enabled() {
+            state.match_state.match_presentation.ra2_shell_cursor =
+                state.process_assets.manager().and_then(|assets| {
+                    crate::render::cursor_atlas::build_ra2_shell_cursor(
+                        &gpu,
+                        &parts.batch_renderer,
+                        assets,
+                        state.process_assets.shell_cursor_picture_sizes(),
+                    )
+                });
+        }
         let outcome_banner_art = state.process_assets.manager().and_then(|assets| {
             crate::app::presentation::outcome_banner::OutcomeBannerArt::build(
                 &gpu,
@@ -298,6 +309,11 @@ impl App {
             &state.diag,
             &state.frontend,
             &mut state.match_state,
+            crate::app::shell_rules::RulesSource::of(
+                state.frontend.shell_route,
+                &state.frontend.screen,
+            ),
+            &state.shell_rules,
             &state.process_assets,
             &state.strings,
             &mut state.audio,
@@ -308,15 +324,13 @@ impl App {
     /// Drop what holds the old device's resources outside the renderer
     /// owner. The shells' art is built again by the screen that shows it.
     fn drop_device_art(state: &mut AppState) {
+        state.shell_art.drop_device_art();
         let frontend = &mut state.frontend;
-        frontend.skirmish_shell_chrome = None;
-        frontend.main_menu_shell_chrome = None;
         crate::app::frontend::main_menu_shell_render::clear_ra2ts_movie_session(frontend);
         frontend.campaign_art = None;
         frontend.wol_art.clear();
         frontend.score_art = None;
         frontend.campaign_score_art = None;
-        frontend.skirmish_preview_texture = None;
         let presentation = &mut state.match_state.match_presentation;
         presentation.atlas_growth.cancel();
         presentation.atlas_check = Default::default();
@@ -333,6 +347,7 @@ impl App {
         presentation.outcome_banner_side_art = None;
         presentation.end_game_banner = None;
         presentation.software_cursor = None;
+        presentation.ra2_shell_cursor = None;
         presentation.minimap = None;
         presentation.radar_anim = None;
         presentation.radar_animation_source = None;
@@ -398,8 +413,15 @@ impl App {
             ));
         state.match_state.match_presentation.beacon_art = built_with::build_beacon_art(
             &state.renderer,
-            &state.frontend,
             &state.match_state,
+            crate::app::shell_rules::active_rules(
+                crate::app::shell_rules::RulesSource::of(
+                    state.frontend.shell_route,
+                    &state.frontend.screen,
+                ),
+                &state.shell_rules,
+                &state.match_state.sim_runtime,
+            ),
             &state.process_assets,
         );
         state.match_state.match_presentation.shroud_buffer = built_with::build_shroud_buffer(

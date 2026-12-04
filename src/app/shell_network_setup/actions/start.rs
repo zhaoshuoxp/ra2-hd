@@ -3,6 +3,7 @@
 //! server's OnGameStart complete later, never the Start click.
 
 use super::*;
+use crate::app::frontend::shell_art::ShellArt;
 use crate::app::maps::Maps;
 use crate::app::match_runtime::session::MatchSession;
 use crate::app::strings::Strings;
@@ -14,11 +15,14 @@ use super::super::chat_notice as message;
 pub(super) fn request_start(
     game_config: Option<&GameConfig>,
     renderer: &RendererState,
+    shell_art: &mut ShellArt,
     frontend: &mut FrontendState,
     dialogs: &mut crate::ui::shell::controller::DialogController,
     shell_layout: &crate::app::frontend::shell_layout::ShellLayout,
     maps: &Maps,
     match_state: &mut MatchState,
+    rules_source: crate::app::shell_rules::RulesSource,
+    shell_rules: &mut crate::app::shell_rules::ShellRules,
     process_assets: &mut ProcessAssets,
     strings: &Strings,
 ) -> anyhow::Result<()> {
@@ -39,15 +43,30 @@ pub(super) fn request_start(
     if super::super::start_phase(frontend.network_setup_protocol.as_ref()).in_progress() {
         return Ok(());
     }
+    if !crate::app::shell_wol::host_start_rules_ready(
+        frontend.wol.as_ref(),
+        &match_state.session,
+        process_assets,
+    ) {
+        return Ok(());
+    }
+    // Applying a pack can precede the next service poll. Project its Countries
+    // before consulting mode rules or consuming any Random assignments.
+    if match_state.session.room_inis().is_some() {
+        process_assets.refresh_room_countries(true, shell_rules, frontend);
+    }
     if match_state.session.campaign_room().is_some() {
         return request_campaign_start(
             game_config,
             renderer,
+            shell_art,
             frontend,
             dialogs,
             shell_layout,
             maps,
             match_state,
+            rules_source,
+            shell_rules,
             process_assets,
             strings,
         );
@@ -72,6 +91,11 @@ pub(super) fn request_start(
             shell_layout,
             maps,
             match_state,
+            crate::app::shell_rules::active_rules(
+                rules_source,
+                shell_rules,
+                &match_state.sim_runtime,
+            ),
             process_assets,
             strings,
             "TXT_ONLY_ONE",
@@ -93,6 +117,11 @@ pub(super) fn request_start(
             shell_layout,
             maps,
             match_state,
+            crate::app::shell_rules::active_rules(
+                rules_source,
+                shell_rules,
+                &match_state.sim_runtime,
+            ),
             process_assets,
             strings,
             "TXT_NO_AI_OBSERVATION",
@@ -115,6 +144,11 @@ pub(super) fn request_start(
                 shell_layout,
                 maps,
                 match_state,
+                crate::app::shell_rules::active_rules(
+                    rules_source,
+                    shell_rules,
+                    &match_state.sim_runtime,
+                ),
                 process_assets,
                 strings,
                 "GUI:HostNoMap",
@@ -147,6 +181,11 @@ pub(super) fn request_start(
                 shell_layout,
                 maps,
                 match_state,
+                crate::app::shell_rules::active_rules(
+                    rules_source,
+                    shell_rules,
+                    &match_state.sim_runtime,
+                ),
                 process_assets,
                 strings,
                 "TXT_CANNOT_ALLY",
@@ -161,6 +200,11 @@ pub(super) fn request_start(
             shell_layout,
             maps,
             match_state,
+            crate::app::shell_rules::active_rules(
+                rules_source,
+                shell_rules,
+                &match_state.sim_runtime,
+            ),
             process_assets,
             strings,
         ) {
@@ -174,6 +218,11 @@ pub(super) fn request_start(
                 shell_layout,
                 maps,
                 match_state,
+                crate::app::shell_rules::active_rules(
+                    rules_source,
+                    shell_rules,
+                    &match_state.sim_runtime,
+                ),
                 process_assets,
                 strings,
                 "TXT_SCENARIO_TOO_SMALL",
@@ -191,6 +240,11 @@ pub(super) fn request_start(
                 shell_layout,
                 maps,
                 match_state,
+                crate::app::shell_rules::active_rules(
+                    rules_source,
+                    shell_rules,
+                    &match_state.sim_runtime,
+                ),
                 process_assets,
                 strings,
                 "TXT_TOO_MANY_PLAYERS",
@@ -205,6 +259,8 @@ pub(super) fn request_start(
             shell_layout,
             maps,
             match_state,
+            rules_source,
+            shell_rules,
             process_assets,
             strings,
             &mode,
@@ -235,6 +291,11 @@ pub(super) fn request_start(
                     shell_layout,
                     maps,
                     match_state,
+                    crate::app::shell_rules::active_rules(
+                        rules_source,
+                        shell_rules,
+                        &match_state.sim_runtime,
+                    ),
                     process_assets,
                     strings,
                     "TXT_CLAN_NOSTART",
@@ -253,6 +314,11 @@ pub(super) fn request_start(
                 shell_layout,
                 maps,
                 match_state,
+                crate::app::shell_rules::active_rules(
+                    rules_source,
+                    shell_rules,
+                    &match_state.sim_runtime,
+                ),
                 process_assets,
                 strings,
                 "TXT_SCENARIO_TOO_SMALL",
@@ -268,6 +334,8 @@ pub(super) fn request_start(
             shell_layout,
             maps,
             match_state,
+            rules_source,
+            shell_rules,
             process_assets,
             strings,
             &mode,
@@ -283,6 +351,11 @@ pub(super) fn request_start(
                 shell_layout,
                 maps,
                 match_state,
+                crate::app::shell_rules::active_rules(
+                    rules_source,
+                    shell_rules,
+                    &match_state.sim_runtime,
+                ),
                 process_assets,
                 strings,
                 "TXT_CANNOT_ALLY",
@@ -297,6 +370,11 @@ pub(super) fn request_start(
             shell_layout,
             maps,
             match_state,
+            crate::app::shell_rules::active_rules(
+                rules_source,
+                shell_rules,
+                &match_state.sim_runtime,
+            ),
             process_assets,
             strings,
         ) {
@@ -359,8 +437,8 @@ pub(super) fn request_start(
         .expect("mode callback retains setup")
         .clone();
     let banned = crate::app::shell_network_setup::bans::banned_countries(
-        frontend,
         match_state,
+        crate::app::shell_rules::active_rules(rules_source, shell_rules, &match_state.sim_runtime),
         launch.options.bans,
     );
     let resolved = frontend
@@ -419,18 +497,21 @@ pub(super) fn request_start(
     if let Some(protocol) = frontend.network_setup_protocol.as_mut() {
         queue_lan_go(protocol, launch, agreed_seed, max_ahead_frames);
     }
-    frontend.skirmish_preview_texture = None;
+    shell_art.clear_map_preview();
     Ok(())
 }
 
 pub(in crate::app::shell_network_setup) fn request_campaign_start(
     game_config: Option<&GameConfig>,
     renderer: &RendererState,
+    shell_art: &mut ShellArt,
     frontend: &mut FrontendState,
     dialogs: &mut crate::ui::shell::controller::DialogController,
     shell_layout: &crate::app::frontend::shell_layout::ShellLayout,
     maps: &Maps,
     match_state: &mut MatchState,
+    rules_source: crate::app::shell_rules::RulesSource,
+    shell_rules: &crate::app::shell_rules::ShellRules,
     process_assets: &ProcessAssets,
     strings: &Strings,
 ) -> anyhow::Result<()> {
@@ -444,6 +525,11 @@ pub(in crate::app::shell_network_setup) fn request_campaign_start(
             shell_layout,
             maps,
             match_state,
+            crate::app::shell_rules::active_rules(
+                rules_source,
+                shell_rules,
+                &match_state.sim_runtime,
+            ),
             process_assets,
             strings,
             "VERA:CampaignRoomOnlineUnsupported",
@@ -463,6 +549,11 @@ pub(in crate::app::shell_network_setup) fn request_campaign_start(
                 shell_layout,
                 maps,
                 match_state,
+                crate::app::shell_rules::active_rules(
+                    rules_source,
+                    shell_rules,
+                    &match_state.sim_runtime,
+                ),
                 process_assets,
                 strings,
                 "VERA:CampaignRoomUnavailable",
@@ -484,6 +575,11 @@ pub(in crate::app::shell_network_setup) fn request_campaign_start(
             shell_layout,
             maps,
             match_state,
+            crate::app::shell_rules::active_rules(
+                rules_source,
+                shell_rules,
+                &match_state.sim_runtime,
+            ),
             process_assets,
             strings,
             "VERA:CampaignRoomObservers",
@@ -499,6 +595,11 @@ pub(in crate::app::shell_network_setup) fn request_campaign_start(
             shell_layout,
             maps,
             match_state,
+            crate::app::shell_rules::active_rules(
+                rules_source,
+                shell_rules,
+                &match_state.sim_runtime,
+            ),
             process_assets,
             strings,
             &notice,
@@ -516,6 +617,11 @@ pub(in crate::app::shell_network_setup) fn request_campaign_start(
             shell_layout,
             maps,
             match_state,
+            crate::app::shell_rules::active_rules(
+                rules_source,
+                shell_rules,
+                &match_state.sim_runtime,
+            ),
             process_assets,
             strings,
             "VERA:CampaignRoomRoster",
@@ -543,6 +649,11 @@ pub(in crate::app::shell_network_setup) fn request_campaign_start(
             shell_layout,
             maps,
             match_state,
+            crate::app::shell_rules::active_rules(
+                rules_source,
+                shell_rules,
+                &match_state.sim_runtime,
+            ),
             process_assets,
             strings,
         ) {
@@ -560,7 +671,7 @@ pub(in crate::app::shell_network_setup) fn request_campaign_start(
             queue_lan_go(protocol, &launch, seed, max_ahead);
         }
     }
-    frontend.skirmish_preview_texture = None;
+    shell_art.clear_map_preview();
     Ok(())
 }
 
@@ -599,7 +710,7 @@ fn queue_lan_go(
     protocol.lan_go = Some(super::super::LanGoWait::HostSending { pending });
 }
 
-/// A direct spawn host's start (docs/spawn.md): the launcher already
+/// A direct spawn host's start (docs/en/spawn.md): the launcher already
 /// validated the roster, teams and map, so only BC's tail runs: LAN start
 /// timing, then GO to every admitted guest. GO's replies, drain and
 /// completion are the ordinary LAN owners'.
@@ -674,6 +785,7 @@ fn all_ready(
     shell_layout: &crate::app::frontend::shell_layout::ShellLayout,
     maps: &Maps,
     match_state: &MatchState,
+    rules: Option<&crate::rules::ruleset::RuleSet>,
     process_assets: &ProcessAssets,
     strings: &Strings,
 ) -> bool {
@@ -697,6 +809,7 @@ fn all_ready(
         shell_layout,
         maps,
         match_state,
+        rules,
         process_assets,
         strings,
         "GUI:HostGameStartHost",
@@ -713,6 +826,8 @@ fn mode_start(
     shell_layout: &crate::app::frontend::shell_layout::ShellLayout,
     maps: &Maps,
     match_state: &mut MatchState,
+    rules_source: crate::app::shell_rules::RulesSource,
+    shell_rules: &crate::app::shell_rules::ShellRules,
     process_assets: &ProcessAssets,
     strings: &Strings,
     mode: &crate::skirmish_modes::SkirmishGameMode,
@@ -751,6 +866,11 @@ fn mode_start(
                     shell_layout,
                     maps,
                     match_state,
+                    crate::app::shell_rules::active_rules(
+                        rules_source,
+                        shell_rules,
+                        &match_state.sim_runtime,
+                    ),
                     process_assets,
                     strings,
                     key,

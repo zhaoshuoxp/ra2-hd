@@ -23,6 +23,7 @@
 //! ([`crate::app::shell_network_setup`]). Quick Co-op (mode 2) runs the
 //! same runner; [`mode_active`] names where the two differ.
 
+use crate::app::frontend::shell_art::ShellArt;
 use crate::util::time::{Duration, Instant};
 
 use super::WolPage;
@@ -113,6 +114,8 @@ pub(crate) struct QuickMatchGlobals {
     lobby: Option<WolChannel>,
     /// `[0xB73714]`: the matchbot's last `Start` payload, decoded.
     start: Option<Box<crate::app::shell_network_setup::HostOptions>>,
+    /// The host keeps the original requests until the paired room verifies its official rules.
+    pending_online_picks: Option<MatchStart>,
     /// The guest's search for the host's game.
     search: Option<GameSearch>,
 }
@@ -335,6 +338,7 @@ fn line(
     shell_layout: &ShellLayout,
     maps: &Maps,
     match_state: &MatchState,
+    rules: Option<&crate::rules::ruleset::RuleSet>,
     process_assets: &ProcessAssets,
     strings: &Strings,
     renderer: &RendererState,
@@ -348,6 +352,7 @@ fn line(
         shell_layout,
         maps,
         match_state,
+        rules,
         process_assets,
         strings,
         LanChatLine {
@@ -363,6 +368,7 @@ fn csf_line(
     shell_layout: &ShellLayout,
     maps: &Maps,
     match_state: &MatchState,
+    rules: Option<&crate::rules::ruleset::RuleSet>,
     process_assets: &ProcessAssets,
     strings: &Strings,
     renderer: &RendererState,
@@ -376,6 +382,7 @@ fn csf_line(
         shell_layout,
         maps,
         match_state,
+        rules,
         process_assets,
         strings,
         renderer,
@@ -390,6 +397,7 @@ fn csf_name_line(
     shell_layout: &ShellLayout,
     maps: &Maps,
     match_state: &MatchState,
+    rules: Option<&crate::rules::ruleset::RuleSet>,
     process_assets: &ProcessAssets,
     strings: &Strings,
     renderer: &RendererState,
@@ -407,6 +415,7 @@ fn csf_name_line(
         shell_layout,
         maps,
         match_state,
+        rules,
         process_assets,
         strings,
         renderer,
@@ -426,6 +435,7 @@ fn nickname(account: &WolAccountGlobals) -> String {
 /// RESIDUAL: `Network__InitUdpSession` `0x0052F3F0` (the UDP port the
 /// request's PRT names) belongs to the transport.
 pub(super) fn run(
+    shell_art: &mut ShellArt,
     frontend: &mut FrontendState,
     dialogs: &mut DialogController,
     session: &mut MatchSession,
@@ -452,6 +462,7 @@ pub(super) fn run(
     globals.lobby = None;
     globals.search = None;
     lobby::open_runner(
+        shell_art,
         frontend,
         dialogs,
         session,
@@ -474,38 +485,33 @@ use crate::app::persistence::options_profile::RetailOptionsProfile;
 use crate::app::renderer_state::RendererState;
 use crate::app::shell_main_menu::ClientStep;
 use crate::app::shell_network_setup::agreement::{
-    OriginalGameChange, changed_files_text, original_game_changes,
+    OriginalGameChange, changed_files_text, online_original_game_changes,
 };
 use crate::render::gpu::GpuContext;
 use crate::util::config::GameConfig;
 
-/// VERA: Quick Match pairs players who agreed on nothing, so it plays the
-/// original game. A mod fails the pre-match check. Rules, Art, AI or mode
-/// INIs that differ, by root, changed file or the original game's own files
-/// (a missing patch 1.001, an edited archive), fail the join's rules hash
-/// (`0x0079BA60`, silently in Quick Match) against any opponent without the
-/// same; every other change (another compared INI root, the theater suffix,
-/// other changed game files, the Ares setting On) fails the start's rules
-/// digest. The Ares setting Off is no change: without a mod it opens the
-/// game Auto opens. The box says what to turn off for the first change
-/// ([`original_game_changes`]), and the runner ends before it queues.
+/// Quick Match uses the official gameplay INIs. Before queueing, report an
+/// installation difference that will still matter after those files load.
 fn original_game_refusal(
     mod_title: Option<&str>,
     assets: &crate::app::process_assets::ProcessAssets,
 ) -> Option<&'static str> {
-    Some(match original_game_changes(mod_title, assets).first()? {
-        OriginalGameChange::Mod(_) => "VERA:QuickMatchNoMod",
-        #[cfg(target_os = "android")]
-        OriginalGameChange::Ra2 => "VERA:QuickMatchRa2ModeAndroid",
-        #[cfg(not(target_os = "android"))]
-        OriginalGameChange::Ra2 => "VERA:QuickMatchRa2Mode",
-        OriginalGameChange::IniRoots => "VERA:QuickMatchIniProfile",
-        OriginalGameChange::Ares(_) => "VERA:QuickMatchAresSetting",
-        OriginalGameChange::Kratos => "VERA:QuickMatchKratos",
-        OriginalGameChange::ChangedFiles(_) => CHANGED_FILES,
-        OriginalGameChange::Unpatched => "VERA:QuickMatchUnpatched",
-        OriginalGameChange::EditedOriginalFiles(_) => EDITED_FILES,
-    })
+    Some(
+        match online_original_game_changes(mod_title, assets).first()? {
+            OriginalGameChange::Mod(_) => "VERA:QuickMatchNoMod",
+            #[cfg(target_os = "android")]
+            OriginalGameChange::Ra2 => "VERA:QuickMatchRa2ModeAndroid",
+            #[cfg(not(target_os = "android"))]
+            OriginalGameChange::Ra2 => "VERA:QuickMatchRa2Mode",
+            OriginalGameChange::IniRoots => "VERA:QuickMatchIniProfile",
+            OriginalGameChange::Ares(_) => "VERA:QuickMatchAresSetting",
+            OriginalGameChange::Kratos => "VERA:QuickMatchKratos",
+            OriginalGameChange::Phobos => "VERA:QuickMatchPhobos",
+            OriginalGameChange::ChangedFiles(_) => CHANGED_FILES,
+            OriginalGameChange::Unpatched => "VERA:QuickMatchUnpatched",
+            OriginalGameChange::EditedOriginalFiles(_) => EDITED_FILES,
+        },
+    )
 }
 
 /// The lobby list arrived (`0x0079FD37..0x0079FE44`): the first lobby whose
@@ -567,6 +573,7 @@ pub(super) fn lobbies_listed(state: &mut AppState) {
         globals.lobby = Some(found);
     }
     open_dialog(
+        &mut state.shell_art,
         &mut state.frontend,
         &mut state.dialogs,
         &state.shell_layout,
@@ -583,6 +590,7 @@ pub(super) fn lobbies_listed(state: &mut AppState) {
 /// `0x0079FE44..0x0079FE8B`: the art, then `0x117` created, its slide
 /// (`0x4A9`) and shown.
 fn open_dialog(
+    shell_art: &mut ShellArt,
     frontend: &mut FrontendState,
     dialogs: &mut DialogController,
     shell_layout: &ShellLayout,
@@ -599,7 +607,7 @@ fn open_dialog(
         help: None,
     }));
     frontend.shell_route = crate::app::shell_route::ShellRoute::Wol;
-    let _ = App::ensure_skirmish_shell_chrome(renderer, frontend, process_assets, options_profile);
+    let _ = App::ensure_skirmish_shell_chrome(renderer, shell_art, process_assets, options_profile);
     super::leaf::open_art(frontend, shell_layout, process_assets, renderer, DIALOG);
     dialogs.reset_to(DIALOG);
 }
@@ -621,13 +629,20 @@ pub(super) fn advance(state: &mut AppState) {
     else {
         return;
     };
+    let rules_source = crate::app::shell_rules::RulesSource::of(
+        state.frontend.shell_route,
+        &state.frontend.screen,
+    );
     let step = lobby::quick_match_join(
+        &mut state.shell_art,
         &mut state.frontend,
         &mut state.dialogs,
         &state.shell_layout,
         &state.maps,
         &state.platform.window,
         &mut state.match_state,
+        rules_source,
+        &state.shell_rules,
         &state.process_assets,
         &state.strings,
         &state.renderer,
@@ -639,6 +654,14 @@ pub(super) fn advance(state: &mut AppState) {
         App::apply_step(state, step);
     }
     set_stage(state.frontend.wol.as_mut(), stage::IN_LOBBY, Some(20));
+    let rules = crate::app::shell_rules::active_rules(
+        crate::app::shell_rules::RulesSource::of(
+            state.frontend.shell_route,
+            &state.frontend.screen,
+        ),
+        &state.shell_rules,
+        &state.match_state.sim_runtime,
+    );
     runner_request(
         &mut state.frontend,
         &mut state.dialogs,
@@ -646,6 +669,7 @@ pub(super) fn advance(state: &mut AppState) {
         &state.maps,
         state.config.game_config(),
         &state.match_state,
+        rules,
         &state.process_assets,
         &state.strings,
         &state.renderer,
@@ -667,6 +691,7 @@ fn runner_request(
     maps: &Maps,
     game_config: Option<&GameConfig>,
     match_state: &MatchState,
+    rules: Option<&crate::rules::ruleset::RuleSet>,
     process_assets: &ProcessAssets,
     strings: &Strings,
     renderer: &RendererState,
@@ -686,6 +711,7 @@ fn runner_request(
             maps,
             game_config,
             match_state,
+            rules,
             process_assets,
             strings,
             renderer,
@@ -703,6 +729,7 @@ pub(super) fn lobby_users_listed(
     maps: &Maps,
     game_config: Option<&GameConfig>,
     match_state: &MatchState,
+    rules: Option<&crate::rules::ruleset::RuleSet>,
     process_assets: &ProcessAssets,
     strings: &Strings,
     renderer: &RendererState,
@@ -715,6 +742,7 @@ pub(super) fn lobby_users_listed(
         maps,
         game_config,
         match_state,
+        rules,
         process_assets,
         strings,
         renderer,
@@ -805,6 +833,7 @@ fn request(
     maps: &Maps,
     game_config: Option<&GameConfig>,
     match_state: &MatchState,
+    rules: Option<&crate::rules::ruleset::RuleSet>,
     process_assets: &ProcessAssets,
     strings: &Strings,
     renderer: &RendererState,
@@ -860,6 +889,7 @@ fn request(
         shell_layout,
         maps,
         match_state,
+        rules,
         process_assets,
         strings,
         renderer,
@@ -893,6 +923,7 @@ pub(super) fn ansi_message(
     maps: &Maps,
     game_config: Option<&GameConfig>,
     match_state: &MatchState,
+    rules: Option<&crate::rules::ruleset::RuleSet>,
     process_assets: &ProcessAssets,
     strings: &Strings,
     renderer: &RendererState,
@@ -915,6 +946,7 @@ pub(super) fn ansi_message(
         maps,
         game_config,
         match_state,
+        rules,
         process_assets,
         strings,
         renderer,
@@ -939,6 +971,7 @@ fn matchbot_text(
     maps: &Maps,
     game_config: Option<&GameConfig>,
     match_state: &MatchState,
+    rules: Option<&crate::rules::ruleset::RuleSet>,
     process_assets: &ProcessAssets,
     strings: &Strings,
     renderer: &RendererState,
@@ -967,6 +1000,7 @@ fn matchbot_text(
                 shell_layout,
                 maps,
                 match_state,
+                rules,
                 process_assets,
                 strings,
                 renderer,
@@ -983,6 +1017,7 @@ fn matchbot_text(
             shell_layout,
             maps,
             match_state,
+            rules,
             process_assets,
             strings,
             renderer,
@@ -1009,6 +1044,7 @@ fn matchbot_text(
             shell_layout,
             maps,
             match_state,
+            rules,
             process_assets,
             strings,
             renderer,
@@ -1024,6 +1060,7 @@ fn matchbot_text(
             shell_layout,
             maps,
             match_state,
+            rules,
             process_assets,
             strings,
             renderer,
@@ -1039,6 +1076,7 @@ fn matchbot_text(
             shell_layout,
             maps,
             match_state,
+            rules,
             process_assets,
             strings,
             renderer,
@@ -1051,6 +1089,9 @@ fn matchbot_text(
     if private && starts_with(text, "Start ") {
         // strncpy(0xB73714, payload, 0xFF), then event 0x10.
         if let Some(globals) = globals_mut(frontend.wol.as_mut()) {
+            if options.is_none() {
+                globals.pending_online_picks = None;
+            }
             globals.start = options;
         }
         start(
@@ -1060,6 +1101,7 @@ fn matchbot_text(
             maps,
             game_config,
             match_state,
+            rules,
             process_assets,
             strings,
             renderer,
@@ -1081,6 +1123,7 @@ fn matchbot_text(
             shell_layout,
             maps,
             match_state,
+            rules,
             process_assets,
             strings,
             renderer,
@@ -1137,6 +1180,7 @@ fn start(
     maps: &Maps,
     game_config: Option<&GameConfig>,
     match_state: &MatchState,
+    rules: Option<&crate::rules::ruleset::RuleSet>,
     process_assets: &ProcessAssets,
     strings: &Strings,
     renderer: &RendererState,
@@ -1153,6 +1197,7 @@ fn start(
                 shell_layout,
                 maps,
                 match_state,
+                rules,
                 process_assets,
                 strings,
                 renderer,
@@ -1164,6 +1209,7 @@ fn start(
                 shell_layout,
                 maps,
                 match_state,
+                rules,
                 process_assets,
                 strings,
                 renderer,
@@ -1191,6 +1237,7 @@ fn start(
                 shell_layout,
                 maps,
                 match_state,
+                rules,
                 process_assets,
                 strings,
                 renderer,
@@ -1203,6 +1250,7 @@ fn start(
                 shell_layout,
                 maps,
                 match_state,
+                rules,
                 process_assets,
                 strings,
                 renderer,
@@ -1227,6 +1275,7 @@ fn start(
                 shell_layout,
                 maps,
                 match_state,
+                rules,
                 process_assets,
                 strings,
                 renderer,
@@ -1241,6 +1290,7 @@ fn start(
                 maps,
                 game_config,
                 match_state,
+                rules,
                 process_assets,
                 strings,
                 renderer,
@@ -1260,7 +1310,7 @@ pub(crate) struct MatchPlayer {
 }
 
 /// The pairing VERA20K Online's matchbot sends beside its private `Start`
-/// (`quick_match`, docs/lobby-protocol.md): a fresh seed, the host (the
+/// (`quick_match`, docs/en/lobby-protocol.md): a fresh seed, the host (the
 /// earlier waiter) and the guest.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 pub(crate) struct MatchStart {
@@ -1299,10 +1349,10 @@ pub(super) fn hosted_pairing(
 /// ([`hosted_pairing`]), which the `Start` message carries (`[0xB73714]`);
 /// `None` for a pairing that cannot be built (logged).
 pub(super) fn online_start_options(
-    frontend: &FrontendState,
+    frontend: &mut FrontendState,
     maps: &Maps,
     game_config: Option<&GameConfig>,
-    match_state: &MatchState,
+    rules: Option<&crate::rules::ruleset::RuleSet>,
     process_assets: &ProcessAssets,
     pairing: MatchStart,
 ) -> Option<Box<crate::app::shell_network_setup::HostOptions>> {
@@ -1310,17 +1360,87 @@ pub(super) fn online_start_options(
         frontend,
         maps,
         game_config,
-        match_state,
+        rules,
         process_assets,
         &pairing,
         MatchMap::OfficialDuel,
     ) {
-        Ok(options) => Some(Box::new(options)),
+        Ok(options) => {
+            globals_mut(frontend.wol.as_mut())?.pending_online_picks = Some(pairing);
+            Some(Box::new(options))
+        }
         Err(error) => {
             log::warn!("WOL Quick Match: no host options for the matchbot's pairing: {error:#}");
             None
         }
     }
+}
+
+pub(super) fn complete_online_pairing(
+    state: &mut AppState,
+) -> anyhow::Result<Option<crate::app::shell_network_setup::HostOptions>> {
+    let session = &state.match_state.session;
+    if !session.host()
+        || !crate::app::shell_network_setup::quick_match(
+            state.frontend.network_setup_protocol.as_ref(),
+        )
+        || !awaiting_online_picks(state.frontend.wol.as_ref())
+        || !state.process_assets.official_start_inputs_active(session)
+    {
+        return Ok(None);
+    }
+    let (Some(launch), Some(metadata), Some(seed)) = (
+        session.network_setup(),
+        session.network_map_metadata(),
+        session.network_start_seed(),
+    ) else {
+        return Ok(None);
+    };
+    state
+        .process_assets
+        .refresh_room_countries(true, &mut state.shell_rules, &mut state.frontend);
+    let Some(globals) = globals_mut(state.frontend.wol.as_mut()) else {
+        return Ok(None);
+    };
+    globals.resolve_online_options(
+        seed,
+        launch,
+        metadata,
+        &pairing_countries(state.shell_rules.rules()),
+    )
+}
+
+impl QuickMatchGlobals {
+    fn resolve_online_options(
+        &mut self,
+        seed: u32,
+        launch: &crate::skirmish_launch::SkirmishLaunchSession,
+        metadata: &crate::app::match_runtime::session::NetworkMapMetadata,
+        countries: &[crate::skirmish_launch::LaunchCountry],
+    ) -> anyhow::Result<Option<crate::app::shell_network_setup::HostOptions>> {
+        let (Some(pairing), Some(opening)) = (&self.pending_online_picks, self.start.as_deref())
+        else {
+            return Ok(None);
+        };
+        if seed != pairing.seed
+            || opening.seed != Some(seed)
+            || !matches!(launch.humans.as_slice(), [host, guest] if host.name == pairing.host.name && guest.name == pairing.guest.name)
+        {
+            return Ok(None);
+        }
+        let mut options = opening.clone();
+        options.launch = launch.clone();
+        options.map_metadata = metadata.clone();
+        let resolved = resolve_pairing_picks(&mut options.launch, pairing, countries);
+        self.pending_online_picks = None;
+        resolved?;
+        self.start = Some(Box::new(options.clone()));
+        Ok(Some(options))
+    }
+}
+
+pub(crate) fn awaiting_online_picks(wol: Option<&WolVisit>) -> bool {
+    globals(wol).is_some_and(|g| g.pending_online_picks.is_some())
 }
 
 /// The host's options for a matchbot's pairing, as `0x005E3D10` parses a
@@ -1333,12 +1453,11 @@ pub(crate) fn host_options(
     frontend: &FrontendState,
     maps: &Maps,
     game_config: Option<&GameConfig>,
-    match_state: &MatchState,
+    rules: Option<&crate::rules::ruleset::RuleSet>,
     process_assets: &ProcessAssets,
     pairing: &MatchStart,
     map: MatchMap<'_>,
 ) -> anyhow::Result<crate::app::shell_network_setup::HostOptions> {
-    use crate::ui::skirmish_shell::{SkirmishComboItem, SkirmishCountryChoice};
     let modes = maps.modes();
     let mode = if quick_coop(frontend.wol.as_ref()) {
         modes
@@ -1348,16 +1467,10 @@ pub(crate) fn host_options(
         modes.first()
     }
     .ok_or_else(|| anyhow::anyhow!("no mode"))?;
-    // My Information's countries (0x4E3A00).
-    let countries: Vec<_> = crate::app::state::active_rules(frontend, match_state)
-        .map(crate::ui::skirmish_shell::country_choices)
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|item| match item {
-            SkirmishComboItem::Country(SkirmishCountryChoice::Country(country)) => Some(country),
-            _ => None,
-        })
-        .collect();
+    let countries = match map {
+        MatchMap::OfficialDuel => Vec::new(),
+        _ => pairing_countries(rules),
+    };
     build_host_options(
         mode,
         maps.catalog().records(),
@@ -1376,6 +1489,22 @@ pub(crate) fn host_options(
     )
 }
 
+fn pairing_countries(
+    rules: Option<&crate::rules::ruleset::RuleSet>,
+) -> Vec<crate::skirmish_launch::LaunchCountry> {
+    use crate::ui::skirmish_shell::{SkirmishComboItem, SkirmishCountryChoice};
+    // My Information's countries (0x4E3A00).
+    rules
+        .map(crate::ui::skirmish_shell::country_choices)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|item| match item {
+            SkirmishComboItem::Country(SkirmishCountryChoice::Country(country)) => Some(country),
+            _ => None,
+        })
+        .collect()
+}
+
 /// [`host_options`] over the host's mode, catalog and countries.
 fn build_host_options(
     mode: &crate::skirmish_modes::SkirmishGameMode,
@@ -1390,8 +1519,8 @@ fn build_host_options(
         -> anyhow::Result<crate::app::match_runtime::session::NetworkMapMetadata>,
 ) -> anyhow::Result<crate::app::shell_network_setup::HostOptions> {
     use crate::app::frontend::skirmish_session::{RANDOM_ITEM_DATA, persona_seat};
-    use crate::app::match_runtime::session::{NetworkAiOptions, NetworkVacancy, PeerChoicePolicy};
-    use crate::skirmish_launch::{NETWORK_PLAYER_SLOT_COUNT, SkirmishHumanSlot, SkirmishLocalSlot};
+    use crate::app::match_runtime::session::NetworkVacancy;
+    use crate::skirmish_launch::{NETWORK_PLAYER_SLOT_COUNT, SkirmishHumanSlot};
     let record = match map {
         MatchMap::Named(file) => records
             .iter()
@@ -1405,6 +1534,52 @@ fn build_host_options(
     let file = record
         .map(|record| record.file_name.clone())
         .ok_or_else(|| anyhow::anyhow!("no map for the matchbot"))?;
+    let human = |row: u8, name: &str, slot| SkirmishHumanSlot {
+        raw_slot_index: Some(row),
+        name: name.into(),
+        slot,
+        role: Default::default(),
+    };
+    let mut launch = crate::skirmish_launch::SkirmishLaunchSession::from_rows(
+        crate::skirmish_launch::SkirmishLaunchMode::from_game_mode(mode),
+        Some(file.clone()),
+        vec![
+            human(
+                0,
+                &pairing.host.name,
+                persona_seat(RANDOM_ITEM_DATA, RANDOM_ITEM_DATA),
+            ),
+            human(
+                1,
+                &pairing.guest.name,
+                persona_seat(RANDOM_ITEM_DATA, RANDOM_ITEM_DATA),
+            ),
+        ],
+        0,
+        Vec::new(),
+        options,
+    );
+    if !matches!(map, MatchMap::OfficialDuel) {
+        resolve_pairing_picks(&mut launch, pairing, countries)?;
+    }
+    Ok(crate::app::shell_network_setup::HostOptions {
+        launch,
+        map_metadata: map_metadata(&file)?,
+        vacancies: [NetworkVacancy::Open; NETWORK_PLAYER_SLOT_COUNT],
+        observer_row: None,
+        cooperative_difficulty: 0,
+        seed: Some(pairing.seed),
+    })
+}
+
+fn resolve_pairing_picks(
+    launch: &mut crate::skirmish_launch::SkirmishLaunchSession,
+    pairing: &MatchStart,
+    countries: &[crate::skirmish_launch::LaunchCountry],
+) -> anyhow::Result<()> {
+    use crate::app::frontend::skirmish_session::{RANDOM_ITEM_DATA, persona_seat};
+    use crate::app::match_runtime::session::{NetworkAiOptions, PeerChoicePolicy};
+    use crate::skirmish_launch::{NETWORK_PLAYER_SLOT_COUNT, SkirmishLocalSlot};
     // Only what My Information can store: a country it lists, a colour, or
     // Random.
     let seat = |player: &MatchPlayer| -> anyhow::Result<SkirmishLocalSlot> {
@@ -1428,31 +1603,11 @@ fn build_host_options(
         Ok(persona_seat(player.country, player.color))
     };
     let (host_seat, guest_seat) = (seat(&pairing.host)?, seat(&pairing.guest)?);
-    let human = |row: u8, name: &str, slot| SkirmishHumanSlot {
-        raw_slot_index: Some(row),
-        name: name.into(),
-        slot,
-        role: Default::default(),
-    };
-    let mut launch = crate::skirmish_launch::SkirmishLaunchSession::from_rows(
-        crate::skirmish_launch::SkirmishLaunchMode::from_game_mode(mode),
-        Some(file.clone()),
-        vec![
-            human(0, &pairing.host.name, host_seat),
-            human(
-                1,
-                &pairing.guest.name,
-                persona_seat(RANDOM_ITEM_DATA, RANDOM_ITEM_DATA),
-            ),
-        ],
-        0,
-        Vec::new(),
-        options,
-    );
+    launch.humans[0].slot = host_seat;
     // 0x0069B600: the guest's picks join as a peer's do, so a colour the
     // host holds turns Random.
     crate::app::match_runtime::session::apply_peer_choices(
-        &mut launch,
+        launch,
         &[NetworkAiOptions::INITIAL_INACTIVE; NETWORK_PLAYER_SLOT_COUNT],
         1,
         guest_seat,
@@ -1463,15 +1618,7 @@ fn build_host_options(
         },
         crate::skirmish_launch::HOUSE_COLOR_COUNT,
     );
-    draw_random_picks(&mut launch.humans, countries, pairing.seed)?;
-    Ok(crate::app::shell_network_setup::HostOptions {
-        launch,
-        map_metadata: map_metadata(&file)?,
-        vacancies: [NetworkVacancy::Open; NETWORK_PLAYER_SLOT_COUNT],
-        observer_row: None,
-        cooperative_difficulty: 0,
-        seed: Some(pairing.seed),
-    })
+    draw_random_picks(&mut launch.humans, countries, pairing.seed)
 }
 
 /// The pairing's Random picks, host first: a country of My Information's
@@ -1556,6 +1703,7 @@ fn found_with(
     shell_layout: &ShellLayout,
     maps: &Maps,
     match_state: &MatchState,
+    rules: Option<&crate::rules::ruleset::RuleSet>,
     process_assets: &ProcessAssets,
     strings: &Strings,
     renderer: &RendererState,
@@ -1570,6 +1718,7 @@ fn found_with(
         shell_layout,
         maps,
         match_state,
+        rules,
         process_assets,
         strings,
         renderer,
@@ -1583,6 +1732,7 @@ fn found_with(
         shell_layout,
         maps,
         match_state,
+        rules,
         process_assets,
         strings,
         renderer,
@@ -1598,12 +1748,21 @@ pub(super) fn created(state: &mut AppState, ok: bool) {
         let opponent = globals(state.frontend.wol.as_ref())
             .and_then(|globals| globals.opponent.clone())
             .unwrap_or_default();
+        let rules = crate::app::shell_rules::active_rules(
+            crate::app::shell_rules::RulesSource::of(
+                state.frontend.shell_route,
+                &state.frontend.screen,
+            ),
+            &state.shell_rules,
+            &state.match_state.sim_runtime,
+        );
         csf_name_line(
             &mut state.frontend,
             &mut state.dialogs,
             &state.shell_layout,
             &state.maps,
             &state.match_state,
+            rules,
             &state.process_assets,
             &state.strings,
             &state.renderer,
@@ -1612,12 +1771,21 @@ pub(super) fn created(state: &mut AppState, ok: bool) {
             u32::MAX,
         );
     } else {
+        let rules = crate::app::shell_rules::active_rules(
+            crate::app::shell_rules::RulesSource::of(
+                state.frontend.shell_route,
+                &state.frontend.screen,
+            ),
+            &state.shell_rules,
+            &state.match_state.sim_runtime,
+        );
         csf_line(
             &mut state.frontend,
             &mut state.dialogs,
             &state.shell_layout,
             &state.maps,
             &state.match_state,
+            rules,
             &state.process_assets,
             &state.strings,
             &state.renderer,
@@ -1671,13 +1839,20 @@ pub(super) fn games_listed(state: &mut AppState, games: &[WolChannel]) -> Option
         if let Some(globals) = globals_mut(state.frontend.wol.as_mut()) {
             globals.search = None;
         }
+        let rules_source = crate::app::shell_rules::RulesSource::of(
+            state.frontend.shell_route,
+            &state.frontend.screen,
+        );
         return lobby::quick_match_join_game(
+            &mut state.shell_art,
             &mut state.frontend,
             &mut state.dialogs,
             &state.shell_layout,
             &state.maps,
             &state.platform.window,
             &mut state.match_state,
+            rules_source,
+            &state.shell_rules,
             &state.process_assets,
             &state.strings,
             &state.renderer,
@@ -1697,12 +1872,21 @@ pub(super) fn games_listed(state: &mut AppState, games: &[WolChannel]) -> Option
         globals.search = None;
     }
     let host = search.name.trim_end_matches("'s_game").to_owned();
+    let rules = crate::app::shell_rules::active_rules(
+        crate::app::shell_rules::RulesSource::of(
+            state.frontend.shell_route,
+            &state.frontend.screen,
+        ),
+        &state.shell_rules,
+        &state.match_state.sim_runtime,
+    );
     csf_name_line(
         &mut state.frontend,
         &mut state.dialogs,
         &state.shell_layout,
         &state.maps,
         &state.match_state,
+        rules,
         &state.process_assets,
         &state.strings,
         &state.renderer,
@@ -1724,6 +1908,7 @@ pub(super) fn game_joined(
     shell_layout: &ShellLayout,
     maps: &Maps,
     match_state: &MatchState,
+    rules: Option<&crate::rules::ruleset::RuleSet>,
     process_assets: &ProcessAssets,
     strings: &Strings,
     renderer: &RendererState,
@@ -1736,6 +1921,7 @@ pub(super) fn game_joined(
             shell_layout,
             maps,
             match_state,
+            rules,
             process_assets,
             strings,
             renderer,
@@ -1750,6 +1936,7 @@ pub(super) fn game_joined(
             shell_layout,
             maps,
             match_state,
+            rules,
             process_assets,
             strings,
             renderer,
@@ -1770,6 +1957,7 @@ pub(super) fn game_refused(
     shell_layout: &ShellLayout,
     maps: &Maps,
     match_state: &MatchState,
+    rules: Option<&crate::rules::ruleset::RuleSet>,
     process_assets: &ProcessAssets,
     strings: &Strings,
     renderer: &RendererState,
@@ -1781,6 +1969,7 @@ pub(super) fn game_refused(
         shell_layout,
         maps,
         match_state,
+        rules,
         process_assets,
         strings,
         renderer,
@@ -1793,6 +1982,7 @@ pub(super) fn game_refused(
             shell_layout,
             maps,
             match_state,
+            rules,
             process_assets,
             strings,
             renderer,
@@ -1952,6 +2142,7 @@ pub(super) fn exit(state: &mut AppState) {
     // A game channel's nodes go with it.
     if state.frontend.network_setup_protocol.is_some() {
         crate::app::shell_network_setup::abandon_for_wol_runner(
+            &mut state.shell_art,
             &mut state.frontend,
             &state.shell_layout,
             &state.maps,
@@ -1972,6 +2163,7 @@ pub(super) fn cancel(
     maps: &Maps,
     game_config: Option<&GameConfig>,
     match_state: &MatchState,
+    rules: Option<&crate::rules::ruleset::RuleSet>,
     process_assets: &ProcessAssets,
     strings: &Strings,
     renderer: &RendererState,
@@ -1989,6 +2181,7 @@ pub(super) fn cancel(
                 shell_layout,
                 maps,
                 match_state,
+                rules,
                 process_assets,
                 strings,
                 renderer,
@@ -2004,6 +2197,7 @@ pub(super) fn cancel(
                 maps,
                 game_config,
                 match_state,
+                rules,
                 process_assets,
                 strings,
                 renderer,
@@ -2035,12 +2229,21 @@ fn pump(state: &mut AppState) {
             event_5(&mut state.frontend, &mut state.dialogs, &state.strings);
         }
         _ => {
+            let rules = crate::app::shell_rules::active_rules(
+                crate::app::shell_rules::RulesSource::of(
+                    state.frontend.shell_route,
+                    &state.frontend.screen,
+                ),
+                &state.shell_rules,
+                &state.match_state.sim_runtime,
+            );
             csf_line(
                 &mut state.frontend,
                 &mut state.dialogs,
                 &state.shell_layout,
                 &state.maps,
                 &state.match_state,
+                rules,
                 &state.process_assets,
                 &state.strings,
                 &state.renderer,
@@ -2066,6 +2269,7 @@ fn pump(state: &mut AppState) {
             // takes the game channel and its nodes (0x00785740).
             if state.frontend.network_setup_protocol.is_some() {
                 crate::app::shell_network_setup::abandon_for_wol_runner(
+                    &mut state.shell_art,
                     &mut state.frontend,
                     &state.shell_layout,
                     &state.maps,
@@ -2163,6 +2367,7 @@ pub(super) fn mouse(
     window: &crate::app::state::PlatformWindow,
     game_config: Option<&GameConfig>,
     match_state: &MatchState,
+    rules: Option<&crate::rules::ruleset::RuleSet>,
     process_assets: &ProcessAssets,
     strings: &Strings,
     renderer: &RendererState,
@@ -2192,6 +2397,7 @@ pub(super) fn mouse(
             maps,
             game_config,
             match_state,
+            rules,
             process_assets,
             strings,
             renderer,
@@ -2218,6 +2424,7 @@ pub(super) fn postmatch(state: &mut AppState) {
     let local = nickname(&state.frontend.wol_account);
     if !disconnected && ask && state.frontend.wol_buddies.valid_new(&opponent, &local) {
         super::persona::open_add_buddy_query(
+            &mut state.shell_art,
             &mut state.frontend,
             &mut state.dialogs,
             &state.process_assets,
@@ -2290,6 +2497,48 @@ pub(crate) fn add_buddy_answered(
 #[cfg(all(test, tests_app))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn original_game_queue_accepts_the_personal_ini_triplet_that_official_rules_replace() {
+        use crate::app::process_assets::ProcessAssets;
+        use crate::assets::asset_manager::{
+            AssetManager, MediaArchiveMode, test_support::audio_test_install,
+        };
+        use crate::util::ini_roots::{IniProfile, IniRootConfig};
+        let dir = audio_test_install("quick-official-filenames");
+        for (name, data) in [
+            (
+                "my-rules.ini",
+                "[VehicleTypes]\n0=TESTTANK\n[TESTTANK]\nCost=411\n",
+            ),
+            ("my-art.ini", "[TESTTANK]\nVoxel=yes\n"),
+            ("my-ai.ini", "[AI]\nValue=2\n"),
+        ] {
+            std::fs::write(dir.path().join(name), data).unwrap();
+        }
+        let assets = AssetManager::with_mod(dir.path(), None, MediaArchiveMode::STOCK_DIGITAL)
+            .unwrap()
+            .with_ini_roots(&IniRootConfig {
+                profile: IniProfile::Custom,
+                rules: Some("my-rules.ini".into()),
+                art: Some("my-art.ini".into()),
+                ai: Some("my-ai.ini".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        let mut process = ProcessAssets::new(MediaArchiveMode::STOCK_DIGITAL, false);
+        process.initialize_sources_if_needed(&assets).unwrap();
+        process.install_native_ini_hashes(&assets, &crate::skirmish_modes::stock_skirmish_modes());
+        assert!(
+            process
+                .changed_game_files()
+                .iter()
+                .any(|n| n.eq_ignore_ascii_case("my-rules.ini"))
+        );
+        assert!(!process.official_online_replaces_loose_file("expandmd09.mix"));
+        assert!(!process.official_online_replaces_loose_file("MPModesMD.ini"));
+        assert_eq!(original_game_refusal(None, &process), None);
+    }
 
     #[test]
     fn the_changed_files_box_names_three_and_counts_the_rest() {
@@ -2378,6 +2627,98 @@ mod tests {
             SkirmishScenarioRecord::random_map_sentinel(3, "Random", 2),
             record("duel1.map", 2, true),
         ]
+    }
+
+    #[test]
+    fn online_pairing_waits_for_official_countries_before_drawing_either_seat() {
+        use crate::app::frontend::skirmish_session::RANDOM_ITEM_DATA;
+        use crate::skirmish_launch::LaunchCountry;
+
+        let player = |name: &str| MatchPlayer {
+            name: name.into(),
+            country: RANDOM_ITEM_DATA,
+            color: 3,
+        };
+        let pairing = MatchStart {
+            seed: 17,
+            host: player("Host"),
+            guest: player("Guest"),
+        };
+        let provisional = build_host_options(
+            &crate::skirmish_modes::stock_skirmish_modes()[0],
+            &duel_records(),
+            &[LaunchCountry::America],
+            &pairing,
+            MatchMap::OfficialDuel,
+            Default::default(),
+            |file| {
+                Ok(crate::app::match_runtime::session::NetworkMapMetadata {
+                    display_name: file.into(),
+                    player_capacity: 2,
+                    official: true,
+                    byte_length: 1,
+                    digest: "map".into(),
+                    source_sha256: "11".repeat(32),
+                    effective_digest: "22".repeat(32),
+                })
+            },
+        )
+        .unwrap();
+        assert!(
+            provisional
+                .launch
+                .humans
+                .iter()
+                .all(|human| human.slot.country_random && human.slot.color_random)
+        );
+        assert_eq!(provisional.seed, Some(pairing.seed));
+        let mut globals = QuickMatchGlobals {
+            start: Some(Box::new(provisional.clone())),
+            pending_online_picks: Some(pairing.clone()),
+            ..Default::default()
+        };
+        let finalize = |globals: &mut QuickMatchGlobals, seed| {
+            globals
+                .resolve_online_options(
+                    seed,
+                    &provisional.launch,
+                    &provisional.map_metadata,
+                    &LaunchCountry::ALL,
+                )
+                .unwrap()
+        };
+        assert!(finalize(&mut globals, pairing.seed + 1).is_none());
+        let published = finalize(&mut globals, pairing.seed).unwrap();
+        assert!(finalize(&mut globals, pairing.seed).is_none());
+        assert_eq!(
+            globals.start.as_deref().unwrap().launch.humans,
+            published.launch.humans
+        );
+        let seats = &published.launch.humans;
+        assert!(
+            seats
+                .iter()
+                .all(|human| !human.slot.country_random && !human.slot.color_random)
+        );
+        assert_eq!(
+            seats[0].slot.country,
+            LaunchCountry::ALL[seat_draw(17, 0) as usize % 10]
+        );
+        assert_eq!(
+            seats[1].slot.country,
+            LaunchCountry::ALL[seat_draw(17, 1) as usize % 10]
+        );
+        assert!(
+            seats
+                .iter()
+                .any(|human| human.slot.country != LaunchCountry::America)
+        );
+        assert_eq!(seats[0].slot.color_index, 3);
+        let free = [0, 1, 2, 4, 5, 6, 7];
+        assert_eq!(
+            seats[1].slot.color_index,
+            free[seat_draw(17, 2) as usize % free.len()]
+        );
     }
 
     #[test]

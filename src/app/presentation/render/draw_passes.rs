@@ -6,6 +6,7 @@
 //! ## Dependency rules
 //! - Internal to `presentation::render` — only called from mod.rs via `dispatch_draw_passes()`.
 
+use crate::app::frontend::shell_art::ShellArt;
 use crate::app::frontend::state::FrontendState;
 use crate::app::match_runtime::state::MatchState;
 use crate::app::persistence::options_profile::RetailOptionsProfile;
@@ -100,6 +101,8 @@ fn draw_sidebar_surface(
     renderer: &mut RendererState,
     frontend: &FrontendState,
     match_state: &mut MatchState,
+    rules_source: crate::app::shell_rules::RulesSource,
+    shell_rules: &crate::app::shell_rules::ShellRules,
     settings: &RetailOptionsProfile,
     encoder: &mut wgpu::CommandEncoder,
     data: &DrawPassData<'_>,
@@ -122,8 +125,10 @@ fn draw_sidebar_surface(
         ),
         crate::app::presentation::sidebar_surface::ColumnText::Surface(_)
     );
-    let side_index =
-        crate::app::presentation::sidebar_render::current_sidebar_side(frontend, match_state);
+    let side_index = crate::app::presentation::sidebar_render::current_sidebar_side(
+        match_state,
+        crate::app::shell_rules::active_rules(rules_source, shell_rules, &match_state.sim_runtime),
+    );
     let presentation = &match_state.match_presentation;
     let chrome = presentation
         .sidebar_chrome
@@ -388,9 +393,12 @@ fn encode_radar_pictures(
 pub(super) fn dispatch_draw_passes(
     platform: &PlatformState,
     renderer: &mut RendererState,
+    shell_art: &ShellArt,
     frontend: &FrontendState,
     dialogs: &DialogController,
     match_state: &mut MatchState,
+    rules_source: crate::app::shell_rules::RulesSource,
+    shell_rules: &crate::app::shell_rules::ShellRules,
     process_assets: &ProcessAssets,
     strings: &Strings,
     settings: &RetailOptionsProfile,
@@ -424,6 +432,8 @@ pub(super) fn dispatch_draw_passes(
         renderer,
         frontend,
         match_state,
+        rules_source,
+        shell_rules,
         settings,
         encoder,
         data,
@@ -450,7 +460,7 @@ pub(super) fn dispatch_draw_passes(
     // canvas heights, and one pixel per source pixel in every theme.
     //
     // The battlefield's rect is in the composition's pixels, the window's
-    // (`docs/zoom-one-pass.md`); the frame's own without an Options zoom.
+    // (`docs/en/zoom-one-pass.md`); the frame's own without an Options zoom.
     let [tac_x, tac_y, tac_w, tac_h] = renderer.frame_to_composition(
         &frontend.screen,
         crate::app::input::camera::tactical_viewport_px(
@@ -821,7 +831,7 @@ pub(super) fn dispatch_draw_passes(
             // after Ground2, before Air3/Top4 and the late Extras sweep.
             // Its producer projects each anchor by the wheel zoom into frame
             // pixels: at the original's zoom it draws through the surface
-            // camera, and in a zoomed frame (`docs/zoom-one-pass.md`), whose
+            // camera, and in a zoomed frame (`docs/en/zoom-one-pass.md`), whose
             // world camera would scale it by the wheel zoom again, through
             // the UI camera, which scales frame pixels by the Options zoom.
             super::object_extras::draw_building_status_text(
@@ -1042,7 +1052,9 @@ pub(super) fn dispatch_draw_passes(
     // Ares Tactical_Draw_FlyingStrings hooks 6D4684, right after the radial
     // indicators 6D467F and before BeaconManager 6D46B6, and draws the copied
     // signed credit labels (->10064430) with the shared GAME.FNT passthrough.
-    if crate::app::state::active_rules(frontend, match_state).is_some_and(|rules| rules.ares()) {
+    if crate::app::shell_rules::active_rules(rules_source, shell_rules, &match_state.sim_runtime)
+        .is_some_and(|rules| rules.ares())
+    {
         draw_pooled_ui_passthrough(
             &mut pass,
             &renderer.batch_renderer,
@@ -1084,7 +1096,7 @@ pub(super) fn dispatch_draw_passes(
     }
     // BandBox6DA180 is between the two rally passes (native6D46BD), in
     // frame pixels through the UI camera at every zoom
-    // (`docs/zoom-one-pass.md`).
+    // (`docs/en/zoom-one-pass.md`).
     let drag_tex = match_state
         .match_presentation
         .selection_overlay
@@ -1185,7 +1197,7 @@ pub(super) fn dispatch_draw_passes(
     // Every world/depth/destination operation is done. The frame's
     // screen-fixed layers follow, drawn over the battlefield at the
     // composition's pixels with the UI camera, which scales frame pixels by
-    // the Options zoom (`docs/zoom-one-pass.md`).
+    // the Options zoom (`docs/en/zoom-one-pass.md`).
     drop(pass);
     let frame_depth = renderer.depth_target.view();
     let health_cameras = data
@@ -1306,8 +1318,15 @@ pub(super) fn dispatch_draw_passes(
         &mut pass,
         &renderer.batch_renderer,
         pool,
-        crate::app::presentation::sidebar_render::current_sidebar_chrome(frontend, match_state)
-            .map(|atlas| &atlas.texture),
+        crate::app::presentation::sidebar_render::current_sidebar_chrome(
+            match_state,
+            crate::app::shell_rules::active_rules(
+                rules_source,
+                shell_rules,
+                &match_state.sim_runtime,
+            ),
+        )
+        .map(|atlas| &atlas.texture),
         "layout_field_art",
     );
 
@@ -1346,9 +1365,15 @@ pub(super) fn dispatch_draw_passes(
         crate::app::frontend::skirmish_shell_render::surrender_draw(
             &platform.ime,
             renderer,
+            shell_art,
             frontend,
             dialogs,
             match_state,
+            crate::app::shell_rules::active_rules(
+                rules_source,
+                shell_rules,
+                &match_state.sim_runtime,
+            ),
             strings,
         );
     renderer.window_ui.set_surrender_texts(surrender_texts);
@@ -1376,13 +1401,14 @@ pub(super) fn dispatch_draw_passes(
             target_os = "android",
             all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")
         )))]
-        let hud_area: Option<(u32, u32, u32, u32)> = None;
+        let hud_area: Option<crate::ui::sidebar::Rect> = None;
         match hud_area {
             #[cfg(any(
                 target_os = "android",
                 all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")
             ))]
             Some(area) => surface.composite_area(
+                renderer.gpu.queue(),
                 &mut pass,
                 renderer.composition_scale(&frontend.screen),
                 (target_width, target_height),
@@ -1434,8 +1460,14 @@ pub(super) fn dispatch_draw_passes(
     #[cfg(feature = "phobos")]
     {
         let presentation = &match_state.match_presentation;
-        let chrome =
-            crate::app::presentation::sidebar_render::current_sidebar_chrome(frontend, match_state);
+        let chrome = crate::app::presentation::sidebar_render::current_sidebar_chrome(
+            match_state,
+            crate::app::shell_rules::active_rules(
+                rules_source,
+                shell_rules,
+                &match_state.sim_runtime,
+            ),
+        );
         draw_pooled_ui(
             &mut pass,
             &renderer.batch_renderer,
@@ -1538,7 +1570,7 @@ pub(super) fn dispatch_draw_passes(
     }
     // Tournament surrender confirmation over the live battlefield.
     if let Some(dialog) = surrender_draw.as_ref() {
-        dialog.draw(&mut pass, renderer, frontend);
+        dialog.draw(&mut pass, renderer, shell_art, frontend);
         pass.set_scissor_rect(0, 0, target_width, target_height);
     }
 

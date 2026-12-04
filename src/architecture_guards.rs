@@ -1468,11 +1468,13 @@ fn app_state_contains_only_named_owners() {
         "match_state",
         "process_assets",
         "strings",
+        "shell_rules",
         "audio",
         "persistence",
         "settings",
         "saved_games",
         "external_launch",
+        "loading",
         "random",
         "startup",
         "exit",
@@ -1482,14 +1484,16 @@ fn app_state_contains_only_named_owners() {
         "movies",
         "dialogs",
         "shell_layout",
+        "shell_art",
     ];
     assert_eq!(
         fields, expected,
         "AppState must contain exactly the owners listed here, in this order. A \
          new per-match fact belongs in MatchState (or one of its owners); a new \
          process fact belongs in the platform/config/renderer/diagnostics/frontend/\
-         process-assets/strings/audio/persistence/settings/external-launch/random/startup/exit/\
-         device-loss/maps/movie-player/movies/dialogs/shell-layout owner it is scoped to."
+         process-assets/strings/shell-rules/audio/persistence/settings/external-launch/\
+         loading/random/startup/exit/device-loss/maps/movie-player/movies/dialogs/shell-layout/\
+         shell-art owner it is scoped to."
     );
 }
 
@@ -1555,7 +1559,7 @@ const MAX_PASS_OWNERS: usize = 24;
 /// data what it wants done to what it does not own, and that owner applies it
 /// afterwards), callback given its owners or pin narrowed takes functions off
 /// this count, which only falls.
-const KNOT_COUNT: usize = 726;
+const KNOT_COUNT: usize = 656;
 
 /// A function in the production sim sources that takes the world: `&self` or
 /// `&mut self` of `Simulation`, a `Simulation` parameter, or a method of a
@@ -2735,7 +2739,7 @@ fn composition_root_slots_are_owner_types() {
             "GameEntity",
             "seldom",
             "the object record's seldom part is the same record stored apart \
-             (docs/sim-thread.md); its fields keep their visibility and owning modules, \
+             (docs/en/sim-thread.md); its fields keep their visibility and owning modules, \
              so the slot opens nothing that was closed",
         ),
         ("Simulation", "debug_tools", GATED),
@@ -3106,7 +3110,7 @@ fn mutable_handouts_and_setters_are_owner_operations() {
     const TERRAIN: &str = "the resolved terrain grid's private cell storage (pub(super)); \
                              ResolvedTerrainGrid owns every write to its cells";
     const SHARED: &str = "generic change-tracking containers the presentation copy syncs from \
-                          (docs/sim-thread.md); every Synced, DerivedCache and ChunkedVec is a \
+                          (docs/en/sim-thread.md); every Synced, DerivedCache and ChunkedVec is a \
                           field of its owner";
     const SPARSE: &str = "a generic out-of-line holder for state most objects leave at its \
                           default; every Sparse is a field of its owner and holds an owner struct";
@@ -3201,7 +3205,7 @@ fn mutable_handouts_and_setters_are_owner_operations() {
             "sim/runtime.rs",
             "resources_mut",
             "SimRuntime's bound resources for a write; SimResources is the slot's own type, \
-             shared only with a presentation copy the host drops first (docs/sim-thread.md)",
+             shared only with a presentation copy the host drops first (docs/en/sim-thread.md)",
         ),
         (
             "sim/world/frame_channel.rs",
@@ -3263,6 +3267,12 @@ fn mutable_handouts_and_setters_are_owner_operations() {
             "set_building_production_queue",
             "VERA's own switch with no native member: the Options page's Building Production \
              Queue box, which the app passes in for the rules the next scenario reads",
+        ),
+        (
+            "rules/personal_rules.rs",
+            "set_original_ai",
+            "VERA's own switch with no native member: the Options page's Original AI box, which \
+             the app passes in for the rules the next offline scenario reads",
         ),
         (
             "rules/personal_rules.rs",

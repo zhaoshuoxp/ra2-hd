@@ -548,6 +548,8 @@ pub enum SnapshotRestoreError {
     InvalidFrameContinuation { reason: &'static str },
     #[error("invalid saved multiplayer session: {reason}")]
     InvalidMultiplayerSession { reason: &'static str },
+    #[error("saved game speed {speed} is not one a match can run at")]
+    InvalidGameSpeed { speed: i32 },
     #[error("invalid saved control authority: {0}")]
     InvalidControlAuthority(#[from] crate::sim::control_authority::ControlGrantError),
     #[error("invalid saved factory-source Country reference: {reason}")]
@@ -568,6 +570,14 @@ pub enum SnapshotRestoreError {
     InvalidHouseScenarioName {
         owner: crate::sim::intern::InternedId,
         reason: &'static str,
+    },
+    #[error(
+        "house {owner} saved Side index {side} is outside the loaded rules' {side_count} allocated Sides"
+    )]
+    InvalidHouseSide {
+        owner: crate::sim::intern::InternedId,
+        side: i32,
+        side_count: usize,
     },
     #[error("{registry} contains reserved object id 0")]
     ReservedObjectId { registry: &'static str },
@@ -995,6 +1005,7 @@ impl GameSnapshot {
             &simulation.unit_deliveries,
             rules.ares(),
         )?;
+        simulation.validate_side_registry_for_load(rules)?;
         simulation.restore_after_snapshot_load()?;
         crate::sim::production::validate_restored_factory_state(
             &simulation.substrate.entities,

@@ -21,9 +21,12 @@ use crate::sim::anim_class::destroy_anim;
 use crate::sim::anim_class::spawn_anim_at_world;
 use crate::sim::bounty::flush_bounty_display;
 use crate::sim::building_upgrades::BuildingUpgradeArtNames;
+use crate::sim::capture_manager::capture_overload_aftermath;
+use crate::sim::capture_manager::capture_overload_hit;
 use crate::sim::cell_rect::PlayfieldBounds;
 use crate::sim::dirty_cells::DirtyCells;
 use crate::sim::entity_store::EntityStore;
+use crate::sim::ext_modules::ModuleEvent;
 use crate::sim::game_entity::GameEntity;
 use crate::sim::game_entity::ares_surface_conversion;
 use crate::sim::game_entity::update_ares_attach_effects;
@@ -861,7 +864,7 @@ pub(super) fn techno_common_steps(
             crate::sim::combat::veterancy::Promotion::Veteran => 1,
             crate::sim::combat::veterancy::Promotion::Elite => 2,
         };
-        sim.raise_module_promoted(rules, effects, id, rank);
+        sim.raise_module_event(rules, effects, ModuleEvent::promoted(id, rank));
     }
     if !quiet {
         crate::sim::credit_income::drain_common_step(
@@ -1608,7 +1611,27 @@ fn update_attached_managers<'sim>(
         ));
         return None;
     }
-    sim.capture_manager_update(id, rules, ctx.overlay_registry, &mut ctx.effects);
+    // CaptureManagerClass::Update (its test composite is
+    // `Simulation::capture_manager_update`).
+    if let Some(hit) = capture_overload_hit(&mut sim.substrate, &mut sim.interner, id, rules) {
+        sim.commit_direct_damage_receiver(rules, ctx.overlay_registry, hit.event, &mut ctx.effects);
+        capture_overload_aftermath(
+            &mut sim.substrate,
+            &sim.interner,
+            &mut sim.terrain_objects,
+            &mut sim.scenario_rng,
+            &mut sim.native_unique_ids,
+            &mut sim.lifecycle_test_events,
+            &mut sim.sound_events,
+            &mut sim.projectiles,
+            &mut sim.waves,
+            &sim.map,
+            &mut sim.alpha_shapes,
+            id,
+            hit,
+            rules,
+        );
+    }
     sim.substrate.entities.get(id)
 }
 
@@ -2007,17 +2030,30 @@ pub(crate) fn object_seen_by(
             session.game_options().fog_of_war,
             terrain,
         );
-    shown
-        && screen_visual_character_for(
-            interner,
-            session,
-            fog,
-            alliances,
-            entity,
-            rules,
-            Some(viewer),
-            own,
-        ) != 5
+    shown && object_visible_on_known_cell(interner, session, fog, alliances, entity, rules, viewer)
+}
+
+/// The viewer can see the object itself once its cell is in sight. A computer
+/// house tracks sight from its own units and has no client shroud plane.
+pub(crate) fn object_visible_on_known_cell(
+    interner: &StringInterner,
+    session: &ScenarioSession,
+    fog: &FogState,
+    alliances: &HouseAlliances,
+    entity: &crate::sim::game_entity::GameEntity,
+    rules: &RuleSet,
+    viewer: crate::sim::intern::InternedId,
+) -> bool {
+    screen_visual_character_for(
+        interner,
+        session,
+        fog,
+        alliances,
+        entity,
+        rules,
+        Some(viewer),
+        entity.owner() == viewer,
+    ) != 5
 }
 
 /// `TechnoClass::AI_Update @ 0x006FA9D8..0x006FAAEF`, after the spawn manager

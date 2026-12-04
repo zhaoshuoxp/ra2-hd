@@ -1052,6 +1052,26 @@ fn hash_houses(session: &ScenarioSession, houses: &Houses, hasher: &mut impl Has
             house.player_control().hash(hasher);
         }
         (house.difficulty() as i32).hash(hasher);
+        // VERA AI (docs/en/vera-ai.md): tagged only off Original AI, so a world
+        // without it hashes as before.
+        if house.ai_profile() != crate::rules::vera_ai::AiProfile::Original {
+            b"house-vera-ai-v1".hash(hasher);
+        }
+        // Include the controller from launch, so a pre-commander replay
+        // with Brutal VERA seats is caught by the startup hash check.
+        if let Some(commander) = house.vera_commander() {
+            b"house-vera-commander-v1".hash(hasher);
+            if house.commander_uses_player_rules(session.rule_policy()) {
+                b"vera-commander-player-rules-v1".hash(hasher);
+            }
+            commander.hash(hasher);
+        }
+        // A sim-bench handicap (docs/en/vera-ai.md): no game a player starts
+        // sets one.
+        if house.bench_handicap() != crate::sim::house_state::BenchHandicap::default() {
+            b"house-bench-handicap-v1".hash(hasher);
+            house.bench_handicap().hash(hasher);
+        }
         house.rof_bias().bits().hash(hasher);
         house.is_defeated().hash(hasher);
         if house.is_to_die() {

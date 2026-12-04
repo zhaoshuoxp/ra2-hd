@@ -11,6 +11,8 @@ use crate::rules::overlay_types::OverlayTypeRegistry;
 use crate::rules::ruleset::RuleSet;
 use crate::sim::combat::{KillCallback, KillSource};
 use crate::sim::components::DriveCoord;
+use crate::sim::crew_survival::unlimbo_crew_request;
+use crate::sim::ext_modules::ModuleEvent;
 use crate::sim::intern::StringInterner;
 use crate::sim::movement::scatter_cell_objects;
 use crate::sim::movement::{ScatterFlags, ground_pose, locomotor::MovementLayer, walk_head};
@@ -23,7 +25,7 @@ use crate::sim::world::entity_object_type;
 use crate::sim::world::foot_can_enter;
 use crate::sim::world::owner_is_human;
 use crate::sim::world::techno_select;
-use crate::sim::world::{FrameEffects, SimSoundEvent, UninitContext};
+use crate::sim::world::{FrameEffects, RevealOutcome, SimSoundEvent, UninitContext};
 use crate::util::fixed_math::SimFixed;
 
 ///100445E0 picks one Scenario direction, then CellPlace481180(0,0,0).
@@ -148,7 +150,32 @@ impl Simulation {
                     on_bridge,
                 }
             };
-            self.unlimbo_crew(rules, id, unlimbo, Some(facing), effects)
+            // Unlimbo (its test composite is `unlimbo_crew`).
+            unlimbo_crew_request(
+                self.playfield_bounds(),
+                &mut self.substrate,
+                &self.interner,
+                &self.object_placement_scope,
+                &mut self.scenario_rng,
+                &self.map,
+                self.session.binary_frame(),
+                rules,
+                id,
+                unlimbo,
+                Some(facing),
+            )
+            .is_some_and(|(request, unlimbo_facing)| {
+                matches!(
+                    self.try_reveal_entity_with_context(
+                        id,
+                        request,
+                        UninitContext::new(rules)
+                            .with_effects(effects)
+                            .with_unlimbo_facing(unlimbo_facing),
+                    ),
+                    RevealOutcome::Revealed { .. }
+                )
+            })
         };
         if !placed {
             if let Some(link) = prior_carrier
@@ -308,12 +335,14 @@ impl Simulation {
                         .houses
                         .get(&owner)
                         .is_some_and(|house| !house.is_defeated())
-                        && let Some(id) = self.construct_crew_limbo(
-                            rules,
+                        && let Some(id) = self.construct_object_limbo_at_height(
                             &kind.id,
                             owner,
-                            ((origin.x / 256) as u16, (origin.y / 256) as u16),
+                            (origin.x / 256) as u16,
+                            (origin.y / 256) as u16,
                             0,
+                            0,
+                            rules,
                             effects,
                         )
                     {
@@ -411,12 +440,14 @@ impl Simulation {
                     if self.scenario_rng.next_range_u32_inclusive(1, 100) as i32 > chance {
                         continue;
                     }
-                    if let Some(id) = self.construct_crew_limbo(
-                        rules,
+                    if let Some(id) = self.construct_object_limbo_at_height(
                         &crew,
                         original_owner,
-                        ((origin.x / 256) as u16, (origin.y / 256) as u16),
+                        (origin.x / 256) as u16,
+                        (origin.y / 256) as u16,
                         0,
+                        0,
+                        rules,
                         effects,
                     ) {
                         let experience = self
@@ -450,7 +481,8 @@ impl Simulation {
                         ) {
                             self.trigger_runtime.transfer_object_tag(unit_id, id);
                             // Wasm module `Birth`, the vehicle as `other`.
-                            self.raise_module_birth(rules, effects, id, Some(unit_id));
+                            let birth = ModuleEvent::birth(id, Some(unit_id));
+                            self.raise_module_event(rules, effects, birth);
                         } else {
                             self.discard_ares_pilot(id, dying, rules, effects);
                         }

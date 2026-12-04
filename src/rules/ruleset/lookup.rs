@@ -286,7 +286,7 @@ impl RuleSet {
     /// (`HouseTypeClass+0xBC`): Allied for side 0, Soviet for 1, Third for any
     /// other (`0x00507BCA..0x00507BFA`).
     pub(crate) fn base_defense_types(&self, side_index: i32) -> &[String] {
-        if self.ares
+        if (self.ares || side_index >= 3)
             && let Some(types) = self.side_base_defenses(side_index)
         {
             return types;
@@ -935,7 +935,7 @@ impl RuleSet {
         self.npatch_fixes = fixes;
     }
 
-    /// VERA: whether this game plays RA2 Mode (docs/ra2-mode.md): original
+    /// VERA: whether this game plays RA2 Mode (docs/en/ra2-mode.md): original
     /// Red Alert 2's rules where they differ from Yuri's Revenge. Sim and
     /// rules read this one answer; app, asset and INI-root code read the
     /// launch's choice (`util::ra2_launch`) it comes from.

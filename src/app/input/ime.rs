@@ -45,6 +45,7 @@
 use crate::app::AppState;
 use crate::app::frontend::fullscreen_movie::MoviePlayer;
 use crate::app::frontend::movies_page::MoviesPage;
+use crate::app::frontend::shell_art::ShellArt;
 use crate::app::maps::Maps;
 use crate::ui::shell::geom::RectPx;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
@@ -148,9 +149,18 @@ fn target(state: &AppState) -> Option<(ImeTarget, RectPx)> {
     }
     #[cfg(not(target_os = "android"))]
     {
+        let rules = crate::app::shell_rules::active_rules(
+            crate::app::shell_rules::RulesSource::of(
+                state.frontend.shell_route,
+                &state.frontend.screen,
+            ),
+            &state.shell_rules,
+            &state.match_state.sim_runtime,
+        );
         edit_target(
             &state.platform,
             &state.renderer,
+            &state.shell_art,
             &state.frontend,
             &state.dialogs,
             &state.shell_layout,
@@ -158,6 +168,7 @@ fn target(state: &AppState) -> Option<(ImeTarget, RectPx)> {
             &state.movie_player,
             &state.movies,
             &state.match_state,
+            rules,
             &state.process_assets,
             &state.strings,
             &state.settings,
@@ -176,6 +187,7 @@ fn target(state: &AppState) -> Option<(ImeTarget, RectPx)> {
 fn edit_target<R>(
     platform: &crate::app::PlatformState,
     renderer: &crate::app::renderer_state::RendererState,
+    shell_art: &ShellArt,
     frontend: &crate::app::frontend::state::FrontendState,
     dialogs: &crate::ui::shell::controller::DialogController,
     shell_layout: &crate::app::frontend::shell_layout::ShellLayout,
@@ -183,6 +195,7 @@ fn edit_target<R>(
     movie_player: &MoviePlayer<R>,
     movies: &MoviesPage,
     match_state: &crate::app::match_runtime::state::MatchState,
+    rules: Option<&crate::rules::ruleset::RuleSet>,
     process_assets: &crate::app::process_assets::ProcessAssets,
     strings: &crate::app::strings::Strings,
     settings: &crate::app::persistence::options_profile::RetailOptionsProfile,
@@ -207,10 +220,12 @@ fn edit_target<R>(
         let (target, layout) = match crate::app::input::precedence::input_layer(
             platform,
             renderer,
+            shell_art,
             frontend,
             movie_player,
             movies,
             match_state,
+            rules,
             settings,
             saved_games,
             exit,
@@ -231,6 +246,7 @@ fn edit_target<R>(
                     renderer,
                     frontend,
                     match_state,
+                    rules,
                     settings,
                     browser.mode,
                 )?,
@@ -284,6 +300,7 @@ fn edit_target<R>(
                 shell_layout,
                 maps,
                 match_state,
+                rules,
                 process_assets,
                 strings,
                 exit,
@@ -304,10 +321,12 @@ fn edit_target<R>(
             crate::app::App::choose_map_search_ime_rect(
                 platform,
                 renderer,
+                shell_art,
                 frontend,
                 movie_player,
                 movies,
                 match_state,
+                rules,
                 settings,
                 saved_games,
                 exit,
@@ -403,6 +422,8 @@ struct GuiEdit {
     rect: RectPx,
     /// The edit hides its text (a password box).
     secret: bool,
+    /// The edit admits single-byte ASCII only (never CJK composition).
+    byte_only: bool,
 }
 
 /// Android: the GUI page whose focused edit takes text now, and how its text
@@ -466,10 +487,19 @@ fn gui_screen(state: &AppState) -> Option<(GuiScreen, &vera20k_gui::Gui)> {
     match input_layer(
         &state.platform,
         &state.renderer,
+        &state.shell_art,
         &state.frontend,
         &state.movie_player,
         &state.movies,
         &state.match_state,
+        crate::app::shell_rules::active_rules(
+            crate::app::shell_rules::RulesSource::of(
+                state.frontend.shell_route,
+                &state.frontend.screen,
+            ),
+            &state.shell_rules,
+            &state.match_state.sim_runtime,
+        ),
         &state.settings,
         &state.saved_games,
         &state.exit,
@@ -554,11 +584,16 @@ fn focused_edit(gui: &vera20k_gui::Gui) -> Option<GuiEdit> {
         gui.get(node, Prop::Password).ok().flatten(),
         Some(Value::Bool(true))
     );
+    let byte_only = matches!(
+        gui.get(node, Prop::ByteOnly).ok().flatten(),
+        Some(Value::Bool(true))
+    );
     Some(GuiEdit {
         text,
         caret,
         rect: RectPx::new(rect.x, rect.y, rect.w, rect.h),
         secret,
+        byte_only,
     })
 }
 
@@ -648,6 +683,7 @@ fn gui_key(state: &mut AppState, code: Option<winit::keyboard::KeyCode>, text: O
                 crate::app::App::handle_skirmish_setups_key(
                     &state.platform.window,
                     &state.renderer,
+                    &mut state.shell_art,
                     &mut state.frontend,
                     &state.maps,
                     &state.match_state,
@@ -657,9 +693,15 @@ fn gui_key(state: &mut AppState, code: Option<winit::keyboard::KeyCode>, text: O
                     text,
                 );
                 crate::app::ui_sound::play_ui_sounds(
-                    &state.frontend,
-                    &state.match_state,
-                    &state.process_assets,
+                    crate::app::shell_rules::active_rules(
+                        crate::app::shell_rules::RulesSource::of(
+                            state.frontend.shell_route,
+                            &state.frontend.screen,
+                        ),
+                        &state.shell_rules,
+                        &state.match_state.sim_runtime,
+                    ),
+                    state.process_assets.audio_catalog(),
                     &mut state.audio.sfx_player,
                     sounds,
                 );
@@ -679,9 +721,15 @@ fn gui_key(state: &mut AppState, code: Option<winit::keyboard::KeyCode>, text: O
                     text,
                 );
                 crate::app::ui_sound::play_ui_sounds(
-                    &state.frontend,
-                    &state.match_state,
-                    &state.process_assets,
+                    crate::app::shell_rules::active_rules(
+                        crate::app::shell_rules::RulesSource::of(
+                            state.frontend.shell_route,
+                            &state.frontend.screen,
+                        ),
+                        &state.shell_rules,
+                        &state.match_state.sim_runtime,
+                    ),
+                    state.process_assets.audio_catalog(),
                     &mut state.audio.sfx_player,
                     sounds,
                 );
@@ -693,15 +741,25 @@ fn gui_key(state: &mut AppState, code: Option<winit::keyboard::KeyCode>, text: O
             }
             _ => {
                 if let Some(text) = text {
+                    let rules = crate::app::shell_rules::active_rules(
+                        crate::app::shell_rules::RulesSource::of(
+                            state.frontend.shell_route,
+                            &state.frontend.screen,
+                        ),
+                        &state.shell_rules,
+                        &state.match_state.sim_runtime,
+                    );
                     crate::app::App::choose_map_search_text(
                         &state.platform,
                         &state.renderer,
+                        &state.shell_art,
                         &mut state.frontend,
                         &mut state.dialogs,
                         &state.maps,
                         &state.movie_player,
                         &state.movies,
                         &state.match_state,
+                        rules,
                         &state.settings,
                         &state.saved_games,
                         &state.exit,
@@ -725,15 +783,15 @@ fn gui_key(state: &mut AppState, code: Option<winit::keyboard::KeyCode>, text: O
 mod android {
     use super::*;
 
-    /// The focused edit's text and caret, whichever screen owns it, and
-    /// whether it hides what it holds (a password box).
-    fn seed(state: &AppState, focused: ImeTarget) -> Option<(String, usize, bool)> {
+    /// The focused edit's text and caret, whichever screen owns it, whether it
+    /// hides what it holds (a password box), and whether it is ASCII-only.
+    fn seed(state: &AppState, focused: ImeTarget) -> Option<(String, usize, bool, bool)> {
         match focused {
             ImeTarget::InGameChat => crate::app::input::messages::ime_edit_state(state)
-                .map(|(text, caret)| (text, caret, false)),
+                .map(|(text, caret)| (text, caret, false, false)),
             ImeTarget::Gui => {
                 let (_, edit) = gui_edit(state)?;
-                Some((edit.text, edit.caret, edit.secret))
+                Some((edit.text, edit.caret, edit.secret, edit.byte_only))
             }
         }
     }
@@ -753,7 +811,7 @@ mod android {
             ime.android_secret = None;
             return;
         };
-        let Some((text, cursor, secret)) = seed(state, focused) else {
+        let Some((text, cursor, secret, byte_only)) = seed(state, focused) else {
             return;
         };
         // A password box tells the input method to stop learning and suggesting
@@ -810,10 +868,14 @@ mod android {
         let current = crate::util::android_ime::state();
         // The composing range is the input method's, not the game's: hold it
         // back from the commits and hand it to the drawing paths instead.
-        let units: Vec<u16> = current.text.encode_utf16().collect();
-        let (committed, preedit) =
-            crate::util::android_ime::split_composition(&units, current.compose, current.cursor);
-        let committed = String::from_utf16_lossy(&committed);
+        // Byte-only ASCII fields keep the full text committed so Android's
+        // spellcheck `setComposingRegion` on focus never deletes existing text.
+        let (committed, preedit) = crate::util::android_ime::committed_and_preedit(
+            &current.text,
+            current.compose,
+            current.cursor,
+            byte_only,
+        );
         state.platform.ime.composition = preedit
             .as_ref()
             .map(|(text, _)| text.clone())
@@ -850,7 +912,7 @@ mod android {
         // composition is open: re-seeding would fight the input method's own
         // buffer.
         if preedit.is_none()
-            && let Some((text, cursor, _)) = seed(state, focused)
+            && let Some((text, cursor, _, _)) = seed(state, focused)
             && let Some(resync) =
                 crate::util::android_ime::resync_to(&text, &state.platform.ime.android_text)
         {
@@ -913,15 +975,25 @@ fn commit(state: &mut AppState, text: &str) {
         }
         #[cfg(not(target_os = "android"))]
         Some(ImeTarget::ChooseMapSearch) => {
+            let rules = crate::app::shell_rules::active_rules(
+                crate::app::shell_rules::RulesSource::of(
+                    state.frontend.shell_route,
+                    &state.frontend.screen,
+                ),
+                &state.shell_rules,
+                &state.match_state.sim_runtime,
+            );
             crate::app::App::choose_map_search_text(
                 &state.platform,
                 &state.renderer,
+                &state.shell_art,
                 &mut state.frontend,
                 &mut state.dialogs,
                 &state.maps,
                 &state.movie_player,
                 &state.movies,
                 &state.match_state,
+                rules,
                 &state.settings,
                 &state.saved_games,
                 &state.exit,

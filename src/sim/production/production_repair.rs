@@ -435,7 +435,7 @@ pub fn can_repair_building(
     wrench_admits(entities, interner, rules, id, true)
 }
 
-/// VERA Auto Repair (`docs/auto-repair.md`): `owner`'s buildings a player
+/// VERA Auto Repair (`docs/en/auto-repair.md`): `owner`'s buildings a player
 /// would click with the wrench now, in stored-id order. Each is one the house
 /// may repair ([`can_repair_building`]), on neither Construction nor Selling
 /// and not repairing already: what [`update_repair_and_power`] and the
@@ -904,7 +904,7 @@ pub(crate) fn repair_step(
             && !rules.ares_repair_stop_on_insufficient_funds()
             && houses
                 .get(&owner)
-                .is_some_and(|house| house.is_controlled_by_human(session.rule_policy()));
+                .is_some_and(|house| house.uses_player_rules(session.rule_policy()));
         if !keeps_repairing && let Some(entity) = substrate.entities.get_mut(id) {
             entity.building.repairing.on = false;
         }

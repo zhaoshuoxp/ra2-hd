@@ -1,4 +1,4 @@
-//! The client's owner of the simulation (docs/sim-thread.md, phase 1).
+//! The client's owner of the simulation (docs/en/sim-thread.md, phase 1).
 //!
 //! The host lives as long as the process, like the simulation thread it is
 //! meant to become. It holds the installed scenario's [`SimRuntime`], if
@@ -109,9 +109,10 @@ pub(crate) struct SimHost {
     /// instead of copying the world whole.
     spare: Option<crate::sim::world::Simulation>,
     /// Time spent capturing frames and bringing the world copy up to date,
-    /// and how many of each, since the last report. A diagnostic counter in a
-    /// `Cell`: the draws that capture frames hold the host through `&`.
-    snapshot_costs: std::cell::Cell<SnapshotCosts>,
+    /// and how many of each, since the last report. A frame's capture is
+    /// counted when the frame is dropped or the costs are reported
+    /// ([`CapturedFrame::capture`]).
+    snapshot_costs: SnapshotCosts,
     /// What the last lent job cost this thread: copying the frame when the
     /// job left ([`Self::lend`]), kept in `copy_cost` meanwhile, then the
     /// wait for the job and the frame's drop when it came back. `None`
@@ -121,10 +122,11 @@ pub(crate) struct SimHost {
     /// Called by the simulation thread when a job ends, so the frame loop
     /// finishes it without waiting for its next redraw.
     wake: Option<SimWake>,
-    /// What drawing reads (`presentation::frame`): captured from the home
-    /// world on its first read after a write, and at [`Self::lend`] for the
-    /// world the lent tick starts from. Every write route empties it.
-    frame: std::cell::OnceCell<Box<PresentationFrame>>,
+    /// What drawing reads (`presentation::frame`), with what capturing it
+    /// cost: captured from the home world on its first read after a write,
+    /// and at [`Self::lend`] for the world the lent tick starts from. Every
+    /// write route empties it.
+    frame: std::cell::OnceCell<CapturedFrame>,
     /// Every object type the local sidebar has asked of this scenario's
     /// frames ([`Self::ask_sidebar_types`]), which each frame answers.
     sidebar_types: SidebarTypes,
@@ -338,7 +340,10 @@ impl SimHost {
     /// did not overlap; common ones are worth finding.
     fn report_early_returns(&mut self) {
         if self.lent_jobs > 0 {
-            let costs = self.snapshot_costs.take();
+            if let Some(captured) = self.frame.get_mut() {
+                self.snapshot_costs.count_capture(captured.capture.take());
+            }
+            let costs = std::mem::take(&mut self.snapshot_costs);
             log::info!(
                 "Simulation thread: {} of the last {} ticks were taken back early; \
                  frame capture {:.3} ms mean over {}, world copy {:.3} ms mean over {}",
@@ -417,24 +422,32 @@ impl SimHost {
             .unwrap_or_default()
     }
 
-    /// The simulation's pending radar-terrain marks
-    /// (`SimRuntime::take_radar_terrain_dirty`), or `None` with none to take
-    /// or no world; asked read-only first, as [`Self::take_departed_senders`].
+    /// The simulation's pending radar terrain and visibility marks, or
+    /// `None` with none to take or no world. Check read-only first, as
+    /// [`Self::take_departed_senders`] does.
     /// The marks are hand-off state for the minimap that no frame records, so
     /// taking them keeps the frame: a lent tick comes back first, as for any
     /// write, but a frame captured since stands.
-    pub(crate) fn take_radar_terrain_marks(&mut self) -> Option<Vec<(u16, u16)>> {
+    pub(crate) fn take_radar_marks(
+        &mut self,
+    ) -> Option<(
+        Vec<(u16, u16)>,
+        crate::sim::dirty_cells::RadarVisibilityMarks,
+    )> {
         if !self.lent
             && !self
                 .runtime()
-                .is_some_and(SimRuntime::has_radar_terrain_dirty)
+                .is_some_and(|rt| rt.has_radar_terrain_dirty() || rt.has_radar_visibility_marks())
         {
             return None;
         }
         self.reclaim(true);
-        self.runtime
-            .as_mut()
-            .map(SimRuntime::take_radar_terrain_dirty)
+        self.runtime.as_mut().map(|rt| {
+            (
+                rt.take_radar_terrain_dirty(),
+                rt.take_radar_visibility_marks(),
+            )
+        })
     }
 
     /// The simulation's client outbox (`Simulation::take_client_outbox`):
@@ -459,8 +472,9 @@ impl SimHost {
     /// world is kept for the next copy to bring up to date
     /// (`Simulation::presentation_copy`).
     fn forget_frame(&mut self) {
-        if let Some(frame) = self.frame.take() {
-            frame.retire();
+        if let Some(captured) = self.frame.take() {
+            self.snapshot_costs.count_capture(captured.capture);
+            captured.frame.retire();
         }
         if let Some(copy) = self.presentation.take() {
             self.spare = Some(copy.simulation);
@@ -482,20 +496,18 @@ impl SimHost {
         let _ = self.frame();
         if world
             && self.presentation.is_none()
-            && let (Some(frame), Some(runtime)) = (self.frame.get(), self.runtime.as_mut())
+            && let (Some(captured), Some(runtime)) = (self.frame.get(), self.runtime.as_mut())
         {
             // The cursor's pick and every draw read the Display members. Filed
             // now, while the pool is idle, no draw beside the lent tick files
             // them on the pool the tick works on.
-            frame.display_members(&runtime.simulation);
+            captured.frame.display_members(&runtime.simulation);
             let viewer = runtime.simulation.session().current_house();
             let reuse = self.spare.take();
             let started = Instant::now();
             self.presentation = Some(Box::new(runtime.presentation_copy(viewer, reuse)));
-            let mut costs = self.snapshot_costs.get();
-            costs.copy += started.elapsed();
-            costs.copies += 1;
-            self.snapshot_costs.set(costs);
+            self.snapshot_costs.copy += started.elapsed();
+            self.snapshot_costs.copies += 1;
         }
     }
 
@@ -504,10 +516,10 @@ impl SimHost {
     /// last write.
     pub(crate) fn frame(&self) -> Option<&PresentationFrame> {
         if self.lent {
-            return self.frame.get().map(Box::as_ref);
+            return self.frame.get().map(|captured| captured.frame.as_ref());
         }
         let runtime = self.runtime.as_ref()?;
-        Some(self.frame.get_or_init(|| {
+        let captured = self.frame.get_or_init(|| {
             let started = Instant::now();
             let frame = Box::new(PresentationFrame::capture_with_looks(
                 runtime,
@@ -517,12 +529,12 @@ impl SimHost {
                 self.status_amounts,
                 self.high_terrain_lift,
             ));
-            let mut costs = self.snapshot_costs.get();
-            costs.capture += started.elapsed();
-            costs.captures += 1;
-            self.snapshot_costs.set(costs);
-            frame
-        }))
+            CapturedFrame {
+                frame,
+                capture: Some(started.elapsed()),
+            }
+        });
+        Some(captured.frame.as_ref())
     }
 
     /// Have every frame of this scenario answer the local sidebar's `types`
@@ -656,7 +668,7 @@ impl SimHost {
 
 /// A question about the live world a draw asks every frame (a cursor's
 /// preview, a hover): answered while the world is home and the answer kept
-/// in `kept`, which the draws beside a lent tick read (docs/sim-thread.md).
+/// in `kept`, which the draws beside a lent tick read (docs/en/sim-thread.md).
 /// Each one is also asked before a tick leaves
 /// (`cursor::answer_kept_questions`), so a kept answer is one tick old at
 /// most even when every frame is lent. `kept` is a cell because the draws
@@ -674,6 +686,16 @@ pub(crate) fn home_answer<T: Clone>(
     answer
 }
 
+/// A captured presentation frame and what capturing it cost this thread.
+struct CapturedFrame {
+    frame: Box<PresentationFrame>,
+    /// The capture's time; `None` once [`SimHost::snapshot_costs`] counts
+    /// it, when the frame is dropped ([`SimHost::forget_frame`]) or the
+    /// costs are reported ([`SimHost::report_early_returns`]), whichever
+    /// comes first.
+    capture: Option<Duration>,
+}
+
 /// What the presentation snapshots cost this thread since the last report
 /// ([`SimHost::report_early_returns`]).
 #[derive(Clone, Copy, Debug, Default)]
@@ -685,6 +707,15 @@ struct SnapshotCosts {
 }
 
 impl SnapshotCosts {
+    /// Counts a frame's capture that took `took`; `None` for one counted
+    /// already.
+    fn count_capture(&mut self, took: Option<Duration>) {
+        if let Some(took) = took {
+            self.capture += took;
+            self.captures += 1;
+        }
+    }
+
     fn capture_ms(self) -> f64 {
         self.capture.as_secs_f64() * 1000.0 / f64::from(self.captures.max(1))
     }
@@ -695,7 +726,7 @@ impl SnapshotCosts {
 }
 
 /// The threaded browser build, whose main thread may never wait for the
-/// simulation thread (docs/sim-thread.md, "The browser").
+/// simulation thread (docs/en/sim-thread.md, "The browser").
 const BROWSER_THREADS: bool = cfg!(all(
     feature = "wasm-threads",
     target_arch = "wasm32",
@@ -923,7 +954,7 @@ pub(crate) fn sim_thread_always() -> bool {
     sim_thread_available() && browser_sim_thread() == Some("always")
 }
 
-// docs/sim-thread.md moves the host onto its own thread; it must stay Send.
+// docs/en/sim-thread.md moves the host onto its own thread; it must stay Send.
 const _: () = {
     const fn assert_send<T: Send>() {}
     assert_send::<SimHost>();

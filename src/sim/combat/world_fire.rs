@@ -14,9 +14,12 @@ use crate::map::resolved_terrain::ResolvedTerrainGrid;
 use crate::sim::attach_effect::record_phobos_attach_firing;
 use crate::sim::cell_rect::PlayfieldBounds;
 use crate::sim::combat::gattling::unit_fire_update_tail;
+use crate::sim::combat::parasite::finish_limbo_launch;
+use crate::sim::combat::parasite::prepare_limbo_launch;
 use crate::sim::deploy::packed_map_cell;
 use crate::sim::dirty_cells::DirtyCells;
 use crate::sim::entity_store::EntityStore;
+use crate::sim::ext_modules::ModuleEvent;
 use crate::sim::ext_modules::module_target_before;
 use crate::sim::house_diplomacy::HouseAlliances;
 use crate::sim::houses::Houses;
@@ -279,29 +282,28 @@ fn admit_attacker_fire<'r>(
     let firer = world.substrate.entities.get(snap.stable_id)?;
     let is_garrison = snap.garrison.is_some();
     let (mut weapon_index, mut selected) = if let Some(saved_slot) = delayed_building_slot {
-        let index = match saved_slot {
-            WeaponSlot::Primary => 0,
-            WeaponSlot::Secondary => 1,
-        };
-        let selected = combat_weapon::resolve_weapon_index(
+        let index = saved_slot.index();
+        let selected = combat_weapon::resolve_weapon_index_against(
             rules,
             firer,
             obj,
             index,
             &world.substrate.entities,
             &world.interner,
+            Some(snap.target),
         )?;
         (selected.index, Some(selected))
     } else if let Some(weapon) = mission_building_weapon {
         (
             weapon,
-            combat_weapon::resolve_weapon_index(
+            combat_weapon::resolve_weapon_index_against(
                 rules,
                 firer,
                 obj,
                 weapon,
                 &world.substrate.entities,
                 &world.interner,
+                Some(snap.target),
             ),
         )
     } else {
@@ -1911,13 +1913,16 @@ pub(super) fn emit_admitted_fire(
         actor.mission_leaf.set_foot_firing_sequence(0);
     }
     let AdmittedFire {
-        snap,
+        mut snap,
         obj,
         selected,
         target_coords: (target_rx, target_ry, target_sub_x, target_sub_y),
         target_type_ref,
         is_garrison,
     } = shot;
+    if let Some(crew) = selected.air_garrison {
+        snap.garrison = Some(crew);
+    }
     let snap = &snap;
     let weapon = selected.weapon;
     // ObjectCtor5F3B37 sets Abstract flag0x2 (Object, not Foot0x4).
@@ -2635,7 +2640,7 @@ pub(super) fn emit_admitted_fire(
                 shooter: snap.stable_id,
                 target: snap.target,
                 target_cell: (target_rx, target_ry),
-                slot: i64::from(selected.index),
+                slot: selected.module_slot(),
                 weapon,
                 weapon_name: selected.weapon_id,
                 bullet_id,
@@ -2736,7 +2741,7 @@ pub(super) fn emit_admitted_fire(
         building
             .passenger_role_mut()
             .occupants_mut()
-            .advance_fire_index();
+            .advance_fire_index(selected.air_garrison.map(|crew| crew.fire_index));
     }
     // Techno6FF0B7..6FF15B: only a successfully launched shot arms recoil.
     // FireAt6FF0BB dispatches HasTurret; Building4527D0 includes upgrades,
@@ -3281,7 +3286,6 @@ pub(super) fn emit_admitted_fire(
         .trigger_runtime
         .module_listens(vera20k_wasm_ext::triggers::EVENT_ATTACKED_BY);
     if fire || attacked {
-        use crate::sim::ext_modules::ModuleEvent;
         let target = match snap.target {
             TargetKind::Entity(id) => id,
             _ => 0,
@@ -3309,7 +3313,7 @@ pub(super) fn emit_admitted_fire(
                     // A plan's bullets have their own `AttackedBy`.
                     projectile: if planned.is_some() { 0 } else { bullet_id },
                     cell: Some((target_rx, target_ry)),
-                    value: i64::from(selected.index),
+                    value: selected.module_slot(),
                     id: weapon,
                     weapon,
                     warhead,
@@ -3330,7 +3334,7 @@ pub(super) fn emit_admitted_fire(
                     ModuleEvent {
                         other: snap.stable_id,
                         projectile,
-                        value: i64::from(selected.index),
+                        value: selected.module_slot(),
                         ..ModuleEvent::new(vera20k_wasm_ext::triggers::EVENT_ATTACKED_BY, target)
                     },
                 );
@@ -3359,8 +3363,38 @@ fn fireat_tail(
     bullet: Option<u64>,
     effects: &mut FrameEffects<'_>,
 ) {
-    if weapon.limbo_launch {
-        world.parasite_limbo_launch(snap.stable_id, snap.target, weapon, bullet, rules, effects);
+    if weapon.limbo_launch
+        && let Some(launch) = prepare_limbo_launch(
+            &mut world.substrate.entities,
+            &world.interner,
+            &world.session,
+            &mut world.team_script_vm,
+            &world.houses,
+            snap.stable_id,
+            snap.target,
+            rules,
+        )
+    {
+        world.techno_limbo_with_context(
+            snap.stable_id,
+            crate::sim::world::UninitContext::new(rules).with_effects(effects),
+        );
+        finish_limbo_launch(
+            &mut world.substrate,
+            &world.interner,
+            &mut world.terrain_objects,
+            &mut world.lifecycle_test_events,
+            &mut world.projectiles,
+            &mut world.waves,
+            &world.houses,
+            &world.map,
+            &mut world.alpha_shapes,
+            snap.stable_id,
+            launch,
+            weapon,
+            bullet,
+            rules,
+        );
     }
     // FireAt6FF872..6FF8EB uses its explicit argument, on both successful
     // and failed-launch tails. Unit mission Attack(1) bypasses this arm;
@@ -3612,7 +3646,14 @@ fn commit_fire_bookkeeping(
             world.substrate.clear_spawn_manager_target(drainer_id);
         }
         // Wasm module `TargetChanged` (`ext_modules::control`).
-        world.raise_module_target_changed(rules, effects, drainer_id, before);
+        if let Some(event) = ModuleEvent::target_changed(
+            &world.trigger_runtime,
+            &world.substrate.entities,
+            drainer_id,
+            before,
+        ) {
+            world.raise_module_event(rules, effects, event);
+        }
     }
 }
 

@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
+use crate::app::frontend::shell_art::ShellArt;
 use crate::app::frontend::shell_layout::ShellLayout;
 use crate::app::frontend::state::FrontendState;
 use crate::app::maps::Maps;
@@ -594,6 +595,8 @@ pub(crate) fn report_local_files(
     shell_layout: &ShellLayout,
     maps: &Maps,
     match_state: &mut MatchState,
+    rules_source: crate::app::shell_rules::RulesSource,
+    shell_rules: &crate::app::shell_rules::ShellRules,
     process_assets: &ProcessAssets,
     strings: &Strings,
     verified: bool,
@@ -608,12 +611,7 @@ pub(crate) fn report_local_files(
     if let Some(protocol) = &mut frontend.network_setup_protocol {
         protocol.accept_eligible = verified;
         if !session.host() && !protocol.external {
-            protocol
-                .requests
-                .retain(|request| !matches!(request, super::NetworkSetupRequest::MapStatus(_)));
-            protocol
-                .requests
-                .push(super::NetworkSetupRequest::MapStatus(status));
+            protocol.report_map_status(status);
         }
     }
     if !verified {
@@ -624,6 +622,11 @@ pub(crate) fn report_local_files(
             shell_layout,
             maps,
             match_state,
+            crate::app::shell_rules::active_rules(
+                rules_source,
+                shell_rules,
+                &match_state.sim_runtime,
+            ),
             process_assets,
             strings,
             "VERA:CampaignRoomUnavailable",
@@ -681,6 +684,8 @@ fn committed_room(
     shell_layout: &ShellLayout,
     maps: &Maps,
     match_state: &mut MatchState,
+    rules_source: crate::app::shell_rules::RulesSource,
+    shell_rules: &crate::app::shell_rules::ShellRules,
     process_assets: &ProcessAssets,
     strings: &Strings,
     room: Option<CampaignRoom>,
@@ -700,6 +705,8 @@ fn committed_room(
             shell_layout,
             maps,
             match_state,
+            rules_source,
+            shell_rules,
             process_assets,
             strings,
             true,
@@ -719,6 +726,8 @@ pub(super) fn set_difficulty(
     shell_layout: &ShellLayout,
     maps: &Maps,
     match_state: &mut MatchState,
+    rules_source: crate::app::shell_rules::RulesSource,
+    shell_rules: &crate::app::shell_rules::ShellRules,
     process_assets: &ProcessAssets,
     strings: &Strings,
     difficulty: i32,
@@ -737,6 +746,8 @@ pub(super) fn set_difficulty(
             shell_layout,
             maps,
             match_state,
+            rules_source,
+            shell_rules,
             process_assets,
             strings,
             Some(room),
@@ -748,11 +759,14 @@ pub(super) fn set_difficulty(
 pub(crate) fn resume_after_wol_result<'a>(
     game_config: Option<&GameConfig>,
     renderer: &RendererState,
+    shell_art: &mut ShellArt,
     frontend: &mut FrontendState,
     dialogs: &mut DialogController,
     shell_layout: &ShellLayout,
     maps: &Maps,
     match_state: &mut MatchState,
+    rules_source: crate::app::shell_rules::RulesSource,
+    shell_rules: &crate::app::shell_rules::ShellRules,
     process_assets: &ProcessAssets,
     strings: &Strings,
     room: CampaignRoom,
@@ -772,6 +786,8 @@ pub(crate) fn resume_after_wol_result<'a>(
         shell_layout,
         maps,
         match_state,
+        rules_source,
+        shell_rules,
         process_assets,
         strings,
         Some(room),
@@ -780,11 +796,14 @@ pub(crate) fn resume_after_wol_result<'a>(
         super::actions::request_campaign_start(
             game_config,
             renderer,
+            shell_art,
             frontend,
             dialogs,
             shell_layout,
             maps,
             match_state,
+            rules_source,
+            shell_rules,
             process_assets,
             strings,
         )?;
@@ -994,6 +1013,8 @@ pub(super) fn select(
     shell_layout: &ShellLayout,
     maps: &Maps,
     match_state: &mut MatchState,
+    rules_source: crate::app::shell_rules::RulesSource,
+    shell_rules: &crate::app::shell_rules::ShellRules,
     process_assets: &ProcessAssets,
     strings: &Strings,
     control: u16,
@@ -1014,6 +1035,8 @@ pub(super) fn select(
             shell_layout,
             maps,
             match_state,
+            rules_source,
+            shell_rules,
             process_assets,
             strings,
             None,
@@ -1029,6 +1052,11 @@ pub(super) fn select(
             shell_layout,
             maps,
             match_state,
+            crate::app::shell_rules::active_rules(
+                rules_source,
+                shell_rules,
+                &match_state.sim_runtime,
+            ),
             process_assets,
             strings,
             "VERA:CampaignRoomOnlineUnsupported",
@@ -1120,6 +1148,8 @@ pub(super) fn select(
             shell_layout,
             maps,
             match_state,
+            rules_source,
+            shell_rules,
             process_assets,
             strings,
             room,
@@ -1133,6 +1163,11 @@ pub(super) fn select(
                 shell_layout,
                 maps,
                 match_state,
+                crate::app::shell_rules::active_rules(
+                    rules_source,
+                    shell_rules,
+                    &match_state.sim_runtime,
+                ),
                 process_assets,
                 strings,
                 "VERA:CampaignRoomUnavailable",
@@ -1237,9 +1272,7 @@ mod tests {
 
     #[test]
     fn continuation_checks_minimum_against_the_surviving_roster() {
-        use crate::app::match_runtime::session::{
-            CampaignResult, MatchSession, NetworkReturnContext,
-        };
+        use crate::app::match_runtime::session::{CampaignResult, MatchSession, NetworkReturnContext};
         use crate::sim::house_state::HouseOutcomeKind;
         use crate::sim::world::Simulation;
 

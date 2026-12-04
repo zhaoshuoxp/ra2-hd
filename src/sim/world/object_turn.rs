@@ -15,6 +15,7 @@ use crate::sim::ares_firestorm::FirestormHouses;
 use crate::sim::ares_firestorm::ares_foot_firestorm;
 use crate::sim::ares_tiberium::ares_foot_tiberium_heal;
 use crate::sim::cloak_disguise::update_unit_disguise;
+use crate::sim::combat::TargetKind;
 use crate::sim::entity_store::EntityStore;
 use crate::sim::ext_modules::module_motion_active;
 use crate::sim::house_diplomacy::HouseAlliances;
@@ -632,7 +633,7 @@ impl Simulation {
             // `0x007193C7`: the detach sweep (`0x0070D4A0`) with the owner,
             // so every Techno aiming at it restores its mission and takes the
             // class NULL target setter.
-            sim.stop_all_targeting_on_detach(stable_id, rules, &mut ctx.effects);
+            sim.stop_all_targeting_target(TargetKind::Entity(stable_id), rules, &mut ctx.effects);
             // 7193CC..7193F4: walk the Bullet array backwards before WarpOut,
             // Mark(UP), or relocation changes the target's original pose.
             lose_projectile_targets(
@@ -1555,38 +1556,47 @@ impl Simulation {
         } else {
             0
         };
-        let scanned = match self.answer_batched_path_searches(
-            rules,
-            (objects, |world: &Simulation, index: usize| {
-                scans.as_ref()?.answer(
-                    world.playfield_bounds(),
-                    world.playfield_size_height(),
-                    &world.substrate.logic,
-                    &world.substrate.display,
-                    &world.substrate.occupancy,
-                    &world.substrate.raw_cell_occupation,
-                    &world.substrate.entities,
-                    &world.substrate.voxel_anims,
-                    &world.interner,
-                    &world.type_tech_levels,
-                    &world.terrain_objects,
-                    &world.session,
-                    &world.scenario_rng,
-                    &world.fog,
-                    &world.house_alliances,
-                    &world.active_wave_links,
-                    &world.team_script_vm,
-                    &world.houses,
-                    world.map.zone_grid.as_ref(),
-                    world.map.path_grid.as_deref(),
-                    world.map.resolved_terrain.as_ref(),
-                    world.map.overlay_grid.as_ref(),
-                    &world.power_states,
-                    &world.planning,
-                    index,
-                )
-            }),
-        ) {
+        // The searches with the scans beside them count toward PATHFINDING;
+        // the area ends before scans answered by themselves count toward
+        // TARGETING.
+        let searched = {
+            let _area =
+                crate::sim::frame_profile::area(crate::sim::frame_profile::phase::PATHFINDING);
+            self.answer_path_searches_within(
+                rules,
+                crate::sim::movement::path_batch::RepathBounds::PASS,
+                (objects, |world: &Simulation, index: usize| {
+                    scans.as_ref()?.answer(
+                        world.playfield_bounds(),
+                        world.playfield_size_height(),
+                        &world.substrate.logic,
+                        &world.substrate.display,
+                        &world.substrate.occupancy,
+                        &world.substrate.raw_cell_occupation,
+                        &world.substrate.entities,
+                        &world.substrate.voxel_anims,
+                        &world.interner,
+                        &world.type_tech_levels,
+                        &world.terrain_objects,
+                        &world.session,
+                        &world.scenario_rng,
+                        &world.fog,
+                        &world.house_alliances,
+                        &world.active_wave_links,
+                        &world.team_script_vm,
+                        &world.houses,
+                        world.map.zone_grid.as_ref(),
+                        world.map.path_grid.as_deref(),
+                        world.map.resolved_terrain.as_ref(),
+                        world.map.overlay_grid.as_ref(),
+                        &world.power_states,
+                        &world.planning,
+                        index,
+                    )
+                }),
+            )
+        };
+        let scanned = match searched {
             Some(scanned) => scanned,
             // A pass with no search to run answers its scans by themselves.
             None => {

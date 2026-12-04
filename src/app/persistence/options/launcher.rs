@@ -9,6 +9,7 @@ use super::audio::{AudioVolume, apply_volume, set_volume};
 use crate::app::App;
 use crate::app::PlatformState;
 use crate::app::audio_runtime::AppAudioRuntime;
+use crate::app::frontend::shell_art::ShellArt;
 use crate::app::frontend::shell_layout::ShellLayout;
 use crate::app::frontend::state::FrontendState;
 use crate::app::maps::Maps;
@@ -43,6 +44,7 @@ pub(crate) fn launcher_values_from_profile(
         ares: profile.ares(),
         kratos: profile.kratos(),
         npatch: profile.npatch(),
+        phobos: profile.phobos(),
         graphics_api: profile.graphics_api(),
         color_vision: profile.color_vision(),
         // Without an HD art pack the list shows Off whatever was saved.
@@ -113,9 +115,12 @@ pub(crate) fn dispatch_launcher_preview_event(
     platform: &mut PlatformState,
     config: &crate::app::config::Config,
     renderer: &mut RendererState,
+    shell_art: &mut ShellArt,
     frontend: &mut FrontendState,
     maps: &mut Maps,
     match_state: &mut MatchState,
+    rules_source: crate::app::shell_rules::RulesSource,
+    shell_rules: &crate::app::shell_rules::ShellRules,
     process_assets: &mut ProcessAssets,
     strings: &mut Strings,
     audio: &mut AppAudioRuntime,
@@ -137,6 +142,7 @@ pub(crate) fn dispatch_launcher_preview_event(
         // opened its files with.
         E::AresSelected(setting) => settings.choose_ares(setting),
         E::KratosSelected(setting) => settings.choose_kratos(setting),
+        E::PhobosSelected(setting) => settings.choose_phobos(setting),
         E::NpatchSelected(setting) => settings.choose_npatch(setting),
         // Read at the next start (`startup_backend`): this launch keeps the
         // API it draws through.
@@ -169,8 +175,15 @@ pub(crate) fn dispatch_launcher_preview_event(
         // The open Options page reads its captions again once the events
         // have run.
         E::LanguageSelected(tag) => {
-            if crate::app::shell_main_menu::use_language(frontend, maps, match_state, strings, &tag)
-            {
+            if crate::app::shell_main_menu::use_language(
+                frontend,
+                maps,
+                match_state,
+                rules_source,
+                shell_rules,
+                strings,
+                &tag,
+            ) {
                 settings.choose_language(tag);
             }
         }
@@ -188,9 +201,12 @@ pub(crate) fn dispatch_launcher_preview_event(
                 platform,
                 config,
                 renderer,
+                shell_art,
                 frontend,
                 maps,
                 match_state,
+                rules_source,
+                shell_rules,
                 process_assets,
                 strings,
                 settings,
@@ -212,9 +228,8 @@ pub(crate) fn dispatch_launcher_preview_event(
         }
     }
     play_ui_sounds(
-        frontend,
-        match_state,
-        process_assets,
+        crate::app::shell_rules::active_rules(rules_source, shell_rules, &match_state.sim_runtime),
+        process_assets.audio_catalog(),
         &mut audio.sfx_player,
         sounds,
     );
@@ -225,9 +240,12 @@ fn apply_box(
     platform: &mut PlatformState,
     config: &crate::app::config::Config,
     renderer: &mut RendererState,
+    shell_art: &mut ShellArt,
     frontend: &mut FrontendState,
     maps: &mut Maps,
     match_state: &mut MatchState,
+    rules_source: crate::app::shell_rules::RulesSource,
+    shell_rules: &crate::app::shell_rules::ShellRules,
     process_assets: &mut ProcessAssets,
     strings: &mut Strings,
     settings: &RetailOptionsProfile,
@@ -242,7 +260,8 @@ fn apply_box(
         // The shell atlas carries the same profile value; it is rebuilt (or
         // built) now, before another shell screen can paint.
         C::YrOriginalStyle => {
-            let _ = App::ensure_skirmish_shell_chrome(renderer, frontend, process_assets, settings);
+            let _ =
+                App::ensure_skirmish_shell_chrome(renderer, shell_art, process_assets, settings);
         }
         C::MouseWheelZoom if !on => crate::app::input::camera::reset_view_distance(
             platform,
@@ -266,6 +285,8 @@ fn apply_box(
                 frontend,
                 maps,
                 match_state,
+                rules_source,
+                shell_rules,
                 strings,
             );
         }
@@ -273,6 +294,9 @@ fn apply_box(
         // scenario's rules read it, so a running match keeps what it started
         // with and every peer, save and replay plays the same rules.
         C::BuildingProductionQueue => process_assets.set_building_production_queue(on),
+        // VERA improvement (docs/en/vera-ai.md): a rule switch as the Building
+        // Production Queue is; the next offline scenario reads it.
+        C::OriginalAi => process_assets.set_original_ai(on),
         _ => {}
     }
 }
@@ -402,16 +426,18 @@ pub(crate) fn dispatch_launcher_parent_result(
     platform: &mut PlatformState,
     config: &crate::app::config::Config,
     renderer: &RendererState,
+    shell_art: &mut ShellArt,
     frontend: &mut FrontendState,
     dialogs: &mut DialogController,
     shell_layout: &ShellLayout,
     match_state: &mut MatchState,
+    rules_source: crate::app::shell_rules::RulesSource,
+    shell_rules: &crate::app::shell_rules::ShellRules,
     process_assets: &ProcessAssets,
     strings: &Strings,
     audio: &mut AppAudioRuntime,
     persistence: &PersistenceState,
     settings: &mut RetailOptionsProfile,
-    startup: &crate::app::startup::Startup,
     dialog: OptionsDialogState,
     result: LauncherParentResult,
     opened: Option<LauncherOptionsPacked>,
@@ -435,16 +461,18 @@ pub(crate) fn dispatch_launcher_parent_result(
                 platform,
                 config,
                 renderer,
+                shell_art,
                 frontend,
                 dialogs,
                 shell_layout,
                 match_state,
+                rules_source,
+                shell_rules,
                 process_assets,
                 strings,
                 audio,
                 persistence,
                 settings,
-                startup,
                 KeyboardParent::Launcher,
             );
             // Native caller blocks in A3. Our asynchronous child resumes this
@@ -453,6 +481,7 @@ pub(crate) fn dispatch_launcher_parent_result(
                 App::open_launcher_options_dialog(
                     platform,
                     renderer,
+                    shell_art,
                     frontend,
                     dialogs,
                     process_assets,
@@ -494,6 +523,25 @@ mod tests {
             let mut profile = RetailOptionsProfile::default();
             profile.choose_health_bars(mode);
             assert_eq!(launcher_values_from_profile(&profile).health_bars, mode);
+        }
+    }
+
+    /// The Extensions page starts on the retained profile's Phobos value, so
+    /// opening Options never shows Auto for a game whose next start reads On
+    /// or Off.
+    #[test]
+    fn phobos_setting_reaches_the_dialog_from_the_profile() {
+        use crate::util::extension_setting::ExtensionSetting;
+
+        let mut profile = RetailOptionsProfile::default();
+        for setting in [ExtensionSetting::On, ExtensionSetting::Off] {
+            profile.choose_phobos(setting);
+            assert_eq!(
+                launcher_values_from_profile(&profile).phobos,
+                setting,
+                "Phobos={}",
+                setting.ini_value()
+            );
         }
     }
 

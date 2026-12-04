@@ -94,7 +94,7 @@ impl OverlayCell {
 pub struct OverlayGrid {
     width: u16,
     height: u16,
-    /// Synced in chunks into the presentation copy (docs/sim-thread.md).
+    /// Synced in chunks into the presentation copy (docs/en/sim-thread.md).
     cells: crate::util::synced::ChunkedVec<OverlayCell>,
     /// Retained wall and Foot contribution to CellClass+0x122, one byte per
     /// cell. It is the sole wall authority, even when all zero: final wall
@@ -1784,6 +1784,7 @@ fn recompute_wall_connectivity_target(
             // Never read here: the Ares answer decides only the
             // `requested == -1` query, and this one names its own overlay.
             false,
+            None,
         ) {
             crate::sim::cell_kernel::WallConnectionStep::Return(connected) => connected,
             // Existing residual: this cleanup view does not implement native
@@ -2135,7 +2136,7 @@ pub(crate) fn test_wall_overlays(
 
 impl OverlayGrid {
     /// Bring `mirror`, the presentation copy of the world's grid, up to
-    /// this one (docs/sim-thread.md): the chunks written since the last
+    /// this one (docs/en/sim-thread.md): the chunks written since the last
     /// sync, and the small fields whole.
     pub(crate) fn sync_into(&mut self, mirror: &mut Self) {
         let Self {

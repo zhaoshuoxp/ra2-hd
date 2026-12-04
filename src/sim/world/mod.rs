@@ -200,6 +200,7 @@ pub use techno_ai::{BuildingDelayedFire, DelayedFire};
 pub(crate) use techno_ai::{can_fire_at, weapon_at_index};
 mod command_schedule;
 mod planning;
+pub(crate) use planning::PlanningState;
 pub use planning::{
     PlanningAppendMessage, PlanningBadgeKind, PlanningDrawGraph, PlanningDrawNode,
     PlanningDrawSegment, PlanningPressRefusal, PlanningSelectionCheck,
@@ -403,6 +404,7 @@ pub(crate) struct MasterFrameOutput {
     network_failure: Option<crate::sim::command_queue::ChecksumMismatch>,
     network_waiting: bool,
     outcome_waiting: bool,
+    trigger_movie_waiting: bool,
 }
 
 impl MasterFrameOutput {
@@ -429,6 +431,30 @@ enum FrameContinuation {
     Interrupted(NetworkInterruptionContinuation),
     Waiting(NetworkWaitContinuation),
     Outcome(HouseOutcomeContinuation),
+    // The movie owns the in-progress frame. The device-loss recovery save
+    // finishes it before writing, as the tactical save paths do at rest.
+    #[serde(skip)]
+    TriggerMovie(TriggerMovieContinuation),
+}
+
+#[derive(Clone)]
+struct TriggerMovieContinuation {
+    resume: TriggerMovieResume,
+    tick_ms: u32,
+    tube_turns: std::collections::BTreeSet<u64>,
+    frame: FrameCompletion,
+}
+
+#[derive(Clone)]
+enum TriggerMovieResume {
+    Logic {
+        step: usize,
+        finish_trigger_modules: bool,
+    },
+    HouseOutcome(house_defeat::HouseOutcomeCursor),
+    BeforeQueue,
+    BeforeCommit,
+    PendingDelete(usize),
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -469,6 +495,7 @@ enum FrameTailResult {
     Interrupted(NetworkInterruption),
     Waiting(NetworkQueueContext),
     OutcomeWait(house_defeat::HouseOutcomeCursor),
+    TriggerMovie(TriggerMovieResume),
 }
 
 /// One authoritative frame plus the transient facts emitted while producing it.
@@ -483,6 +510,7 @@ pub struct SimFrameOutput {
     /// House4F860F/4F8736 is waiting for the process-owned Vox drain.
     /// No frame commit, later House visit or presentation frame ran yet.
     pub outcome_waiting: bool,
+    pub trigger_movie_waiting: bool,
     /// Post-Logic suspension at Execute_DoList64CC61. Earlier effects stand;
     /// acknowledge the client modal, then resume the remaining frame tail once.
     pub network_failure: Option<crate::sim::command_queue::ChecksumMismatch>,
@@ -590,6 +618,7 @@ pub(crate) use cell_content::cell_overlay;
 pub(crate) use cell_content::first_ground_cell_object;
 pub(crate) use cell_content::native_cell_content;
 pub(crate) use cell_content::next_cell_object;
+pub(crate) use cell_content::remove_exploding_overlay;
 pub(crate) use crash::ares_kill_cargo;
 pub(crate) use crash::kill_passengers;
 pub(crate) use death_frames::defer_unit_death;
@@ -701,6 +730,7 @@ pub(crate) use shroud_refresh::reveal_talk_bubble_actor;
 pub(crate) use shroud_refresh::reveal_uncached_object_sight;
 pub(crate) use shroud_refresh::sight_height_grid;
 pub(crate) use shroud_refresh::sight_reveal_config;
+pub(crate) use shroud_refresh::trigger_conceal_area;
 pub(crate) use shroud_refresh::trigger_reveal_at_waypoint;
 #[cfg(test)]
 pub(crate) use shroud_refresh::update_object_sight_in_view;
@@ -750,6 +780,7 @@ pub(crate) use sim_navigation_rebuild::NavigationRequests;
 pub(crate) use sim_navigation_rebuild::StructureNavigationCells;
 pub(crate) use sim_navigation_rebuild::apply_wall_damage;
 pub(crate) use sim_navigation_rebuild::path_grid_snapshot;
+pub(crate) use sim_navigation_rebuild::publish_cell_and_assign_orphaned_zone;
 pub(crate) use sim_navigation_rebuild::publish_recalculated_cells;
 pub(crate) use sim_navigation_rebuild::rebuild_dynamic_navigation;
 pub(crate) use sim_navigation_rebuild::rebuild_logic_membership;
@@ -835,7 +866,7 @@ pub(crate) use techno_ai::greatest_threat_represented;
 pub(crate) use techno_ai::infantry_idle_guard_pick_for_test;
 pub(crate) use techno_ai::note_disguise_blink_started;
 pub(crate) use techno_ai::object_ai_post_movement_promote_one;
-pub(crate) use techno_ai::object_seen_by;
+pub(crate) use techno_ai::{object_seen_by, object_visible_on_known_cell};
 pub(crate) use techno_ai::selected_weapon_fire_error;
 pub(crate) use techno_ai::target_check;
 pub(crate) use terrain_deformation::dig_meteor_craters;
@@ -853,6 +884,7 @@ pub(crate) use trigger_strikes::trigger_nuke_strike;
 pub(crate) use voxel_anim_effects::trigger_play_voxel_anim_at_waypoint;
 pub(crate) use voxel_anim_effects::voxel_type_damage;
 pub(crate) use voxel_anim_effects::write_voxel_type_damage;
+pub(crate) use world_commands::begin_wall_sale;
 #[cfg(test)]
 pub(crate) use world_commands::decode_native_command_record;
 #[cfg(test)]
@@ -904,8 +936,10 @@ pub(crate) use world_spawn::building_enter_idle_mode;
 pub(crate) use world_spawn::building_upgrade_host_at;
 #[cfg(test)]
 pub(crate) use world_spawn::can_undeploy_building_runtime;
+pub(crate) use world_spawn::construct_resolved_object_limbo_at_height;
 pub(crate) use world_spawn::construction_yard_redeploy_core_gate;
 pub(crate) use world_spawn::entity_object_type;
+pub(crate) use world_spawn::infantry_unlimbo_position;
 #[cfg(all(feature = "telemetry", test))]
 pub(crate) use world_spawn::insert_synthetic_techno_for_diagnostics;
 pub(crate) use world_spawn::is_evacuation_civilian;
@@ -943,7 +977,7 @@ fn every_frame() -> Forked<Option<std::num::NonZeroU64>> {
 /// `Clone` serves exactly one copy, through [`Simulation::presentation_copy`]:
 /// the world without its objects that drawing reads beside the presentation
 /// frame's records while a tick runs on the simulation thread
-/// (docs/sim-thread.md). No authority is copied: gameplay owns the one live
+/// (docs/en/sim-thread.md). No authority is copied: gameplay owns the one live
 /// world.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Simulation {
@@ -1090,7 +1124,7 @@ pub struct Simulation {
     #[serde(skip)]
     mission_spawned_entities: Forked<bool>,
     /// What the frame's end owes navigation: an ice run's Recalc_Ice changed
-    /// land (`ice`, docs/ts-ice.md), a damage commit destroyed a structure, or
+    /// land (`ice`, docs/en/ts-ice.md), a damage commit destroyed a structure, or
     /// a bridge changed state. The frame tail rebuilds or publishes once.
     /// Derived frame output, like `mission_spawned_entities`.
     #[serde(skip)]

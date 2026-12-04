@@ -354,11 +354,12 @@ impl IniSection {
     /// frames11/12 index the adjacent Ammo/Tiberium names on the next pass;
     /// neither name belongs to the11-entry pip scan. Original executable:
     /// procedural_drawing_oracle/passenger_pips.json/read_pip.
+    #[cfg(test)]
     pub(crate) fn read_pip(&self, key: &str, current: u32) -> u32 {
         self.read_pip_with(key, current, false)
     }
 
-    /// [`Self::read_pip`] with the per-game NPatch fix-chain answer. NPatch
+    /// Read a pip with the per-game NPatch fix-chain answer. NPatch
     /// keeps the current frame when this pass holds neither the key nor an
     /// empty value; a held name still scans and an unknown name still returns
     /// 1. Ares's reader wins before either behavior.
@@ -900,7 +901,6 @@ impl IniSection {
     /// `Parser<BYTE,3>` at `src/Utilities/TemplateDef.h`): a comma-separated
     /// `R,G,B` needs all three channels inside `0..=255`. Absent, empty and
     /// rejected text keep the current color.
-    #[cfg(feature = "phobos")]
     pub(crate) fn read_phobos_color(&self, key: &str, current: [u8; 3]) -> [u8; 3] {
         self.read_string_with(key, 2048, current, |current, raw| {
             parse_phobos_color(raw).unwrap_or(current)
@@ -909,7 +909,6 @@ impl IniSection {
 
     /// Phobos `Nullable<ColorStruct>`: the clearing tokens of
     /// [`Self::read_phobos_nullable_with`], then [`parse_phobos_color`].
-    #[cfg(feature = "phobos")]
     pub(crate) fn read_phobos_nullable_color(
         &self,
         key: &str,
@@ -2052,7 +2051,6 @@ pub(crate) fn parse_ares_int(value: &str) -> Option<i32> {
 /// Phobos `Parser<BYTE,3>::Parse`: three comma-separated channels, each
 /// converted with the `BYTE` scan that rejects values above 255. All three
 /// must convert; otherwise no color is produced.
-#[cfg(feature = "phobos")]
 fn parse_phobos_color(value: &str) -> Option<[u8; 3]> {
     let mut channels = [0i32; 3];
     (scan_int_fields(value, &mut channels) == 3

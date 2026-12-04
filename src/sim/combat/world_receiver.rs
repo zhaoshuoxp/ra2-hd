@@ -8,6 +8,7 @@ use super::world_fire::{object_get_coords, retaliation_reaches};
 use super::*;
 use crate::rules::ruleset::SoundName;
 use crate::sim::credit_income;
+use crate::sim::ext_modules::ModuleEvent;
 use crate::sim::ext_modules::modifiers::Immunity::Radiation;
 use crate::sim::movement::{DamageRetaliation, ScatterFlags};
 use crate::sim::world::cell_grid;
@@ -111,6 +112,7 @@ use crate::sim::world::gated::ReceiverFixture;
 use crate::sim::world::gated::WarheadAnimRuntime;
 use crate::sim::world::house_is_human_player;
 use crate::sim::world::lifecycle::ObjectPlacementScope;
+use crate::sim::world::remove_exploding_overlay;
 use crate::sim::world::roll_terrain_deformation;
 use crate::sim::world::submit_under_attack_warning;
 pub(crate) use receiver_death::handle_death;
@@ -402,7 +404,8 @@ pub(crate) fn collect_area(
         // BEFORE4896BF captures this cell's residents. Concrete Restore4D8F80
         // runs its destination setter synchronously with all world authorities.
         if let Some((rx, ry)) = detached_cell {
-            let _receipt = world.stop_all_targeting_cell(rx, ry, rules, effects);
+            let _receipt =
+                world.stop_all_targeting_target(TargetKind::Cell(rx, ry), rules, effects);
             #[cfg(any(test, feature = "test-support"))]
             collector
                 .result
@@ -3238,8 +3241,20 @@ fn continue_area_damage(
             .overlay_explodes(context.damage);
     if let (Some(cell), Some(registry)) = (cell, overlay_registry)
         && threshold_met
-        && world.remove_exploding_overlay(cell, rules, registry, run.effects())
+        && let Some((rx, ry)) = remove_exploding_overlay(
+            world.playfield_bounds(),
+            &world.substrate.entities,
+            &world.interner,
+            &mut world.map,
+            &mut world.dirty_cells,
+            cell,
+            rules,
+            registry,
+        )
     {
+        //AreaDamage48A2C4..48A319 ends with the cleared cell's detach sweep
+        //(70D4A0), after remove_exploding_overlay's Recalc and AssignOrphaned.
+        world.stop_all_targeting_target(TargetKind::Cell(rx, ry), rules, run.effects());
         //48A34D: loop1/600h/z0/delay0 at the unchanged impact. The shared
         //nullable constructor preserves identity and constructor RNG order.
         if let Err(error) = emit_debris_anim(
@@ -3433,7 +3448,7 @@ fn continue_area_damage(
         );
     }
     // Firestorm ice: TS Explosion_Damage cracked ice after its particle
-    // system (Firestorm 2.0 0x4601b4..0x46024f, docs/ts-ice.md). Break_Ice's
+    // system (Firestorm 2.0 0x4601b4..0x46024f, docs/en/ts-ice.md). Break_Ice's
     // occupant passes go before Recalc_Ice.
     let ice = explosion_ice(
         &world.substrate.entities,
@@ -3619,7 +3634,9 @@ fn ares_damage_occupants(
             .map_or(0, |building| {
                 building.passenger_role().occupants().ids().len() as i32
             });
-        world.raise_module_garrison_left(rules, context.effects(), building_id, victim, inside);
+        for event in ModuleEvent::garrison_left(building_id, victim, inside) {
+            world.raise_module_event(rules, context.effects(), event);
+        }
         crate::sim::passenger::garrison_eject::uninit_garrison_passenger_without_exit(
             &mut world.substrate.entities,
             &mut world.substrate.call_follow_ups,
@@ -4780,8 +4797,11 @@ pub(crate) fn commit_projectile_detonations_inline(
         }
         // Wasm module `Detonated` (RFC 0001 appendix 4.3) once the whole
         // detonation is done, only for a projectile that was fired.
-        if represented_bullet {
-            world.raise_module_detonated(rules, run.effects(), detonation);
+        if represented_bullet
+            && let Some(event) =
+                ModuleEvent::detonated(&world.trigger_runtime, &world.interner, rules, detonation)
+        {
+            world.raise_module_event(rules, run.effects(), event);
         }
     }
 }

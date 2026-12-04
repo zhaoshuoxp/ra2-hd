@@ -8,6 +8,7 @@ use super::{
 use crate::app::PlatformState;
 use crate::app::audio_runtime::AppAudioRuntime;
 use crate::app::diagnostics::state::DiagnosticsState;
+use crate::app::frontend::shell_art::ShellArt;
 use crate::app::frontend::shell_layout::ShellLayout;
 use crate::app::frontend::state::FrontendState;
 use crate::app::input::commands::{
@@ -130,15 +131,15 @@ pub(crate) fn sidebar_scroll_command(
 
 /// The local player's queue of record, in queue order (empty without a sim).
 pub(crate) fn local_queue_view(
-    frontend: &FrontendState,
     match_state: &MatchState,
+    rules: Option<&crate::rules::ruleset::RuleSet>,
 ) -> Vec<crate::sim::production::QueueItemView> {
     let Some(owner) = preferred_command_owner(&match_state.sim_runtime) else {
         return Vec::new();
     };
     match (
         match_state.sim_runtime.runtime().map(|rt| &rt.simulation),
-        crate::app::state::active_rules(frontend, match_state),
+        rules,
     ) {
         (Some(sim), Some(rules)) => {
             crate::sim::production::queue_view_for_owner(sim, rules, &owner)
@@ -182,6 +183,8 @@ fn sidebar_cameo_press(
     diag: &DiagnosticsState,
     frontend: &FrontendState,
     match_state: &mut MatchState,
+    rules_source: crate::app::shell_rules::RulesSource,
+    shell_rules: &crate::app::shell_rules::ShellRules,
     strings: &Strings,
     sounds: &mut UiSounds,
     settings: &RetailOptionsProfile,
@@ -190,13 +193,17 @@ fn sidebar_cameo_press(
     at_build_limit: bool,
     shift: bool,
 ) {
-    let Some(category) = crate::app::state::active_rules(frontend, match_state)
-        .and_then(|rules| rules.object(type_id))
-        .map(crate::sim::production::category_for_object)
+    let Some(category) =
+        crate::app::shell_rules::active_rules(rules_source, shell_rules, &match_state.sim_runtime)
+            .and_then(|rules| rules.object(type_id))
+            .map(crate::sim::production::category_for_object)
     else {
         return;
     };
-    let queue = local_queue_view(frontend, match_state);
+    let queue = local_queue_view(
+        match_state,
+        crate::app::shell_rules::active_rules(rules_source, shell_rules, &match_state.sim_runtime),
+    );
     let type_iid = local_interned(&match_state.sim_runtime, type_id);
     let linked_factory = preferred_command_owner(&match_state.sim_runtime).and_then(|owner| {
         let sim = &match_state.sim_runtime.runtime()?.simulation;
@@ -219,8 +226,9 @@ fn sidebar_cameo_press(
     let own_for_repeat = linked_factory.map(|(status, _)| status);
     // The scenario's rules, as the simulation reads them, not the Options
     // box: a change there waits for the next scenario.
-    let building_production_queue = crate::app::state::active_rules(frontend, match_state)
-        .is_some_and(|rules| rules.general.building_production_queue);
+    let building_production_queue =
+        crate::app::shell_rules::active_rules(rules_source, shell_rules, &match_state.sim_runtime)
+            .is_some_and(|rules| rules.general.building_production_queue);
     let click = sidebar_eva::cameo_click_with_queue(
         &queue,
         category,
@@ -285,6 +293,8 @@ fn sidebar_cameo_press(
             diag,
             frontend,
             match_state,
+            rules_source,
+            shell_rules,
             strings,
             sounds,
             settings,
@@ -301,6 +311,8 @@ fn sidebar_cameo_press(
                 diag,
                 frontend,
                 match_state,
+                rules_source,
+                shell_rules,
                 strings,
                 sounds,
                 settings,
@@ -341,8 +353,12 @@ fn sidebar_cameo_press(
             // (`[VERA] ShiftQueue=`) is ticked, `[VERA] ShiftQueueCount=` times,
             // and always when Ares plays in the game (`RuleSet::ares`; Ares.dll
             // 10064520, hook 0x6AB773).
-            let ares = crate::app::state::active_rules(frontend, match_state)
-                .is_some_and(|rules| rules.ares());
+            let ares = crate::app::shell_rules::active_rules(
+                rules_source,
+                shell_rules,
+                &match_state.sim_runtime,
+            )
+            .is_some_and(|rules| rules.ares());
             let repeat = sidebar_eva::produce_copies(
                 category,
                 own_for_repeat,
@@ -374,9 +390,13 @@ fn sidebar_cameo_press(
                         category,
                         type_iid?,
                         repeat,
-                        crate::app::state::active_rules(frontend, match_state)?
-                            .general
-                            .maximum_queued_objects,
+                        crate::app::shell_rules::active_rules(
+                            rules_source,
+                            shell_rules,
+                            &match_state.sim_runtime,
+                        )?
+                        .general
+                        .maximum_queued_objects,
                     )
                 })
                 .flatten();
@@ -396,6 +416,8 @@ fn sidebar_cameo_press(
                             diag,
                             frontend,
                             match_state,
+                            rules_source,
+                            shell_rules,
                             strings,
                             sounds,
                             settings,
@@ -409,6 +431,8 @@ fn sidebar_cameo_press(
                         diag,
                         frontend,
                         match_state,
+                        rules_source,
+                        shell_rules,
                         strings,
                         sounds,
                         settings,
@@ -422,6 +446,8 @@ fn sidebar_cameo_press(
                             diag,
                             frontend,
                             match_state,
+                            rules_source,
+                            shell_rules,
                             strings,
                             sounds,
                             settings,
@@ -436,6 +462,8 @@ fn sidebar_cameo_press(
                     diag,
                     frontend,
                     match_state,
+                    rules_source,
+                    shell_rules,
                     strings,
                     sounds,
                     settings,
@@ -451,6 +479,8 @@ fn sidebar_cameo_press(
                 diag,
                 frontend,
                 match_state,
+                rules_source,
+                shell_rules,
                 strings,
                 sounds,
                 settings,
@@ -465,6 +495,8 @@ fn sidebar_cameo_press(
                     diag,
                     frontend,
                     match_state,
+                    rules_source,
+                    shell_rules,
                     strings,
                     sounds,
                     settings,
@@ -480,6 +512,8 @@ fn sidebar_cameo_press(
                 diag,
                 frontend,
                 match_state,
+                rules_source,
+                shell_rules,
                 strings,
                 sounds,
                 settings,
@@ -500,7 +534,7 @@ fn sidebar_cameo_press(
                     // Select6AB2CC reads this linked Factory's actual product;
                     // an older cameo can still refer to a rearmed Factory.
                     let (held_type, held) = linked_factory?.1?;
-                    let builder = ready_cameo_factory(sim, rules, held)?;
+                    let builder = crate::sim::production::ready_cameo_factory(sim, rules, held)?;
                     Some((
                         owner_id,
                         held,
@@ -519,6 +553,8 @@ fn sidebar_cameo_press(
                     diag,
                     frontend,
                     match_state,
+                    rules_source,
+                    shell_rules,
                     strings,
                     sounds,
                     settings,
@@ -557,6 +593,8 @@ fn sidebar_cameo_press(
                         diag,
                         frontend,
                         match_state,
+                        rules_source,
+                        shell_rules,
                         strings,
                         sounds,
                         settings,
@@ -576,6 +614,8 @@ fn sidebar_cameo_press(
                     renderer,
                     frontend,
                     match_state,
+                    rules_source,
+                    shell_rules,
                     settings,
                     builder,
                 );
@@ -589,6 +629,8 @@ fn sidebar_cameo_press(
                     diag,
                     frontend,
                     match_state,
+                    rules_source,
+                    shell_rules,
                     strings,
                     sounds,
                     settings,
@@ -602,43 +644,23 @@ fn sidebar_cameo_press(
     }
 }
 
-/// The factory a ready cameo's click places `held` from: the product's
-/// `ObjectClass::FindFactory(0, 0)` (`0x005F5C20`, called at `0x006AB31A`),
-/// or with Ares `HouseExt::FindFactory(owner, type, 0, 1, 0, 1)`
-/// (SidebarClass_ProcessCameoClick_Power, Ares.dll `10025170`, hook
-/// `0x006AB312`). None where Ares ends the click because only factories
-/// without power fit (`0x006AB95A`): no abandon and no EVA follow.
-pub(in crate::app::input) fn ready_cameo_factory(
-    sim: &crate::sim::world::Simulation,
-    rules: &crate::rules::ruleset::RuleSet,
-    held: u64,
-) -> Option<Option<u64>> {
-    use crate::sim::production::AresObjectFactory;
-    if !rules.ares_form() {
-        return Some(sim.object_find_factory(rules, held, false, false));
-    }
-    match crate::sim::production::ares_object_factory(sim, rules, held) {
-        AresObjectFactory::Unpowered => None,
-        AresObjectFactory::Missing => Some(None),
-        AresObjectFactory::Found(id) => Some(Some(id)),
-    }
-}
-
 pub(crate) fn apply_sidebar_action(
     platform: &mut PlatformState,
     config: &crate::app::config::Config,
     renderer: &RendererState,
     diag: &DiagnosticsState,
+    shell_art: &mut ShellArt,
     frontend: &mut FrontendState,
     dialogs: &mut DialogController,
     shell_layout: &ShellLayout,
     match_state: &mut MatchState,
+    rules_source: crate::app::shell_rules::RulesSource,
+    shell_rules: &crate::app::shell_rules::ShellRules,
     process_assets: &ProcessAssets,
     strings: &Strings,
     audio: &mut AppAudioRuntime,
     persistence: &PersistenceState,
     settings: &mut RetailOptionsProfile,
-    startup: &crate::app::startup::Startup,
     action: SidebarAction,
 ) {
     apply_sidebar_action_inner(
@@ -646,16 +668,18 @@ pub(crate) fn apply_sidebar_action(
         config,
         renderer,
         diag,
+        shell_art,
         frontend,
         dialogs,
         shell_layout,
         match_state,
+        rules_source,
+        shell_rules,
         process_assets,
         strings,
         audio,
         persistence,
         settings,
-        startup,
         action,
     );
     super::commands::reconcile_paid_super_weapon_cursor(match_state);
@@ -666,16 +690,18 @@ fn apply_sidebar_action_inner(
     config: &crate::app::config::Config,
     renderer: &RendererState,
     diag: &DiagnosticsState,
+    shell_art: &mut ShellArt,
     frontend: &mut FrontendState,
     dialogs: &mut DialogController,
     shell_layout: &ShellLayout,
     match_state: &mut MatchState,
+    rules_source: crate::app::shell_rules::RulesSource,
+    shell_rules: &crate::app::shell_rules::ShellRules,
     process_assets: &ProcessAssets,
     strings: &Strings,
     audio: &mut AppAudioRuntime,
     persistence: &PersistenceState,
     settings: &mut RetailOptionsProfile,
-    startup: &crate::app::startup::Startup,
     action: SidebarAction,
 ) {
     if crate::app::input::campaign_input::is_locked(match_state) {
@@ -690,31 +716,35 @@ fn apply_sidebar_action_inner(
             platform,
             config,
             renderer,
+            shell_art,
             frontend,
             dialogs,
             shell_layout,
             match_state,
+            rules_source,
+            shell_rules,
             process_assets,
             strings,
             audio,
             persistence,
             settings,
-            startup,
         ),
         SidebarAction::OpenDiplomacy => crate::app::input::diplomacy::open(
             platform,
             config,
             renderer,
+            shell_art,
             frontend,
             dialogs,
             shell_layout,
             match_state,
+            rules_source,
+            shell_rules,
             process_assets,
             strings,
             audio,
             persistence,
             settings,
-            startup,
             crate::app::input::diplomacy::DiplomacyRequest::SidebarButton,
         ),
         SidebarAction::SelectTab(tab) => {
@@ -739,6 +769,8 @@ fn apply_sidebar_action_inner(
                 diag,
                 frontend,
                 match_state,
+                rules_source,
+                shell_rules,
                 strings,
                 &mut sounds,
                 settings,
@@ -748,9 +780,12 @@ fn apply_sidebar_action_inner(
                 shift,
             );
             play_ui_sounds(
-                frontend,
-                match_state,
-                process_assets,
+                crate::app::shell_rules::active_rules(
+                    rules_source,
+                    shell_rules,
+                    &match_state.sim_runtime,
+                ),
+                process_assets.audio_catalog(),
                 &mut audio.sfx_player,
                 sounds,
             );
@@ -763,6 +798,8 @@ fn apply_sidebar_action_inner(
                 diag,
                 frontend,
                 match_state,
+                rules_source,
+                shell_rules,
                 strings,
                 &mut sounds,
                 settings,
@@ -771,9 +808,12 @@ fn apply_sidebar_action_inner(
                 true,
             );
             play_ui_sounds(
-                frontend,
-                match_state,
-                process_assets,
+                crate::app::shell_rules::active_rules(
+                    rules_source,
+                    shell_rules,
+                    &match_state.sim_runtime,
+                ),
+                process_assets.audio_catalog(),
                 &mut audio.sfx_player,
                 sounds,
             );
@@ -797,8 +837,12 @@ fn apply_sidebar_action_inner(
             {
                 // NPatch (NPExt item 89, #2940): either selection-mode toggle
                 // also drops the bare Super pointer.
-                if crate::app::state::active_rules(frontend, match_state)
-                    .is_some_and(|rules| rules.npatch_fixes())
+                if crate::app::shell_rules::active_rules(
+                    rules_source,
+                    shell_rules,
+                    &match_state.sim_runtime,
+                )
+                .is_some_and(|rules| rules.npatch_fixes())
                     && match_state.input.armed_super_weapon_type().is_some()
                 {
                     match_state.input.targeting_mode = None;
@@ -811,6 +855,8 @@ fn apply_sidebar_action_inner(
                     diag,
                     frontend,
                     match_state,
+                    rules_source,
+                    shell_rules,
                     strings,
                     &mut sounds,
                     settings,
@@ -818,9 +864,12 @@ fn apply_sidebar_action_inner(
                     false,
                 );
                 play_ui_sounds(
-                    frontend,
-                    match_state,
-                    process_assets,
+                    crate::app::shell_rules::active_rules(
+                        rules_source,
+                        shell_rules,
+                        &match_state.sim_runtime,
+                    ),
+                    process_assets.audio_catalog(),
                     &mut audio.sfx_player,
                     sounds,
                 );
@@ -834,14 +883,19 @@ fn apply_sidebar_action_inner(
                 diag,
                 frontend,
                 match_state,
+                rules_source,
+                shell_rules,
                 strings,
                 &mut sounds,
                 settings,
             );
             play_ui_sounds(
-                frontend,
-                match_state,
-                process_assets,
+                crate::app::shell_rules::active_rules(
+                    rules_source,
+                    shell_rules,
+                    &match_state.sim_runtime,
+                ),
+                process_assets.audio_catalog(),
                 &mut audio.sfx_player,
                 sounds,
             );

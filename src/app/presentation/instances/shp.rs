@@ -81,7 +81,7 @@ pub(crate) struct ShpInputs<'a> {
     pub house_colors: &'a crate::map::houses::HouseColorMap,
     /// The loaded BUILDNGZ frame's offset in its canvas.
     pub building_zshape: Option<(i32, i32)>,
-    /// VERA-only, experimental (`docs/picture-model-art.md`): the frame's
+    /// VERA-only, experimental (`docs/en/picture-model-art.md`): the frame's
     /// model drawing, for a building whose voxel guns' art declares
     /// `Model=`; None draws no model.
     pub model_frame: Option<&'a std::cell::RefCell<crate::render::model_draw::ModelFrame>>,
@@ -118,6 +118,7 @@ pub(crate) fn shp_inputs<'a>(
     renderer: &'a RendererState,
     frontend: &'a FrontendState,
     match_state: &'a MatchState,
+    rules: Option<&'a crate::rules::ruleset::RuleSet>,
     process_assets: &'a ProcessAssets,
     settings: &RetailOptionsProfile,
     local_owner: Option<&'a str>,
@@ -150,8 +151,7 @@ pub(crate) fn shp_inputs<'a>(
         zshape_skips: &presentation.zshape_skips,
         depth_tested_images: super::units::DepthTestedImages::of(
             renderer.unit_frame.poses(),
-            frontend,
-            match_state,
+            rules,
             process_assets,
         ),
         camera,
@@ -821,7 +821,7 @@ pub(crate) fn shp_visitor<'a>(
         });
         // Firestorm 2.0 `InfantryClass::Get_Image_Data` 0x004D9030: a man
         // doing Struggle draws `[AudioVisual] WebbedInfantry=`'s image, at
-        // his own Struggle frame (docs/ts-webs.md). The atlas plans it for
+        // his own Struggle frame (docs/en/ts-webs.md). The atlas plans it for
         // each type with a Struggle record.
         let webbed_image = entity
             .infantry_sprite_pose()
@@ -1397,7 +1397,7 @@ pub(crate) fn shp_visitor<'a>(
             }
         }
         if entity.category() == EntityCategory::Structure {
-            // VERA-only, experimental (docs/picture-model-art.md): guns whose
+            // VERA-only, experimental (docs/en/picture-model-art.md): guns whose
             // art declares `Model=` draw the model; `Some(None)`, a refused
             // model, draws nothing. None keeps the VXL path below.
             let gun_model = object_type
@@ -1897,7 +1897,7 @@ fn building_voxel_turret_visible(
 /// (`0x0043E2FA`): the turret's modulo its frame count, the barrel's
 /// modulo its own when there is no turret, else zero. A count is None for
 /// a part that is not there. Shared by the VXL guns and, VERA-only and
-/// experimental (`docs/picture-model-art.md`), a declared model's.
+/// experimental (`docs/en/picture-model-art.md`), a declared model's.
 pub(super) fn building_gun_frames(
     frame_counter: i32,
     turret: Option<u32>,
@@ -2379,6 +2379,7 @@ pub(crate) fn build_building_anim_instances(
     renderer: &RendererState,
     frontend: &FrontendState,
     match_state: &MatchState,
+    rules: Option<&crate::rules::ruleset::RuleSet>,
     admission: super::helpers::TacticalAdmission,
     objects: &mut PlannedObjects,
     order: &NativeDisplayOrder,
@@ -2386,7 +2387,7 @@ pub(crate) fn build_building_anim_instances(
     let (Some(runtime), Some(atlas), Some(rules)) = (
         match_state.sim_runtime.presentation(),
         match_state.match_presentation.sprite_atlas.as_ref(),
-        crate::app::state::active_rules(frontend, match_state),
+        rules,
     ) else {
         return;
     };
@@ -2496,17 +2497,7 @@ pub(crate) fn build_building_anim_instances(
             building,
             &slot_anims,
             &mut anim_types,
-            &|id| {
-                anim_colour_word(
-                    frontend,
-                    match_state,
-                    sim,
-                    frame,
-                    cells.as_ref(),
-                    &shrouded,
-                    id,
-                )
-            },
+            &|id| anim_colour_word(Some(rules), sim, frame, cells.as_ref(), &shrouded, id),
             axis.origin_y,
             axis.world_height,
             viewport,
@@ -2811,19 +2802,14 @@ fn emit_building_anims(
 /// with that cell's shroud; any other anim none. The lookup is read, not
 /// executed: the oracle's rows stub the cell.
 fn anim_colour_word(
-    frontend: &FrontendState,
-    match_state: &MatchState,
+    rules: Option<&crate::rules::ruleset::RuleSet>,
     sim: &crate::sim::world::Simulation,
     frame: &crate::app::presentation::frame::PresentationFrame,
     cells: Option<&crate::map::resolved_terrain::NativeCellQuery<'_>>,
     shrouded: &impl Fn((u16, u16)) -> bool,
     anim: u64,
 ) -> u16 {
-    let (Some(rules), Some(cells), Some(coord)) = (
-        crate::app::state::active_rules(frontend, match_state),
-        cells,
-        frame.anim_coord(anim),
-    ) else {
+    let (Some(rules), Some(cells), Some(coord)) = (rules, cells, frame.anim_coord(anim)) else {
         return 0;
     };
     if !sim
@@ -3002,8 +2988,8 @@ fn emit_unit_terrain_body(
 }
 
 pub(crate) fn resolve_object_shp_frame(
-    frontend: &FrontendState,
     match_state: &MatchState,
+    rules: Option<&crate::rules::ruleset::RuleSet>,
     type_id: &str,
     entity: &crate::app::presentation::frame::ObjectRecord,
     cells: Option<&crate::map::resolved_terrain::NativeCellQuery<'_>>,
@@ -3013,7 +2999,7 @@ pub(crate) fn resolve_object_shp_frame(
     let facing = entity.pose.body;
     resolve_object_shp_frame_with_facing(
         match_state.sim_runtime.presentation(),
-        crate::app::state::active_rules(frontend, match_state),
+        rules,
         type_id,
         entity,
         facing,

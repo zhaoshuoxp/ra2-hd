@@ -1,4 +1,4 @@
-//! The presentation frame (docs/sim-thread.md): the objects as drawing reads
+//! The presentation frame (docs/en/sim-thread.md): the objects as drawing reads
 //! them, captured once per world state instead of read from the world while
 //! drawing.
 //!
@@ -270,6 +270,7 @@ struct Answers {
     is_fully_deployed: bool,
     unit_deploying: bool,
     current_turret_index: i32,
+    #[cfg(feature = "phobos")]
     current_weapon_number: i32,
     is_falling_down: bool,
     is_warped_out: bool,
@@ -301,6 +302,7 @@ impl Answers {
             is_fully_deployed: entity.is_fully_deployed(),
             unit_deploying: entity.unit_deploying(),
             current_turret_index: entity.current_turret_index(),
+            #[cfg(feature = "phobos")]
             current_weapon_number: entity.current_weapon_number(),
             is_falling_down: entity.is_falling_down(),
             is_warped_out: entity.is_warped_out(),
@@ -454,7 +456,6 @@ pub(crate) struct Place {
     /// `Simulation::ares_is_operated`.
     pub(crate) ares_operated: bool,
     /// `Simulation::airstrike_laser_target_color`.
-    #[cfg(feature = "phobos")]
     pub(crate) airstrike_laser_target_color: i32,
 }
 
@@ -463,7 +464,6 @@ pub(crate) struct Place {
 pub(crate) struct AirstrikeDesignation {
     pub(crate) coords: [crate::sim::components::DriveCoord; 2],
     /// `Simulation::airstrike_line_color`.
-    #[cfg(feature = "phobos")]
     pub(crate) color: [u8; 3],
 }
 
@@ -475,7 +475,6 @@ impl AirstrikeDesignation {
         }
         Some(Self {
             coords: at.sim.airstrike_designation_coordinates(id, at.rules())?,
-            #[cfg(feature = "phobos")]
             color: at.sim.airstrike_line_color(id, at.rules()),
         })
     }
@@ -641,7 +640,6 @@ impl Place {
             // Read only by the DeactivateDim lighting, which runs when Ares plays.
             ares_operated: at.rules().ares()
                 && sim.ares_is_operated(entity.stable_id(), at.rules()),
-            #[cfg(feature = "phobos")]
             airstrike_laser_target_color: sim
                 .airstrike_laser_target_color(entity.stable_id(), at.rules()),
             contact0: entity
@@ -898,6 +896,7 @@ impl ObjectRecord {
         self.answers.current_turret_index
     }
 
+    #[cfg(feature = "phobos")]
     pub(crate) fn current_weapon_number(&self) -> i32 {
         self.answers.current_weapon_number
     }
@@ -950,10 +949,6 @@ impl ObjectRecord {
         self.answers.has_airstrike_marker
     }
 
-    pub(crate) fn building_cloak_stage(&self) -> u8 {
-        self.answers.building_cloak_stage
-    }
-
     pub(crate) fn driver_killed(&self) -> bool {
         self.answers.driver_killed
     }
@@ -970,11 +965,6 @@ impl ObjectRecord {
     /// vt+0x37C IsUnderEMP ([`GameEntity::is_under_emp`]).
     pub(crate) fn is_under_emp(&self) -> bool {
         self.answers.is_under_emp
-    }
-
-    /// `GameEntity::voxel_recoil`, which the pose holds.
-    pub(crate) fn voxel_recoil(&self) -> ([f32; 2], bool) {
-        self.pose.recoil
     }
 
     #[cfg(feature = "phobos")]

@@ -86,10 +86,11 @@ pub(crate) struct WolLoginAccepted {
     /// The message of the day the login sink stores in `[0xB73AE0]`.
     pub(crate) motd: String,
     /// VERA: the lobby lets a room's players visit the public lobby
-    /// (docs/lobby-protocol.md "Visiting the lobby").
+    /// (docs/en/lobby-protocol.md "Visiting the lobby").
     pub(crate) lobby_visits: bool,
-    /// VERA: the lobby offers `campaign_rooms` (docs/lobby-protocol.md).
+    /// VERA: the lobby offers `campaign_rooms` (docs/en/lobby-protocol.md).
     pub(crate) campaign_rooms: bool,
+    pub(crate) official_rulesets: bool,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -108,7 +109,7 @@ pub(crate) enum WolServiceRequest {
     /// `0x007864C0`: API+0x14 with the selected record, the nickname and
     /// password copied into it (+0xE4/+0xEE) and the changed byte. VERA
     /// online: an empty password enters as a guest or, with `remember`, as
-    /// the account this computer remembers (docs/lobby-protocol.md
+    /// the account this computer remembers (docs/en/lobby-protocol.md
     /// "Accounts").
     Connect {
         server: WolServer,
@@ -154,7 +155,7 @@ pub(crate) enum WolServiceRequest {
     /// API+0x24: leave the current channel.
     LeaveChannel,
     /// VERA: a game room's member also joins the public lobby to look round
-    /// it, staying in the room (docs/lobby-protocol.md "Visiting the lobby").
+    /// it, staying in the room (docs/en/lobby-protocol.md "Visiting the lobby").
     VisitLobby,
     /// VERA: the visitor leaves the public lobby for their room.
     EndVisit,
@@ -282,7 +283,7 @@ pub(crate) struct WolHighScoreRecord {
     pub(crate) coop: u32,
 }
 
-/// VERA online: one running match (docs/lobby-protocol.md "Watching"), with
+/// VERA online: one running match (docs/en/lobby-protocol.md "Watching"), with
 /// what the game list shows and who plays it: one the player can watch, or
 /// one the list shows only as running.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -345,7 +346,7 @@ pub(crate) enum WolServiceEvent {
     RoomReopened(super::lobby::WolJoined),
     /// VERA: the host left and the lobby made `name` the game room's host,
     /// this user or another, with the room renamed for them where it was
-    /// named as games name rooms (`host_changed`, docs/lobby-protocol.md
+    /// named as games name rooms (`host_changed`, docs/en/lobby-protocol.md
     /// "Host handover").
     HostChanged {
         name: String,
@@ -668,6 +669,8 @@ impl WolVisit {
     /// silent limit): the dialog path shows `[0xB77AD0]` and returns 0;
     /// the silent path goes on to `0x10F`.
     fn connect_failed(&mut self) -> WolStep {
+        crate::util::android_autofill::cancel();
+        crate::util::android_credentials::clear_loaded();
         match self.flow.take() {
             Some(flow) if flow.auto => WolStep::AutoLoginFailed,
             _ => self.failed_login_box(),
@@ -744,6 +747,7 @@ impl WolVisit {
                 self.motd = Some(accepted.motd);
                 self.lobby_visits = accepted.lobby_visits;
                 self.lobby_campaign_rooms = accepted.campaign_rooms;
+                self.lobby_official_rulesets = accepted.official_rulesets;
                 self.authenticated = true;
                 // The connect clears [0xB77DC0] (0x007867E6) and the login
                 // sink [0xB77DC2] (0x007A559D).
@@ -909,6 +913,7 @@ fn after_server_list(state: &mut AppState) {
         .is_some_and(|visit| visit.provider == WolProvider::Online)
     {
         super::login::open(
+            &mut state.shell_art,
             &mut state.frontend,
             &mut state.dialogs,
             &state.shell_layout,
@@ -967,6 +972,7 @@ fn after_server_list(state: &mut AppState) {
     }
     prepare_login_dialog(&mut state.frontend, state.config.game_config());
     super::login::open(
+        &mut state.shell_art,
         &mut state.frontend,
         &mut state.dialogs,
         &state.shell_layout,
@@ -1039,7 +1045,7 @@ pub(super) fn begin_connect(state: &mut AppState) {
         Some(server) => connect(&mut state.frontend, server, false, persona.locale),
         None => {
             visit.flow = None;
-            visit.failed_login_box()
+            visit.connect_failed()
         }
     };
     apply(state, step);
@@ -1067,6 +1073,10 @@ pub(crate) fn service_event(state: &mut AppState, event: WolServiceEvent) {
         }
         WolServiceEvent::Page { from, text, ansi } => {
             let mut sounds = UiSounds::default();
+            let rules_source = crate::app::shell_rules::RulesSource::of(
+                state.frontend.shell_route,
+                &state.frontend.screen,
+            );
             super::lobby::page_received(
                 &mut state.frontend,
                 &mut state.dialogs,
@@ -1074,6 +1084,8 @@ pub(crate) fn service_event(state: &mut AppState, event: WolServiceEvent) {
                 &state.maps,
                 &state.platform,
                 &mut state.match_state,
+                rules_source,
+                &state.shell_rules,
                 &state.process_assets,
                 &state.strings,
                 &state.renderer,
@@ -1085,9 +1097,15 @@ pub(crate) fn service_event(state: &mut AppState, event: WolServiceEvent) {
                 ansi,
             );
             play_ui_sounds(
-                &state.frontend,
-                &state.match_state,
-                &state.process_assets,
+                crate::app::shell_rules::active_rules(
+                    crate::app::shell_rules::RulesSource::of(
+                        state.frontend.shell_route,
+                        &state.frontend.screen,
+                    ),
+                    &state.shell_rules,
+                    &state.match_state.sim_runtime,
+                ),
+                state.process_assets.audio_catalog(),
                 &mut state.audio.sfx_player,
                 sounds,
             );
@@ -1095,6 +1113,10 @@ pub(crate) fn service_event(state: &mut AppState, event: WolServiceEvent) {
         }
         WolServiceEvent::PageResult(result) => {
             let mut sounds = UiSounds::default();
+            let rules_source = crate::app::shell_rules::RulesSource::of(
+                state.frontend.shell_route,
+                &state.frontend.screen,
+            );
             super::lobby::page_result(
                 &mut state.frontend,
                 &mut state.dialogs,
@@ -1102,6 +1124,8 @@ pub(crate) fn service_event(state: &mut AppState, event: WolServiceEvent) {
                 &state.maps,
                 &state.platform,
                 &mut state.match_state,
+                rules_source,
+                &state.shell_rules,
                 &state.process_assets,
                 &state.strings,
                 &state.renderer,
@@ -1111,9 +1135,15 @@ pub(crate) fn service_event(state: &mut AppState, event: WolServiceEvent) {
                 result,
             );
             play_ui_sounds(
-                &state.frontend,
-                &state.match_state,
-                &state.process_assets,
+                crate::app::shell_rules::active_rules(
+                    crate::app::shell_rules::RulesSource::of(
+                        state.frontend.shell_route,
+                        &state.frontend.screen,
+                    ),
+                    &state.shell_rules,
+                    &state.match_state.sim_runtime,
+                ),
+                state.process_assets.audio_catalog(),
                 &mut state.audio.sfx_player,
                 sounds,
             );
@@ -1130,6 +1160,14 @@ pub(crate) fn service_event(state: &mut AppState, event: WolServiceEvent) {
             options,
             sent_at,
         } => {
+            let rules = crate::app::shell_rules::active_rules(
+                crate::app::shell_rules::RulesSource::of(
+                    state.frontend.shell_route,
+                    &state.frontend.screen,
+                ),
+                &state.shell_rules,
+                &state.match_state.sim_runtime,
+            );
             super::lobby::message_received(
                 &mut state.frontend,
                 &mut state.dialogs,
@@ -1137,6 +1175,7 @@ pub(crate) fn service_event(state: &mut AppState, event: WolServiceEvent) {
                 &state.maps,
                 state.config.game_config(),
                 &state.match_state,
+                rules,
                 &state.process_assets,
                 &state.strings,
                 &state.renderer,
@@ -1164,6 +1203,14 @@ pub(crate) fn service_event(state: &mut AppState, event: WolServiceEvent) {
             action,
             sent_at,
         } => {
+            let rules = crate::app::shell_rules::active_rules(
+                crate::app::shell_rules::RulesSource::of(
+                    state.frontend.shell_route,
+                    &state.frontend.screen,
+                ),
+                &state.shell_rules,
+                &state.match_state.sim_runtime,
+            );
             super::lobby::message_received(
                 &mut state.frontend,
                 &mut state.dialogs,
@@ -1171,6 +1218,7 @@ pub(crate) fn service_event(state: &mut AppState, event: WolServiceEvent) {
                 &state.maps,
                 state.config.game_config(),
                 &state.match_state,
+                rules,
                 &state.process_assets,
                 &state.strings,
                 &state.renderer,
@@ -1192,6 +1240,10 @@ pub(crate) fn service_event(state: &mut AppState, event: WolServiceEvent) {
         }
         WolServiceEvent::Located(result) => {
             let mut sounds = UiSounds::default();
+            let rules_source = crate::app::shell_rules::RulesSource::of(
+                state.frontend.shell_route,
+                &state.frontend.screen,
+            );
             super::lobby::located(
                 &mut state.frontend,
                 &mut state.dialogs,
@@ -1199,6 +1251,8 @@ pub(crate) fn service_event(state: &mut AppState, event: WolServiceEvent) {
                 &state.maps,
                 &state.platform,
                 &mut state.match_state,
+                rules_source,
+                &state.shell_rules,
                 &state.process_assets,
                 &state.strings,
                 &state.renderer,
@@ -1208,9 +1262,15 @@ pub(crate) fn service_event(state: &mut AppState, event: WolServiceEvent) {
                 result,
             );
             play_ui_sounds(
-                &state.frontend,
-                &state.match_state,
-                &state.process_assets,
+                crate::app::shell_rules::active_rules(
+                    crate::app::shell_rules::RulesSource::of(
+                        state.frontend.shell_route,
+                        &state.frontend.screen,
+                    ),
+                    &state.shell_rules,
+                    &state.match_state.sim_runtime,
+                ),
+                state.process_assets.audio_catalog(),
                 &mut state.audio.sfx_player,
                 sounds,
             );
@@ -1230,12 +1290,21 @@ pub(crate) fn service_event(state: &mut AppState, event: WolServiceEvent) {
             return;
         }
         WolServiceEvent::ChannelBan { name, banned } => {
+            let rules = crate::app::shell_rules::active_rules(
+                crate::app::shell_rules::RulesSource::of(
+                    state.frontend.shell_route,
+                    &state.frontend.screen,
+                ),
+                &state.shell_rules,
+                &state.match_state.sim_runtime,
+            );
             super::lobby::channel_ban(
                 &mut state.frontend,
                 &mut state.dialogs,
                 &state.shell_layout,
                 &state.maps,
                 &state.match_state,
+                rules,
                 &state.process_assets,
                 &state.strings,
                 &state.renderer,
@@ -1438,12 +1507,21 @@ fn apply(state: &mut AppState, step: WolStep) {
             if visit.mode == Some(WolMode::MyInformation) {
                 // 0x797640 closed 0xC4 itself.
                 visit.page = WolPage::Backdrop { wait: None };
+                let rules = crate::app::shell_rules::active_rules(
+                    crate::app::shell_rules::RulesSource::of(
+                        state.frontend.shell_route,
+                        &state.frontend.screen,
+                    ),
+                    &state.shell_rules,
+                    &state.match_state.sim_runtime,
+                );
                 super::my_info::open(
+                    &mut state.shell_art,
                     &mut state.frontend,
                     &mut state.dialogs,
                     &state.shell_layout,
                     state.config.game_config(),
-                    &state.match_state,
+                    rules,
                     &state.process_assets,
                     &state.strings,
                     &state.renderer,
@@ -1454,6 +1532,7 @@ fn apply(state: &mut AppState, step: WolStep) {
             }
         }
         WolStep::OpenLogin => super::login::open(
+            &mut state.shell_art,
             &mut state.frontend,
             &mut state.dialogs,
             &state.shell_layout,
@@ -1491,6 +1570,7 @@ fn connected_persona(
 /// `0x007864C0`'s success continuation (`0x00786795..0x00786A48`), up to
 /// the locale wait.
 fn connect_succeeded(state: &mut AppState) {
+    crate::util::android_autofill::commit();
     // 0xC4 closes. API+0xD4(0x10010) has no service request.
     if let Some(visit) = state.frontend.wol.as_mut() {
         visit.page = WolPage::Backdrop { wait: None };
@@ -1499,6 +1579,7 @@ fn connect_succeeded(state: &mut AppState) {
     if !App::prepare_multiplayer_settings(
         &mut state.frontend,
         &mut state.match_state,
+        &mut state.shell_rules,
         &mut state.process_assets,
         &state.random,
         crate::app::match_runtime::session::SessionMode::Wol,
@@ -2006,6 +2087,7 @@ mod tests {
                 motd: "Welcome".into(),
                 lobby_visits: false,
                 campaign_rooms: true,
+                official_rulesets: false,
             }))),
             WolStep::Accepted
         );

@@ -72,6 +72,8 @@ pub(super) fn project_games(
     shell_layout: &ShellLayout,
     maps: &Maps,
     match_state: &mut MatchState,
+    rules_source: crate::app::shell_rules::RulesSource,
+    shell_rules: &crate::app::shell_rules::ShellRules,
     process_assets: &ProcessAssets,
     strings: &Strings,
     sounds: &mut UiSounds,
@@ -95,6 +97,8 @@ pub(super) fn project_games(
         shell_layout,
         maps,
         match_state,
+        rules_source,
+        shell_rules,
         process_assets,
         strings,
         sounds,
@@ -109,6 +113,8 @@ pub(super) fn drain_requests(
     shell_layout: &ShellLayout,
     maps: &Maps,
     match_state: &mut MatchState,
+    rules_source: crate::app::shell_rules::RulesSource,
+    shell_rules: &crate::app::shell_rules::ShellRules,
     process_assets: &ProcessAssets,
     strings: &Strings,
     sounds: &mut UiSounds,
@@ -127,6 +133,8 @@ pub(super) fn drain_requests(
             shell_layout,
             maps,
             match_state,
+            rules_source,
+            shell_rules,
             process_assets,
             strings,
             sounds,
@@ -157,6 +165,8 @@ pub(super) fn drain_requests(
             shell_layout,
             maps,
             match_state,
+            rules_source,
+            shell_rules,
             process_assets,
             strings,
             sounds,
@@ -170,6 +180,8 @@ pub(super) fn drain_requests(
             shell_layout,
             maps,
             match_state,
+            rules_source,
+            shell_rules,
             process_assets,
             strings,
             sounds,
@@ -184,6 +196,8 @@ fn lobby_request(
     shell_layout: &ShellLayout,
     maps: &Maps,
     match_state: &mut MatchState,
+    rules_source: crate::app::shell_rules::RulesSource,
+    shell_rules: &crate::app::shell_rules::ShellRules,
     process_assets: &ProcessAssets,
     strings: &Strings,
     sounds: &mut UiSounds,
@@ -212,6 +226,8 @@ fn lobby_request(
                 shell_layout,
                 maps,
                 match_state,
+                rules_source,
+                shell_rules,
                 process_assets,
                 strings,
                 sounds,
@@ -277,6 +293,8 @@ fn lobby_request(
                     shell_layout,
                     maps,
                     match_state,
+                    rules_source,
+                    shell_rules,
                     process_assets,
                     strings,
                     sounds,
@@ -474,7 +492,10 @@ fn join_denial(
         && match_state.session.network_newcomer_ai_seat().is_none()
     {
         Some(1)
-    } else if Some(request.compatibility) != compatibility(process_assets) {
+    } else if request.compatibility.field_0x4f != crate::ui::wol_lobby::EX_INFO_VERSION as u32
+        || (match_state.session.campaign_room().is_some()
+            && Some(request.compatibility) != compatibility(process_assets))
+    {
         Some(6)
     } else if request.version.maximum < crate::net::lan_messages::LanVersionInterval::RETAIL.minimum
     {

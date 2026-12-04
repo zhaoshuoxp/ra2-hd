@@ -6,6 +6,7 @@ use anyhow::Context;
 
 use crate::app::frontend::startup_options::{RetailStartupOptions, ScreenSize};
 use crate::app::persistence::options_profile::{RetailOptionsLoad, RetailOptionsProfile};
+use crate::render::cursor_atlas::{build_ra2_shell_cursor, build_software_cursor};
 
 use super::{
     ActiveEventLoop, App, AppState, Arc, AssetManager, BTreeMap, BasicSection,
@@ -457,6 +458,7 @@ impl App {
         personal_rules.set_terrain_deformation(options_profile.terrain_deformation());
         personal_rules.set_superweapon_limit(i32::from(options_profile.superweapon_limit()));
         personal_rules.set_building_production_queue(options_profile.building_production_queue());
+        personal_rules.set_original_ai(options_profile.original_ai());
         personal_rules.set_wasm_budget(options_profile.wasm_budget());
         // The Ares setting holds for the whole launch, as the mod does.
         let ares_setting = spawn_ares.unwrap_or(options_profile.ares());
@@ -479,6 +481,15 @@ impl App {
             log::info!(
                 "NPatch setting for this start: {}",
                 npatch_setting.ini_value()
+            );
+        }
+        // The Phobos setting holds for the whole launch too; the rules the
+        // manager selects carry it into every game (`RuleSet::phobos`).
+        let phobos_setting = options_profile.phobos();
+        if phobos_setting != crate::util::phobos_launch::PhobosSetting::Auto {
+            log::info!(
+                "Phobos setting for this start: {}",
+                phobos_setting.ini_value()
             );
         }
         // Before the first CSF load below, which layers this language over it.
@@ -787,6 +798,7 @@ impl App {
                 ares_setting,
                 kratos_setting,
                 npatch_setting,
+                phobos_setting,
             )
         };
         #[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
@@ -818,6 +830,7 @@ impl App {
         ares_setting: crate::util::ares_launch::AresSetting,
         kratos_setting: crate::util::kratos_launch::KratosSetting,
         npatch_setting: crate::util::npatch_launch::NpatchSetting,
+        phobos_setting: crate::util::phobos_launch::PhobosSetting,
     ) -> Result<InitializationStep> {
         let crate::app::renderer_state::RendererParts {
             batch_renderer,
@@ -853,6 +866,7 @@ impl App {
         if let Some(assets) = &mut startup_asset_manager {
             assets.set_kratos_setting(kratos_setting);
             assets.set_npatch_setting(npatch_setting);
+            assets.set_phobos_setting(phobos_setting);
             assets.open_for_play();
         }
         // Native process startup seeds Scenario before the MPModes loader. The
@@ -976,7 +990,8 @@ impl App {
             .with_personal_rules(personal_rules)
             .with_ares_setting(ares_setting)
             .with_kratos_setting(kratos_setting)
-            .with_npatch_setting(npatch_setting);
+            .with_npatch_setting(npatch_setting)
+            .with_phobos_setting(phobos_setting);
             let strings = crate::app::strings::Strings::new(startup_csf);
             let (startup_rules, startup_rules_projection) = startup_asset_manager
                 .as_ref()
@@ -1004,7 +1019,6 @@ impl App {
                         }
                     }
                 }
-                let skirmish_shell_chrome = None;
                 let main_menu_shell_chrome = startup_asset_manager.as_ref().and_then(|assets| {
                     startup_asset_or_error(
                         crate::render::main_menu_shell_chrome::build_main_menu_shell_chrome_atlas(
@@ -1135,22 +1149,18 @@ impl App {
                 // Build the software cursor at startup so the main menu draws the SHP
                 // arrow and hides the OS cursor, matching the original which hides the
                 // OS cursor for the whole process and blits the cursor SHP every frame.
-                let startup_software_cursor = startup_asset_manager.as_ref().and_then(|assets| {
-                    // Before a match, `mouse.png`'s `PictureSize=` comes
-                    // from the process's fixed art INI.
-                    let sizes = process_assets.native_rules().map_or(
-                        crate::render::interface_picture::PictureSizes::None,
-                        |rules| {
-                            crate::render::interface_picture::PictureSizes::Ini(rules.fixed_art())
-                        },
-                    );
-                    crate::render::cursor_atlas::build_software_cursor(
-                        &gpu,
-                        &batch_renderer,
-                        assets,
-                        sizes,
-                    )
-                });
+                let sizes = process_assets.shell_cursor_picture_sizes();
+                let (software_cursor, ra2_shell_cursor) = match startup_asset_manager.as_ref() {
+                    Some(assets) if crate::util::ra2_launch::enabled() => (
+                        None,
+                        build_ra2_shell_cursor(&gpu, &batch_renderer, assets, sizes),
+                    ),
+                    Some(assets) => (
+                        build_software_cursor(&gpu, &batch_renderer, assets, sizes),
+                        None,
+                    ),
+                    None => (None, None),
+                };
                 let hotkey_bindings = game_config.as_ref().map_or_else(
                     || crate::app::input::hotkeys::HotkeyBindings::from_ini_bytes(None),
                     |config| {
@@ -1409,7 +1419,8 @@ impl App {
                                 status_texts: Default::default(),
                                 end_game_banner: None,
                                 outcome_banner_presentation: Default::default(),
-                                software_cursor: startup_software_cursor,
+                                software_cursor,
+                                ra2_shell_cursor,
                             },
                         match_audio: Default::default(),
                         match_diagnostics: Default::default(),
@@ -1436,18 +1447,12 @@ impl App {
                         debug_pause: false,
                         ui_modules: None,
                     },
+
                     frontend: crate::app::frontend::state::FrontendState {
-                        shell_dialog_background: None,
                         screen: GameScreen::default(),
-                        loading_session: None,
                         random_map_generation: None,
                         random_map_retention: RandomMapGenerationRetention::default(),
-                        skirmish_preview_texture: None,
                         preview_zoom: None,
-                        loading_progress:
-                            crate::app::loading::pump::LoadingProgressState::standard_skirmish(),
-                        frontend_rules: startup_rules,
-                        shell_preview_overlay_registry: None,
                         login_info: Default::default(),
                         mods,
                         #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
@@ -1455,17 +1460,16 @@ impl App {
                         skirmish_shell_state,
                         choose_map_last_mode_row: None,
                         multiplayer_shell_runtime,
-                        skirmish_shell_chrome,
                         main_menu_shell_state:
                             crate::ui::main_menu_shell::MainMenuShellState::default(),
                         single_player_shell_state:
                             crate::ui::single_player_shell::SinglePlayerShellState::default(),
-                        main_menu_shell_chrome,
+
                         main_menu_movie: None,
                         main_menu_movie_identity: None,
                         main_menu_movie_clock: Default::default(),
                         main_menu_shell_error,
-                        in_game_pictures: Default::default(),
+
                         shell_first_paint_slide: None,
                         shell_slide_active_shell: None,
                         shell_monitor: Default::default(),
@@ -1529,6 +1533,7 @@ impl App {
                     ),
                     process_assets,
                     strings,
+                    shell_rules: crate::app::shell_rules::ShellRules::new(startup_rules),
                     audio: startup_audio_runtime,
                     persistence: crate::app::persistence::PersistenceState::new(
                         options_profile.save_compression(),
@@ -1536,6 +1541,7 @@ impl App {
                     settings: options_profile,
                     saved_games: Default::default(),
                     external_launch: Default::default(),
+                    loading: Default::default(),
                     diag: crate::app::diagnostics::state::DiagnosticsState::new(
                         match crate::sim::parity_digest::ParityDigestSink::from_env() {
                             Ok(sink) => {
@@ -1554,11 +1560,7 @@ impl App {
                         },
                     ),
                     random: crate::app::process_random::ProcessRandom::new(frontend_seed.value),
-                    startup: crate::app::startup::Startup::new(
-                        startup_files,
-                        startup_splash,
-                        startup_options.campaign_speed_control,
-                    ),
+                    startup: crate::app::startup::Startup::new(startup_files, startup_splash),
                     exit: Default::default(),
                     device_loss: Default::default(),
                     maps: crate::app::maps::Maps::new(scenario_catalog, skirmish_modes),
@@ -1566,6 +1568,9 @@ impl App {
                     movies: Default::default(),
                     dialogs: crate::ui::shell::controller::DialogController::default(),
                     shell_layout: Default::default(),
+                    shell_art: crate::app::frontend::shell_art::ShellArt::new(
+                        main_menu_shell_chrome,
+                    ),
                 };
 
                 // The saved cursor-lock choice; the first focus applies it.

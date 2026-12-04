@@ -68,7 +68,7 @@ pub(super) fn request_service(
             // What this game changes from the original game, which a room
             // names when its rules differ from the host's.
             use crate::app::shell_network_setup::agreement;
-            let changes = agreement::changes_header(&agreement::original_game_changes(
+            let changes = agreement::changes_header(&agreement::online_original_game_changes(
                 state.frontend.mods.title(),
                 &state.process_assets,
             ));
@@ -269,7 +269,7 @@ pub(super) fn chat(
 /// `visit` sends to the public lobby this player visits from their room.
 /// A page (API+0xF8, or `/reply` to `[0xB77E30]`) returns its result: the
 /// lobby delivers private chat only within one room and outside a match
-/// (docs/lobby-protocol.md, `chat`), so a page goes, under the name the
+/// (docs/en/lobby-protocol.md, `chat`), so a page goes, under the name the
 /// room lists, to this player's channel or the lobby they visit, and fails
 /// unsent for anyone neither lists.
 /// RESIDUAL: success is answered on sending; a later refusal shows the
@@ -347,9 +347,12 @@ pub(super) fn local_agreement(
     let effective_map_digest = effective_map_digest.unwrap_or_else(|| "0".repeat(64));
     let agreement =
         crate::app::shell_network_setup::agreement::local(game_config, session, process_assets)?;
-    Ok(
-        json!({"revision":revision,"version":agreement.version,"rules_digest":agreement.rules_digest,"map_digest":map_digest,"effective_map_digest":effective_map_digest,"staging_digest":staging_digest}),
-    )
+    let mut report = json!({"revision":revision,"version":agreement.version,"rules_digest":agreement.rules_digest,"map_digest":map_digest,"effective_map_digest":effective_map_digest,"staging_digest":staging_digest});
+    if let (Some(pin), Some(pack)) = (session.official_ruleset(), session.verified_room_inis()) {
+        report["official_rules_version"] = json!(pin.version);
+        report["official_rules_digest"] = json!(pack.manifest.source_sha256);
+    }
+    Ok(report)
 }
 
 pub(super) fn local_map_status(
@@ -358,7 +361,7 @@ pub(super) fn local_map_status(
     service: &LiveService,
 ) -> u8 {
     if let Some(verified) = campaign_room::local_map_verified(session) {
-        return u8::from(verified);
+        return u8::from(verified && service.maps.current_verified(session, wol));
     }
     if !service.maps.current_verified(session, wol) {
         return 0;
@@ -565,6 +568,14 @@ pub(super) fn restore_accepted_options(state: &mut AppState, service: &LiveServi
                 .try_for_each(|event| crate::app::shell_network_setup::service_event(state, event))
         });
     if result.is_err() {
+        let rules = crate::app::shell_rules::active_rules(
+            crate::app::shell_rules::RulesSource::of(
+                state.frontend.shell_route,
+                &state.frontend.screen,
+            ),
+            &state.shell_rules,
+            &state.match_state.sim_runtime,
+        );
         notice(
             &mut state.frontend,
             &mut state.dialogs,
@@ -572,6 +583,7 @@ pub(super) fn restore_accepted_options(state: &mut AppState, service: &LiveServi
             &state.maps,
             &state.platform.window,
             &state.match_state,
+            rules,
             &state.process_assets,
             &state.strings,
             &state.renderer,
@@ -601,6 +613,20 @@ pub(super) fn poll_start_preparation(
     state: &mut AppState,
     service: &mut LiveService,
 ) -> Result<()> {
+    let official_options = match super::quick_match::complete_online_pairing(state) {
+        Ok(options) => options,
+        Err(error) => {
+            super::quick_match::start_aborted(state);
+            return Err(error);
+        }
+    };
+    if let Some(options) = official_options {
+        crate::app::shell_network_setup::service_event(
+            state,
+            crate::app::shell_network_setup::NetworkSetupEvent::HostSetup(options),
+        )?;
+        request_setup(state, service, NetworkSetupRequest::PublishOptions)?;
+    }
     let Some(mut start) = service.start_preparation.take() else {
         return Ok(());
     };
@@ -803,6 +829,14 @@ pub(super) fn request_setup(
                     protocol
                         .set_start_phase(crate::app::shell_network_setup::StartPhase::Preparing);
                 }
+                let rules = crate::app::shell_rules::active_rules(
+                    crate::app::shell_rules::RulesSource::of(
+                        state.frontend.shell_route,
+                        &state.frontend.screen,
+                    ),
+                    &state.shell_rules,
+                    &state.match_state.sim_runtime,
+                );
                 notice(
                     &mut state.frontend,
                     &mut state.dialogs,
@@ -810,6 +844,7 @@ pub(super) fn request_setup(
                     &state.maps,
                     &state.platform.window,
                     &state.match_state,
+                    rules,
                     &state.process_assets,
                     &state.strings,
                     &state.renderer,
@@ -851,18 +886,29 @@ pub(super) fn request_setup(
             json!({"text":String::from_utf16_lossy(&text),"to":[],"action":true}),
         ),
         NetworkSetupRequest::RequestAcceptance | NetworkSetupRequest::ObserverSlot { .. } => {}
-        _ => notice(
-            &mut state.frontend,
-            &mut state.dialogs,
-            &state.shell_layout,
-            &state.maps,
-            &state.platform.window,
-            &state.match_state,
-            &state.process_assets,
-            &state.strings,
-            &state.renderer,
-            &tr("VERA:SetupOperationUnavailable"),
-        ),
+        _ => {
+            let rules = crate::app::shell_rules::active_rules(
+                crate::app::shell_rules::RulesSource::of(
+                    state.frontend.shell_route,
+                    &state.frontend.screen,
+                ),
+                &state.shell_rules,
+                &state.match_state.sim_runtime,
+            );
+            notice(
+                &mut state.frontend,
+                &mut state.dialogs,
+                &state.shell_layout,
+                &state.maps,
+                &state.platform.window,
+                &state.match_state,
+                rules,
+                &state.process_assets,
+                &state.strings,
+                &state.renderer,
+                &tr("VERA:SetupOperationUnavailable"),
+            )
+        }
     }
     Ok(())
 }

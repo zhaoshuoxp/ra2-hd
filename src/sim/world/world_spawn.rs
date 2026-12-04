@@ -37,6 +37,7 @@ use crate::sim::combat::veterancy::{has_weapon_ability, rank_from_u16};
 use crate::sim::deploy::can_deploy_slash_unload;
 use crate::sim::dirty_cells::DirtyCells;
 use crate::sim::entity_store::EntityStore;
+use crate::sim::ext_modules::ModuleEvent;
 use crate::sim::ext_modules::module_claims;
 use crate::sim::factory_owners::transfer_factory_country;
 use crate::sim::find_nearby_cell::nearby_passable_cell;
@@ -57,6 +58,7 @@ use crate::sim::mission::authority::mission_ready_to_commence;
 use crate::sim::movement::foot_mark::foot_mark_put;
 use crate::sim::movement::foot_mark::foot_mark_remove;
 use crate::sim::movement::locomotor_owner::locomotor_mark_all_occupation_bits;
+use crate::sim::native_identity::NativeUniqueIdCursor;
 use crate::sim::native_identity::next_native_runtime_id;
 use crate::sim::occupancy::OccupancyGrid;
 use crate::sim::occupancy::RawCellOccupationGrid;
@@ -75,6 +77,7 @@ use crate::sim::vision::MAX_SIGHT_RANGE;
 use crate::sim::vision::RevealViewers;
 use crate::sim::world::FrameChannel;
 use crate::sim::world::ObjectSubstrate;
+use crate::sim::world::PlanningState;
 use crate::sim::world::TypeTechLevels;
 use crate::sim::world::WorldMap;
 use crate::sim::world::cell_content::cell_objects;
@@ -984,7 +987,7 @@ fn map_entity_owner_before_constructor(
         // dropped the structure on that human's peer alone. A network game
         // keeps it on every peer, answering as if there were no local
         // player, as HasOccurred53 does. No retail map gives a human one.
-        let owner = crate::sim::world::Simulation::scenario_house_named(houses, &map_ent.owner)?;
+        let owner = Simulation::scenario_house_named(houses, &map_ent.owner)?;
         if map_ent.category == EntityCategory::Structure
             && session
                 .rule_policy()
@@ -1122,7 +1125,15 @@ impl Simulation {
         facing: u8,
         rules: &RuleSet,
     ) -> Option<u64> {
-        let stable_id = self.construct_object_limbo_at_height(
+        let stable_id = construct_object_limbo_at_height(
+            &mut self.substrate,
+            &mut self.interner,
+            &self.session,
+            &self.object_placement_scope,
+            &mut self.scenario_rng,
+            &mut self.native_unique_ids,
+            &mut self.houses,
+            &mut self.planning,
             type_id,
             owner,
             rx,
@@ -1552,74 +1563,15 @@ impl Simulation {
         z: u8,
         rules: &RuleSet,
     ) -> Option<u64> {
-        self.spawn_object_limbo_at_height_with_init(
-            type_id,
-            owner,
-            rx,
-            ry,
-            facing,
-            z,
-            rules,
-            TechnoConstructorInit::FreshScenario,
-            &mut FrameEffects::default(),
-        )
-        .expect("fresh Techno constructor initialization cannot fail")
-    }
-
-    fn spawn_object_limbo_at_height_with_init<'k>(
-        &mut self,
-        type_id: impl Into<InternKey<'k>>,
-        owner: impl Into<InternKey<'k>>,
-        rx: u16,
-        ry: u16,
-        facing: u8,
-        z: u8,
-        rules: &RuleSet,
-        init: TechnoConstructorInit,
-        frame_effects: &mut FrameEffects<'_>,
-    ) -> Result<Option<u64>, GeneratedTechnoInitError> {
-        let type_id = type_id.into();
-        let Some(obj) = self.interner.key_object_type(type_id, rules) else {
-            return Ok(None);
-        };
-        let owner = self.interner.intern_key(owner.into());
-        let type_id = self.interner.intern_key(type_id);
-        self.spawn_resolved_object_limbo_at_height_with_init(
-            obj,
-            type_id,
-            owner,
-            rx,
-            ry,
-            facing,
-            z,
-            rules,
-            init,
-            frame_effects,
-        )
-    }
-
-    fn spawn_resolved_object_limbo_at_height_with_init(
-        &mut self,
-        obj: &ObjectType,
-        type_id: InternedId,
-        owner: InternedId,
-        rx: u16,
-        ry: u16,
-        facing: u8,
-        z: u8,
-        rules: &RuleSet,
-        init: TechnoConstructorInit,
-        frame_effects: &mut FrameEffects<'_>,
-    ) -> Result<Option<u64>, GeneratedTechnoInitError> {
-        let Some(ge) = construct_resolved_runtime_techno(
+        spawn_object_limbo_at_height(
             &mut self.substrate,
             &mut self.interner,
             &self.session,
-            self.object_placement_scope.depth(),
+            &self.object_placement_scope,
             &mut self.scenario_rng,
             &mut self.native_unique_ids,
-            &self.houses,
-            obj,
+            &mut self.houses,
+            &mut self.planning,
             type_id,
             owner,
             rx,
@@ -1627,24 +1579,162 @@ impl Simulation {
             facing,
             z,
             rules,
-            init,
-        )?
-        else {
-            return Ok(None);
-        };
-
-        let stable_id = Self::create_limbo(&mut self.substrate, &mut self.houses, ge);
-        self.commit_constructor_owned_techno_children(stable_id, rules, frame_effects);
-        Self::register_house_base_building(
-            &self.interner,
-            &self.substrate,
-            &mut self.houses,
-            stable_id,
-            rules,
-        );
-        Ok(Some(stable_id))
+        )
     }
+}
 
+/// Create an object in limbo: stored in EntityStore and tracked by its
+/// house (Add_Tracking), but not registered in map occupancy. Used by
+/// paradrop cargo loading, where gamemd creates passengers directly into
+/// CargoClass without Unlimbo.
+#[cfg(any(test, feature = "test-support"))]
+pub fn spawn_object_limbo_at_height<'k>(
+    substrate: &mut ObjectSubstrate,
+    interner: &mut StringInterner,
+    session: &ScenarioSession,
+    object_placement_scope: &ObjectPlacementScope,
+    rng: &mut crate::sim::rng::SimRng,
+    native_unique_ids_slot: &mut Option<NativeUniqueIdCursor>,
+    houses: &mut Houses,
+    planning: &mut PlanningState,
+    type_id: impl Into<InternKey<'k>>,
+    owner: impl Into<InternKey<'k>>,
+    rx: u16,
+    ry: u16,
+    facing: u8,
+    z: u8,
+    rules: &RuleSet,
+) -> Option<u64> {
+    spawn_object_limbo_at_height_with_init(
+        substrate,
+        interner,
+        session,
+        object_placement_scope,
+        rng,
+        native_unique_ids_slot,
+        houses,
+        planning,
+        type_id,
+        owner,
+        rx,
+        ry,
+        facing,
+        z,
+        rules,
+        TechnoConstructorInit::FreshScenario,
+        &mut FrameEffects::default(),
+    )
+    .expect("fresh Techno constructor initialization cannot fail")
+}
+
+fn spawn_object_limbo_at_height_with_init<'k>(
+    substrate: &mut ObjectSubstrate,
+    interner: &mut StringInterner,
+    session: &ScenarioSession,
+    object_placement_scope: &ObjectPlacementScope,
+    rng: &mut crate::sim::rng::SimRng,
+    native_unique_ids_slot: &mut Option<NativeUniqueIdCursor>,
+    houses: &mut Houses,
+    planning: &mut PlanningState,
+    type_id: impl Into<InternKey<'k>>,
+    owner: impl Into<InternKey<'k>>,
+    rx: u16,
+    ry: u16,
+    facing: u8,
+    z: u8,
+    rules: &RuleSet,
+    init: TechnoConstructorInit,
+    frame_effects: &mut FrameEffects<'_>,
+) -> Result<Option<u64>, GeneratedTechnoInitError> {
+    let type_id = type_id.into();
+    let Some(obj) = interner.key_object_type(type_id, rules) else {
+        return Ok(None);
+    };
+    let owner = interner.intern_key(owner.into());
+    let type_id = interner.intern_key(type_id);
+    spawn_resolved_object_limbo_at_height_with_init(
+        substrate,
+        interner,
+        session,
+        object_placement_scope,
+        rng,
+        native_unique_ids_slot,
+        houses,
+        planning,
+        obj,
+        type_id,
+        owner,
+        rx,
+        ry,
+        facing,
+        z,
+        rules,
+        init,
+        frame_effects,
+    )
+}
+
+fn spawn_resolved_object_limbo_at_height_with_init(
+    substrate: &mut ObjectSubstrate,
+    interner: &mut StringInterner,
+    session: &ScenarioSession,
+    object_placement_scope: &ObjectPlacementScope,
+    rng: &mut crate::sim::rng::SimRng,
+    native_unique_ids_slot: &mut Option<NativeUniqueIdCursor>,
+    houses: &mut Houses,
+    planning: &mut PlanningState,
+    obj: &ObjectType,
+    type_id: InternedId,
+    owner: InternedId,
+    rx: u16,
+    ry: u16,
+    facing: u8,
+    z: u8,
+    rules: &RuleSet,
+    init: TechnoConstructorInit,
+    frame_effects: &mut FrameEffects<'_>,
+) -> Result<Option<u64>, GeneratedTechnoInitError> {
+    let Some(ge) = construct_resolved_runtime_techno(
+        substrate,
+        interner,
+        session,
+        object_placement_scope.depth(),
+        rng,
+        native_unique_ids_slot,
+        houses,
+        obj,
+        type_id,
+        owner,
+        rx,
+        ry,
+        facing,
+        z,
+        rules,
+        init,
+    )?
+    else {
+        return Ok(None);
+    };
+
+    let stable_id = Simulation::create_limbo(substrate, houses, ge);
+    commit_constructor_owned_techno_children(
+        substrate,
+        interner,
+        session,
+        object_placement_scope,
+        rng,
+        native_unique_ids_slot,
+        houses,
+        planning,
+        stable_id,
+        rules,
+        frame_effects,
+    );
+    Simulation::register_house_base_building(interner, substrate, houses, stable_id, rules);
+    Ok(Some(stable_id))
+}
+
+impl Simulation {
     /// Compatibility name for constructing and accounting the Techno identity
     /// held from `FactoryClass::StartProduction @ 0x004C9C70` through delivery.
     /// Production and other limbo constructors share the same manager/child
@@ -1660,7 +1750,15 @@ impl Simulation {
         z: u8,
         rules: &RuleSet,
     ) -> Option<u64> {
-        self.construct_object_limbo_at_height(
+        create_production_object_limbo_at_height(
+            &mut self.substrate,
+            &mut self.interner,
+            &self.session,
+            &self.object_placement_scope,
+            &mut self.scenario_rng,
+            &mut self.native_unique_ids,
+            &mut self.houses,
+            &mut self.planning,
             type_id,
             owner,
             rx,
@@ -1668,10 +1766,53 @@ impl Simulation {
             facing,
             z,
             rules,
-            &mut crate::sim::world::FrameEffects::default(),
         )
     }
+}
 
+/// Compatibility name for constructing and accounting the Techno identity
+/// held from `FactoryClass::StartProduction @ 0x004C9C70` through delivery.
+/// Production and other limbo constructors share the same manager/child
+/// transaction; later delivery only Unlimbos this retained identity.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn create_production_object_limbo_at_height<'k>(
+    substrate: &mut ObjectSubstrate,
+    interner: &mut StringInterner,
+    session: &ScenarioSession,
+    object_placement_scope: &ObjectPlacementScope,
+    rng: &mut crate::sim::rng::SimRng,
+    native_unique_ids_slot: &mut Option<NativeUniqueIdCursor>,
+    houses: &mut Houses,
+    planning: &mut PlanningState,
+    type_id: impl Into<InternKey<'k>>,
+    owner: impl Into<InternKey<'k>>,
+    rx: u16,
+    ry: u16,
+    facing: u8,
+    z: u8,
+    rules: &RuleSet,
+) -> Option<u64> {
+    construct_object_limbo_at_height(
+        substrate,
+        interner,
+        session,
+        object_placement_scope,
+        rng,
+        native_unique_ids_slot,
+        houses,
+        planning,
+        type_id,
+        owner,
+        rx,
+        ry,
+        facing,
+        z,
+        rules,
+        &mut crate::sim::world::FrameEffects::default(),
+    )
+}
+
+impl Simulation {
     /// Construct one fully initialized runtime Techno and retain it in limbo
     /// for one or more placement attempts. Starting-force creation and held
     /// production both use this identity-preserving boundary.
@@ -1686,7 +1827,15 @@ impl Simulation {
         rules: &RuleSet,
         frame_effects: &mut FrameEffects<'_>,
     ) -> Option<u64> {
-        self.spawn_object_limbo_at_height_with_init(
+        construct_object_limbo_at_height(
+            &mut self.substrate,
+            &mut self.interner,
+            &self.session,
+            &self.object_placement_scope,
+            &mut self.scenario_rng,
+            &mut self.native_unique_ids,
+            &mut self.houses,
+            &mut self.planning,
             type_id,
             owner,
             rx,
@@ -1694,12 +1843,55 @@ impl Simulation {
             facing,
             z,
             rules,
-            TechnoConstructorInit::FreshScenario,
             frame_effects,
         )
-        .expect("fresh Techno constructor initialization cannot fail")
     }
+}
 
+/// Construct one fully initialized runtime Techno and retain it in limbo
+/// for one or more placement attempts. Starting-force creation and held
+/// production both use this identity-preserving boundary.
+pub fn construct_object_limbo_at_height<'k>(
+    substrate: &mut ObjectSubstrate,
+    interner: &mut StringInterner,
+    session: &ScenarioSession,
+    object_placement_scope: &ObjectPlacementScope,
+    rng: &mut crate::sim::rng::SimRng,
+    native_unique_ids_slot: &mut Option<NativeUniqueIdCursor>,
+    houses: &mut Houses,
+    planning: &mut PlanningState,
+    type_id: impl Into<InternKey<'k>>,
+    owner: impl Into<InternKey<'k>>,
+    rx: u16,
+    ry: u16,
+    facing: u8,
+    z: u8,
+    rules: &RuleSet,
+    frame_effects: &mut FrameEffects<'_>,
+) -> Option<u64> {
+    spawn_object_limbo_at_height_with_init(
+        substrate,
+        interner,
+        session,
+        object_placement_scope,
+        rng,
+        native_unique_ids_slot,
+        houses,
+        planning,
+        type_id,
+        owner,
+        rx,
+        ry,
+        facing,
+        z,
+        rules,
+        TechnoConstructorInit::FreshScenario,
+        frame_effects,
+    )
+    .expect("fresh Techno constructor initialization cannot fail")
+}
+
+impl Simulation {
     /// Retain the already selected Type::CreateInstance pointer through the
     /// same constructor/store/children/tracking transaction (Factory4C9C70).
     pub(crate) fn construct_resolved_object_limbo_at_height<'k>(
@@ -1713,23 +1905,73 @@ impl Simulation {
         rules: &RuleSet,
         effects: &mut FrameEffects<'_>,
     ) -> Option<u64> {
-        let owner = self.interner.intern_key(owner.into());
-        let type_id = self.interner.intern(&obj.id);
-        self.spawn_resolved_object_limbo_at_height_with_init(
+        construct_resolved_object_limbo_at_height(
+            &mut self.substrate,
+            &mut self.interner,
+            &self.session,
+            &self.object_placement_scope,
+            &mut self.scenario_rng,
+            &mut self.native_unique_ids,
+            &mut self.houses,
+            &mut self.planning,
             obj,
-            type_id,
             owner,
             rx,
             ry,
             facing,
             z,
             rules,
-            TechnoConstructorInit::FreshScenario,
             effects,
         )
-        .expect("fresh Techno constructor initialization cannot fail")
     }
+}
 
+/// Retain the already selected Type::CreateInstance pointer through the
+/// same constructor/store/children/tracking transaction (Factory4C9C70).
+pub(crate) fn construct_resolved_object_limbo_at_height<'k>(
+    substrate: &mut ObjectSubstrate,
+    interner: &mut StringInterner,
+    session: &ScenarioSession,
+    object_placement_scope: &ObjectPlacementScope,
+    rng: &mut crate::sim::rng::SimRng,
+    native_unique_ids_slot: &mut Option<NativeUniqueIdCursor>,
+    houses: &mut Houses,
+    planning: &mut PlanningState,
+    obj: &ObjectType,
+    owner: impl Into<InternKey<'k>>,
+    rx: u16,
+    ry: u16,
+    facing: u8,
+    z: u8,
+    rules: &RuleSet,
+    effects: &mut FrameEffects<'_>,
+) -> Option<u64> {
+    let owner = interner.intern_key(owner.into());
+    let type_id = interner.intern(&obj.id);
+    spawn_resolved_object_limbo_at_height_with_init(
+        substrate,
+        interner,
+        session,
+        object_placement_scope,
+        rng,
+        native_unique_ids_slot,
+        houses,
+        planning,
+        obj,
+        type_id,
+        owner,
+        rx,
+        ry,
+        facing,
+        z,
+        rules,
+        TechnoConstructorInit::FreshScenario,
+        effects,
+    )
+    .expect("fresh Techno constructor initialization cannot fail")
+}
+
+impl Simulation {
     /// Place an already constructed limbo Techno, such as a held production
     /// object, without repeating its constructor draw, manager initialization
     /// or Add_Tracking. Failure restores this same identity to limbo so a
@@ -2579,7 +2821,19 @@ impl Simulation {
         overlay_registry: Option<&crate::rules::overlay_types::OverlayTypeRegistry>,
         frame_effects: &mut FrameEffects<'_>,
     ) -> (u64, RevealOutcome) {
-        let (stable_id, position) = self.store_with_constructor_managers(ge, rules, frame_effects);
+        let (stable_id, position) = store_with_constructor_managers(
+            &mut self.substrate,
+            &mut self.interner,
+            &self.session,
+            &self.object_placement_scope,
+            &mut self.scenario_rng,
+            &mut self.native_unique_ids,
+            &mut self.houses,
+            &mut self.planning,
+            ge,
+            rules,
+            frame_effects,
+        );
         self.unlimbo_constructed_parent(
             stable_id,
             position,
@@ -2589,26 +2843,41 @@ impl Simulation {
             frame_effects,
         )
     }
+}
 
-    fn store_with_constructor_managers(
-        &mut self,
-        ge: GameEntity,
-        rules: &RuleSet,
-        frame_effects: &mut FrameEffects<'_>,
-    ) -> (u64, RevealPosition) {
-        let position = ge.position;
-        let stable_id = Self::store_spawned_limbo(&mut self.substrate, &mut self.houses, ge);
-        self.commit_constructor_owned_techno_children(stable_id, rules, frame_effects);
-        Self::register_house_base_building(
-            &self.interner,
-            &self.substrate,
-            &mut self.houses,
-            stable_id,
-            rules,
-        );
-        (stable_id, position)
-    }
+fn store_with_constructor_managers(
+    substrate: &mut ObjectSubstrate,
+    interner: &mut StringInterner,
+    session: &ScenarioSession,
+    object_placement_scope: &ObjectPlacementScope,
+    rng: &mut crate::sim::rng::SimRng,
+    native_unique_ids_slot: &mut Option<NativeUniqueIdCursor>,
+    houses: &mut Houses,
+    planning: &mut PlanningState,
+    ge: GameEntity,
+    rules: &RuleSet,
+    frame_effects: &mut FrameEffects<'_>,
+) -> (u64, RevealPosition) {
+    let position = ge.position;
+    let stable_id = Simulation::store_spawned_limbo(substrate, houses, ge);
+    commit_constructor_owned_techno_children(
+        substrate,
+        interner,
+        session,
+        object_placement_scope,
+        rng,
+        native_unique_ids_slot,
+        houses,
+        planning,
+        stable_id,
+        rules,
+        frame_effects,
+    );
+    Simulation::register_house_base_building(interner, substrate, houses, stable_id, rules);
+    (stable_id, position)
+}
 
+impl Simulation {
     fn unlimbo_constructed_parent(
         &mut self,
         stable_id: u64,
@@ -3031,26 +3300,77 @@ fn constructor_unlimbo_placement(
     }
 }
 
-impl Simulation {
-    /// Materialize constructor-owned Technos in native manager order. The
-    /// parent has already consumed its own constructor word; every child uses
-    /// the same FreshScenario funnel and remains a stable limbo identity.
-    /// `TechnoClass::Init_Managers @ 0x006F3F40` stores SpawnManager `+0x2D0` (`0x006F3FFD`),
-    /// then SlaveManager `+0x2D8` (`0x006F4077`), and never reads `+0x2D8` first.
-    fn commit_constructor_owned_techno_children(
-        &mut self,
-        parent_id: u64,
-        rules: &RuleSet,
-        frame_effects: &mut FrameEffects<'_>,
+/// Materialize constructor-owned Technos in native manager order. The
+/// parent has already consumed its own constructor word; every child uses
+/// the same FreshScenario funnel and remains a stable limbo identity.
+/// `TechnoClass::Init_Managers @ 0x006F3F40` stores SpawnManager `+0x2D0` (`0x006F3FFD`),
+/// then SlaveManager `+0x2D8` (`0x006F4077`), and never reads `+0x2D8` first.
+fn commit_constructor_owned_techno_children(
+    substrate: &mut ObjectSubstrate,
+    interner: &mut StringInterner,
+    session: &ScenarioSession,
+    object_placement_scope: &ObjectPlacementScope,
+    rng: &mut crate::sim::rng::SimRng,
+    native_unique_ids_slot: &mut Option<NativeUniqueIdCursor>,
+    houses: &mut Houses,
+    planning: &mut PlanningState,
+    parent_id: u64,
+    rules: &RuleSet,
+    frame_effects: &mut FrameEffects<'_>,
+) {
+    // InitManagers6F3F83 registers the typed parent before constructing
+    // its Spawn/Slave manager children. Load/NoInit bypasses this owner.
+    initialize_planning_token(planning, parent_id);
+    crate::sim::spawn_manager::commit_spawn_manager_pool(
+        substrate,
+        interner,
+        session,
+        object_placement_scope,
+        rng,
+        native_unique_ids_slot,
+        houses,
+        planning,
+        parent_id,
+        rules,
+        frame_effects,
+    );
+    // 0x006F4020..0x006F4077: an `Enslaves=` type's manager, whose
+    // constructor (0x006AF1A0) constructs each slave in limbo, in order,
+    // before it holds them.
+    if let Some(mut plan) = crate::sim::slave_manager::slave_manager_plan(
+        &substrate.entities,
+        interner,
+        session,
+        parent_id,
+        rules,
     ) {
-        // InitManagers6F3F83 registers the typed parent before constructing
-        // its Spawn/Slave manager children. Load/NoInit bypasses this owner.
-        initialize_planning_token(&mut self.planning, parent_id);
-        crate::sim::spawn_manager::commit_spawn_manager_pool(self, parent_id, rules, frame_effects);
-        self.create_slave_manager(parent_id, rules, frame_effects);
-        Self::initialize_airstrike(&self.interner, &mut self.substrate, parent_id, rules);
+        for _ in 0..plan.count {
+            let slave = construct_resolved_object_limbo_at_height(
+                substrate,
+                interner,
+                session,
+                object_placement_scope,
+                rng,
+                native_unique_ids_slot,
+                houses,
+                planning,
+                plan.slave_type,
+                plan.owner,
+                plan.cell.0,
+                plan.cell.1,
+                plan.facing,
+                plan.z,
+                rules,
+                frame_effects,
+            );
+            plan.add_slave(&mut substrate.entities, slave);
+        }
+        plan.install(substrate, interner, session);
     }
+    Simulation::initialize_airstrike(interner, substrate, parent_id, rules);
+}
 
+impl Simulation {
     /// Unit/Infantry constructor cloak ability plus UnitClass::Unlimbo's
     /// exceptional state-2 establishment. Active evidence: constructor copy at
     /// 0x007355B6/0x00517D88 and UnitClass::Unlimbo @ 0x00737BA0.
@@ -3261,8 +3581,13 @@ pub(crate) fn refresh_ai_base_after_deploy(
         let country_name = house
             .country()
             .map(|country| interner.resolve(country).to_owned());
-        let (side_index, difficulty, tech_level) =
-            (house.side_index(), house.difficulty(), house.tech_level());
+        let (side_index, difficulty, profile, commander, tech_level) = (
+            house.side_index(),
+            house.difficulty(),
+            house.ai_profile(),
+            house.plays_commander(),
+            house.tech_level(),
+        );
         match country_name {
             Some(country_name)
                 if preflight_recalc(
@@ -3270,6 +3595,7 @@ pub(crate) fn refresh_ai_base_after_deploy(
                     &country_name,
                     side_index,
                     difficulty,
+                    profile,
                     session.game_options().super_weapons,
                 )
                 .is_ok() =>
@@ -3284,6 +3610,8 @@ pub(crate) fn refresh_ai_base_after_deploy(
                     &country_name,
                     side_index,
                     difficulty,
+                    profile,
+                    commander,
                     tech_level,
                     session.game_options().super_weapons,
                     &mut *rng,
@@ -3348,7 +3676,12 @@ impl Simulation {
         }
         // Read deploy data from EntityStore before mutating.
         let deploy_data = self.substrate.entities.get(stable_id).and_then(|entity| {
-            let type_str = self.interner.resolve(entity.type_ref());
+            let unit_type = self.interner.object_type(entity.type_ref(), rules)?;
+            let deploy_sound = if rules.ra2() {
+                rules.general.building_drop.as_deref()
+            } else {
+                unit_type.deploy_sound.as_deref()
+            };
             let yard_obj = crate::sim::mcv_deploy::deploys_into(&self.interner, entity, rules)?;
             let origin = deploy_origin_from_unit_cell(
                 entity.position.rx(),
@@ -3370,24 +3703,17 @@ impl Simulation {
                 // Native rounds FacingClass::Current, including wrap at 0xff80.
                 entity.body_facing_dir(self.session.binary_frame()),
                 yard_obj.construction_yard,
-                // The MCV's Location for `0x00739A21..0x00739A54`, read now:
-                // VERA uninits the MCV before that cue.
-                rules
-                    .object(type_str)
-                    .and_then(|obj| obj.deploy_sound.clone())
-                    .filter(|sound| !sound.is_empty())
-                    .map(|sound| {
-                        (
-                            sound,
-                            crate::sim::movement::ground_pose::object_location(
-                                entity,
-                                self.map.resolved_terrain.as_ref(),
-                            ),
-                        )
-                    }),
-                rules
-                    .object(type_str)
-                    .is_some_and(|obj| obj.resource_gatherer),
+                // Both editions play at the source vehicle's Location.
+                deploy_sound.filter(|sound| !sound.is_empty()).map(|sound| {
+                    (
+                        sound,
+                        crate::sim::movement::ground_pose::object_location(
+                            entity,
+                            self.map.resolved_terrain.as_ref(),
+                        ),
+                    )
+                }),
+                unit_type.resource_gatherer,
             ))
         });
         let Some((
@@ -3618,11 +3944,12 @@ impl Simulation {
                     country_name,
                     house.side_index(),
                     house.difficulty(),
+                    house.ai_profile(),
                     house.base_plan().nodes().is_empty(),
                 )
             })
         });
-        if let Some((country_name, side_index, difficulty, true)) = &recalc_context {
+        if let Some((country_name, side_index, difficulty, profile, true)) = &recalc_context {
             let Some(country_name) = country_name.as_deref() else {
                 // Controlled unavailable Rust prerequisite; no native
                 // constructor/placement transaction has started here.
@@ -3636,6 +3963,7 @@ impl Simulation {
                 country_name,
                 *side_index,
                 *difficulty,
+                *profile,
                 self.session.game_options().super_weapons,
             )
             .is_err()
@@ -3881,6 +4209,19 @@ impl Simulation {
         if let Some(building) = self.substrate.entities.get_mut(new_sid) {
             building.veterancy.inherit(&veterancy);
         }
+        // RA2 game.exe 6FE393..6FE3BE plays BuildingDrop after the yard
+        // inherits veterancy. The positional sound's listener checks the
+        // deploying owner (House4F52B0), so peers keep identical simulation state.
+        if rules.ra2()
+            && let Some((sound, location)) = deploy_cue
+        {
+            self.sound_events
+                .emit(SimSoundEvent::voc_at_world_coord_for(
+                    rules.sound_name(sound),
+                    location.into(),
+                    Some([owner_id; 2]),
+                ));
+        }
         // UnitClass::Deploy 0x007397E4..0x007397F4 calls House50B6F0 before
         // granting the repairable byte (+0x6CB). VERA uses the shared human
         // classification so the retained byte is the same on every peer.
@@ -4020,8 +4361,10 @@ impl Simulation {
         // Wasm module `Deployed` on the unit and `Birth` for the deployed
         // building, the unit as `other`, while the unit is still there to
         // read.
-        self.raise_module_deployed(rules, frame_effects, stable_id, Some(new_sid), true);
-        self.raise_module_birth(rules, frame_effects, new_sid, Some(stable_id));
+        let deployed = ModuleEvent::deployed(stable_id, Some(new_sid), true);
+        self.raise_module_event(rules, frame_effects, deployed);
+        let birth = ModuleEvent::birth(new_sid, Some(stable_id));
+        self.raise_module_event(rules, frame_effects, birth);
         self.uninit_with_context(
             stable_id,
             super::UninitContext::new(rules).with_effects(frame_effects),
@@ -4032,8 +4375,10 @@ impl Simulation {
         // Unlimbo succeeded. This accompanies build-up; it is not a sound on
         // the turn request or an animation-completion cue. Stock MCVs use
         // PlaceBuilding -> uplace (RULESMD.INI / SOUNDMD.INI).
-        if let Some((sound, location)) = deploy_cue {
-            let deploy_sound_id = self.interner.intern(&sound);
+        if !rules.ra2()
+            && let Some((sound, location)) = deploy_cue
+        {
+            let deploy_sound_id = self.interner.intern(sound);
             self.sound_events.emit(SimSoundEvent::EntityDeployed {
                 deploy_sound_id,
                 world: location.into(),
@@ -4184,7 +4529,19 @@ impl Simulation {
         if let Some(building) = self.substrate.entities.get(sid) {
             crate::sim::limpet::carry(building, &mut unit);
         }
-        let (new_sid, position) = self.store_with_constructor_managers(unit, rules, frame_effects);
+        let (new_sid, position) = store_with_constructor_managers(
+            &mut self.substrate,
+            &mut self.interner,
+            &self.session,
+            &self.object_placement_scope,
+            &mut self.scenario_rng,
+            &mut self.native_unique_ids,
+            &mut self.houses,
+            &mut self.planning,
+            unit,
+            rules,
+            frame_effects,
+        );
         // Selling449E74/449E80 caches the building's refund before its Limbo
         // and the new Unit's Unlimbo. Those callbacks may change the owner.
         let failed_unlimbo_refund = production::techno_refund(
@@ -4362,8 +4719,10 @@ impl Simulation {
         // Wasm module `Deployed` (value 0) on the building and `Birth` for
         // the undeployed unit, the building as `other`, while the building
         // is still there to read.
-        self.raise_module_deployed(rules, frame_effects, sid, Some(new_sid), false);
-        self.raise_module_birth(rules, frame_effects, new_sid, Some(sid));
+        let deployed = ModuleEvent::deployed(sid, Some(new_sid), false);
+        self.raise_module_event(rules, frame_effects, deployed);
+        let birth = ModuleEvent::birth(new_sid, Some(sid));
+        self.raise_module_event(rules, frame_effects, birth);
         self.uninit_with_context(
             sid,
             super::UninitContext::new(rules).with_effects(frame_effects),

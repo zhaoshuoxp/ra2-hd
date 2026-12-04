@@ -6,6 +6,7 @@
 
 use super::shell_saved_seeds::saved_browser_rows;
 use super::*;
+use crate::app::frontend::shell_art::ShellArt;
 use crate::app::frontend::shell_layout::setups_layout;
 use crate::app::frontend::state::FrontendState;
 use crate::app::maps::Maps;
@@ -81,6 +82,7 @@ impl App {
     /// Android: BACK on a setup prompt dismisses the box and stays on the page.
     /// The box's own button keeps its flow (the Saved notice leaves there); a
     /// confirmation answers No, so BACK never saves or deletes by itself.
+    #[cfg(target_os = "android")]
     pub(super) fn dismiss_skirmish_setups_prompt(state: &mut AppState) {
         if let Some(browser) = state.frontend.skirmish_shell_state.setups_browser.as_mut() {
             let _ = browser.take_prompt();
@@ -124,6 +126,7 @@ impl App {
     }
 
     fn load_skirmish_setup(
+        shell_art: &mut ShellArt,
         frontend: &mut FrontendState,
         maps: &Maps,
         strings: &Strings,
@@ -138,7 +141,7 @@ impl App {
         match loaded.and_then(|index| maps.catalog().shell_maps().get(index)) {
             Some(map) => {
                 let file_name = map.file_name.clone();
-                Self::note_selected_shell_map(frontend, &file_name);
+                Self::note_selected_shell_map(shell_art, frontend, &file_name);
                 Self::close_skirmish_setups(&mut frontend.skirmish_shell_state);
             }
             None => {
@@ -155,6 +158,7 @@ impl App {
     }
 
     fn apply_skirmish_setups_outcome(
+        shell_art: &mut ShellArt,
         frontend: &mut FrontendState,
         maps: &Maps,
         strings: &Strings,
@@ -192,7 +196,9 @@ impl App {
                     Self::save_skirmish_setup(frontend, maps, strings, &name);
                 }
             }
-            SetupOutcome::Load(name) => Self::load_skirmish_setup(frontend, maps, strings, &name),
+            SetupOutcome::Load(name) => {
+                Self::load_skirmish_setup(shell_art, frontend, maps, strings, &name)
+            }
             SetupOutcome::Delete(name) => {
                 let body = crate::i18n::tr_fill("VERA:SetupDelete", &[("name", &name)]);
                 let purpose = SetupPurpose::Delete { file_name: name };
@@ -240,6 +246,7 @@ impl App {
     fn apply_skirmish_setups_input(
         window: &crate::app::state::PlatformWindow,
         renderer: &RendererState,
+        shell_art: &mut ShellArt,
         frontend: &mut FrontendState,
         maps: &Maps,
         strings: &Strings,
@@ -249,7 +256,7 @@ impl App {
         for result in results {
             match result {
                 BrowserInputResult::Outcome(outcome) => {
-                    Self::apply_skirmish_setups_outcome(frontend, maps, strings, outcome)
+                    Self::apply_skirmish_setups_outcome(shell_art, frontend, maps, strings, outcome)
                 }
                 BrowserInputResult::PromptAnswer(answer) => {
                     Self::resolve_skirmish_setups_prompt(renderer, frontend, maps, strings, answer)
@@ -263,6 +270,7 @@ impl App {
     pub(super) fn handle_skirmish_setups_key(
         window: &crate::app::state::PlatformWindow,
         renderer: &RendererState,
+        shell_art: &mut ShellArt,
         frontend: &mut FrontendState,
         maps: &Maps,
         match_state: &MatchState,
@@ -277,11 +285,12 @@ impl App {
         // Esc leaves the page through Back when no message box is up.
         let results = saved_file_input::key(browser, code, text);
         Self::apply_skirmish_setups_input(
-            window, renderer, frontend, maps, strings, sounds, results,
+            window, renderer, shell_art, frontend, maps, strings, sounds, results,
         );
         Self::update_skirmish_setups_scroll(
             window,
             renderer,
+            shell_art,
             frontend,
             maps,
             match_state,
@@ -296,6 +305,7 @@ impl App {
     pub(super) fn update_skirmish_setups_scroll(
         window: &crate::app::state::PlatformWindow,
         renderer: &RendererState,
+        shell_art: &mut ShellArt,
         frontend: &mut FrontendState,
         maps: &Maps,
         match_state: &MatchState,
@@ -307,6 +317,7 @@ impl App {
             Self::skirmish_setups_pointer(
                 window,
                 renderer,
+                shell_art,
                 frontend,
                 maps,
                 match_state,
@@ -329,6 +340,7 @@ impl App {
     pub(super) fn skirmish_setups_pointer(
         window: &crate::app::state::PlatformWindow,
         renderer: &RendererState,
+        shell_art: &mut ShellArt,
         frontend: &mut FrontendState,
         maps: &Maps,
         match_state: &MatchState,
@@ -347,7 +359,7 @@ impl App {
         };
         let results = saved_file_input::pointer(browser, &layout, extent, pointer, down);
         Self::apply_skirmish_setups_input(
-            window, renderer, frontend, maps, strings, sounds, results,
+            window, renderer, shell_art, frontend, maps, strings, sounds, results,
         );
     }
 }

@@ -171,9 +171,15 @@ pub(crate) fn user_joined(state: &mut AppState, name: String) -> anyhow::Result<
     };
     let Some((row, observer)) = place.filter(|_| !pending) else {
         play_ui_sounds(
-            &state.frontend,
-            &state.match_state,
-            &state.process_assets,
+            crate::app::shell_rules::active_rules(
+                crate::app::shell_rules::RulesSource::of(
+                    state.frontend.shell_route,
+                    &state.frontend.screen,
+                ),
+                &state.shell_rules,
+                &state.match_state.sim_runtime,
+            ),
+            state.process_assets.audio_catalog(),
             &mut state.audio.sfx_player,
             UiSound::PlayerJoined.into(),
         );
@@ -214,9 +220,15 @@ pub(crate) fn user_left(state: &mut AppState, name: &str, operator: bool) -> any
 
 fn departed(state: &mut AppState, name: &str, operator: bool, tell: bool) -> anyhow::Result<()> {
     play_ui_sounds(
-        &state.frontend,
-        &state.match_state,
-        &state.process_assets,
+        crate::app::shell_rules::active_rules(
+            crate::app::shell_rules::RulesSource::of(
+                state.frontend.shell_route,
+                &state.frontend.screen,
+            ),
+            &state.shell_rules,
+            &state.match_state.sim_runtime,
+        ),
+        state.process_assets.audio_catalog(),
         &mut state.audio.sfx_player,
         UiSound::PlayerLeft.into(),
     );
@@ -239,6 +251,14 @@ fn departed(state: &mut AppState, name: &str, operator: bool, tell: bool) -> any
     service::service_event(state, service::NetworkSetupEvent::ParticipantLeft { index })?;
     if tell {
         let dialog = super::dialog(&state.frontend, &state.shell_layout, &state.match_state);
+        let rules = crate::app::shell_rules::active_rules(
+            crate::app::shell_rules::RulesSource::of(
+                state.frontend.shell_route,
+                &state.frontend.screen,
+            ),
+            &state.shell_rules,
+            &state.match_state.sim_runtime,
+        );
         service::tell_room(
             &state.renderer,
             &mut state.frontend,
@@ -246,6 +266,7 @@ fn departed(state: &mut AppState, name: &str, operator: bool, tell: bool) -> any
             &state.shell_layout,
             &state.maps,
             &state.match_state,
+            rules,
             &state.process_assets,
             &state.strings,
             dialog,
@@ -383,6 +404,7 @@ fn quick_match_start(frontend: &mut FrontendState, session: &MatchSession, name:
         .is_some_and(|human| human.name.eq_ignore_ascii_case(name));
     if !session.host()
         || !second
+        || crate::app::shell_wol::quick_match::awaiting_online_picks(frontend.wol.as_ref())
         || crate::app::shell_wol::lobby::member_count(frontend.wol.as_ref()) != 2
     {
         return;
@@ -486,7 +508,7 @@ fn guest_sink_tail(protocol: &mut Option<NetworkSetupProtocol>, session: &mut Ma
 /// RESIDUAL: the sink's `P%s` preview request to the first channel user and
 /// its 900-bucket repeat (`0x007A802B..0x007A80D7`) are not sent, and the
 /// host's `Z3` and `P` arms are not ported: the online lobby moves previews
-/// as map transfers (docs/lobby-protocol.md).
+/// as map transfers (docs/en/lobby-protocol.md).
 pub(super) fn options_preview(
     protocol: &mut Option<NetworkSetupProtocol>,
     session: &mut MatchSession,
@@ -536,6 +558,14 @@ fn participant_in(launch: &SkirmishLaunchSession, name: &str) -> Option<usize> {
 pub(crate) fn user_kicked(state: &mut AppState, name: &str, line: String) -> anyhow::Result<()> {
     let full = state.match_state.session.network_no_open_player_row();
     if !full {
+        let rules = crate::app::shell_rules::active_rules(
+            crate::app::shell_rules::RulesSource::of(
+                state.frontend.shell_route,
+                &state.frontend.screen,
+            ),
+            &state.shell_rules,
+            &state.match_state.sim_runtime,
+        );
         crate::app::shell_lan::append_room_chat(
             &state.renderer,
             &mut state.frontend,
@@ -543,6 +573,7 @@ pub(crate) fn user_kicked(state: &mut AppState, name: &str, line: String) -> any
             &state.shell_layout,
             &state.maps,
             &state.match_state,
+            rules,
             &state.process_assets,
             &state.strings,
             LanChatLine {
@@ -569,9 +600,15 @@ pub(crate) fn kicked_key(session: &MatchSession) -> &'static str {
 /// lobby rejoins (`0x788A30`). No box.
 pub(crate) fn local_left(state: &mut AppState) {
     play_ui_sounds(
-        &state.frontend,
-        &state.match_state,
-        &state.process_assets,
+        crate::app::shell_rules::active_rules(
+            crate::app::shell_rules::RulesSource::of(
+                state.frontend.shell_route,
+                &state.frontend.screen,
+            ),
+            &state.shell_rules,
+            &state.match_state.sim_runtime,
+        ),
+        state.process_assets.audio_catalog(),
         &mut state.audio.sfx_player,
         UiSound::PlayerLeft.into(),
     );
@@ -579,6 +616,7 @@ pub(crate) fn local_left(state: &mut AppState) {
         // No dialog: the nodes go with the setup; the runner's stage
         // timeout moves on.
         super::abandon_for_wol_runner(
+            &mut state.shell_art,
             &mut state.frontend,
             &state.shell_layout,
             &state.maps,
@@ -769,7 +807,7 @@ pub(super) fn negotiated(state: &mut AppState, result: u8) -> anyhow::Result<()>
             if !back_to_room {
                 protocol.requests.push(NetworkSetupRequest::Leave);
             }
-            state.frontend.skirmish_preview_texture = None;
+            state.shell_art.clear_map_preview();
             if quick_match {
                 // 0x130 closes without a slide and no setup dialog exists.
                 crate::app::shell_wol::quick_match::start_leave(state.frontend.wol.as_mut());
@@ -863,9 +901,15 @@ pub(crate) fn verify_pointer(state: &mut AppState, down: Option<bool>) {
     let mut sounds = UiSounds::default();
     let events = App::take_page_cues(&mut sounds, events, false);
     play_ui_sounds(
-        &state.frontend,
-        &state.match_state,
-        &state.process_assets,
+        crate::app::shell_rules::active_rules(
+            crate::app::shell_rules::RulesSource::of(
+                state.frontend.shell_route,
+                &state.frontend.screen,
+            ),
+            &state.shell_rules,
+            &state.match_state.sim_runtime,
+        ),
+        state.process_assets.audio_catalog(),
         &mut state.audio.sfx_player,
         sounds,
     );
@@ -911,6 +955,7 @@ pub(super) fn chat(
     shell_layout: &crate::app::frontend::shell_layout::ShellLayout,
     maps: &Maps,
     match_state: &MatchState,
+    rules: Option<&crate::rules::ruleset::RuleSet>,
     process_assets: &ProcessAssets,
     strings: &Strings,
     text: Vec<u16>,
@@ -938,6 +983,7 @@ pub(super) fn chat(
                 shell_layout,
                 maps,
                 match_state,
+                rules,
                 process_assets,
                 strings,
                 key,
@@ -973,6 +1019,7 @@ pub(super) fn chat(
             shell_layout,
             maps,
             match_state,
+            rules,
             process_assets,
             strings,
             LanChatLine { text, color },
@@ -989,6 +1036,7 @@ pub(super) fn emote(
     shell_layout: &crate::app::frontend::shell_layout::ShellLayout,
     maps: &Maps,
     match_state: &MatchState,
+    rules: Option<&crate::rules::ruleset::RuleSet>,
     process_assets: &ProcessAssets,
     strings: &Strings,
 ) {
@@ -1017,6 +1065,7 @@ pub(super) fn emote(
             shell_layout,
             maps,
             match_state,
+            rules,
             process_assets,
             strings,
             "TXT_ENTER_MESSAGE",
@@ -1032,6 +1081,7 @@ pub(super) fn emote(
         shell_layout,
         maps,
         match_state,
+        rules,
         process_assets,
         strings,
         LanChatLine {

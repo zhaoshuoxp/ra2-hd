@@ -20,8 +20,11 @@ use crate::ui::sidebar::{SidebarAction, SidebarTab};
 
 /// How often the overlay's state is published.
 const PUBLISH_EVERY_MS: f64 = 150.0;
+/// While a placing building or superweapon follows the pointer, its rectangle
+/// must move with it: publish far more often than the rest of the state.
+const AIM_PUBLISH_EVERY_MS: f64 = 40.0;
 
-/// The built-in layout the overlay plays under (docs/interface-layout.md):
+/// The built-in layout the overlay plays under (docs/en/interface-layout.md):
 /// the radar alone at the top left over the battlefield, no command bar, and
 /// no tooltips (a touch has no hover).
 const LAYOUT: &str = "\
@@ -76,7 +79,9 @@ pub(crate) fn sidebar_percent(
         f64::from(window.width.max(1)) / dpr,
         f64::from(window.height.max(1)) / dpr,
     );
-    let scale = (css_w / DESIGN_W).min(css_h / DESIGN_H).clamp(DESIGN_SCALE.0, DESIGN_SCALE.1);
+    let scale = (css_w / DESIGN_W)
+        .min(css_h / DESIGN_H)
+        .clamp(DESIGN_SCALE.0, DESIGN_SCALE.1);
     let window_px = RADAR_DESIGN_W * scale * dpr;
     let frame_px = window_px * f64::from(frame_width.max(1)) / f64::from(window.width.max(1));
     Some(((frame_px / RADAR_SIDEBAR_W * 100.0).round() as u32).max(50))
@@ -113,8 +118,7 @@ pub(crate) fn layout(
         .clamp(DESIGN_SCALE.0, DESIGN_SCALE.1)
         * dpr;
     let [x, y, w, h] = MESSAGES_DESIGN.map(|value| (value * scale).round() as i64);
-    let text =
-        format!("{LAYOUT}\n[TouchHud.Messages]\nX={x}\nY={y}\nWidth={w}\nHeight={h}\n");
+    let text = format!("{LAYOUT}\n[TouchHud.Messages]\nX={x}\nY={y}\nWidth={w}\nHeight={h}\n");
     let ini = crate::rules::ini_parser::IniFile::from_bytes(text.as_bytes()).ok()?;
     Some(crate::ui::match_layout::MatchLayoutFile::from_ini(&ini))
 }
@@ -214,6 +218,9 @@ struct Hud {
     lock: Option<OrderLock>,
     /// A building or a superweapon was being aimed at the last tick.
     aiming: bool,
+    /// The placing building's SHP bounds, by type and theater; read once.
+    #[cfg(target_os = "android")]
+    placement_bounds: std::collections::HashMap<(String, String, String), Option<[i32; 4]>>,
 }
 
 /// Two taps on a unit type this close select every one on the screen.
@@ -268,13 +275,21 @@ pub(crate) fn tick(state: &mut AppState) {
         hud(|hud| *hud = Hud::default());
     }
     let now = crate::app::match_runtime::frame_pacer::wall_clock_ms() as f64;
+    // Only Android's overlay moves its keys with `aimAt`; the browser page
+    // keeps the usual rate.
+    let publish_every =
+        if cfg!(target_os = "android") && state.match_state.input.targeting_mode.is_some() {
+            AIM_PUBLISH_EVERY_MS
+        } else {
+            PUBLISH_EVERY_MS
+        };
     let due = PUBLISHED.with(|published| {
         let mut published = published.borrow_mut();
         #[cfg(target_os = "android")]
         if !in_game && published.in_game == Some(true) {
             crate::touch_hud::clear_match_pictures();
         }
-        let due = published.in_game != Some(in_game) || now - published.at_ms >= PUBLISH_EVERY_MS;
+        let due = published.in_game != Some(in_game) || now - published.at_ms >= publish_every;
         if due {
             *published = Published {
                 at_ms: now,
@@ -369,22 +384,28 @@ fn apply(state: &mut AppState, command: Command) {
             };
             if let Some(bar) = bar {
                 state.match_state.input.touch_force_fire = false;
+                let rules_source = crate::app::shell_rules::RulesSource::of(
+                    state.frontend.shell_route,
+                    &state.frontend.screen,
+                );
                 dispatch_command_bar(
                     &mut state.platform,
                     &state.config,
                     &mut state.renderer,
                     &state.diag,
+                    &mut state.shell_art,
                     &mut state.frontend,
                     &mut state.dialogs,
                     &state.shell_layout,
                     &mut state.maps,
                     &mut state.match_state,
+                    rules_source,
+                    &state.shell_rules,
                     &state.process_assets,
                     &mut state.strings,
                     &mut state.audio,
                     &state.persistence,
                     &mut state.settings,
-                    &state.startup,
                     bar,
                     false,
                 );
@@ -418,20 +439,32 @@ fn apply(state: &mut AppState, command: Command) {
             input.queued_order_mode = crate::app::types::OrderMode::Move;
             input.touch_force_fire = false;
             let mut sounds = UiSounds::default();
+            let rules_source = crate::app::shell_rules::RulesSource::of(
+                state.frontend.shell_route,
+                &state.frontend.screen,
+            );
             crate::app::input::dispatch::unselect_all(
                 &state.platform,
                 &state.renderer,
                 &state.diag,
                 &state.frontend,
                 &mut state.match_state,
+                rules_source,
+                &state.shell_rules,
                 &state.strings,
                 &mut sounds,
                 &state.settings,
             );
             play_ui_sounds(
-                &state.frontend,
-                &state.match_state,
-                &state.process_assets,
+                crate::app::shell_rules::active_rules(
+                    crate::app::shell_rules::RulesSource::of(
+                        state.frontend.shell_route,
+                        &state.frontend.screen,
+                    ),
+                    &state.shell_rules,
+                    &state.match_state.sim_runtime,
+                ),
+                state.process_assets.audio_catalog(),
                 &mut state.audio.sfx_player,
                 sounds,
             );
@@ -477,28 +510,41 @@ fn apply(state: &mut AppState, command: Command) {
 }
 
 fn sidebar(state: &mut AppState, action: SidebarAction) {
+    let rules_source = crate::app::shell_rules::RulesSource::of(
+        state.frontend.shell_route,
+        &state.frontend.screen,
+    );
     crate::app::input::dispatch::apply_sidebar_action(
         &mut state.platform,
         &state.config,
         &state.renderer,
         &state.diag,
+        &mut state.shell_art,
         &mut state.frontend,
         &mut state.dialogs,
         &state.shell_layout,
         &mut state.match_state,
+        rules_source,
+        &state.shell_rules,
         &state.process_assets,
         &state.strings,
         &mut state.audio,
         &state.persistence,
         &mut state.settings,
-        &state.startup,
         action,
     );
 }
 
 /// The strip a buildable type's cameo sits on.
 fn cameo_tab(state: &AppState, id: &str) -> Option<SidebarTab> {
-    let rules = crate::app::state::active_rules(&state.frontend, &state.match_state)?;
+    let rules = crate::app::shell_rules::active_rules(
+        crate::app::shell_rules::RulesSource::of(
+            state.frontend.shell_route,
+            &state.frontend.screen,
+        ),
+        &state.shell_rules,
+        &state.match_state.sim_runtime,
+    )?;
     let object = rules.object(id)?;
     Some(SidebarTab::for_category(
         crate::sim::production::category_for_object(object),
@@ -507,8 +553,17 @@ fn cameo_tab(state: &AppState, id: &str) -> Option<SidebarTab> {
 
 /// Keep only the selected objects of one type.
 fn select_type(state: &mut AppState, type_name: &str) {
-    let selected =
-        crate::app::input::dispatch::selected_in_order(&state.frontend, &state.match_state);
+    let selected = crate::app::input::dispatch::selected_in_order(
+        &state.match_state,
+        crate::app::shell_rules::active_rules(
+            crate::app::shell_rules::RulesSource::of(
+                state.frontend.shell_route,
+                &state.frontend.screen,
+            ),
+            &state.shell_rules,
+            &state.match_state.sim_runtime,
+        ),
+    );
     let Some(sim) = state
         .match_state
         .sim_runtime
@@ -531,12 +586,18 @@ fn select_type(state: &mut AppState, type_name: &str) {
         return;
     }
     let mut sounds = UiSounds::default();
+    let rules_source = crate::app::shell_rules::RulesSource::of(
+        state.frontend.shell_route,
+        &state.frontend.screen,
+    );
     crate::app::input::dispatch::queue_selection_snapshot_command(
         &state.platform,
         &state.renderer,
         &state.diag,
         &state.frontend,
         &mut state.match_state,
+        rules_source,
+        &state.shell_rules,
         &state.strings,
         &mut sounds,
         &state.settings,
@@ -544,9 +605,15 @@ fn select_type(state: &mut AppState, type_name: &str) {
         false,
     );
     play_ui_sounds(
-        &state.frontend,
-        &state.match_state,
-        &state.process_assets,
+        crate::app::shell_rules::active_rules(
+            crate::app::shell_rules::RulesSource::of(
+                state.frontend.shell_route,
+                &state.frontend.screen,
+            ),
+            &state.shell_rules,
+            &state.match_state.sim_runtime,
+        ),
+        state.process_assets.audio_catalog(),
         &mut state.audio.sfx_player,
         sounds,
     );
@@ -555,12 +622,18 @@ fn select_type(state: &mut AppState, type_name: &str) {
 /// Replace the selection with `ids`.
 fn select(state: &mut AppState, ids: Vec<u64>) {
     let mut sounds = UiSounds::default();
+    let rules_source = crate::app::shell_rules::RulesSource::of(
+        state.frontend.shell_route,
+        &state.frontend.screen,
+    );
     crate::app::input::dispatch::queue_selection_snapshot_command(
         &state.platform,
         &state.renderer,
         &state.diag,
         &state.frontend,
         &mut state.match_state,
+        rules_source,
+        &state.shell_rules,
         &state.strings,
         &mut sounds,
         &state.settings,
@@ -568,9 +641,15 @@ fn select(state: &mut AppState, ids: Vec<u64>) {
         false,
     );
     play_ui_sounds(
-        &state.frontend,
-        &state.match_state,
-        &state.process_assets,
+        crate::app::shell_rules::active_rules(
+            crate::app::shell_rules::RulesSource::of(
+                state.frontend.shell_route,
+                &state.frontend.screen,
+            ),
+            &state.shell_rules,
+            &state.match_state.sim_runtime,
+        ),
+        state.process_assets.audio_catalog(),
         &mut state.audio.sfx_player,
         sounds,
     );
@@ -586,8 +665,17 @@ fn keep_category(state: &mut AppState, kind: &str) {
         "aircraft" => EntityCategory::Aircraft,
         _ => return,
     };
-    let selected =
-        crate::app::input::dispatch::selected_in_order(&state.frontend, &state.match_state);
+    let selected = crate::app::input::dispatch::selected_in_order(
+        &state.match_state,
+        crate::app::shell_rules::active_rules(
+            crate::app::shell_rules::RulesSource::of(
+                state.frontend.shell_route,
+                &state.frontend.screen,
+            ),
+            &state.shell_rules,
+            &state.match_state.sim_runtime,
+        ),
+    );
     let Some(sim) = state
         .match_state
         .sim_runtime
@@ -614,7 +702,14 @@ fn select_all_type(state: &mut AppState, type_name: &str) {
     };
     let sim = &runtime.simulation;
     let control = sim.control_projection();
-    let rules = crate::app::state::active_rules(&state.frontend, &state.match_state);
+    let rules = crate::app::shell_rules::active_rules(
+        crate::app::shell_rules::RulesSource::of(
+            state.frontend.shell_route,
+            &state.frontend.screen,
+        ),
+        &state.shell_rules,
+        &state.match_state.sim_runtime,
+    );
     let ids: Vec<u64> = sim
         .entities()
         .values_sorted()
@@ -646,8 +741,17 @@ fn click(state: &mut AppState, button: winit::event::MouseButton) {
 
 /// The one selected object when it is an own building.
 fn selected_building(state: &AppState) -> Option<u64> {
-    let selected =
-        crate::app::input::dispatch::selected_in_order(&state.frontend, &state.match_state);
+    let selected = crate::app::input::dispatch::selected_in_order(
+        &state.match_state,
+        crate::app::shell_rules::active_rules(
+            crate::app::shell_rules::RulesSource::of(
+                state.frontend.shell_route,
+                &state.frontend.screen,
+            ),
+            &state.shell_rules,
+            &state.match_state.sim_runtime,
+        ),
+    );
     let [id] = selected[..] else {
         return None;
     };
@@ -678,12 +782,18 @@ fn building_order(state: &mut AppState, action: &str) {
         return;
     };
     let mut sounds = UiSounds::default();
+    let rules_source = crate::app::shell_rules::RulesSource::of(
+        state.frontend.shell_route,
+        &state.frontend.screen,
+    );
     crate::app::input::commands::schedule_command(
         &state.platform,
         &state.renderer,
         &state.diag,
         &state.frontend,
         &mut state.match_state,
+        rules_source,
+        &state.shell_rules,
         &state.strings,
         &mut sounds,
         &state.settings,
@@ -691,9 +801,15 @@ fn building_order(state: &mut AppState, action: &str) {
         payload,
     );
     play_ui_sounds(
-        &state.frontend,
-        &state.match_state,
-        &state.process_assets,
+        crate::app::shell_rules::active_rules(
+            crate::app::shell_rules::RulesSource::of(
+                state.frontend.shell_route,
+                &state.frontend.screen,
+            ),
+            &state.shell_rules,
+            &state.match_state.sim_runtime,
+        ),
+        state.process_assets.audio_catalog(),
         &mut state.audio.sfx_player,
         sounds,
     );
@@ -752,8 +868,15 @@ pub(crate) fn aim_touch(
 fn object_under_cursor(state: &AppState) -> Option<u64> {
     crate::app::input::entity_pick::cursor_hover_object(
         &state.config,
-        &state.frontend,
         &state.match_state,
+        crate::app::shell_rules::active_rules(
+            crate::app::shell_rules::RulesSource::of(
+                state.frontend.shell_route,
+                &state.frontend.screen,
+            ),
+            &state.shell_rules,
+            &state.match_state.sim_runtime,
+        ),
     )?
     .techno()
     .map(|target| target.stable_id)
@@ -890,7 +1013,6 @@ fn attack_fraction(state: &AppState) -> Option<[f32; 2]> {
 pub(crate) fn radar_fraction(state: &AppState) -> Option<[f32; 4]> {
     let presentation = &state.match_state.match_presentation;
     let spec = &presentation.sidebar_layout_spec;
-    let view = presentation.sidebar_projection.view()?;
     let frame = crate::app::state::sidebar_frame(
         &state.platform,
         &state.settings,
@@ -898,33 +1020,138 @@ pub(crate) fn radar_fraction(state: &AppState) -> Option<[f32; 4]> {
         &state.frontend.screen,
         spec,
     );
-    let rect = frame.rect_to_frame(view.layout.minimap_rect(spec));
+    let rect = presentation.radar_aperture(frame)?;
     let (w, h) = frame.frame_size();
     let (w, h) = (w.max(1) as f32, h.max(1) as f32);
     Some([rect.x / w, rect.y / h, rect.w / w, rect.h / h])
 }
 
 /// The part of the floating column the screen shows while the overlay is on:
-/// the radar's map picture, in `frame`'s pixels, a pixel wider each way. The
-/// overlay frames it; the rest of the column, empty, would cover the
-/// battlefield. `None` while the HUD is off, so the whole column is copied.
+/// the radar's map aperture in `frame`'s pixels, without expanding into the
+/// surrounding housing bezel (`composite_area` scales it to target pixels and
+/// frames it with the touch HUD's rounded border). `None` while the HUD is off,
+/// so the whole column is copied.
 pub(crate) fn column_copy_area(
     match_state: &crate::app::match_runtime::state::MatchState,
     frame: crate::ui::sidebar::SidebarFrame,
-) -> Option<(u32, u32, u32, u32)> {
+) -> Option<crate::ui::sidebar::Rect> {
     if !active() {
         return None;
     }
+    match_state.match_presentation.radar_aperture(frame)
+}
+
+/// Resolve the software cursor id used to size a superweapon's `aimAt`
+/// rectangle. Prefer the live `shown_cursor()` (which includes Ares custom
+/// cursors and `NoForceShield`), falling back to the armed superweapon's
+/// `Action=` cursor when `targeting_mode` is still armed on a frame whose
+/// cursor feedback is momentarily absent or overridden.
+#[cfg(target_os = "android")]
+fn super_weapon_aim_cursor_id(
+    input: &crate::app::input::state::MatchInputState,
+    rules: Option<&crate::rules::ruleset::RuleSet>,
+) -> Option<crate::app::types::CursorId> {
+    if let Some(crate::app::types::CursorFeedbackKind::SuperWeaponTarget(id)) = input.shown_cursor()
+    {
+        return Some(id);
+    }
+    let Some(crate::app::types::TargetingMode::SuperWeapon(section)) =
+        input.targeting_mode.as_ref()
+    else {
+        return None;
+    };
+    Some(
+        rules
+            .and_then(|r| r.super_weapon(section))
+            .and_then(|sw| sw.action.as_deref())
+            .and_then(crate::app::input::cursor::super_weapon_cursor_id)
+            .unwrap_or(crate::app::types::CursorId::Default),
+    )
+}
+
+/// Where the building being placed shows on screen, as window fractions:
+/// `x/y/w/h` for its SHP's render bounds and `fieldX/Y/W/H` for the
+/// battlefield, so the overlay can decide whether the confirm keys fit above
+/// it. None while no building is placed, or when the art gives no bounds.
+/// Android's overlay alone reads it; the browser page ignores `aimAt`.
+#[cfg(target_os = "android")]
+fn aim_at(
+    platform: &crate::app::PlatformState,
+    renderer: &crate::app::renderer_state::RendererState,
+    screen: &GameScreen,
+    match_state: &crate::app::match_runtime::state::MatchState,
+    process_assets: &crate::app::process_assets::ProcessAssets,
+    rules: Option<&crate::rules::ruleset::RuleSet>,
+    settings: &crate::app::persistence::options_profile::RetailOptionsProfile,
+    high_terrain: crate::render::locomotor_visual::HighTerrainLift,
+) -> Option<Value> {
+    let input = &match_state.input;
     let presentation = &match_state.match_presentation;
-    let spec = &presentation.sidebar_layout_spec;
-    let view = presentation.sidebar_projection.view()?;
-    let rect = frame.rect_to_frame(view.layout.minimap_rect(spec));
-    let (width, height) = frame.frame_size();
-    let left = (rect.x.floor() - 1.0).max(0.0) as u32;
-    let top = (rect.y.floor() - 1.0).max(0.0) as u32;
-    let right = ((rect.x + rect.w).ceil() + 1.0).min(width as f32) as u32;
-    let bottom = ((rect.y + rect.h).ceil() + 1.0).min(height as f32) as u32;
-    Some((left, top, right.saturating_sub(left), bottom.saturating_sub(top)))
+    let frame_scale = renderer.frame_scale(screen);
+    let rect = if let Some(id) = super_weapon_aim_cursor_id(input, rules) {
+        // The superweapon targeting icon is the software cursor itself.
+        let cursor = presentation.software_cursor.as_ref()?;
+        let sequence = cursor.get(id)?;
+        let frame = sequence.frames.first()?;
+        crate::app::presentation::placement_geometry::cursor_window_rect(
+            (input.cursor_x, input.cursor_y),
+            sequence.hotspot,
+            (frame.width, frame.height),
+            frame_scale,
+        )
+    } else {
+        let preview = input.building_placement_preview.as_ref()?;
+        let type_id = input.armed_building_type()?;
+        let rules = rules?;
+        let assets = process_assets.manager()?;
+        let key = (
+            type_id.to_owned(),
+            presentation.theater_name.clone(),
+            presentation.theater_ext.clone(),
+        );
+        let bounds = hud(|hud| {
+            if let Some(bounds) = hud.placement_bounds.get(&key) {
+                return *bounds;
+            }
+            let bounds = crate::app::presentation::placement_geometry::building_bounds(
+                assets,
+                rules,
+                type_id,
+                &presentation.theater_name,
+                &presentation.theater_ext,
+            );
+            hud.placement_bounds.insert(key, bounds);
+            bounds
+        })?;
+        crate::app::presentation::placement_geometry::window_rect(
+            preview,
+            bounds,
+            (input.camera_x, input.camera_y),
+            input.zoom_level,
+            frame_scale,
+            high_terrain,
+        )?
+    };
+    let (width, height) = renderer.composition_size(screen);
+    let (width, height) = (width.max(1), height.max(1));
+    let (field_x, field_y, field_w, field_h) = crate::app::input::camera::tactical_viewport_px(
+        platform,
+        renderer,
+        screen,
+        presentation,
+        settings,
+    );
+    let fraction = |value: f32, total: u32| value / total as f32;
+    Some(json!({
+        "x": fraction(rect[0], width),
+        "y": fraction(rect[1], height),
+        "w": fraction(rect[2], width),
+        "h": fraction(rect[3], height),
+        "fieldX": fraction(field_x as f32 * frame_scale, width),
+        "fieldY": fraction(field_y as f32 * frame_scale, height),
+        "fieldW": fraction(field_w as f32 * frame_scale, width),
+        "fieldH": fraction(field_h as f32 * frame_scale, height),
+    }))
 }
 
 fn snapshot(state: &mut AppState) -> Value {
@@ -956,6 +1183,22 @@ fn snapshot(state: &mut AppState) -> Value {
     });
     #[cfg(target_os = "android")]
     {
+        if let Some(aim_at) = aim_at(
+            &state.platform,
+            &state.renderer,
+            &frontend.screen,
+            match_state,
+            &state.process_assets,
+            crate::app::shell_rules::active_rules(
+                crate::app::shell_rules::RulesSource::of(frontend.shell_route, &frontend.screen),
+                &state.shell_rules,
+                &state.match_state.sim_runtime,
+            ),
+            &state.settings,
+            state.config.high_terrain_building_lift(),
+        ) {
+            out["aimAt"] = aim_at;
+        }
         out["replay"] = json!(match_state.match_diagnostics.is_replay_playback());
     }
 
@@ -984,7 +1227,14 @@ fn snapshot(state: &mut AppState) -> Value {
     out["items"] = Value::Array(items);
     out["supers"] = Value::Array(supers);
 
-    let selected = crate::app::input::dispatch::selected_in_order(frontend, match_state);
+    let selected = crate::app::input::dispatch::selected_in_order(
+        match_state,
+        crate::app::shell_rules::active_rules(
+            crate::app::shell_rules::RulesSource::of(frontend.shell_route, &frontend.screen),
+            &state.shell_rules,
+            &match_state.sim_runtime,
+        ),
+    );
     if let Some(runtime) = match_state.sim_runtime.runtime() {
         let sim = &runtime.simulation;
         let rules = &runtime.resources.rules;

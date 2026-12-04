@@ -1404,30 +1404,72 @@ fn launch(
             );
         }
         SuperWeaponKind::GenericWarhead => {
-            let activated = super::generic_warhead::launch(
-                sim,
+            // GenericWarhead.cpp::Activate: the aim, its DamageArea, then the
+            // detonation; a refused aim reports no Ares activation.
+            let Some(blast) = super::generic_warhead::aim(
+                &sim.substrate.entities,
+                &mut sim.interner,
+                &sim.session,
+                &sim.houses,
+                &sim.map,
+                &sim.power_states,
+                &sim.super_weapons,
                 rules,
                 owner,
                 sw,
                 (rx, ry),
+            ) else {
+                return None;
+            };
+            let receipt = crate::sim::combat::world_receiver::apply_area_damage(
+                sim,
+                rules,
                 overlay_registry,
+                blast.impact,
+                blast.damage,
+                blast.warhead,
+                true,
+                (blast.source, Some(owner), blast.warhead_ref),
                 frame_effects,
             );
-            if activated {
-                super::finish_ares_launch(
-                    &sim.interner,
-                    &mut sim.sound_events,
-                    &mut sim.houses,
-                    sim.map.resolved_terrain.as_ref(),
-                    &mut sim.super_weapons,
-                    sim.session.binary_frame(),
-                    rules,
-                    owner,
-                    sw_type_id,
-                    (rx, ry),
-                );
-            }
-            return activated.then_some(LaunchRoute::Ares);
+            super::generic_warhead::detonate(
+                &mut sim.substrate,
+                &mut sim.interner,
+                &mut sim.terrain_objects,
+                &sim.ore_growth_config,
+                &mut sim.ore_growth_state,
+                &sim.session,
+                &sim.object_placement_scope,
+                &mut sim.scenario_rng,
+                &mut sim.native_unique_ids,
+                &mut sim.lifecycle_test_events,
+                &mut sim.sound_events,
+                &mut sim.combat_light_requests,
+                &mut sim.projectiles,
+                &mut sim.waves,
+                &mut sim.houses,
+                &sim.effect_anims,
+                &mut sim.map,
+                &mut sim.dirty_cells,
+                &sim.lightning_storm,
+                &mut sim.alpha_shapes,
+                rules,
+                &blast,
+                receipt.crit_active,
+            );
+            super::finish_ares_launch(
+                &sim.interner,
+                &mut sim.sound_events,
+                &mut sim.houses,
+                sim.map.resolved_terrain.as_ref(),
+                &mut sim.super_weapons,
+                sim.session.binary_frame(),
+                rules,
+                owner,
+                sw_type_id,
+                (rx, ry),
+            );
+            return Some(LaunchRoute::Ares);
         }
         SuperWeaponKind::Protect => {
             super::protect::launch(sim, rules, owner, sw_type_id, sw, (rx, ry), frame_effects);
@@ -1590,7 +1632,8 @@ fn alert_super_weapon_defense(
         return;
     }
     let base = house.base_origin();
-    let probability = house.difficulty_value(&rules.general.ai_super_defense_probability);
+    // VERA improvement: VERA AI's own chance (docs/en/vera-ai.md).
+    let probability = house.difficulty_value(house.ai_rules(rules).ai_super_defense_probability());
     let first_yard = house.build_const_order().first().copied();
     let terrain = resolved_terrain.as_ref();
     let cell_coords = |(x, y): (u16, u16)| {

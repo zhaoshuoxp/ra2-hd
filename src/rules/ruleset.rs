@@ -450,8 +450,14 @@ pub struct SideScoreArt<'a> {
     pub campaign_animation: Option<&'a str>,
     pub campaign_palette: Option<&'a str>,
     pub multiplayer_background: Option<&'a str>,
-    /// Pattern whose first `~~` receives the two-digit band number (band + 1).
+    /// Pattern whose first `~~` receives the two-digit band number. Ares and
+    /// the stock tables number the first band `01`; NPatch's extra Sides use
+    /// `00` through `10`, so [`Self::multiplayer_bars_start`] carries the
+    /// first number.
     pub multiplayer_bars: Option<&'a str>,
+    /// First two-digit number substituted for `~~`; `None` keeps the native
+    /// `01` first band.
+    pub multiplayer_bars_start: Option<u32>,
     pub multiplayer_palette: Option<&'a str>,
 }
 
@@ -846,6 +852,9 @@ pub struct RuleSet {
     /// `[CommanderFeedback]`: the talking-head layer's own switches, next to
     /// the personalities they govern.
     commander_feedback: crate::rules::personality::CommanderFeedbackRules,
+    /// VERA AI's built-in values, which a computer house that plays VERA AI
+    /// reads in place of the match's ([docs/en/vera-ai.md]).
+    vera_ai: crate::rules::vera_ai::VeraAiRules,
     /// `[EndGameScreens]`: per-country score-page music and backgrounds.
     ///
     /// Empty for every rules set without that section — which is all retail
@@ -854,7 +863,8 @@ pub struct RuleSet {
     end_game_screens: crate::rules::end_game::EndGameCatalog,
     /// Read-only projection of the live SideExt owner, in the same native
     /// array order as side_ids. Rebuilt after every Process/reset/save restore.
-    /// Empty when the Rules were read the stock way, which allocates no SideExt.
+    /// A stock three-side game leaves it empty; a stock four-or-more-side game
+    /// carries the initialized extra-side defaults for sides 3 and later.
     side_extensions: Vec<crate::rules::ares_side_extension::AresSideExtension>,
     /// Uppercase side identity -> source-order index.
     side_indices: HashMap<String, SideIdx>,
@@ -1017,7 +1027,7 @@ pub struct RuleSet {
     /// `[General] NPatch=yes` master switch: one feature key must not
     /// silently turn every NPExt fix on. Read through [`Self::npatch_fixes`].
     npatch_fixes: bool,
-    /// VERA: whether this game plays RA2 Mode (docs/ra2-mode.md), decided once
+    /// VERA: whether this game plays RA2 Mode (docs/en/ra2-mode.md), decided once
     /// at load from the launch's choice (`util::ra2_launch`). Read through
     /// [`Self::ra2`].
     ra2: bool,
