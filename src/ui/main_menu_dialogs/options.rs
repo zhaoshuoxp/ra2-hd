@@ -637,24 +637,38 @@ impl HealthBarMode {
 /// The HD art list (`render::hd_switch`, `[VERA] HdArt=`): Off, the original
 /// picture, or On, the HD art over the world and the HD sidebar. The HD art
 /// key (Page Up) flips the same setting in a match. Presentation only.
+///
+/// RA2 HD fork, phase 1: On is the mod's 2x art and Dense its 4x art
+/// (`[VERA] HdArtDensity=`, `AssetManager::set_hd_density`), from the next
+/// match, as the RA2 HD Electron build's HD graphics list offers them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum HdLook {
     #[default]
     Off,
     On,
+    Dense,
 }
 
 impl HdLook {
-    const ALL: [Self; 2] = [Self::Off, Self::On];
-
-    /// The list's rows, top to bottom; the first is the default.
-    pub(crate) fn choices() -> Vec<Self> {
-        Self::ALL.to_vec()
+    /// The list's rows, top to bottom; the first is the default. Dense only
+    /// when the mod has 4x art.
+    pub(crate) fn choices(dense: bool) -> Vec<Self> {
+        if dense {
+            vec![Self::Off, Self::On, Self::Dense]
+        } else {
+            vec![Self::Off, Self::On]
+        }
     }
 
     /// Whether the row turns HD art on.
     pub(crate) const fn is_on(self) -> bool {
-        matches!(self, Self::On)
+        !matches!(self, Self::Off)
+    }
+
+    /// The HD art density the row reads the mod's pictures at: 4 for Dense,
+    /// else 2.
+    pub(crate) const fn density(self) -> u32 {
+        if matches!(self, Self::Dense) { 4 } else { 2 }
     }
 
     /// The row for the switch's state.
@@ -662,10 +676,21 @@ impl HdLook {
         if on { Self::On } else { Self::Off }
     }
 
+    /// The row for the switch's state and the density, Dense only when the
+    /// mod has 4x art.
+    pub(crate) const fn from_setting(on: bool, density: u32, dense: bool) -> Self {
+        match (on, density == 4 && dense) {
+            (false, _) => Self::Off,
+            (true, false) => Self::On,
+            (true, true) => Self::Dense,
+        }
+    }
+
     pub(crate) fn label(self) -> String {
         crate::i18n::tr(match self {
             Self::Off => "VERA:HdLookOff",
             Self::On => "VERA:HdLookOn",
+            Self::Dense => "VERA:HdLookDense",
         })
     }
 
@@ -1476,16 +1501,19 @@ pub(crate) struct LauncherOptionsValues {
     /// Whether the running mod brings an HD art pack: without one the list
     /// offers only Off and its help names what it needs.
     pub(crate) hd_look_available: bool,
+    /// RA2 HD fork, phase 1: whether the mod has 4x art, which adds the
+    /// list's Dense row.
+    pub(crate) hd_dense_available: bool,
 }
 
 impl Default for LauncherOptionsValues {
     fn default() -> Self {
         use LauncherCheckboxId as C;
         let mut checks = [false; C::COUNT];
+        // RA2 HD fork, phase 1: VSync starts off, as in the options profile.
         for on in [
             C::Tooltips,
             C::TargetLines,
-            C::VSync,
             C::RenderInterpolation,
             C::HdMapPreviews,
             C::CommanderFeedback,
@@ -1507,6 +1535,7 @@ impl Default for LauncherOptionsValues {
             color_vision: ColorVisionMode::default(),
             hd_look: HdLook::default(),
             hd_look_available: false,
+            hd_dense_available: false,
         }
     }
 }

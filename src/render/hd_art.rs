@@ -98,6 +98,17 @@ pub(crate) fn refresh_pack_available() {
     PACK_AVAILABLE.store(found, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// RA2 HD fork, phase 1: whether the selected mod has 4x art beside its 2x
+/// pictures (`AssetManager::set_hd_density`), which the Options page's HD
+/// art list offers.
+pub(crate) fn dense_available() -> bool {
+    crate::map::source::mod_dir().is_some_and(|mod_dir| {
+        mod_dir
+            .join(crate::assets::asset_manager::HD_DENSE_FOLDER)
+            .is_dir()
+    })
+}
+
 /// Whether this start has an HD art pack ([`refresh_pack_available`]):
 /// HD art can be on only with one.
 pub(crate) fn pack_available() -> bool {

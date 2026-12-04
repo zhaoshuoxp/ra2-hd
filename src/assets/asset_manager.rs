@@ -45,6 +45,10 @@ struct NamedArchive {
     archive: MixArchive,
 }
 
+/// RA2 HD fork, phase 1: the folder of a mod that holds 4x art for its 2x
+/// pictures, under the same names ([`AssetManager::set_hd_density`]).
+pub const HD_DENSE_FOLDER: &str = "4x";
+
 #[cfg_attr(any(test, feature = "test-support"), derive(Clone))]
 struct LooseAsset {
     path: PathBuf,
@@ -425,6 +429,19 @@ pub struct AssetManager {
     /// Payloads are owned snapshots at first lookup (including failed reads).
     /// Mutable profile/seed/preview consumers read the filesystem directly.
     loose_files: HashMap<String, LooseAsset>,
+    /// RA2 HD fork, phase 1: the selected mod's [`HD_DENSE_FOLDER`] files
+    /// that share a name with one of its own, the 4x art of its 2x pictures.
+    /// While the HD art density is 4 ([`Self::set_hd_density`]) each stands
+    /// in for the mod's file, which waits here.
+    dense_files: HashMap<String, LooseAsset>,
+    /// RA2 HD fork, phase 1: the archives of the selected mod's
+    /// [`HD_DENSE_FOLDER`], 4x art packed under the names of the 2x pictures
+    /// the mod packs in its own archives. While the density is 4 they are
+    /// looked in before every registered archive.
+    dense_archives: Vec<NamedArchive>,
+    /// Whether `dense_files` and `dense_archives` stand in for the mod's
+    /// files.
+    hd_dense: bool,
     /// Selected at AudioSystem::Init, before later bulk/theater mounts.
     audio_pairs: Vec<SelectedAudioPair>,
     /// Frozen root-file policy shared by Rules, Art, AI and tooling.
@@ -480,6 +497,9 @@ impl Clone for AssetManager {
                     .clone(),
             ),
             loose_files: self.loose_files.clone(),
+            dense_files: self.dense_files.clone(),
+            dense_archives: self.dense_archives.clone(),
+            hd_dense: self.hd_dense,
             audio_pairs: self.audio_pairs.clone(),
             ini_roots: self.ini_roots.clone(),
             archive_names: self.archive_names.clone(),
@@ -736,6 +756,39 @@ impl AssetManager {
     /// VERA: whether `file`, a file in the game folder by name (a loose file
     /// or an archive, `retail_sources::game_folder_file`), is read from the
     /// selected mod's folder rather than the installation's.
+    /// RA2 HD fork, phase 1: read the selected mod's pictures at HD art
+    /// `density` 2 or 4: at 4 each file of its [`HD_DENSE_FOLDER`] stands in
+    /// for the mod's file of the same name, at 2 the mod's own. Files read
+    /// before are read again at their next request. Set before a match
+    /// loads its art (the Options page's HD art list, `[VERA] HdArtDensity=`).
+    pub fn set_hd_density(&mut self, density: u32) {
+        let dense = density >= 4 && self.has_dense_art();
+        if dense == self.hd_dense {
+            return;
+        }
+        self.hd_dense = dense;
+        for (name, waiting) in &mut self.dense_files {
+            let Some(current) = self.loose_files.get_mut(name) else {
+                continue;
+            };
+            std::mem::swap(&mut current.path, &mut waiting.path);
+            std::mem::swap(&mut current.source_name, &mut waiting.source_name);
+            std::mem::swap(&mut current.case_collision, &mut waiting.case_collision);
+            current.bytes = OnceLock::new();
+            waiting.bytes = OnceLock::new();
+        }
+        log::info!(
+            "HD art: the mod's pictures at {}x",
+            if dense { 4 } else { 2 }
+        );
+    }
+
+    /// RA2 HD fork, phase 1: whether the selected mod has 4x art
+    /// ([`HD_DENSE_FOLDER`]).
+    pub fn has_dense_art(&self) -> bool {
+        !self.dense_files.is_empty() || !self.dense_archives.is_empty()
+    }
+
     pub fn from_mod_folder(&self, file: &str) -> bool {
         self.mod_loose_asset(file).is_some()
     }
@@ -844,11 +897,51 @@ impl AssetManager {
 
     fn from_roots(ra2_dir: &Path, mod_dir: Option<&Path>) -> Result<Self, AssetError> {
         let mut loose_files = Self::open_loose_root(ra2_dir)?;
+        let mut dense_files = HashMap::new();
+        let mut dense_archives = Vec::new();
         if let Some(mod_dir) = mod_dir {
             // Archives are found through this catalogue too
             // (`mount_named_archive`), so a mod's `expandmd50.mix` mounts where
             // the installation's would.
-            for (name, mut asset) in Self::open_loose_root(mod_dir)? {
+            let own = Self::open_loose_root(mod_dir)?;
+            // RA2 HD fork, phase 1: the 4x art beside the mod's 2x pictures.
+            let dense_dir = mod_dir.join(HD_DENSE_FOLDER);
+            if crate::util::file_system::is_dir(&dense_dir) {
+                let mut found = Self::open_loose_root(&dense_dir)?;
+                // Packed 4x art: memory-mapped, read only as asked for.
+                let mut packed: Vec<_> = found
+                    .keys()
+                    .filter(|name| name.ends_with(".mix"))
+                    .cloned()
+                    .collect();
+                packed.sort();
+                for name in packed {
+                    let Some(asset) = found.remove(&name) else {
+                        continue;
+                    };
+                    match MixArchive::load(&asset.path) {
+                        Ok(archive) => dense_archives.push(NamedArchive {
+                            name: format!("{HD_DENSE_FOLDER}/{name}"),
+                            archive,
+                        }),
+                        Err(error) => log::warn!(
+                            "HD art: {} cannot be read: {error}",
+                            asset.path.display()
+                        ),
+                    }
+                }
+                dense_files = found
+                    .into_iter()
+                    .filter(|(name, _)| own.contains_key(name))
+                    .collect();
+                log::info!(
+                    "HD art: {} 4x pictures and {} 4x archives in {}",
+                    dense_files.len(),
+                    dense_archives.len(),
+                    dense_dir.display()
+                );
+            }
+            for (name, mut asset) in own {
                 asset.installation_copy = loose_files.remove(&name).map(Box::new);
                 loose_files.insert(name, asset);
             }
@@ -860,6 +953,9 @@ impl AssetManager {
             lookup_index: HashMap::new(),
             mix_file_cache: Mutex::new(HashMap::new()),
             loose_files,
+            dense_files,
+            dense_archives,
+            hd_dense: false,
             audio_pairs: Vec::new(),
             ini_roots: Default::default(),
             archive_names: Default::default(),
@@ -987,11 +1083,7 @@ impl AssetManager {
         // — a ra2 launch plays the base game, not a mod's md expansion stack.
         let ra2_names = ArchiveNames::ra2();
         let ra2_mode = crate::util::ra2_launch::enabled();
-        let archive_names = if ra2_mode {
-            &ra2_names
-        } else {
-            archive_names
-        };
+        let archive_names = if ra2_mode { &ra2_names } else { archive_names };
         // RA2 shipped movies/maps as a numbered family from the discs
         // (MOVIES01.., MAPS01..), not YR's single index-3 slot. The wildcard
         // mode mounts the whole family, so use it for a ra2 launch unless the
@@ -2134,6 +2226,17 @@ impl AssetManager {
     }
 
     fn lookup_registered_entry(&self, name: &str) -> Option<(&NamedArchive, i32)> {
+        // RA2 HD fork, phase 1: the 4x art first while it is chosen.
+        if self.hd_dense {
+            let id = mix_hash(name);
+            if let Some(named) = self
+                .dense_archives
+                .iter()
+                .find(|named| named.archive.contains_id(id))
+            {
+                return Some((named, id));
+            }
+        }
         let location = self.lookup_location_for_name(name)?;
         let archive = self.archives.get(location.archive_index)?;
         Some((archive, location.entry_id))
@@ -2694,8 +2797,10 @@ impl AssetManager {
 
     fn mod_loose_asset(&self, name: &str) -> Option<&LooseAsset> {
         let directory = self.mod_dir()?;
-        self.installed_loose_asset(name)
-            .filter(|asset| asset.path.parent() == Some(directory))
+        self.installed_loose_asset(name).filter(|asset| {
+            asset.path.parent() == Some(directory)
+                || asset.path.parent() == Some(directory.join(HD_DENSE_FOLDER).as_path())
+        })
     }
 
     /// Unreadable catalogued files must not hide a readable MIX fallback.
@@ -3104,6 +3209,9 @@ mod tests {
             lookup_index: HashMap::new(),
             mix_file_cache: Mutex::new(HashMap::new()),
             loose_files: HashMap::new(),
+            dense_files: HashMap::new(),
+            dense_archives: Vec::new(),
+            hd_dense: false,
             audio_pairs: Vec::new(),
             ini_roots: Default::default(),
             archive_names: Default::default(),
@@ -3146,6 +3254,9 @@ mod tests {
             lookup_index: HashMap::new(),
             mix_file_cache: Mutex::new(HashMap::new()),
             loose_files: HashMap::new(),
+            dense_files: HashMap::new(),
+            dense_archives: Vec::new(),
+            hd_dense: false,
             audio_pairs: Vec::new(),
             ini_roots: Default::default(),
             archive_names: Default::default(),

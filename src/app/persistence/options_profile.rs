@@ -371,6 +371,16 @@ pub(crate) struct RetailOptionsProfile {
     /// (Page Up) set it. Client presentation only: the frame reads it live,
     /// and the simulation never sees it.
     hd_art_on: bool,
+    /// RA2 HD fork, phase 1: `[VERA] HdArtDensity=`, 2 or 4: the HD art
+    /// the next match reads, the mod's 2x pictures or their 4x copies
+    /// (`AssetManager::set_hd_density`); 2 by default. Client presentation
+    /// only.
+    hd_art_density: u32,
+    /// RA2 HD fork, phase 1: `[VERA] WholeZoom=`: at an Options zoom between
+    /// whole steps, draw the battlefield at a whole zoom and resample it to
+    /// the window (`render::upscale_pass::WholeZoom`); on by default. Client
+    /// presentation only.
+    whole_zoom: bool,
     /// `[VERA] TranslateChat=` and `TranslateMatches=`: the language other
     /// players' online chat is translated into (off by default) and whether
     /// a match's chat is too (on by default). Only the online lobby's Options
@@ -540,6 +550,8 @@ impl Default for RetailOptionsProfile {
             npatch: crate::util::npatch_launch::NpatchSetting::Auto,
             color_vision: crate::ui::main_menu_dialogs::options::ColorVisionMode::Off,
             hd_art_on: false,
+            hd_art_density: 2,
+            whole_zoom: true,
             chat_translation: Default::default(),
             language: None,
             skipped_update: String::new(),
@@ -569,7 +581,7 @@ pub(crate) struct FormattedProfileSections {
     pub(crate) audio: [(&'static str, String); 7],
     pub(crate) network: [(&'static str, String); 4],
     /// VERA's own section, written after the native ones.
-    pub(crate) vera: [(&'static str, String); 57],
+    pub(crate) vera: [(&'static str, String); 59],
 }
 
 impl RetailOptionsLoad {
@@ -896,6 +908,14 @@ impl RetailOptionsProfile {
                 );
             // Absent keeps the current value.
             self.hd_art_on = vera.read_bool("HdArt", self.hd_art_on);
+            self.whole_zoom = vera.read_bool("WholeZoom", self.whole_zoom);
+            // Anything but 4 reads as 2.
+            self.hd_art_density = if vera.read_int("HdArtDensity", self.hd_art_density as i32) == 4
+            {
+                4
+            } else {
+                2
+            };
             // `off`, or a tag this build does not offer, is off.
             if let Some(value) = vera.read_name("TranslateChat", 16) {
                 self.chat_translation.language =
@@ -1148,6 +1168,8 @@ impl RetailOptionsProfile {
                 ),
                 ("ColorVisionMode", self.color_vision.ini_value().to_string()),
                 ("HdArt", format_bool(self.hd_art_on).to_string()),
+                ("HdArtDensity", self.hd_art_density.to_string()),
+                ("WholeZoom", format_bool(self.whole_zoom).to_string()),
             ],
         }
     }
@@ -1508,6 +1530,14 @@ impl RetailOptionsProfile {
     pub(crate) fn hd_art_on(&self) -> bool {
         self.hd_art_on
     }
+    /// RA2 HD fork, phase 1: `[VERA] HdArtDensity=`, 2 or 4.
+    pub(crate) fn hd_art_density(&self) -> u32 {
+        self.hd_art_density
+    }
+    /// RA2 HD fork, phase 1: `[VERA] WholeZoom=`.
+    pub(crate) fn whole_zoom(&self) -> bool {
+        self.whole_zoom
+    }
     pub(crate) fn chat_translation(&self) -> ChatTranslation {
         self.chat_translation
     }
@@ -1720,6 +1750,12 @@ impl RetailOptionsProfile {
     /// HD art on or off: the Options page's HD Look list and the HD art key.
     pub(crate) fn show_hd_art(&mut self, on: bool) {
         self.hd_art_on = on;
+    }
+
+    /// RA2 HD fork, phase 1: the Options page's HD art list's density, 2 or
+    /// 4, which the next match reads.
+    pub(crate) fn choose_hd_art_density(&mut self, density: u32) {
+        self.hd_art_density = if density == 4 { 4 } else { 2 };
     }
 
     /// The Options page's Display list.

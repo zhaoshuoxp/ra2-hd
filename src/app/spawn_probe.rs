@@ -267,7 +267,8 @@ pub(crate) fn load_process_sources(
     .map_err(anyhow::Error::msg)?;
     // The probe loads what the same start would: VERA.INI's NPatch setting
     // decides the features and fixes in the sources it reports.
-    let npatch_setting = existing_profile(config.paths.settings_dir()).npatch();
+    let profile = existing_profile(config.paths.settings_dir());
+    let npatch_setting = profile.npatch();
     let mut assets = AssetManager::with_mod_and_ares(
         &config.paths.ra2_dir,
         resources.mod_folder.as_deref(),
@@ -280,6 +281,7 @@ pub(crate) fn load_process_sources(
     assets.set_kratos_setting(kratos_setting);
     assets.set_npatch_setting(npatch_setting);
     let mut process = ProcessAssets::new(media_archive_mode, load_audio_index)
+        .with_hd_density(profile.hd_art_density())
         .with_resources(resources)
         .with_mod_name(active_mod.map(|active| active.folder))
         .with_personal_rules(personal_rules)

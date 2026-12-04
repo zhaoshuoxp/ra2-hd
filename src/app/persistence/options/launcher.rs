@@ -46,10 +46,13 @@ pub(crate) fn launcher_values_from_profile(
         graphics_api: profile.graphics_api(),
         color_vision: profile.color_vision(),
         // Without an HD art pack the list shows Off whatever was saved.
-        hd_look: crate::ui::main_menu_dialogs::options::HdLook::from_on(
+        hd_look: crate::ui::main_menu_dialogs::options::HdLook::from_setting(
             profile.hd_art_on() && crate::render::hd_art::pack_available(),
+            profile.hd_art_density(),
+            crate::render::hd_art::dense_available(),
         ),
         hd_look_available: crate::render::hd_art::pack_available(),
+        hd_dense_available: crate::render::hd_art::dense_available(),
         ..Default::default()
     };
     for row in ROWS {
@@ -142,7 +145,14 @@ pub(crate) fn dispatch_launcher_preview_event(
         // ramp has to be rebuilt.
         E::ColorVisionModeSelected(mode) => settings.choose_color_vision(mode),
         // The frame reads the switch every frame.
-        E::HdLookSelected(look) => settings.show_hd_art(look.is_on()),
+        // RA2 HD fork, phase 1: the density from the next match.
+        E::HdLookSelected(look) => {
+            settings.show_hd_art(look.is_on());
+            if look.is_on() {
+                settings.choose_hd_art_density(look.density());
+                process_assets.set_hd_density(look.density());
+            }
+        }
         // Applied at once, like Full Screen: the window moves to the picked
         // screen (or back to the system's choice) before the page is accepted.
         E::DisplaySelected(display) => {

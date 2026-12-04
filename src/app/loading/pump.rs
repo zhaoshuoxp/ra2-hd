@@ -1530,6 +1530,11 @@ pub(crate) fn begin_loading(state: &mut AppState, request: LoadingRequest) {
     outgoing.sprite_atlas = None;
     outgoing.zshape_skips.get_mut().forget_frames();
     outgoing.unit_atlas = None;
+    // RA2 HD fork, phase 1: this match reads the mod's pictures at the HD
+    // art density the Options page chose (`AssetManager::set_hd_density`).
+    state
+        .process_assets
+        .set_hd_density(state.settings.hd_art_density());
     replace_loading_attempt(
         &mut state.frontend.loading_session,
         &mut state.match_state.startup,

@@ -36,6 +36,9 @@ pub(crate) fn transfer_outgoing_simulation_rules(
 pub(crate) struct ProcessAssets {
     /// Selected at launch, retained even if initial archive loading fails.
     media_archive_mode: MediaArchiveMode,
+    /// RA2 HD fork, phase 1: the HD art density, 2 or 4, the next match
+    /// reads the mod's pictures at (`AssetManager::set_hd_density`).
+    hd_density: u32,
     /// The launch's Ares setting (`util::ares_launch::AresSetting`), kept as
     /// the mod folder is.
     ares_setting: crate::util::ares_launch::AresSetting,
@@ -215,6 +218,7 @@ impl ProcessAssets {
     pub(crate) fn new(media_archive_mode: MediaArchiveMode, load_audio_index: bool) -> Self {
         Self {
             media_archive_mode,
+            hd_density: 2,
             ares_setting: Default::default(),
             kratos_setting: Default::default(),
             npatch_setting: Default::default(),
@@ -251,6 +255,12 @@ impl ProcessAssets {
         resources: crate::util::mod_definition::ResourceConfig,
     ) -> Self {
         self.resources = resources;
+        self
+    }
+
+    /// RA2 HD fork, phase 1: [`Self::set_hd_density`] at construction.
+    pub(crate) fn with_hd_density(mut self, density: u32) -> Self {
+        self.hd_density = density;
         self
     }
 
@@ -373,6 +383,15 @@ impl ProcessAssets {
                     .map(|additions| additions.map(std::sync::Arc::new))
             })
             .clone()
+    }
+
+    /// RA2 HD fork, phase 1: the Options page's HD art density (2 or 4):
+    /// the next match reads the mod's pictures at it.
+    pub(crate) fn set_hd_density(&mut self, density: u32) {
+        self.hd_density = density;
+        if let Some(manager) = self.manager.as_mut() {
+            manager.set_hd_density(density);
+        }
     }
 
     /// The skirmish Game Options' Terrain Deformation box: the next offline
@@ -1551,9 +1570,12 @@ impl ProcessAssets {
     /// `Available -> Loading`. Returns `None` when the slot is absent or the
     /// manager is already leased out.
     pub(crate) fn lease_for_loading(&mut self) -> Option<AssetManager> {
-        let leased = self.manager.take();
-        if leased.is_some() {
+        let mut leased = self.manager.take();
+        if let Some(manager) = leased.as_mut() {
             self.leased = true;
+            // RA2 HD fork, phase 1: the match reads the pictures at the
+            // density chosen last.
+            manager.set_hd_density(self.hd_density);
         }
         leased
     }

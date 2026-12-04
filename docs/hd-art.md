@@ -196,6 +196,45 @@ share the pack folder and the hash. In the dump, every overlay frame and
 every TerrainType of the theater is written as `<hash>.srgba`; pad those
 with each sprite's own edge colours instead of the tile lattice.
 
+RA2 HD fork, phase 1: an overlay atlas sprite drawn from a declared picture
+(`Picture=` art above 1x: trees and their shadows, ore, gems, walls, low
+bridges, smudges, rubble) takes its art from that picture instead of the
+pack: when the copy is made, reader threads read each picture file once
+and put each sprite's drawn rectangle on the copy at 2 texels a game pixel
+(4x art averaged down), with the picture's own coverage. The copy then
+keeps its own index plane at twice the page's, so those sprites' outlines
+are the picture's, not the doubled game pixels'. The bridge atlas makes the
+same copy for high-bridge bodies drawn from declared pictures. Neither
+needs a pack folder.
+
+## 2x and 4x art
+
+RA2 HD fork, phase 1: a mod may ship 4x copies of its 2x pictures (the
+`Picture=` art) in its `4x` folder (`AssetManager::HD_DENSE_FOLDER`), under
+the same names: loose files, or one or more `.mix` archives of them. The
+Options page's HD art list then offers Off, 2x and 4x (`[VERA] HdArt=` and
+`HdArtDensity=2|4`), as the RA2 HD Electron build's HD graphics list does;
+without a `4x` folder it offers Off and 2x. The choice takes effect when the
+next match loads (`ProcessAssets::set_hd_density`, applied at
+`begin_loading`): at 4 every name the `4x` folder has resolves there first
+(`AssetManager::set_hd_density`), at 2 to the mod's own file. The
+simulation reads the same frame counts and `PictureSize=` canvases either
+way, but a TerrainType's radar colour (frame 0's mean colour) can differ by
+a step between the two, so players of one network room should choose the
+same density.
+
+The overlay and bridge atlases' HD copies stay at 2 texels a game pixel
+with 4x art (each sprite averaged down): a 4x copy of those pages would
+take several hundred megabytes, and buildings, units and infantry, which
+the 4x art sharpens most, stream at their own resolution.
+
+A mod's pictures can be packed: `phase1/tools/pack_mix.py` writes a
+folder's PNGs into one unencrypted MIX (`expandmdNN.mix` in the mod folder,
+which VERA20K mounts at startup, and a `.mix` in the `4x` folder). Archives
+are memory-mapped, so a match opens one file instead of one per picture and
+keeps only the pages it reads in memory; loose files are read whole and
+kept. Loose files win over archives, so packed files must not stay loose.
+
 ## HD sidebar
 
 With HD art on and the smooth sidebar (`[VERA] SmoothSidebar=`) drawing
