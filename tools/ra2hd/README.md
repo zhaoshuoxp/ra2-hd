@@ -133,11 +133,20 @@ problem), often differently.
   smaller hook.
 - If both fixes would apply (a double fix): keep upstream's, drop ours,
   measure. Never stack two fixes for one problem.
-- Example from the first sync (2026-12-04): upstream bounded the memory of
-  an atlas refresh's picture decoding (`PICTURE_DECODE_CHUNK_BYTES`),
-  while topic 1 moved that decoding off the main thread. Upstream's chunks
-  stay; our raster job is re-applied over them only if the main-thread
-  time is still long.
+- Examples from the first sync (2026-12-04):
+  - `mip_chain`: upstream allocated the chain once (memory), topic 1 had
+    made its rows parallel (time). Both apply to one function, so the
+    merge keeps upstream's allocation with our parallel rows.
+  - Picture decoding: upstream decodes an atlas refresh's picture files in
+    groups (`PICTURE_DECODE_CHUNK_BYTES`), but the bound is set only on
+    Android; on desktop it is one group, as before. Topic 1 moves that
+    decoding to the raster job off the main thread, so the fork keeps its
+    raster job and upstream's grouping is unused here. If the fork ever
+    ships on Android, the raster job must take the groups.
+  - `pack_picture_pages` became a lazy iterator upstream (one page's
+    texels at a time). The upload chains our packed pages before it
+    without collecting; the raster job, which needs all pages for their
+    mips, collects it.
 
 ### Checks after each sync
 
@@ -153,5 +162,10 @@ problem), often differently.
 ## History
 
 - 2026-12-02: fork base `66332f619` (upstream PR #5582).
-- 2026-12-04: phase-1 work committed as the seven topics above; first sync
-  with upstream (`c2491ea98`, PR #5666).
+- 2026-12-04: phase-1 work committed as the seven topics above (three
+  formatting-only file changes dropped first); first sync with upstream
+  (`c2491ea98`, PR #5666, 68 merges since the base): 8 conflicting files,
+  about 220 lines, plus two build fixes (the profile's array length and
+  the lazy page iterator). Fidelity held (HD and no-HD digests identical
+  over 3100 ticks; they differ from before the sync because upstream
+  changed the AI and rules).
