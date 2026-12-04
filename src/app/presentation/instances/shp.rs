@@ -1464,6 +1464,16 @@ pub(crate) fn shp_visitor<'a>(
                         rules,
                         crate::app::presentation::lighting::TechnoDraw::Voxel,
                     );
+                // RA2 HD fork, phase 1: HD art's picture of the gun.
+                let hd_gun = super::hd_building_guns::picture(
+                    atlas.hd_voxels(),
+                    unit_atlas,
+                    rules_obj,
+                    type_str,
+                    render_pose.body,
+                    turret_offset,
+                    hc,
+                );
                 emit_building_turret_vxl(
                     unit_atlas,
                     &mut input.voxel_images.borrow_mut(),
@@ -1489,6 +1499,7 @@ pub(crate) fn shp_visitor<'a>(
                     rules_obj.turret_anim_y,
                     rules_obj.turret_anim_z_adjust,
                     &mut building_pieces,
+                    hd_gun,
                 );
             }
         }
@@ -1964,7 +1975,43 @@ fn emit_building_turret_vxl(
     anim_y: i32,
     anim_z_adjust: i32,
     pieces: &mut Vec<PlannedBuildingPieceInstance>,
+    hd_gun: Option<crate::render::sprite_atlas::ShpSpriteEntry>,
 ) {
+    // RA2 HD fork, phase 1: HD art's picture of the gun stands in for its
+    // voxel images (`hd_building_guns`): from their draw point, with their
+    // light, colour word and Z; an SHP page's texels, read as a picture.
+    if let Some(picture) = hd_gun {
+        let policy = BlitPolicy::z_read(SpriteEncoding::Plain);
+        pieces.push(PlannedBuildingPieceInstance {
+            kind: BuildingPieceKind::PoweredOrActiveOverlay,
+            z_bias: 0,
+            policy,
+            target: ObjectTexture::ShpPage(usize::from(picture.page)),
+            instance: SpriteInstance {
+                position: [
+                    building_sx + anim_x as f32 + picture.offset_x,
+                    building_sy + anim_y as f32 + picture.offset_y,
+                ],
+                size: picture.pixel_size,
+                uv_origin: picture.uv_origin,
+                uv_size: picture.uv_size,
+                source_palette: picture.source_palette,
+                depth: building_depth,
+                tint,
+                palette_light: palette_light.with_colour_word(if policy.ors_colour_word(true) {
+                    colour_word
+                } else {
+                    0
+                }),
+                alpha: 1.0,
+                draw_state,
+                z_adjust: lifted_z_adjust(lift_px, anim_z_adjust),
+                z_gradient: pack_z_gradient(ZGradient::Vertical, false),
+                ..Default::default()
+            },
+        });
+        return;
+    }
     let frame_count = |layer| {
         unit_atlas
             .frame_counts

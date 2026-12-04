@@ -37,6 +37,8 @@ mod model_art;
 
 mod hd_units;
 pub(crate) use hd_units::load_hd_voxels;
+// RA2 HD fork, phase 1: HD art's pictures of building guns.
+mod hd_building_guns;
 
 mod shp;
 pub(crate) use shp::*;

@@ -96,6 +96,7 @@ fn building_voxel_parts_follow_native_frames_order_and_translation() {
             -60,
             0,
             &mut pieces,
+            None,
         );
         assert_eq!(pieces.len(), draws.len(), "case {case_index}: {case}");
         for (piece, draw) in pieces.iter().zip(draws) {
@@ -270,6 +271,7 @@ fn retail_building_guns_draw_the_native_crop_at_the_native_origin() {
             -60,
             0,
             &mut pieces,
+            None,
         );
         let point = &draw["point"];
         assert_eq!(pieces.len(), 1, "{label}");
@@ -342,6 +344,7 @@ fn building_voxel_guns_seed_their_blit_z_with_turret_anim_z_adjust() {
             28,
             anim_z_adjust,
             &mut pieces,
+            None,
         );
         assert_eq!(pieces.len(), 1, "z_adjust {anim_z_adjust} lift {lift_px}");
         assert_eq!(

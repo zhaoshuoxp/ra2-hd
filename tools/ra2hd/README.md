@@ -40,7 +40,10 @@ Each topic: what it is for, where it lives, and how to check it still works.
    ramp step (`render/picture_atlas.rs`); an atlas refresh decodes and
    draws its pictures in `PictureRasterJob` on the background pool, not on
    the main thread; units drawn from HD pictures take the unmasked voxel
-   shadow; the atlas refresh logs its step times.
+   shadow; the atlas refresh logs its step times. A picture's drawn
+   rectangle (which seeds an anim's depth) also covers the retail SHP
+   frame's: RA2 HD crops its art tighter than retail, which moved a whole
+   anim's depth back (the Soviet yard's crane, `NGCNST_C`, hid its claw).
    Hooks: `render/sprite_atlas*.rs`, `render/picture_zoom.rs`,
    `render/selection_overlay.rs`, `sim/parallel.rs` (background pool),
    `app/presentation/instances/units.rs`, `app/match_runtime/sim_tick.rs`.
@@ -77,7 +80,14 @@ Each topic: what it is for, where it lives, and how to check it still works.
    `app/persistence/options_profile.rs` (VSync default).
    Check: tests `redraw_gate`, `frame_pacer`, `options_profile`; the bench's
    `uncapped` pass.
-7. **Bench switches**. `VERA20K_SPAWN_HIDDEN_SIZE`, `_FOCUS`,
+7. **HD building guns**. A building's voxel gun (Patriot `SAM`, flak
+   `FLAKTUR`, Grand Cannon `GTGCANTUR`+`GTGCANBARL`, ...) draws its voxel
+   picture, baked from RA2 HD's building turret packs, in place of its
+   voxel images (`app/presentation/instances/hd_building_guns.rs`).
+   Hooks: `app/presentation/instances/{mod,shp,building_voxel_tests}.rs`.
+   Check: building voxel tests; the guns sharp in a 178% capture of
+   `phase1/work/maps/guns.map`.
+8. **Bench switches**. `VERA20K_SPAWN_HIDDEN_SIZE`, `_FOCUS`,
    `_SKIP_MOVIES`, `_CAMERA_PAN`, `_SHOT_FRAMES`, `VERA20K_CAMERA_ZOOM`, GPU
    frame times, millisecond log stamps, and the architecture guards' counts
    for the whole fork.
@@ -168,7 +178,7 @@ problem), often differently.
 ## History
 
 - 2026-12-02: fork base `66332f619` (upstream PR #5582).
-- 2026-12-04: phase-1 work committed as the seven topics above (three
+- 2026-12-04: phase-1 work committed as topics 1-6 and 8 above (three
   formatting-only file changes dropped first); first sync with upstream
   (`c2491ea98`, PR #5666, 68 merges since the base): 8 conflicting files,
   about 220 lines, plus two build fixes (the profile's array length and
