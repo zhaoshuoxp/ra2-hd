@@ -445,9 +445,15 @@ impl OverlayAtlas {
             return;
         };
         let indices = &self.texture.source_indices;
-        twin.bind(device, queue, &mut self.texture.bind_group, on, |hd| {
-            batch.create_picture_hd_binding(device, hd, indices, None)
-        });
+        twin.bind(
+            device,
+            queue,
+            &mut self.texture.bind_group,
+            on,
+            |hd, hd_indices| {
+                batch.create_picture_hd_binding(device, hd, hd_indices.unwrap_or(indices), None)
+            },
+        );
     }
 
     /// VERA-only, experimental: a number that changes whenever the HD
@@ -523,6 +529,9 @@ struct RenderedOverlay {
     offset_y: f32,
     draw_point_offset: [i32; 2],
     extended: bool,
+    /// RA2 HD fork, phase 1: the declared picture's art at its own
+    /// resolution, for the HD twin.
+    hd: Option<crate::render::hd_terrain::PictureArt>,
 }
 
 /// Build an overlay sprite atlas from map overlay/terrain data.
@@ -743,7 +752,7 @@ pub(crate) fn build_overlay_atlas_on_device(
             };
             match usize::try_from(key.frame).ok().and_then(|frame| {
                 let frames = pictures.frames(&source, art, asset_manager, theater_name)?;
-                render_picture_frame(frames, key.clone(), frame, y_offset)
+                render_picture_frame(frames, key.clone(), frame, y_offset, true)
             }) {
                 Some(sprite) => rendered.push(sprite),
                 None => load_fail_count += 1,
@@ -1205,6 +1214,7 @@ fn render_decoded_overlay_frame(
             i32::from(shp.height / 2) - i32::from(frame.frame_y),
         ],
         extended: frame.format & 2 != 0,
+        hd: None,
     })
 }
 
@@ -1223,6 +1233,7 @@ fn render_rubble_picture(
         rubble_key(&art.shp, art.body_frame),
         usize::from(art.body_frame),
         0.0,
+        true,
     )
 }
 
@@ -1236,7 +1247,9 @@ fn render_picture_frame(
     key: OverlaySpriteKey,
     frame: usize,
     y_offset: f32,
+    hd: bool,
 ) -> Option<RenderedOverlay> {
+    let frame_index = frame;
     let frame = frames.stored_frame(frame)?;
     Some(RenderedOverlay {
         key,
@@ -1248,6 +1261,14 @@ fn render_picture_frame(
         offset_y: frame.offset[1] + y_offset,
         draw_point_offset: frame.draw_point,
         extended: false,
+        hd: hd.then(|| frames.hd_source()).flatten().map(|source| {
+            crate::render::hd_terrain::PictureArt {
+                source,
+                frame: frame_index,
+                origin: frame.sprite.origin,
+                size: frame.sprite.size,
+            }
+        }),
     })
 }
 
@@ -1272,12 +1293,14 @@ fn render_terrain_picture(
             terrain_body_key(name, stage),
             frame,
             0.0,
+            true,
         ));
         sprites.extend(render_picture_frame(
             frames,
             terrain_shadow_key(name, stage),
             frame + half,
             0.0,
+            true,
         ));
     }
     sprites
@@ -1313,6 +1336,14 @@ fn render_smudge_picture(
         offset_y: -(full_h as f32) / 2.0,
         draw_point_offset: [0; 2],
         extended: false,
+        hd: frames
+            .hd_source()
+            .map(|source| crate::render::hd_terrain::PictureArt {
+                source,
+                frame: 0,
+                origin: [0, 0],
+                size: [full_w, full_h],
+            }),
     })
 }
 
@@ -1629,6 +1660,7 @@ fn render_smudge_sprite(
         offset_y,
         draw_point_offset: [0; 2],
         extended: false,
+        hd: None,
     })
 }
 
@@ -1652,6 +1684,7 @@ fn pack_overlay_sprites(
         source_indices,
         entries,
         pictures,
+        arts,
         width: atlas_width,
         height: atlas_height,
     } = pack_overlay_pixels(sprites, device.limits().max_texture_dimension_2d);
@@ -1672,7 +1705,10 @@ fn pack_overlay_sprites(
         Some(&source_indices),
     );
     // The HD twin is made from the page itself (`hd_terrain::RgbaTwin`).
-    let hd = crate::render::hd_art::pack_available()
+    // RA2 HD fork, phase 1: and from the declared pictures' own art, which
+    // needs no pack.
+    let declared = arts.iter().any(Option::is_some);
+    let hd = (crate::render::hd_art::pack_available() || declared)
         .then(|| {
             crate::render::hd_terrain::RgbaTwin::new(
                 "overlay atlas",
@@ -1680,6 +1716,8 @@ fn pack_overlay_sprites(
                 [atlas_width, atlas_height],
                 pictures,
                 [255, 0, 255],
+                Some(source_indices),
+                arts,
             )
         })
         .flatten();
@@ -1698,6 +1736,8 @@ struct PackedOverlaySprites {
     entries: LookupMap<OverlaySpriteKey, OverlaySpriteEntry>,
     /// Each sprite's origin and size, for the HD twin.
     pictures: Vec<([u32; 2], [u32; 2])>,
+    /// RA2 HD fork, phase 1: each of `pictures`' declared art, for the twin.
+    arts: Vec<Option<crate::render::hd_terrain::PictureArt>>,
     width: u32,
     height: u32,
 }
@@ -1739,6 +1779,7 @@ fn pack_overlay_pixels(sprites: &[RenderedOverlay], max_texture_dim: u32) -> Pac
     let aw: f32 = atlas_width as f32;
     let ah: f32 = atlas_height as f32;
     let mut pictures = Vec::with_capacity(plan.placements.len());
+    let mut arts = Vec::with_capacity(plan.placements.len());
 
     for placed in &plan.placements {
         let [px, py] = placed.origin;
@@ -1751,6 +1792,7 @@ fn pack_overlay_pixels(sprites: &[RenderedOverlay], max_texture_dim: u32) -> Pac
         }
         if spr.rgba.len() == (w * h * 4) as usize {
             pictures.push(([px, py], [w, h]));
+            arts.push(spr.hd.clone().filter(|art| art.size == [w, h]));
         }
 
         for y in 0..h {
@@ -1789,6 +1831,7 @@ fn pack_overlay_pixels(sprites: &[RenderedOverlay], max_texture_dim: u32) -> Pac
         source_indices,
         entries,
         pictures,
+        arts,
         width: atlas_width,
         height: atlas_height,
     }

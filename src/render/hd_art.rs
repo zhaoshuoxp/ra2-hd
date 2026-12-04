@@ -162,6 +162,7 @@ pub(crate) fn bind_hd_twins(
     sprites: Option<&mut SpriteAtlas>,
     tiles: Option<&mut TileAtlas>,
     overlays: Option<&mut OverlayAtlas>,
+    bridges: Option<&mut crate::render::bridge_atlas::BridgeAtlas>,
     camera_zoom: f32,
     hd_art_on: bool,
 ) {
@@ -174,6 +175,9 @@ pub(crate) fn bind_hd_twins(
     }
     if let Some(overlays) = overlays {
         overlays.bind_hd_twin(device, queue, batch, on);
+    }
+    if let Some(bridges) = bridges {
+        bridges.bind_hd_twin(device, queue, batch, on);
     }
 }
 

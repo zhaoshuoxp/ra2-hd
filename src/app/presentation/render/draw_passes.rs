@@ -498,6 +498,10 @@ pub(super) fn dispatch_draw_passes(
                     .as_ref()
                     .map_or(0, |atlas| atlas.hd_generation()),
                 overlay_atlas.map_or(0, |atlas| atlas.hd_generation()),
+                presentation
+                    .bridge_atlas
+                    .as_ref()
+                    .map_or(0, |atlas| atlas.hd_generation()),
             ],
             targets: [view.texture().clone(), world_depth.texture().clone()],
         };

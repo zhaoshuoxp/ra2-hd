@@ -25,9 +25,40 @@
 //! an offline upscaler.
 
 use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, channel};
 
 use super::hd_art::{TwinSwap, compose_rgba_twin, create_twin_texture, write_twin};
 use super::hd_loader::HdLoader;
+use super::picture_atlas::{HdSource, PageSprite};
+
+/// RA2 HD fork, phase 1: where an overlay atlas sprite drawn from a declared
+/// picture (`Picture=`: trees, ore, gems, walls, low bridges, smudges) finds
+/// its art at the picture's own resolution: the picture, the frame, and the
+/// sprite's drawn rectangle on the canvas in game pixels. The twin takes that
+/// art, with its own coverage, in place of a pack picture
+/// ([`RgbaTwin::new`]).
+#[derive(Clone)]
+pub(crate) struct PictureArt {
+    pub source: HdSource,
+    pub frame: usize,
+    pub origin: [u32; 2],
+    pub size: [u32; 2],
+}
+
+/// One picture file's sprites for the twin: the picture and, per sprite, its
+/// index in the twin's pictures, frame, origin and size.
+struct PictureJob {
+    source: HdSource,
+    sprites: Vec<(usize, usize, [u32; 2], [u32; 2])>,
+}
+
+/// A sprite's art at the twin's scale: its index in the twin's pictures,
+/// premultiplied RGBA and index plane.
+type PictureCrop = (usize, Vec<u8>, Vec<u8>);
+
+/// Reader threads for the declared pictures' art.
+#[cfg(not(target_arch = "wasm32"))]
+const PICTURE_WORKERS: usize = 3;
 
 /// Pictures asked of the pack readers (`render::hd_loader`) and not yet
 /// back: the whole map's ground arrives over a few frames instead of
@@ -113,7 +144,8 @@ pub(crate) fn dump_rgba<'a>(
 /// back ([`UPLOAD_BYTES_PER_FRAME`] a frame). A twin the device cannot hold is
 /// left out, and the page stays 1x.
 pub(crate) struct RgbaTwin {
-    dir: PathBuf,
+    /// The pack's terrain folder, when there is one.
+    dir: Option<PathBuf>,
     /// The 1x page's encoded RGBA, until every picture's art is back.
     rgba: Vec<u8>,
     size: [u32; 2],
@@ -134,19 +166,42 @@ pub(crate) struct RgbaTwin {
     /// Too big for the device: no twin.
     left_out: bool,
     swap: TwinSwap,
+    /// RA2 HD fork, phase 1: the 1x page's index plane, when the page has
+    /// one (the overlay atlas). The twin then keeps its own at twice the
+    /// resolution (`index_texture`), so a picture's art shows with its own
+    /// coverage, not the 1x pixels'.
+    indices: Option<Vec<u8>>,
+    index_texture: Option<wgpu::Texture>,
+    /// Each picture's declared art ([`PictureArt`]), in `pictures` order;
+    /// empty for a page without any.
+    arts: Vec<Option<PictureArt>>,
+    /// The declared pictures' crops as their readers finish them.
+    crops: Option<Receiver<PictureCrop>>,
+    /// Picture files whose crops are still being read.
+    jobs_left: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl RgbaTwin {
     /// The twin of page `rgba` (`size`, encoded RGBA) holding `pictures`;
     /// None without the pack's terrain folder.
+    ///
+    /// RA2 HD fork, phase 1: `indices` is the page's index plane, when it
+    /// has one, and `arts` each picture's declared art (empty for none): a
+    /// page with declared art has a twin without a pack.
     pub(crate) fn new(
         label: &'static str,
         rgba: Vec<u8>,
         size: [u32; 2],
         pictures: Vec<([u32; 2], [u32; 2])>,
         debug: [u8; 3],
+        indices: Option<Vec<u8>>,
+        arts: Vec<Option<PictureArt>>,
     ) -> Option<Self> {
-        let dir = pack_dir().filter(|dir| dir.is_dir())?;
+        let dir = pack_dir().filter(|dir| dir.is_dir());
+        if dir.is_none() && arts.iter().all(Option::is_none) {
+            return None;
+        }
+        let indices = indices.filter(|plane| plane.len() == (size[0] * size[1]) as usize);
         (rgba.len() == (size[0] * size[1] * 4) as usize).then_some(Self {
             dir,
             rgba,
@@ -161,7 +216,123 @@ impl RgbaTwin {
             loader: None,
             left_out: false,
             swap: TwinSwap::default(),
+            indices,
+            index_texture: None,
+            arts,
+            crops: None,
+            jobs_left: Default::default(),
         })
+    }
+
+    /// Whether picture `index` takes its art from its declared picture.
+    fn has_art(&self, index: usize) -> bool {
+        self.arts.get(index).is_some_and(Option::is_some)
+    }
+
+    /// The declared pictures' sprites, grouped by file.
+    fn picture_jobs(&self) -> Vec<PictureJob> {
+        let mut jobs: Vec<PictureJob> = Vec::new();
+        let mut by_file = std::collections::HashMap::new();
+        for (index, art) in self.arts.iter().enumerate() {
+            let Some(art) = art else {
+                continue;
+            };
+            let file = (
+                art.source.bytes.picture.as_ptr() as usize,
+                art.source.bytes.picture.len(),
+            );
+            let at = *by_file.entry(file).or_insert_with(|| {
+                jobs.push(PictureJob {
+                    source: art.source.clone(),
+                    sprites: Vec::new(),
+                });
+                jobs.len() - 1
+            });
+            jobs[at]
+                .sprites
+                .push((index, art.frame, art.origin, art.size));
+        }
+        jobs
+    }
+
+    /// Start reading every declared picture's art: on reader threads, or at
+    /// once where there are none or a capture wants it all now.
+    fn read_picture_art(&mut self, queue: &wgpu::Queue, texture: &wgpu::Texture) {
+        let jobs = self.picture_jobs();
+        if jobs.is_empty() {
+            return;
+        }
+        let (sender, receiver) = channel();
+        let at_once = super::hd_art::read_at_once() || cfg!(target_arch = "wasm32");
+        if at_once {
+            for job in &jobs {
+                for crop in read_picture_job(job) {
+                    let _ = sender.send(crop);
+                }
+            }
+            drop(sender);
+            self.crops = Some(receiver);
+            while let Some(crop) = self.crops.as_ref().and_then(|crops| crops.try_recv().ok()) {
+                self.put_crop(queue, texture, crop);
+            }
+            self.crops = None;
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use std::sync::atomic::Ordering;
+            use std::sync::{Arc, Mutex};
+            self.jobs_left.store(jobs.len(), Ordering::Relaxed);
+            let queue_of_jobs = Arc::new(Mutex::new(jobs));
+            for worker in 0..PICTURE_WORKERS {
+                let queue_of_jobs = Arc::clone(&queue_of_jobs);
+                let sender = sender.clone();
+                let left = Arc::clone(&self.jobs_left);
+                let _ = std::thread::Builder::new()
+                    .name(format!("HD picture reader {worker}"))
+                    .spawn(move || {
+                        loop {
+                            let Some(job) =
+                                queue_of_jobs.lock().ok().and_then(|mut jobs| jobs.pop())
+                            else {
+                                return;
+                            };
+                            for crop in read_picture_job(&job) {
+                                if sender.send(crop).is_err() {
+                                    return;
+                                }
+                            }
+                            left.fetch_sub(1, Ordering::Relaxed);
+                        }
+                    });
+            }
+            self.crops = Some(receiver);
+        }
+    }
+
+    /// Put a declared picture's crop on the twin and its index plane.
+    fn put_crop(&mut self, queue: &wgpu::Queue, texture: &wgpu::Texture, crop: PictureCrop) {
+        let (index, mut rgba, plane) = crop;
+        let Some(&(origin, size)) = self.pictures.get(index) else {
+            return;
+        };
+        let (origin, size) = (origin.map(|v| v * 2), size.map(|v| v * 2));
+        if rgba.len() != (size[0] * size[1] * 4) as usize
+            || plane.len() != (size[0] * size[1]) as usize
+        {
+            return;
+        }
+        for texel in rgba.chunks_exact_mut(4) {
+            if texel[3] != 0 {
+                let rgb = super::hd_art::debug_tint([texel[0], texel[1], texel[2]], self.debug);
+                texel[..3].copy_from_slice(&rgb);
+            }
+        }
+        write_twin(queue, texture, origin, size, &rgba);
+        if let Some(index_texture) = &self.index_texture {
+            super::atlas_growth::write_texels(queue, index_texture, origin, size, 1, &plane);
+        }
+        self.generation += 1;
     }
 
     /// The picture at `origin`, `size`, of the 1x page.
@@ -179,8 +350,11 @@ impl RgbaTwin {
         let (origin, size) = self.pictures[index];
         let native = self.picture(origin, size);
         let hash = tile_hash(size[0], size[1], &native);
+        let name = format!("{hash:016x}.png");
         (
-            self.dir.join(format!("{hash:016x}.png")),
+            self.dir
+                .as_ref()
+                .map_or_else(|| PathBuf::from(&name), |dir| dir.join(&name)),
             size.map(|v| v * 2),
         )
     }
@@ -217,7 +391,7 @@ impl RgbaTwin {
         queue: &wgpu::Queue,
         slot: &mut wgpu::BindGroup,
         on: bool,
-        make: impl FnOnce(&wgpu::TextureView) -> wgpu::BindGroup,
+        make: impl FnOnce(&wgpu::TextureView, Option<&wgpu::TextureView>) -> wgpu::BindGroup,
     ) {
         if on && !self.left_out && self.texture.is_none() {
             let size = self.size.map(|side| side * 2);
@@ -231,6 +405,7 @@ impl RgbaTwin {
                 );
                 self.left_out = true;
                 self.rgba = Vec::new();
+                self.indices = None;
             } else {
                 let texture = create_twin_texture(device, self.label, size);
                 for &(origin, size) in &self.pictures {
@@ -244,35 +419,73 @@ impl RgbaTwin {
                         &texels,
                     );
                 }
-                self.binding = Some(make(&texture.create_view(&Default::default())));
-                self.texture = Some(texture);
+                // RA2 HD fork, phase 1: the twin's own index plane, each 1x
+                // index doubled until a picture's art brings its own.
+                if let Some(plane) = self.indices.take() {
+                    let index_texture = create_index_texture(device, self.label, size);
+                    let doubled = double_plane(&plane, self.size);
+                    super::atlas_growth::write_texels(
+                        queue,
+                        &index_texture,
+                        [0, 0],
+                        size,
+                        1,
+                        &doubled,
+                    );
+                    self.index_texture = Some(index_texture);
+                }
+                let index_view = self
+                    .index_texture
+                    .as_ref()
+                    .map(|index_texture| index_texture.create_view(&Default::default()));
+                self.binding = Some(make(
+                    &texture.create_view(&Default::default()),
+                    index_view.as_ref(),
+                ));
+                self.texture = Some(texture.clone());
+                if self.dir.is_none() {
+                    // No pack: only the declared pictures' art comes.
+                    self.asked = self.pictures.len();
+                }
+                self.read_picture_art(queue, &texture);
                 log::info!(
-                    "HD art: {} twin {}x{}, {} pictures",
+                    "HD art: {} twin {}x{}, {} pictures, {} from declared pictures",
                     self.label,
                     size[0],
                     size[1],
-                    self.pictures.len()
+                    self.pictures.len(),
+                    self.arts.iter().filter(|art| art.is_some()).count()
                 );
             }
         }
-        if let Some(texture) = &self.texture {
+        if let Some(texture) = self.texture.clone() {
             let mut uploaded = 0;
+            while uploaded < UPLOAD_BYTES_PER_FRAME {
+                let Some(crop) = self.crops.as_ref().and_then(|crops| crops.try_recv().ok()) else {
+                    break;
+                };
+                uploaded += crop.1.len();
+                self.put_crop(queue, &texture, crop);
+            }
             while uploaded < UPLOAD_BYTES_PER_FRAME {
                 let Some(loaded) = self.loader.as_mut().and_then(HdLoader::take) else {
                     break;
                 };
                 if let Some(art) = loaded.rgba {
                     uploaded += art.len();
-                    self.put_art(queue, texture, loaded.key as usize, &art);
+                    self.put_art(queue, &texture, loaded.key as usize, &art);
                     self.generation += 1;
                 }
             }
             if on && self.asked < self.pictures.len() {
                 if super::hd_art::read_at_once() {
                     for index in self.asked..self.pictures.len() {
+                        if self.has_art(index) {
+                            continue;
+                        }
                         let (path, size) = self.art_path(index);
                         if let Some(art) = super::hd_loader::read_picture(&path, size) {
-                            self.put_art(queue, texture, index, &art);
+                            self.put_art(queue, &texture, index, &art);
                             self.generation += 1;
                         }
                     }
@@ -285,15 +498,27 @@ impl RgbaTwin {
                             .is_none_or(|loader| loader.in_flight() < MAX_IN_FLIGHT)
                     {
                         let index = self.asked;
+                        self.asked += 1;
+                        if self.has_art(index) {
+                            continue;
+                        }
                         let (path, size) = self.art_path(index);
                         self.loader
                             .get_or_insert_with(|| HdLoader::new("HD terrain reader"))
                             .request(index as u64, path, size);
-                        self.asked += 1;
                     }
                 }
             }
+            let crops_done = self.crops.is_none()
+                || self.jobs_left.load(std::sync::atomic::Ordering::Relaxed) == 0;
+            if crops_done && let Some(crops) = self.crops.take() {
+                // The readers are done: what they sent is all queued.
+                while let Ok(crop) = crops.try_recv() {
+                    self.put_crop(queue, &texture, crop);
+                }
+            }
             if self.asked == self.pictures.len()
+                && crops_done
                 && self
                     .loader
                     .as_ref()
@@ -306,6 +531,134 @@ impl RgbaTwin {
         }
         self.swap.set(slot, self.binding.as_ref(), on);
     }
+}
+
+/// RA2 HD fork, phase 1: a twin's index plane texture of `size` texels.
+fn create_index_texture(device: &wgpu::Device, label: &str, size: [u32; 2]) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d {
+            width: size[0],
+            height: size[1],
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::R8Uint,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    })
+}
+
+/// A `size` index plane with every texel doubled on both axes.
+fn double_plane(plane: &[u8], [width, height]: [u32; 2]) -> Vec<u8> {
+    let (w2, h2) = (width as usize * 2, height as usize * 2);
+    let mut doubled = vec![0u8; w2 * h2];
+    for y in 0..h2 {
+        let row = (y / 2) * width as usize;
+        for x in 0..w2 {
+            doubled[y * w2 + x] = plane[row + x / 2];
+        }
+    }
+    doubled
+}
+
+/// The crops of one picture file's sprites at the twin's scale (2 texels a
+/// game pixel); none when the file cannot be read again (logged).
+fn read_picture_job(job: &PictureJob) -> Vec<PictureCrop> {
+    let wanted: Vec<_> = job
+        .sprites
+        .iter()
+        .map(|&(_, frame, origin, size)| (frame, origin, size))
+        .collect();
+    match super::picture_atlas::hd_frame_crops(&job.source, &wanted) {
+        Ok(crops) => job
+            .sprites
+            .iter()
+            .zip(crops)
+            .filter_map(|(&(index, ..), crop)| {
+                let (rgba, plane) = twin_scale(crop?)?;
+                Some((index, rgba, plane))
+            })
+            .collect(),
+        Err(error) => {
+            log::warn!("HD art: a declared picture cannot be read again for the twin: {error}");
+            Vec::new()
+        }
+    }
+}
+
+/// `sprite` at 2 texels a game pixel: as it is at that scale, averaged in
+/// blocks from a higher one (premultiplied colour; a block's index is its
+/// most common drawn one, or a hole when less than half covered), each texel
+/// repeated from a lower one.
+fn twin_scale(sprite: PageSprite) -> Option<(Vec<u8>, Vec<u8>)> {
+    const TWIN: u32 = 2;
+    let scale = sprite.scale;
+    let [w, h] = sprite.texel_size;
+    if scale == 0 || [w, h] != sprite.size.map(|side| side * scale) {
+        return None;
+    }
+    if scale == TWIN {
+        return Some((sprite.rgba, sprite.indices));
+    }
+    let out = sprite.size.map(|side| side * TWIN);
+    let mut rgba = vec![0u8; (out[0] * out[1] * 4) as usize];
+    let mut plane = vec![0u8; (out[0] * out[1]) as usize];
+    if scale < TWIN {
+        for y in 0..out[1] {
+            for x in 0..out[0] {
+                let from = ((y * scale / TWIN) * w + x * scale / TWIN) as usize;
+                let at = (y * out[0] + x) as usize;
+                rgba[at * 4..at * 4 + 4].copy_from_slice(&sprite.rgba[from * 4..from * 4 + 4]);
+                plane[at] = sprite.indices[from];
+            }
+        }
+        return Some((rgba, plane));
+    }
+    if scale % TWIN != 0 {
+        return None;
+    }
+    let block = scale / TWIN;
+    let count = block * block;
+    for y in 0..out[1] {
+        for x in 0..out[0] {
+            let mut sum = [0u32; 4];
+            let mut votes: [(u8, u32); 4] = [(0, 0); 4];
+            for by in 0..block {
+                for bx in 0..block {
+                    let from = ((y * block + by) * w + x * block + bx) as usize;
+                    for c in 0..4 {
+                        sum[c] += u32::from(sprite.rgba[from * 4 + c]);
+                    }
+                    let index = sprite.indices[from];
+                    if index != 0 {
+                        if let Some(vote) =
+                            votes.iter_mut().find(|vote| vote.1 > 0 && vote.0 == index)
+                        {
+                            vote.1 += 1;
+                        } else if let Some(vote) = votes.iter_mut().find(|vote| vote.1 == 0) {
+                            *vote = (index, 1);
+                        }
+                    }
+                }
+            }
+            let at = (y * out[0] + x) as usize;
+            for c in 0..4 {
+                rgba[at * 4 + c] = ((sum[c] + count / 2) / count) as u8;
+            }
+            if rgba[at * 4 + 3] >= 128 {
+                plane[at] = votes
+                    .iter()
+                    .max_by_key(|vote| vote.1)
+                    .map_or(0, |vote| vote.0);
+            } else {
+                rgba[at * 4..at * 4 + 4].fill(0);
+            }
+        }
+    }
+    Some((rgba, plane))
 }
 
 #[cfg(all(test, tests_render_a_r))]

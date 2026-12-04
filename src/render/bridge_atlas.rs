@@ -31,9 +31,45 @@ pub struct BridgeAtlas {
     /// Union of every shadow entry's rectangle, fixed with `entries` at
     /// construction.
     shadow_extent: ArtExtent,
+    /// RA2 HD fork, phase 1: the HD twin of a page whose high-bridge bodies
+    /// come from declared pictures (`hd_terrain::RgbaTwin`), as the overlay
+    /// atlas keeps one.
+    hd: Option<crate::render::hd_terrain::RgbaTwin>,
 }
 
 impl BridgeAtlas {
+    /// RA2 HD fork, phase 1: whether the bridge body and shadow draws read
+    /// the page's HD twin this frame, as `OverlayAtlas::bind_hd_twin`.
+    pub(crate) fn bind_hd_twin(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        batch: &BatchRenderer,
+        on: bool,
+    ) {
+        let Some(twin) = self.hd.as_mut() else {
+            return;
+        };
+        let indices = &self.texture.source_indices;
+        twin.bind(
+            device,
+            queue,
+            &mut self.texture.bind_group,
+            on,
+            |hd, hd_indices| {
+                batch.create_picture_hd_binding(device, hd, hd_indices.unwrap_or(indices), None)
+            },
+        );
+    }
+
+    /// RA2 HD fork, phase 1: a number that changes whenever the HD twin's
+    /// art changes under the page's binding (`RgbaTwin::generation`).
+    pub(crate) fn hd_generation(&self) -> u64 {
+        self.hd
+            .as_ref()
+            .map_or(0, crate::render::hd_terrain::RgbaTwin::generation)
+    }
+
     /// The union of every shadow sprite's rectangle; bounds the cells whose
     /// shadow can reach a view (`render::cell_window`).
     pub fn shadow_extent(&self) -> ArtExtent {
@@ -137,6 +173,10 @@ pub fn build_bridge_atlas(
     let names: HashSet<_> = overlay_names.values().collect();
     #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
     let mut rendered = Vec::new();
+    // RA2 HD fork, phase 1: the declared bodies' art at the picture's own
+    // resolution, for the HD twin.
+    #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
+    let mut arts: HashMap<BridgeAtlasKey, crate::render::hd_terrain::PictureArt> = HashMap::new();
     // The browser build's: bodies cropped to their drawn texels and sprites
     // of the same texels packed once ([`BridgeSprites`]).
     #[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
@@ -158,12 +198,25 @@ pub fn build_bridge_atlas(
                 decl: decl.clone(),
             };
             if let Some(frames) = pictures.frames(&source, art, asset_manager, theater_name) {
-                rendered.extend(render_bridge_picture(
-                    frames,
-                    name,
-                    &flags,
-                    body_names.contains(name.as_str()),
-                ));
+                let sprites =
+                    render_bridge_picture(frames, name, &flags, body_names.contains(name.as_str()));
+                #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
+                if let Some(source) = frames.hd_source() {
+                    for sprite in &sprites {
+                        if sprite.key.kind == BridgeFrameKind::Body {
+                            arts.insert(
+                                sprite.key.clone(),
+                                crate::render::hd_terrain::PictureArt {
+                                    source: source.clone(),
+                                    frame: usize::from(sprite.key.frame),
+                                    origin: [0, 0],
+                                    size: [sprite.width, sprite.height],
+                                },
+                            );
+                        }
+                    }
+                }
+                rendered.extend(sprites);
             }
             continue;
         }
@@ -313,7 +366,7 @@ pub fn build_bridge_atlas(
         Some(pack_bridge_sprites(device, queue, batch, rendered))
     }
     #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
-    Some(pack_bridge_sprites(device, queue, batch, &rendered))
+    Some(pack_bridge_sprites(device, queue, batch, &rendered, arts))
 }
 
 /// RGBA preview of the stencil. The shared destination-edit renderer consumes
@@ -536,6 +589,7 @@ fn pack_bridge_sprites(
     queue: &wgpu::Queue,
     batch: &BatchRenderer,
     sprites: &[RenderedBridge],
+    mut arts: HashMap<BridgeAtlasKey, crate::render::hd_terrain::PictureArt>,
 ) -> BridgeAtlas {
     let max_texture_dim: u32 = device.limits().max_texture_dimension_2d;
     let sizes: Vec<[u32; 2]> = sprites
@@ -560,12 +614,19 @@ fn pack_bridge_sprites(
     let mut entries = HashMap::<_, HashMap<_, _>>::new();
     let aw: f32 = atlas_width as f32;
     let ah: f32 = atlas_height as f32;
+    let mut pictures = Vec::with_capacity(plan.placements.len());
+    let mut twin_arts = Vec::with_capacity(plan.placements.len());
 
     for placed in &plan.placements {
         let [px, py] = placed.origin;
         let spr: &RenderedBridge = &sprites[placed.index];
         let w: u32 = spr.width;
         let h: u32 = spr.height;
+        if py + h <= atlas_height && px + w <= atlas_width && spr.rgba.len() == (w * h * 4) as usize
+        {
+            pictures.push(([px, py], [w, h]));
+            twin_arts.push(arts.remove(&spr.key).filter(|art| art.size == [w, h]));
+        }
         for y in 0..h {
             let src_start: usize = (y * w * 4) as usize;
             let src_end: usize = src_start + (w * 4) as usize;
@@ -606,10 +667,27 @@ fn pack_bridge_sprites(
             .filter(|((kind, _), _)| *kind == BridgeFrameKind::Shadow)
             .map(|(_, entry)| entry)
     }));
+    // RA2 HD fork, phase 1: an HD twin for the declared bridge bodies.
+    let hd = twin_arts
+        .iter()
+        .any(Option::is_some)
+        .then(|| {
+            crate::render::hd_terrain::RgbaTwin::new(
+                "bridge atlas",
+                rgba,
+                [atlas_width, atlas_height],
+                pictures,
+                [255, 0, 255],
+                Some(source_indices),
+                twin_arts,
+            )
+        })
+        .flatten();
     BridgeAtlas {
         texture,
         entries,
         shadow_extent,
+        hd,
     }
 }
 
@@ -823,6 +901,7 @@ fn pack_bridge_sprites(
         texture,
         entries,
         shadow_extent,
+        hd: None,
     }
 }
 

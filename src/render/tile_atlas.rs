@@ -79,7 +79,7 @@ impl TileAtlas {
             return;
         };
         let depth = &self.depth_texture_view;
-        twin.bind(device, queue, &mut self.zdepth_bind_group, on, |hd| {
+        twin.bind(device, queue, &mut self.zdepth_bind_group, on, |hd, _| {
             batch.create_zdepth_hd_bind_group(device, hd, depth)
         });
     }
@@ -232,6 +232,8 @@ pub fn build_atlas(
                 [atlas_width, atlas_height],
                 pictures,
                 [255, 0, 255],
+                None,
+                Vec::new(),
             )
         })
         .flatten();

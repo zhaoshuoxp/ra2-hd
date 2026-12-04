@@ -530,6 +530,7 @@ pub(crate) fn render_game(
         presentation.sprite_atlas.as_mut(),
         presentation.tile_atlas.as_mut(),
         presentation.overlay_atlas.as_mut(),
+        presentation.bridge_atlas.as_mut(),
         world_camera.zoom,
         hd_art_on,
     );
