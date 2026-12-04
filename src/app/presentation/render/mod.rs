@@ -427,7 +427,11 @@ pub(crate) fn render_game(
     // A plane, the Z rows and the stores below count in. Without an Options
     // zoom (`frame_scale` 1) the composition is the frame and, at wheel zoom
     // 1, every draw is the original's.
-    let frame_scale = state.renderer.frame_scale(&state.frontend.screen);
+    //
+    // RA2 HD fork: with a whole zoom (`render::upscale_pass::WholeZoom`) the
+    // composition is larger and `composition_scale` makes the world camera's
+    // zoom whole; the world pixels it covers are the same.
+    let frame_scale = state.renderer.composition_scale(&state.frontend.screen);
     let (target_width, target_height) = state.renderer.composition_size(&state.frontend.screen);
     state.renderer.batch_renderer.update_match_camera(
         state.renderer.gpu.queue(),

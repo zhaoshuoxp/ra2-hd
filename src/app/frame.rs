@@ -2226,6 +2226,30 @@ impl App {
                     motion_clock.map(|span| span.fraction(Instant::now())),
                     state.match_state.input.zoom_level,
                 );
+                // RA2 HD fork: at an Options zoom between whole steps the
+                // frame draws at a whole zoom and is resampled to the window
+                // (`render::upscale_pass::WholeZoom`). Chosen before the
+                // composition's size is read this frame; not while the
+                // wheel's zoom moves, so the targets are not rebuilt each
+                // frame of it.
+                if state.frontend.screen == GameScreen::InGame {
+                    let input = &state.match_state.input;
+                    let wheel_zoom = input.zoom_level;
+                    let settled = (input.zoom_level - input.zoom_target).abs() < 1e-4;
+                    let enabled = state.settings.whole_zoom();
+                    let renderer = &mut state.renderer;
+                    if let Some(pass) = renderer.upscale_pass.as_mut() {
+                        let whole = (enabled && settled)
+                            .then(|| {
+                                crate::render::upscale_pass::WholeZoom::choose(
+                                    pass.geometry(),
+                                    wheel_zoom,
+                                )
+                            })
+                            .flatten();
+                        pass.set_whole_zoom(&renderer.gpu, whole);
+                    }
+                }
                 //53B460 copies the already-composed surface, before this
                 //frame's world replaces it. The effect owns the retained copy.
                 //The composition is at the window's pixels
@@ -2247,7 +2271,7 @@ impl App {
                     .before_frame(
                         &state.renderer.gpu,
                         &mut encoder,
-                        state.renderer.game_frame_texture(),
+                        state.renderer.composition_texture(),
                         chrono_tactical,
                     );
                 let times = render::GameRenderTimes {
@@ -2298,6 +2322,11 @@ impl App {
                     state.renderer.depth_target.end_zoomed_frame();
                     let render_output = result?;
                     let renderer = &state.renderer;
+                    renderer.upscale_pass.as_ref().unwrap().resample(
+                        renderer.gpu.device(),
+                        &mut encoder,
+                        renderer.composition_texture(),
+                    );
                     renderer.upscale_pass.as_ref().unwrap().present(
                         &mut encoder,
                         renderer.game_frame_texture(),

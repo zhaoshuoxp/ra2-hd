@@ -22,12 +22,67 @@
 //! so only the seams soften. A shell that paints over the retained match
 //! composition takes it back at frame pixels ([`UpscalePass::shrink`]).
 //!
+//! At an Options zoom between whole steps (178%) the world's blits snap to
+//! window pixels unevenly: sprites shimmer as the camera scrolls and the
+//! seams between ground pieces open into lines. Then the pass can hold a
+//! larger composition instead ([`WholeZoom`]): the frame is drawn at a scale
+//! that makes the world camera's zoom whole (200%), and
+//! [`UpscalePass::resample`] integrates it down to the frame's rect in the
+//! window, where `present` puts it.
+//!
 //! Depends on: `render/gpu.rs` (GpuContext), `render/scaled_copy.rs` (the copy)
 //! and the Zoom setting's geometry (`ui::main_menu_dialogs::options::ZoomGeometry`).
 
 use super::gpu::GpuContext;
-use super::scaled_copy::{ScaledSurface, create_depth_target};
+use super::scaled_copy::{ScaledSurface, create_color_target, create_depth_target};
 use crate::ui::main_menu_dialogs::options::ZoomGeometry;
+
+/// A match composition larger than the frame's rect in the window, so the
+/// world camera's zoom is whole: `scale` composition pixels per frame pixel,
+/// `size` the composition. [`UpscalePass::resample`] takes it to the window.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct WholeZoom {
+    pub size: (u32, u32),
+    pub scale: f32,
+}
+
+/// Composition pixels a whole zoom may add, as a factor of the frame's rect
+/// on each axis. Past it the zoom rounds down instead, and the resample
+/// enlarges.
+const WHOLE_ZOOM_MAX_GROWTH: f32 = 1.5;
+
+/// The largest composition edge a whole zoom draws, within every backend's
+/// texture limit.
+const WHOLE_ZOOM_MAX_EDGE: u32 = 8192;
+
+impl WholeZoom {
+    /// The whole zoom for a frame of `geometry` at `wheel_zoom`, the wheel's
+    /// zoom, or `None` when the camera's zoom (the wheel's times the Options
+    /// scale) is already whole. The camera zoom rounds up, so the resample
+    /// shrinks and keeps the HD art's detail, unless that would grow the
+    /// composition past [`WHOLE_ZOOM_MAX_GROWTH`]; then it rounds down.
+    pub(crate) fn choose(geometry: ZoomGeometry, wheel_zoom: f32) -> Option<Self> {
+        let zoom = wheel_zoom * geometry.scale();
+        if !zoom.is_finite() || zoom <= 0.0 || (zoom - zoom.round()).abs() < 1e-3 {
+            return None;
+        }
+        let mut whole = zoom.ceil();
+        if whole / zoom > WHOLE_ZOOM_MAX_GROWTH {
+            whole = zoom.floor().max(1.0);
+        }
+        if (whole - zoom).abs() < 1e-3 {
+            return None;
+        }
+        // Composition pixels per frame pixel.
+        let scale = whole / wheel_zoom;
+        let size = (
+            (geometry.src_width as f32 * scale).round().max(1.0) as u32,
+            (geometry.src_height as f32 * scale).round().max(1.0) as u32,
+        );
+        (size.0 <= WHOLE_ZOOM_MAX_EDGE && size.1 <= WHOLE_ZOOM_MAX_EDGE)
+            .then_some(Self { size, scale })
+    }
+}
 
 /// GPU resources for the zoom pass.
 pub struct UpscalePass {
@@ -40,7 +95,17 @@ pub struct UpscalePass {
     // Kept with its view for GPU resource ownership.
     _composition_depth_texture: wgpu::Texture,
     composition_depth: wgpu::TextureView,
+    /// The depth target's size: the composition's.
+    composition_depth_size: (u32, u32),
     geometry: ZoomGeometry,
+    /// The composition's whole zoom this frame, if any.
+    whole: Option<WholeZoom>,
+    /// The copy that integrates a whole-zoom composition down to the frame's
+    /// rect in the window. Its own 1x1 target is never drawn.
+    resample: ScaledSurface,
+    /// The resampled frame, the frame's rect in the window, while a whole
+    /// zoom draws.
+    presented: Option<(wgpu::Texture, wgpu::TextureView)>,
 }
 
 impl UpscalePass {
@@ -61,6 +126,13 @@ impl UpscalePass {
             (1, 1),
             None,
         );
+        let resample = ScaledSurface::new(
+            gpu.device(),
+            "Whole zoom",
+            gpu.surface_format(),
+            (1, 1),
+            None,
+        );
         let (_composition_depth_texture, composition_depth) =
             create_depth_target(gpu.device(), "Match composition", geometry.frame_size());
         let pass = Self {
@@ -68,7 +140,11 @@ impl UpscalePass {
             shrink,
             _composition_depth_texture,
             composition_depth,
+            composition_depth_size: geometry.frame_size(),
             geometry,
+            whole: None,
+            resample,
+            presented: None,
         };
         pass.place(gpu);
         pass
@@ -85,12 +161,111 @@ impl UpscalePass {
         }
         self.surface
             .resize(gpu.device(), (geometry.src_width, geometry.src_height));
-        if geometry.frame_size() != self.geometry.frame_size() {
-            (self._composition_depth_texture, self.composition_depth) =
-                create_depth_target(gpu.device(), "Match composition", geometry.frame_size());
-        }
         self.geometry = geometry;
+        // The next match frame chooses its whole zoom again.
+        self.whole = None;
+        self.presented = None;
+        self.fit_depth(gpu, geometry.frame_size());
         self.place(gpu);
+    }
+
+    /// Draw the next match frame at `whole`'s zoom, or straight at the
+    /// window's pixels with `None`.
+    pub(crate) fn set_whole_zoom(&mut self, gpu: &GpuContext, whole: Option<WholeZoom>) {
+        if whole == self.whole {
+            return;
+        }
+        let frame = self.geometry.frame_size();
+        self.fit_depth(gpu, whole.map_or(frame, |whole| whole.size));
+        match whole {
+            Some(whole) => {
+                if self
+                    .presented
+                    .as_ref()
+                    .is_none_or(|(texture, _)| (texture.width(), texture.height()) != frame)
+                {
+                    self.presented = Some(create_color_target(
+                        gpu.device(),
+                        "Whole zoom frame",
+                        gpu.surface_format(),
+                        frame,
+                    ));
+                }
+                // Composition pixel (0, 0) at the frame's; each covers the
+                // window's scale over the composition's.
+                self.resample.place(
+                    gpu.queue(),
+                    (0.0, 0.0),
+                    self.geometry.scale() / whole.scale,
+                    false,
+                );
+            }
+            None => self.presented = None,
+        }
+        self.whole = whole;
+    }
+
+    /// The match composition's size: the frame's rect in the window, or the
+    /// whole zoom's.
+    pub(crate) fn composition_size(&self) -> (u32, u32) {
+        self.whole
+            .map_or_else(|| self.geometry.frame_size(), |whole| whole.size)
+    }
+
+    /// Composition pixels per frame pixel.
+    pub(crate) fn composition_scale(&self) -> f32 {
+        self.whole
+            .map_or_else(|| self.geometry.scale(), |whole| whole.scale)
+    }
+
+    /// The finished frame at the window's pixels, while a whole zoom draws:
+    /// what [`Self::resample`] made.
+    pub(crate) fn presented_texture(&self) -> Option<&wgpu::Texture> {
+        self.presented.as_ref().map(|(texture, _)| texture)
+    }
+
+    /// Integrate `source`, the finished whole-zoom composition, down to the
+    /// frame's rect in the window ([`Self::presented_texture`]). Nothing
+    /// without a whole zoom.
+    pub(crate) fn resample(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        source: &wgpu::Texture,
+    ) {
+        let Some((texture, view)) = self.presented.as_ref() else {
+            return;
+        };
+        let bind_group = self.resample.bind_group_for(device, source);
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Whole zoom resample"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view,
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        self.resample.draw(
+            &mut pass,
+            Some(&bind_group),
+            [0, 0, texture.width(), texture.height()],
+        );
+    }
+
+    fn fit_depth(&mut self, gpu: &GpuContext, size: (u32, u32)) {
+        if size != self.composition_depth_size {
+            (self._composition_depth_texture, self.composition_depth) =
+                create_depth_target(gpu.device(), "Match composition", size);
+            self.composition_depth_size = size;
+        }
     }
 
     /// The shells' source texture, at frame pixels.
@@ -255,4 +430,51 @@ fn clear_pass<'e>(
         occlusion_query_set: None,
         multiview_mask: None,
     })
+}
+
+#[cfg(all(test, tests_render_s_z))]
+mod tests {
+    use super::*;
+    use crate::ui::main_menu_dialogs::options::FrameShape;
+
+    #[test]
+    fn a_whole_zoom_is_left_alone() {
+        let geometry = ZoomGeometry::new(2560, 1600, 200, FrameShape::Window);
+        assert_eq!(WholeZoom::choose(geometry, 1.0), None);
+        let geometry = ZoomGeometry::new(2560, 1600, 100, FrameShape::Window);
+        assert_eq!(WholeZoom::choose(geometry, 2.0), None);
+        assert_eq!(WholeZoom::choose(geometry, 1.0), None);
+    }
+
+    #[test]
+    fn a_zoom_between_whole_steps_rounds_up_to_a_larger_composition() {
+        // 178% wheel zoom in a 2560x1600 window: the camera draws at 200%.
+        let geometry = ZoomGeometry::new(2560, 1600, 100, FrameShape::Window);
+        let whole = WholeZoom::choose(geometry, 1.78).unwrap();
+        assert!((whole.scale * 1.78 - 2.0).abs() < 1e-4);
+        assert_eq!(whole.size, (2876, 1798));
+        // 178% Options zoom: the frame's 1438x898 pixels at 2.
+        let geometry = ZoomGeometry::new(2560, 1600, 178, FrameShape::Window);
+        let whole = WholeZoom::choose(geometry, 1.0).unwrap();
+        assert_eq!(whole.scale, 2.0);
+        assert_eq!(
+            whole.size,
+            (geometry.src_width * 2, geometry.src_height * 2)
+        );
+    }
+
+    #[test]
+    fn a_zoom_just_past_a_whole_step_rounds_down() {
+        // 110%: 200% would grow the composition 1.8 times on each axis.
+        let geometry = ZoomGeometry::new(2560, 1600, 110, FrameShape::Window);
+        let whole = WholeZoom::choose(geometry, 1.0).unwrap();
+        assert_eq!(whole.scale, 1.0);
+        assert_eq!(whole.size, (geometry.src_width, geometry.src_height));
+    }
+
+    #[test]
+    fn an_oversized_composition_is_drawn_straight() {
+        let geometry = ZoomGeometry::new(7680, 4320, 100, FrameShape::Window);
+        assert_eq!(WholeZoom::choose(geometry, 1.78), None);
+    }
 }

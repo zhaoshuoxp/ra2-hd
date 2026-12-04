@@ -220,7 +220,10 @@ impl App {
     ) {
         let (width, height) = (renderer.gpu.config().width, renderer.gpu.config().height);
         let geometry = Self::match_zoom_geometry(platform, &renderer.gpu, profile);
-        if geometry.is_whole_window(width, height) {
+        // RA2 HD fork: the whole zoom (`WholeZoom=`) needs the pass for a
+        // wheel zoom between whole steps, so it stays at 100% then; it
+        // copies the frame through as it is otherwise.
+        if geometry.is_whole_window(width, height) && !profile.whole_zoom() {
             renderer.upscale_pass = None;
         } else if let Some(pass) = renderer.upscale_pass.as_mut() {
             pass.set_geometry(&renderer.gpu, geometry);

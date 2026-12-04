@@ -567,3 +567,43 @@ Left: an HD entry handed out stays valid only until its page is evicted;
 every draw takes entries each frame, so nothing should keep one across
 frames (none does today). Decoding a late frame of a long animation reads
 all frames before it (APNG compositing), once per job.
+
+## Status: whole zoom (RA2 HD fork)
+
+One camera at a zoom between whole steps (178%: wheel zoom times Options
+zoom) snaps every quad corner to whole world pixels times the zoom
+(`world_block_corner`), so a world pixel covers 1 or 2 window pixels in a
+pattern that moves with the camera. Scenery shimmers while scrolling, and
+the seams between ground pieces open into faint lines.
+
+- **What changes**: at such a zoom the match composition is drawn at a
+  scale that makes the world camera's zoom whole, and the zoom pass
+  integrates it down to the frame's rect in the window
+  (`render::upscale_pass::WholeZoom`, `UpscalePass::resample`, the box
+  filter of `scaled_copy.wgsl`). The zoom rounds up (178% draws at 200%,
+  1.26 times the pixels), so the HD art keeps its detail, unless that would
+  grow the composition more than 1.5 times on an axis (110% draws at 100%
+  and the resample enlarges). Compositions over 8192 pixels draw straight.
+- **Everything in the composition follows**: `RendererState::composition_size`
+  and `composition_scale` come from the pass, so the world and UI cameras,
+  `frame_to_composition` (scissors, tactical rect, chrono warp), the
+  sidebar's copies (`sidebar_frame` builds the frame for the composition's
+  scale) and the composition depth all use the larger size. World pixels
+  stay `frame / wheel zoom`: the A plane, the Z rows and the instances do
+  not change. The cursor, hit testing and the window-level UI keep the
+  frame's geometry.
+- **The finished frame**: `RendererState::game_frame_texture` is the
+  resampled frame (window pixels), which `present`, the screenshot cache and
+  the shells read; `composition_texture` is the drawn composition, which the
+  chrono warp reads.
+- **When**: `[VERA] WholeZoom=` (on by default) and a match zoom pass; with
+  the setting on the pass also stays at 100%, so a wheel zoom between whole
+  steps gets it. Not while the wheel's zoom is moving: the targets would be
+  rebuilt every frame of it, so those frames draw straight.
+- **Measured** (M2, hidden 2560x1600, HD `dense`, wheel zoom 178%, 10
+  consecutive scrolling frames aligned by the best whole-pixel shift, a
+  scenery region): pixels off by more than 24 fell from 3.9% to 1.8%, the
+  mean difference from 5.8 to 4.8. What stays is the resample of a 1.78-pixel
+  step, a smooth shift rather than pixel columns changing.
+- **Tests**: `render::upscale_pass` (`a_zoom_between_whole_steps_rounds_up_to_a_larger_composition`
+  and the others).

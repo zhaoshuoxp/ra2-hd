@@ -274,9 +274,11 @@ pub(crate) fn sidebar_frame(
     screen: &crate::ui::game_screen::GameScreen,
     spec: &crate::ui::sidebar::SidebarChromeLayoutSpec,
 ) -> crate::ui::sidebar::SidebarFrame {
-    let zoom = renderer
-        .match_zoom_pass(screen)
-        .map_or(100, |pass| pass.geometry().percent);
+    // The composition's pixels per 100 frame pixels: the window's, or a
+    // whole zoom's (`render::upscale_pass::WholeZoom`).
+    let zoom = renderer.match_zoom_pass(screen).map_or(100, |pass| {
+        (pass.composition_scale() * 100.0).round() as u32
+    });
     let capture = platform.capture.choices();
     let (width, height) = renderer.render_size(screen);
     let frame = sidebar_frame_for(platform, settings, spec, width, height).in_window(

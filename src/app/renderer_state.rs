@@ -451,9 +451,17 @@ impl RendererState {
     /// The match composition's size: the frame's rect in the window, which
     /// the battlefield and the frame's interface are drawn at
     /// (`docs/zoom-one-pass.md`); the frame itself without a zoom.
+    /// With a whole zoom it is larger (`upscale_pass::WholeZoom`).
     pub(crate) fn composition_size(&self, screen: &GameScreen) -> (u32, u32) {
-        self.tactical_zoom(screen)
-            .map_or_else(|| self.render_size(screen), |zoom| zoom.frame_size())
+        self.match_zoom_pass(screen)
+            .map_or_else(|| self.render_size(screen), |pass| pass.composition_size())
+    }
+
+    /// Composition pixels per frame pixel: the Options zoom, or a whole
+    /// zoom's scale; 1 outside a match or without a zoom pass.
+    pub(crate) fn composition_scale(&self, screen: &GameScreen) -> f32 {
+        self.match_zoom_pass(screen)
+            .map_or(1.0, |pass| pass.composition_scale())
     }
 
     /// A rect of the match frame, `(x, y, width, height)` in frame pixels, in
@@ -466,16 +474,26 @@ impl RendererState {
         rect: (u32, u32, u32, u32),
     ) -> [u32; 4] {
         scale_frame_rect(
-            self.frame_scale(screen),
+            self.composition_scale(screen),
             self.composition_size(screen),
             rect,
         )
     }
 
-    /// Completed match frame with its chrome, at the composition's pixels
-    /// (`composition_size`). The software cursor goes over this frame's
+    /// Completed match frame with its chrome, at the window's pixels: the
+    /// composition, or what a whole zoom resampled from it
+    /// (`UpscalePass::resample`). The software cursor goes over this frame's
     /// copies, so it stays cursor-free.
     pub(crate) fn game_frame_texture(&self) -> &wgpu::Texture {
+        self.upscale_pass
+            .as_ref()
+            .and_then(|pass| pass.presented_texture())
+            .unwrap_or_else(|| self.combat_light_renderer.composition_texture())
+    }
+
+    /// The match composition the frame draws into, at
+    /// [`Self::composition_size`].
+    pub(crate) fn composition_texture(&self) -> &wgpu::Texture {
         self.combat_light_renderer.composition_texture()
     }
 

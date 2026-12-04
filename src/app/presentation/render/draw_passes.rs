@@ -1307,11 +1307,11 @@ pub(super) fn dispatch_draw_passes(
     match_state.match_presentation.chrono_screen.draw_tactical(
         &renderer.gpu,
         encoder,
-        renderer.game_frame_texture(),
+        renderer.composition_texture(),
         [tac_x, tac_y, tac_w, tac_h],
         bar_under.then(|| {
             (crate::ui::sidebar::BOTTOM_STRIP_HEIGHT_PX as f32
-                * renderer.frame_scale(&frontend.screen))
+                * renderer.composition_scale(&frontend.screen))
             .round() as u32
         }),
     );
@@ -1363,13 +1363,13 @@ pub(super) fn dispatch_draw_passes(
             ))]
             Some(area) => surface.composite_area(
                 &mut pass,
-                renderer.frame_scale(&frontend.screen),
+                renderer.composition_scale(&frontend.screen),
                 (target_width, target_height),
                 area,
             ),
             _ => surface.composite(
                 &mut pass,
-                renderer.frame_scale(&frontend.screen),
+                renderer.composition_scale(&frontend.screen),
                 (target_width, target_height),
             ),
         }
@@ -1562,8 +1562,8 @@ pub(super) fn dispatch_draw_passes(
         .stage_in_place_composition(
             renderer.game_frame_texture(),
             renderer.gpu.config().format,
-            target_width,
-            target_height,
+            renderer.game_frame_texture().width(),
+            renderer.game_frame_texture().height(),
             renderer.gpu.config().width,
             renderer.gpu.config().height,
         );
