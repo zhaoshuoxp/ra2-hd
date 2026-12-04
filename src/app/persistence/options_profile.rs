@@ -229,8 +229,10 @@ pub(crate) struct RetailOptionsProfile {
     /// button sets it. Off by default; presentation only.
     skirmish_panel_map: bool,
     /// `[VERA] VSync=`: the window presents in step with the display
-    /// (`GpuContext::set_vsync`). On by default; untick it for lower input
-    /// latency, with tearing. Presentation only.
+    /// (`GpuContext::set_vsync`). RA2 HD fork, phase 1: off by default, and
+    /// an offline battle then draws as fast as the GPU allows
+    /// (`App::battle_draws_uncapped`); tick it to present in step with the
+    /// display. Presentation only.
     vsync: bool,
     /// `[VERA] RenderInterpolation=`: draw moving units between logic frames.
     render_interpolation: bool,
@@ -522,7 +524,7 @@ impl Default for RetailOptionsProfile {
             smooth_online_menus: false,
             wide_main_menu: false,
             skirmish_panel_map: false,
-            vsync: true,
+            vsync: false,
             render_interpolation: true,
             high_refresh_rate_in_battle: false,
             hd_map_previews: true,
@@ -2473,18 +2475,18 @@ ScoreVolume=0.3\nIsScoreShuffle=yes\nSoundLatency=4\nInGameMusic=no\n[VERA]\nZoo
     }
 
     #[test]
-    fn vsync_starts_on_and_an_unticked_box_round_trips() {
+    fn vsync_starts_off_and_a_ticked_box_round_trips() {
         let startup = RetailStartupOptions::default();
         let unset = load_snapshot(&startup, b"[VERA]\n").retained_profile;
-        assert!(unset.vsync);
-        let off = RetailOptionsProfile {
-            vsync: false,
+        assert!(!unset.vsync);
+        let on = RetailOptionsProfile {
+            vsync: true,
             ..RetailOptionsProfile::default()
         }
         .transform_settings(b"");
-        let ini = IniFile::from_bytes(&off).unwrap();
-        assert!(!ini.section(VERA_SECTION).unwrap().read_bool("VSync", true));
-        assert!(!load_snapshot(&startup, &off).retained_profile.vsync);
+        let ini = IniFile::from_bytes(&on).unwrap();
+        assert!(ini.section(VERA_SECTION).unwrap().read_bool("VSync", false));
+        assert!(load_snapshot(&startup, &on).retained_profile.vsync);
     }
 
     #[test]

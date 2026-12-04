@@ -64,6 +64,10 @@ pub(super) enum FramePass {
     /// Service the match, then draw only if the presented picture no longer
     /// stands (`match_runtime::redraw_gate`).
     Probe,
+    /// RA2 HD fork, phase 1: service the match and draw nothing. A battle
+    /// drawn without VSync gives a frame that came due its tick first, so
+    /// fast drawing never slows the game (`App::battle_draws_uncapped`).
+    Service,
 }
 
 /// The picture still visible while a worker owns the next tick uses its own
@@ -1529,6 +1533,9 @@ impl App {
                         .needs_redraw(motion_frame, phase),
             )
         });
+        if pass == FramePass::Service {
+            return Ok(FrameRenderOutcome::Unchanged);
+        }
         let unchanged = verdict == Some(ProbeVerdict::Stands);
         match verdict {
             // The gate's audit draws the pass anyway and checks its pixels.

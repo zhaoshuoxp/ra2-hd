@@ -60,8 +60,18 @@ const PICTURE_INTERVAL: Duration = FRAME_BUCKET;
 
 /// With high refresh enabled, a changing battlefield can use each monitor
 /// refresh. The default also allows this while scrolling with VSync. Recent
-/// draw work excludes the wait for the screen and must fit in half a refresh
-/// to leave time for the match. Ask the window for its rate only when needed.
+/// draw work excludes the wait for the screen and must fit in the refreshes
+/// a picture spans. Ask the window for its rate only when needed.
+///
+/// RA2 HD fork, phase 1: a draw too slow for one refresh spans a whole
+/// number of them (up to the default interval) instead of falling back to
+/// the default interval at once. On a 165 Hz screen 16 ms pictures land 2
+/// and 3 refreshes apart in turn, an uneven pace that shows as judder, while
+/// 2 refreshes each stay even. Upstream required half a refresh, which a
+/// 3.5 ms draw misses at 165 Hz; three quarters still flipped a 4.4 ms draw
+/// between 1 and 2 refreshes (Windows, HD `dense`), another uneven pace.
+/// The match's ticks fit beside a whole refresh of drawing: about 2 ms each,
+/// 60 a second, against 165 refreshes.
 fn screen_picture_interval(
     profile: &RetailOptionsProfile,
     scrolling: bool,
@@ -75,7 +85,10 @@ fn screen_picture_interval(
         return PICTURE_INTERVAL;
     };
     let refresh = Duration::from_nanos(1_000_000_000_000 / u64::from(millihertz));
-    if draw_work > refresh / 2 {
+    let headroom = refresh;
+    let refreshes = draw_work.as_nanos().div_ceil(headroom.as_nanos().max(1)).max(1);
+    let span = refresh * u32::try_from(refreshes).unwrap_or(u32::MAX);
+    if refreshes > 16 || span > PICTURE_INTERVAL + refresh / 16 {
         // FIFO already limits slow displays. A software-paced fallback must
         // also stay within the monitor's refresh rate.
         return if profile.vsync() {
@@ -87,9 +100,9 @@ fn screen_picture_interval(
     // FIFO waits for the screen. Admit the draw slightly early to avoid
     // missing a refresh. Without VSync the software deadline sets the pace.
     if profile.vsync() {
-        refresh - refresh / 16
+        span - refresh / 16
     } else {
-        refresh
+        span
     }
 }
 
@@ -910,12 +923,19 @@ mod tests {
 
     #[test]
     fn a_scrolling_view_draws_every_refresh_while_draws_are_quick() {
-        let profile = RetailOptionsProfile::default();
+        let mut profile = RetailOptionsProfile::default();
+        profile.tick_box(LauncherCheckboxId::VSync, true);
         let refresh = Duration::from_nanos(1_000_000_000_000 / 144_000);
         let scrolling = |draw| screen_picture_interval(&profile, true, draw, || Some(144_000));
-        assert_eq!(scrolling(refresh / 2), refresh - refresh / 16);
+        let headroom = refresh;
+        assert_eq!(scrolling(headroom), refresh - refresh / 16);
+        // Two refreshes (13.9 ms) still fit the default interval.
         assert_eq!(
-            scrolling(refresh / 2 + Duration::from_micros(1)),
+            scrolling(headroom + Duration::from_micros(1)),
+            refresh * 2 - refresh / 16
+        );
+        assert_eq!(
+            scrolling(headroom * 2 + Duration::from_micros(1)),
             PICTURE_INTERVAL
         );
         assert_eq!(
@@ -927,18 +947,28 @@ mod tests {
     #[test]
     fn high_refresh_paces_a_parked_battlefield_with_either_vsync_setting() {
         let mut profile = RetailOptionsProfile::default();
+        profile.tick_box(LauncherCheckboxId::VSync, true);
         profile.tick_box(LauncherCheckboxId::HighRefreshRateInBattle, true);
         let refresh = Duration::from_millis(10);
         let parked = |profile: &RetailOptionsProfile, draw| {
             screen_picture_interval(profile, false, draw, || Some(100_000))
         };
-        assert_eq!(parked(&profile, refresh / 2), refresh - refresh / 16);
+        let headroom = refresh;
+        assert_eq!(parked(&profile, headroom), refresh - refresh / 16);
         profile.tick_box(LauncherCheckboxId::VSync, false);
-        assert_eq!(parked(&profile, refresh / 2), refresh);
+        assert_eq!(parked(&profile, headroom), refresh);
         assert_eq!(
-            parked(&profile, refresh / 2 + Duration::from_nanos(1)),
+            parked(&profile, headroom + Duration::from_nanos(1)),
             PICTURE_INTERVAL
         );
+        // 165 Hz: a 4.4 ms draw keeps every refresh, a 7 ms one every second.
+        profile.tick_box(LauncherCheckboxId::VSync, true);
+        let fast = Duration::from_nanos(1_000_000_000_000 / 165_000);
+        let at_165 = |draw| screen_picture_interval(&profile, false, draw, || Some(165_000));
+        assert_eq!(at_165(Duration::from_micros(4400)), fast - fast / 16);
+        assert_eq!(at_165(Duration::from_millis(7)), fast * 2 - fast / 16);
+        assert_eq!(at_165(Duration::from_millis(13)), PICTURE_INTERVAL);
+        profile.tick_box(LauncherCheckboxId::VSync, false);
         assert_eq!(
             screen_picture_interval(&profile, false, Duration::from_millis(18), || Some(30_000)),
             Duration::from_nanos(1_000_000_000 / 30),

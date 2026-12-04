@@ -192,8 +192,14 @@ impl MotionInterval {
     /// The gate may admit a VSync draw 1/16 of a refresh early. That slack
     /// alone cannot buy an extra picture. Leave the same work headroom as
     /// the high-refresh setting.
+    ///
+    /// RA2 HD fork, phase 1: that headroom is now a whole picture interval
+    /// (`redraw_gate::screen_picture_interval`). Half of one turned render
+    /// interpolation off for a 3.8 ms draw at 165 Hz (Windows, HD `dense`):
+    /// one picture per tick, the units and the camera stepping 60 times a
+    /// second.
     pub(crate) fn repeat_fits(self, picture: Duration, work: Duration) -> bool {
-        self.duration - self.duration / 16 > picture && work <= picture / 2 && !picture.is_zero()
+        self.duration - self.duration / 16 > picture && work <= picture && !picture.is_zero()
     }
 }
 

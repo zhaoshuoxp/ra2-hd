@@ -32,6 +32,60 @@ use crate::ui::pause_menu::InGameMenuState;
 use crate::ui::shell::controller::DialogController;
 use winit::event::{ElementState, KeyEvent};
 
+/// RA2 HD fork, phase 1: the VSync-off battle loop draws at least this often,
+/// even while ticks alone would fill the time (`App::battle_draws_uncapped`).
+/// Longer gaps read as hitches (100 ms gave 53 frames over 50 ms in a heavy
+/// battle); this one costs a slowed game a little speed instead.
+const UNCAPPED_DRAW_AT_LEAST: std::time::Duration = std::time::Duration::from_millis(25);
+
+/// RA2 HD fork, phase 1: drawing as fast as possible only helps a battle the
+/// machine draws faster than the paced loop does (62.5 pictures a second).
+/// Once the mean picture interval is longer, the uncapped loop only competes
+/// with the simulation (a heavy battle drew fewer pictures, slowed the game
+/// as much and hitched more), so the paced loop takes over for
+/// [`UNCAPPED_REST`] before the uncapped one tries again. Each try draws
+/// about a dozen pictures uncapped before it rests, so rests are long.
+const UNCAPPED_SLOWER_THAN_MS: f32 = 16.0;
+const UNCAPPED_REST: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// RA2 HD fork, phase 1: the VSync-off battle loop's pacing state.
+#[derive(Default)]
+pub(crate) struct UncappedPacing {
+    /// The last picture it drew.
+    last_draw: Option<Instant>,
+    /// Running mean of its picture intervals, in milliseconds.
+    mean_ms: f32,
+    /// The paced loop draws until then.
+    resting_until: Option<Instant>,
+}
+
+impl UncappedPacing {
+    fn resting(&self, now: Instant) -> bool {
+        self.resting_until.is_some_and(|until| now < until)
+    }
+
+    /// Note a picture drawn at `now`; rest once pictures come slower than
+    /// the paced loop draws them.
+    fn drew(&mut self, now: Instant) {
+        if let Some(last) = self.last_draw {
+            let interval = now.saturating_duration_since(last).as_secs_f32() * 1000.0;
+            self.mean_ms = self.mean_ms * 0.9 + interval * 0.1;
+        }
+        self.last_draw = Some(now);
+        if self.mean_ms > UNCAPPED_SLOWER_THAN_MS {
+            log::info!(
+                "VSync-off battle loop: pictures every {:.1} ms, paced for {} s",
+                self.mean_ms,
+                UNCAPPED_REST.as_secs()
+            );
+            *self = Self {
+                resting_until: Some(now + UNCAPPED_REST),
+                ..Self::default()
+            };
+        }
+    }
+}
+
 /// One window input, routed to the layer that takes it.
 #[derive(Clone, Copy)]
 enum Input<'a> {
@@ -233,6 +287,29 @@ impl App {
                 geometry,
             ));
         }
+    }
+
+    /// RA2 HD fork, phase 1: whether this turn draws the battle uncapped:
+    /// the Options page's VSync box is off (or the benchmark switch
+    /// `VERA20K_SPAWN_UNCAPPED=1` is set), and an offline match is on screen,
+    /// visible and running. Captures, network matches, a paused match and
+    /// its menus keep the paced loop.
+    ///
+    /// VSync on with high refresh in battle draws the same way: FIFO
+    /// presentation then holds each draw to the next refresh, one picture
+    /// per refresh. The paced loop's probes drew one picture between ticks
+    /// at most (Windows, 165 Hz: 97 FPS, pictures 11 and 5 ms apart in turn).
+    pub(crate) fn battle_draws_uncapped(state: &AppState) -> bool {
+        let forced = state.external_launch.is_external()
+            && std::env::var_os("VERA20K_SPAWN_UNCAPPED").is_some_and(|value| value == "1");
+        let refresh_locked = state.settings.vsync() && state.settings.high_refresh_rate_in_battle();
+        (forced || !state.settings.vsync() || refresh_locked)
+            && state.frontend.screen == crate::ui::game_screen::GameScreen::InGame
+            && state.match_state.live_network.is_none()
+            && !state.platform.capture.running()
+            && !state.platform.focus.window_hidden()
+            && !state.match_state.paused()
+            && state.match_state.sim_runtime.runtime().is_some()
     }
 
     /// Present by the Options page's VSync box (`[VERA] VSync=`). A sealed
@@ -3809,7 +3886,38 @@ impl ApplicationHandler for App {
             {
                 state.platform.frame_pacer.clear_render_continuation();
             }
-            if Self::invisible_spawn_window(&state.platform, &state.external_launch) {
+            if Self::battle_draws_uncapped(state) && !self.uncapped.resting(Instant::now()) {
+                // RA2 HD fork, phase 1: with VSync off an offline battle draws
+                // as fast as the GPU allows. macOS delivers RedrawRequested
+                // once per display refresh, so the loop draws from here. A
+                // frame that came due ticks first in a pass that draws
+                // nothing, so drawing never slows the game; a picture is
+                // still drawn at least every UNCAPPED_DRAW_AT_LEAST when the
+                // ticks alone fill the time.
+                let now = Instant::now();
+                let (game_speed, network_fps) =
+                    crate::app::match_runtime::sim_tick::local_pacing_inputs(&state.match_state);
+                let due = state.platform.frame_pacer.should_admit(
+                    crate::app::match_runtime::frame_pacer::wall_clock_ms(),
+                    game_speed,
+                    network_fps,
+                    false,
+                );
+                let drew_lately = self
+                    .uncapped
+                    .last_draw
+                    .is_some_and(|at| now.saturating_duration_since(at) < UNCAPPED_DRAW_AT_LEAST);
+                let pass = if due && drew_lately {
+                    FramePass::Service
+                } else {
+                    self.uncapped.drew(now);
+                    FramePass::Draw
+                };
+                if let Err(err) = Self::render_frame(state, event_loop, None, None, pass) {
+                    log::error!("Render: {err:#}");
+                }
+                event_loop.set_control_flow(ControlFlow::Poll);
+            } else if Self::invisible_spawn_window(&state.platform, &state.external_launch) {
                 // An invisible window receives no RedrawRequested; drive the
                 // same frame directly, as the hidden capture drivers do. It
                 // stands for a visible window, so a still picture is probed.

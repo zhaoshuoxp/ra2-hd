@@ -207,6 +207,9 @@ pub struct App {
     hidden_run: hidden_run::DesktopRun<hidden_run::HiddenRun>,
     /// Render admission for hidden captures; service events may wake earlier.
     capture_render_not_before: Option<Instant>,
+    /// RA2 HD fork, phase 1: the VSync-off battle loop's pacing
+    /// (`App::battle_draws_uncapped`).
+    uncapped: handler::UncappedPacing,
     /// Retained until `resumed()` so the profile's pre-window Video read can
     /// use the command-line screen fields as its current-value defaults.
     startup_options: crate::app::frontend::startup_options::RetailStartupOptions,
@@ -282,6 +285,7 @@ impl App {
             shell_capture: hidden_run::DesktopRun::NONE,
             hidden_run: hidden_run::DesktopRun::NONE,
             capture_render_not_before: None,
+            uncapped: Default::default(),
             startup_options,
             spawn_request: None,
             spawn_result_path: None,
@@ -310,6 +314,7 @@ impl App {
             ),
             hidden_run: hidden_run::DesktopRun::NONE,
             capture_render_not_before: None,
+            uncapped: Default::default(),
             startup_options: crate::app::frontend::startup_options::RetailStartupOptions::default(),
             spawn_request: None,
             spawn_result_path: None,
@@ -340,6 +345,7 @@ impl App {
                 ),
             ))),
             capture_render_not_before: None,
+            uncapped: Default::default(),
             startup_options: crate::app::frontend::startup_options::RetailStartupOptions::default(),
             spawn_request: None,
             spawn_result_path: None,
@@ -367,6 +373,7 @@ impl App {
                 crate::app::map_picture::session::MapPictureSession::new(request),
             ))),
             capture_render_not_before: None,
+            uncapped: Default::default(),
             startup_options: crate::app::frontend::startup_options::RetailStartupOptions {
                 audio_enabled: false,
                 ..Default::default()
