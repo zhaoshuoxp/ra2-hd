@@ -3283,7 +3283,10 @@ impl ApplicationHandler for App {
                 // not; see the `Resized` arm above. A spawn test run's
                 // deliberately invisible window keeps running as if shown.
                 let invisible_spawn =
-                    Self::invisible_spawn_window(&state.platform, &state.external_launch);
+                    Self::invisible_spawn_window(&state.platform, &state.external_launch)
+                        || (state.external_launch.is_external()
+                            && std::env::var_os("VERA20K_SPAWN_FOCUS")
+                                .is_some_and(|value| value == "1"));
                 Self::set_window_hidden(
                     &mut state.platform,
                     &mut state.frontend,

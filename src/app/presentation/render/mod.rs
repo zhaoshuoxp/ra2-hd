@@ -378,7 +378,7 @@ pub(crate) fn render_game(
     if let Some(atlas) = state.match_state.match_presentation.unit_atlas.as_mut() {
         atlas.set_hd_voxels(hd_voxels);
     }
-    if let Some(zoom) = crate::render::hd_switch::capture_zoom() {
+    if let Some(zoom) = crate::render::hd_switch::held_zoom() {
         state.match_state.input.zoom_level = zoom;
         state.match_state.input.zoom_target = zoom;
     } else if state.renderer.hd_art_zoom.take_first_frame_ease()

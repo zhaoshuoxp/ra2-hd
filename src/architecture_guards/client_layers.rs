@@ -862,6 +862,8 @@ const LAYER_PINS: &[(&str, Layer, usize)] = &[
     ("app/shell_wol/test_service.rs", Layer::Entry, 4),
     ("app/shell_wol/test_service.rs", Layer::Pages, 20),
     ("app/shell_wol/translation.rs", Layer::Entry, 2),
+    ("app/spawn_camera_pan.rs", Layer::Entry, 1),
+    ("app/spawn_camera_pan.rs", Layer::Input, 3),
     ("app/spawn_frame_cost.rs", Layer::Presentation, 1),
     ("app/startup.rs", Layer::Entry, 1),
     ("app/startup.rs", Layer::Pages, 1),

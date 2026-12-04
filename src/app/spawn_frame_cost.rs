@@ -31,6 +31,11 @@ pub(crate) struct FrameCost {
     frames: Option<(u32, u32)>,
     /// Each drawn picture's main-thread time.
     pictures: Vec<Duration>,
+    /// Phase-0 benchmark: GPU frame times read back, in milliseconds.
+    gpu_ms: Vec<f64>,
+    /// Phase-1 benchmark: (simulation frame, live mobile population), once
+    /// per hundred frames.
+    population: Vec<(u32, usize)>,
     last_present: Option<Instant>,
     present_intervals: Vec<Duration>,
     intermediate_pictures: usize,
@@ -89,6 +94,13 @@ impl FrameCost {
             from_frame,
             ..Self::default()
         })
+    }
+
+    /// Phase-0 benchmark: a GPU frame-time sample, once counting.
+    pub(crate) fn push_gpu(&mut self, ms: f32) {
+        if self.counting() {
+            self.gpu_ms.push(f64::from(ms));
+        }
     }
 
     /// The match is at simulation frame `frame`.
@@ -167,6 +179,7 @@ impl FrameCost {
             && let Some(n) = population()
         {
             self.fewest_mobile = Some(self.fewest_mobile.map_or(n, |last| last.min(n)));
+            self.population.push((frame, n));
             self.last_population_bucket = Some(bucket);
         }
     }
@@ -219,6 +232,10 @@ impl FrameCost {
             fewest_mobile: self.fewest_mobile,
             tick_ms: mean(&ticks),
             tick_p99_ms: at(&ticks, 0.99),
+            trace_present_ms: self.present_intervals.iter().map(|d| ms(*d)).collect(),
+            trace_tick_ms: self.ticks.iter().map(|d| ms(*d)).collect(),
+            trace_gpu_ms: self.gpu_ms.clone(),
+            trace_population: self.population.clone(),
             ticks: ticks.len(),
             lent_ticks: self.lent,
         })
@@ -264,6 +281,11 @@ pub(crate) struct FrameCostReport {
     pub(crate) ticks: usize,
     /// The simulation frames that ran on the simulation thread.
     pub(crate) lent_ticks: u32,
+    /// Phase-0 benchmark: every present interval and tick wall time, in order.
+    pub(crate) trace_present_ms: Vec<f64>,
+    pub(crate) trace_tick_ms: Vec<f64>,
+    pub(crate) trace_gpu_ms: Vec<f64>,
+    pub(crate) trace_population: Vec<(u32, usize)>,
 }
 
 /// What a frame pass measured, for [`FrameCost::count`].

@@ -262,7 +262,7 @@ impl Log for Logger {
         telemetry::record(record.level(), record.target(), &message);
         let line = format!(
             "[{} {:<5} {}] {message}\n",
-            utc_timestamp(SystemTime::now()),
+            utc_timestamp_millis(SystemTime::now()),
             record.level(),
             record.target()
         );
@@ -370,6 +370,17 @@ impl Filter {
             .max()
             .unwrap_or(LevelFilter::Off)
     }
+}
+
+/// `YYYY-MM-DDTHH:MM:SS.mmmZ` for `time`, in UTC: a log line's stamp, with
+/// milliseconds so loading phases and stalls can be timed from the log.
+fn utc_timestamp_millis(time: SystemTime) -> String {
+    let millis = time
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.subsec_millis());
+    let mut stamp = utc_timestamp(time);
+    stamp.insert_str(stamp.len() - 1, &format!(".{millis:03}"));
+    stamp
 }
 
 /// `YYYY-MM-DDTHH:MM:SSZ` for `time`, in UTC; the epoch for earlier times.

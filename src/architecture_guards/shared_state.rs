@@ -100,7 +100,7 @@ const POOL_ENTRY_PINS: &[(&str, usize, &str)] = &[
     ),
     (
         "sim/parallel.rs",
-        13,
+        16,
         "the pool builder configures worker stacks and names; tasks run at their pinned callers",
     ),
     (

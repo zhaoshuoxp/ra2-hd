@@ -549,6 +549,27 @@ impl App {
             &state.frontend.screen,
             &state.match_state,
         );
+        if state.external_launch.is_external()
+            && state.frontend.screen == crate::ui::game_screen::GameScreen::InGame
+            && let Some(frame) = state
+                .match_state
+                .sim_runtime
+                .runtime()
+                .map(|runtime| runtime.simulation.session().binary_frame())
+        {
+            // The pan follows the drawn pose between ticks, as units do,
+            // so an uncapped picture moves the view too.
+            let (_, motion) = unit_draw_clock(
+                &state.platform,
+                &state.match_state,
+                state.settings.render_interpolation(),
+                false,
+            );
+            let drawn_frame = motion.map_or(frame as f32, |span| {
+                frame as f32 - 1.0 + span.fraction(Instant::now())
+            });
+            crate::app::spawn_camera_pan::apply(state, frame, drawn_frame);
+        }
         Self::poll_spawn_actions(state);
         #[cfg(any(
             target_os = "android",
@@ -2695,6 +2716,11 @@ impl App {
                 .unit_motion
                 .commit_presented();
             if state.external_launch.progress().frame_cost.is_some() {
+                state.renderer.gpu.timer().set_active(true);
+                let _ = state.renderer.gpu.device().poll(wgpu::PollType::Poll);
+                if let Some(gpu_ms) = state.renderer.gpu.timer().take_frame_ms() {
+                    state.external_launch.push_gpu_ms(gpu_ms);
+                }
                 let population = || {
                     let frame = state.match_state.sim_runtime.frame()?;
                     Some(

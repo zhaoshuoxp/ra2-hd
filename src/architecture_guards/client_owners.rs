@@ -206,7 +206,7 @@ const APP_STATE_TAKERS: &[(&str, usize)] = &[
     ("app/frontend/status_screen.rs", 1),
     ("app/graphics_lost.rs", 2),
     ("app/graphics_recovery.rs", 7),
-    ("app/handler.rs", 23),
+    ("app/handler.rs", 24),
     ("app/headless.rs", 1),
     ("app/hidden_run.rs", 2),
     ("app/in_game.rs", 8),
@@ -276,6 +276,7 @@ const APP_STATE_TAKERS: &[(&str, usize)] = &[
     ("app/shell_wol/quick_match.rs", 12),
     ("app/shell_wol/service.rs", 16),
     ("app/shell_wol/test_service.rs", 11),
+    ("app/spawn_camera_pan.rs", 1),
     ("app/ui_modules/local.rs", 2),
     ("app/ui_modules/mod.rs", 14),
     ("app/ui_modules/paint.rs", 1),
@@ -482,7 +483,7 @@ const CELLS_TO_REMOVE: &[(&str, usize, Why)] = &[
     ("app/presentation/unit_motion.rs", 2, SHARED_DRAW),
     ("app/renderer_state.rs", 4, VISITOR_FRAME),
     ("app/ui_modules/tree.rs", 3, PAINT_STATE),
-    ("render/batch.rs", 2, SHARED_CAMERA),
+    ("render/batch.rs", 4, SHARED_CAMERA),
     ("render/bit_font.rs", 11, SHARED_FONT),
     ("render/screenshot.rs", 2, SHELL_COMPOSITION),
     ("render/unit_atlas.rs", 5, FIRST_USE_PICTURES),
@@ -672,6 +673,7 @@ const KEPT_STATICS: &[(&str, &str, usize, Why)] = &[
     ("app/presentation/instances/overlays.rs", "OnceLock", 1, PROCESS_INPUT),
     ("app/presentation/render/build_instances.rs", "Once", 1, LOG_ONCE),
     ("app/process_stats.rs", "OnceLock", 1, PROCESS_INPUT),
+    ("app/spawn_camera_pan.rs", "OnceLock", 2, PROCESS_INPUT),
     ("app/system_dialog.rs", "Atomic*", 2, PANIC_HOOK),
     ("app/system_dialog.rs", "Mutex", 1, PANIC_HOOK),
     ("app/system_dialog.rs", "OnceLock", 1, PANIC_HOOK),
@@ -681,9 +683,11 @@ const KEPT_STATICS: &[(&str, &str, usize, Why)] = &[
     ("main.rs", "other", 1, FFI_STATIC),
     ("render/batch.rs", "OnceLock", 1, PROCESS_INPUT),
     ("render/cursor_atlas.rs", "Atomic*", 1, SERIAL),
+    ("render/edge_smooth.rs", "OnceLock", 2, PROCESS_INPUT),
     ("render/gpu.rs", "Mutex", 1, PANIC_HOOK),
     ("render/gpu.rs", "OnceLock", 1, PANIC_HOOK),
-    ("render/hd_switch.rs", "OnceLock", 2, PROCESS_INPUT),
+    ("render/gpu_timer.rs", "Atomic*", 2, LOG_ONCE),
+    ("render/hd_switch.rs", "OnceLock", 3, PROCESS_INPUT),
     ("render/overlay_assets.rs", "OnceLock", 2, PROCESS_INPUT),
     ("render/overlay_atlas.rs", "OnceLock", 1, PROCESS_INPUT),
     ("render/text_audit.rs", "LazyLock", 1, LOG_ONCE),
@@ -707,6 +711,7 @@ const KEPT_STATICS: &[(&str, &str, usize, Why)] = &[
 /// owner in a comment: a later chain gives each to it, until none is left.
 #[rustfmt::skip]
 const STATICS_TO_REMOVE: &[(&str, &str, usize, Why)] = &[
+    ("app/spawn_camera_pan.rs", "Atomic*", 1, PLAY_STATE), // NEXT_SHOT: the spawn test switches' state
     ("i18n/mod.rs", "Atomic*", 3, PLAY_STATE), // `Strings`
     ("i18n/mod.rs", "LazyLock", 1, PLAY_STATE), // `Strings`
     ("render/hd_art.rs", "Atomic*", 1, OWNER_COPY), // PACK_AVAILABLE: `ProcessAssets` (the mod folder)

@@ -537,7 +537,18 @@ impl App {
         // was left, as gamemd's shell does (`WinMain` 006BD9B5,
         // `RetailOptionsLoad`); VERA opens it at 1024x768 where gamemd's shell
         // is 800x600 (`player_launch_window_size`).
-        let inner_size: winit::dpi::Size = if capture {
+        // Phase-0 benchmark switch: a hidden spawn window of an exact
+        // physical size (`VERA20K_SPAWN_HIDDEN_SIZE=3840x2160`).
+        let hidden_size = hidden_spawn_window
+            .then(|| std::env::var("VERA20K_SPAWN_HIDDEN_SIZE").ok())
+            .flatten()
+            .and_then(|value| {
+                let (w, h) = value.split_once('x')?;
+                Some((w.trim().parse::<u32>().ok()?, h.trim().parse::<u32>().ok()?))
+            });
+        let inner_size: winit::dpi::Size = if let Some((w, h)) = hidden_size {
+            PhysicalSize::new(w, h).into()
+        } else if capture {
             PhysicalSize::new(window_width, window_height).into()
         } else {
             winit::dpi::LogicalSize::new(window_width, window_height).into()
@@ -654,6 +665,11 @@ impl App {
                 if let Some(icon) = &window_icon {
                     icon.set_dock_icon();
                 }
+            }
+            // Phase-0 benchmark switch: a launch started from a background
+            // process activates its own window, so macOS does not park it.
+            if std::env::var_os("VERA20K_SPAWN_FOCUS").is_some_and(|value| value == "1") {
+                window.focus_window();
             }
         }
         // An invisible spawn test window renders into the same offscreen

@@ -57,6 +57,25 @@ pub(crate) fn capture_zoom() -> Option<f32> {
     })
 }
 
+/// RA2 HD fork, phase 1: the wheel zoom held for this process, from
+/// [`capture_zoom`] or else `VERA20K_CAMERA_ZOOM=<percent>`. The latter only
+/// holds the camera (benchmarks show RA2 HD's view, 900 game pixels high):
+/// unlike a capture, the frame never waits for HD art to be read or decoded,
+/// so it draws as a player's would.
+pub(crate) fn held_zoom() -> Option<f32> {
+    static ZOOM: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+    capture_zoom().or_else(|| {
+        *ZOOM.get_or_init(|| {
+            let percent: f32 = std::env::var("VERA20K_CAMERA_ZOOM")
+                .ok()?
+                .trim()
+                .parse()
+                .ok()?;
+            Some((percent / 100.0).clamp(0.5, 4.0))
+        })
+    })
+}
+
 #[cfg(all(test, tests_render_a_r))]
 mod tests {
     use super::parse_env;

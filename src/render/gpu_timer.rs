@@ -254,6 +254,10 @@ impl GpuTimer {
             return;
         };
         if frame.overflow || frame.used == 0 {
+            static SEEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            if SEEN.fetch_add(1, Ordering::Relaxed) < 5 {
+                log::info!("GPU timer frame dropped: overflow {} used {}", frame.overflow, frame.used);
+            }
             state.slots[frame.slot] = Slot::Free;
             return;
         }
@@ -357,6 +361,12 @@ impl Timer {
                         .ok()
                         .and_then(|stamps| frame_busy_ns(&stamps, self.period_ns));
                     buffer.unmap();
+                    {
+                        static SEEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+                        if SEEN.fetch_add(1, Ordering::Relaxed) < 5 {
+                            log::info!("GPU timer readback: busy {busy:?} active {} used {used}", state.active);
+                        }
+                    }
                     if let Some(busy) = busy.filter(|_| state.active) {
                         state.frames += 1;
                         state.busy_ns += busy;

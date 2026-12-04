@@ -340,6 +340,13 @@ impl ExternalLaunch {
         crate::app::spawn_frame_cost::begin(self.progress.frame_cost.as_ref())
     }
 
+    /// Phase-0 benchmark: record a GPU frame-time sample.
+    pub(crate) fn push_gpu_ms(&mut self, ms: f32) {
+        if let Some(cost) = &mut self.progress.frame_cost {
+            cost.push_gpu(ms);
+        }
+    }
+
     /// What a frame pass measured, for the spawn test switch
     /// `VERA20K_SPAWN_FRAME_COST`'s record; nothing without one.
     pub(crate) fn count_cost(&mut self, sample: Sample<'_>) {

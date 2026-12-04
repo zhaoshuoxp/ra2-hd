@@ -247,6 +247,12 @@ impl MoviePlayback {
         if self.ended {
             return Ok(true);
         }
+        // Phase-0 benchmark switch: unattended campaign smoke runs end every
+        // movie at once (a hidden window never advances one).
+        if std::env::var_os("VERA20K_SPAWN_SKIP_MOVIES").is_some_and(|value| value == "1") {
+            self.ended = true;
+            return Ok(true);
+        }
         if !self.activity.runs() || self.capture_hold {
             return Ok(false);
         }

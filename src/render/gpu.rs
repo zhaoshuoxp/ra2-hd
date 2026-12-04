@@ -693,6 +693,10 @@ impl GpuContext {
         // that as an internal error, which would end the game; it goes untimed.
         let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        log::info!(
+            "GPU timer: timestamp queries {}",
+            device.features().contains(wgpu::Features::TIMESTAMP_QUERY)
+        );
         let timer = super::gpu_timer::GpuTimer::new(&device, &queue);
         let (validation, internal) = (validation.pop(), internal.pop());
         let timer = match validation.await.or(internal.await) {
