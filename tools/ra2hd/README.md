@@ -150,7 +150,13 @@ problem), often differently.
 
 ### Checks after each sync
 
-- `cargo build --release` and the fork's tests (the script's list).
+- `cargo build --release` and the fork's tests (the script's list). A
+  failing test may be upstream's own: run it on a clean `origin/main`
+  worktree (`git worktree add --detach <dir> origin/main`). Only failures
+  upstream does not have, or failure lists that name fork files, are ours.
+  At the first sync upstream itself failed five `architecture_guards`
+  ratchets (in LAN/WOL services, room INIs, sim and rules files), and the
+  fork's run listed exactly the same entries.
 - Fidelity: the dense scene (seed 1700) to frame 3100 with and without
   the HD mod, `VERA20K_PARITY_DIGEST` written each tick; the two digests
   must be byte-identical. A difference means the fork touched the

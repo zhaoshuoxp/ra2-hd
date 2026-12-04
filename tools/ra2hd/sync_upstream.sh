@@ -26,8 +26,12 @@ check() {
   echo "== build"
   cargo build --release 2>&1 | tail -2
   echo "== fork tests"
+  # A failure here may be upstream's own: run the failing test on a clean
+  # `origin/main` worktree before blaming the fork (README, "Checks").
   # shellcheck disable=SC2086
-  python3 -m tools.cargo_run -- test --lib -- $tests 2>&1 | tail -4
+  python3 -m tools.cargo_run -- test --lib -- $tests > "$out/tests.log" 2>&1 \
+    || echo "fork tests: FAILURES, see $out/tests.log" >&2
+  grep -E '^test result|FAILED$' "$out/tests.log" || true
   echo "== fidelity: dense scene to frame 3100, HD mod and none"
   for tag in hd nohd; do
     local mod="" hd=0
