@@ -869,6 +869,12 @@ pub struct BatchRenderer {
     // progress repaints write it while the load holds the same renderer for
     // its uploads (`FreshMapLoadServices`); one thread only.
     uploaded_camera: std::cell::Cell<UploadedCameras>,
+    /// RA2 HD fork, phase 1: what the whole-pixel rounding in
+    /// [`Self::update_cameras`] took off the world camera, in target pixels
+    /// (the remainder times the zoom). The edge pass shifts the finished
+    /// battlefield by it (`render::edge_smooth`), so a scrolling view moves
+    /// by target pixels instead of whole world pixels.
+    camera_remainder: std::cell::Cell<[f32; 2]>,
     camera_buffer: wgpu::Buffer,
     /// World blitters use the shared A texture for source palette selection.
     camera_bind_group: wgpu::BindGroup,
@@ -1733,6 +1739,7 @@ impl BatchRenderer {
             voxel_passthrough_pipeline,
             camera_bind_group_layout,
             camera_buffer,
+            camera_remainder: std::cell::Cell::new([0.0; 2]),
             uploaded_camera: std::cell::Cell::new(UploadedCameras {
                 world: camera_uniform,
                 ui: ui_camera(camera_uniform, 1.0),
@@ -2350,6 +2357,8 @@ impl BatchRenderer {
         // Round camera to integer pixels — sub-pixel camera offsets cause
         // visible seams between adjacent terrain tiles.
         let cam = [camera_x.round(), camera_y.round()];
+        self.camera_remainder
+            .set([(camera_x - cam[0]) * zoom, (camera_y - cam[1]) * zoom]);
         // `RA2_DEBUG_DEPTH_VIEW=1`: the Z-tested shaders paint their fragment
         // depth as grey (wrapping every 128 world rows) instead of colour.
         static DEBUG_DEPTH_VIEW: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
@@ -2395,6 +2404,12 @@ impl BatchRenderer {
         let offset = std::mem::offset_of!(CameraUniform, native_z_origin_y) as u64;
         queue.write_buffer(&self.camera_buffer, offset, bytemuck::bytes_of(&fields));
         queue.write_buffer(&self.ui_camera_buffer, offset, bytemuck::bytes_of(&fields));
+    }
+
+    /// RA2 HD fork, phase 1: the world camera's rounding remainder in target
+    /// pixels (`camera_remainder`).
+    pub(crate) fn camera_remainder_px(&self) -> [f32; 2] {
+        self.camera_remainder.get()
     }
 
     pub(crate) fn camera_uniform(&self) -> CameraUniform {

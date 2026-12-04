@@ -884,6 +884,27 @@ pub(super) fn dispatch_draw_passes(
         Some(&mut renderer.combat_light_renderer),
     );
 
+    // RA2 HD fork, phase 1: smooth the silhouettes the world's bodies left,
+    // and move the battlefield by the camera's sub-world-pixel remainder,
+    // before debug overlays, fog and UI (`render::edge_smooth`).
+    let smooth = crate::render::edge_smooth::enabled();
+    let shift = renderer
+        .batch_renderer
+        .camera_remainder_px()
+        .map(f32::round);
+    if smooth || shift != [0.0; 2] {
+        crate::render::edge_smooth::pass().encode(
+            renderer.gpu.device(),
+            renderer.gpu.queue(),
+            encoder,
+            renderer.combat_light_renderer.composition_texture(),
+            view,
+            [tac_x, tac_y, tac_w, tac_h],
+            shift,
+            smooth,
+        );
+    }
+
     // --- Step 8: Debug overlays ---
     // Drawn above entities, below fog and UI, in a pass that opens only while
     // one of them is on.
