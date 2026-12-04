@@ -187,6 +187,10 @@ pub(crate) struct GamePictureFrames {
     /// The picture's pixels per game pixel on each axis.
     scale: u32,
     bytes: PictureBytes,
+    /// RA2 HD fork, phase 1: per frame, the rectangle of the retail SHP
+    /// frame this picture stands in for ([`Self::cover_shp_frames`]); empty
+    /// when it stands in for none.
+    shp_rects: Vec<Option<([u32; 2], [u32; 2])>>,
 }
 
 /// What streams a picture's frames at its own resolution
@@ -312,7 +316,40 @@ impl GamePictureFrames {
             frames,
             scale,
             bytes,
+            shp_rects: Vec::new(),
         })
+    }
+
+    /// RA2 HD fork, phase 1: take the frame rectangles of the retail SHP
+    /// `shp` this picture stands in for, when it has the picture's canvas
+    /// and frame count. A drawn frame's rectangle then covers its SHP
+    /// frame's ([`Self::drawn_rect`]), so its Z, which gradient entry 2
+    /// seeds from the rectangle's bottom row, and its bounds start where the
+    /// SHP frame's do. RA2 HD crops its art closer than the SHP frames: a
+    /// rectangle that ends higher seeds the whole frame further back, and
+    /// the Soviet construction yard's idle crane (`NGCNST_C`, 7 rows short)
+    /// went behind the yard's floor.
+    pub(crate) fn cover_shp_frames(&mut self, shp: &[u8]) {
+        use crate::assets::shp_file::ShpFile;
+        let (Ok(canvas), Ok(count)) = (
+            ShpFile::canvas_size_from_bytes(shp),
+            ShpFile::frame_count_from_bytes(shp),
+        ) else {
+            return;
+        };
+        if canvas.map(u32::from) != self.canvas || usize::from(count) != self.frames.len() {
+            return;
+        }
+        let [width, height] = self.canvas;
+        self.shp_rects = (0..self.frames.len())
+            .map(|frame| {
+                let [x, y, w, h] = ShpFile::frame_bounds_from_bytes(shp, frame).ok()?;
+                let [x, y, w, h] = [x, y, w, h].map(|word| u32::try_from(word).ok());
+                let (x, y) = (x?, y?);
+                let (right, bottom) = ((x + w?).min(width), (y + h?).min(height));
+                (x < right && y < bottom).then_some(([x, y], [right - x, bottom - y]))
+            })
+            .collect();
     }
 
     /// [`Self::stream`] of frames already decoded, encoded again: for tests.
@@ -464,7 +501,16 @@ impl GamePictureFrames {
                 }
             }
         }
-        (left < right).then(|| ([left, top], [right - left, bottom - top]))
+        if left >= right {
+            return None;
+        }
+        // RA2 HD fork, phase 1: a drawn frame covers its SHP frame's
+        // rectangle ([`Self::cover_shp_frames`]).
+        if let Some(([x, y], [w, h])) = self.shp_rects.get(frame).copied().flatten() {
+            (left, top) = (left.min(x), top.min(y));
+            (right, bottom) = (right.max(x + w), bottom.max(y + h));
+        }
+        Some(([left, top], [right - left, bottom - top]))
     }
 
     /// Frame `frame`'s rectangle `[x, y, w, h]` as `SHPStruct::GetFrameBounds`
@@ -631,6 +677,7 @@ pub(crate) fn redraw_page_sprites(
                 frames: vec![shrink_frame(rgba, mask, size[0], canvas, scale)],
                 scale,
                 bytes: bytes.clone(),
+                shp_rects: Vec::new(),
             });
             let house = if deferred {
                 HouseColor::Deferred
@@ -1209,7 +1256,31 @@ fn stream_picture(
     asset_manager: &crate::assets::asset_manager::AssetManager,
 ) -> Result<GamePictureFrames, PictureArtError> {
     let canvas = decl.size.map(|size| size.map(i32::unsigned_abs));
-    GamePictureFrames::stream(picture_bytes(file, bytes, asset_manager), canvas)
+    let mut frames = GamePictureFrames::stream(picture_bytes(file, bytes, asset_manager), canvas)?;
+    // RA2 HD fork, phase 1.
+    if let Some(shp) = retail_shp(file, asset_manager) {
+        frames.cover_shp_frames(&shp);
+    }
+    Ok(frames)
+}
+
+/// RA2 HD fork, phase 1: the retail SHP the picture `file` stands in for,
+/// named as the picture (`NGCNST_C.png`: `ngcnst_c.shp`; a terrain object's
+/// `TREE01.tem.png`: `tree01.tem`), for [`GamePictureFrames::cover_shp_frames`].
+fn retail_shp(
+    file: &str,
+    asset_manager: &crate::assets::asset_manager::AssetManager,
+) -> Option<SharedBytes> {
+    let name = file.rsplit(['/', '\\']).next().unwrap_or(file);
+    let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+    let shp = if stem.contains('.') {
+        stem.to_string()
+    } else {
+        format!("{stem}.shp")
+    };
+    [shp.to_ascii_lowercase(), shp.to_ascii_uppercase()]
+        .iter()
+        .find_map(|name| asset_manager.get_shared(name))
 }
 
 fn picture_bytes(
@@ -1284,6 +1355,9 @@ struct JobFile {
     canvas: Option<[u32; 2]>,
     /// The sources that draw it, logged as decoded or not in this order.
     sources: Vec<PictureSource>,
+    /// RA2 HD fork, phase 1: the retail SHP it stands in for
+    /// ([`GamePictureFrames::cover_shp_frames`]).
+    shp: Option<SharedBytes>,
 }
 
 /// What a [`PictureRasterJob`] drew, for the upload to merge
@@ -1324,11 +1398,13 @@ impl PictureRasterJob {
                 Some(index) => index,
                 None => {
                     let bytes = picture_bytes(&key.0, bytes, asset_manager);
+                    let shp = retail_shp(&key.0, asset_manager);
                     self.files.push(JobFile {
                         canvas: source.decl.size.map(|size| size.map(i32::unsigned_abs)),
                         key,
                         bytes,
                         sources: Vec::new(),
+                        shp,
                     });
                     self.files.len() - 1
                 }
@@ -1390,6 +1466,13 @@ impl PictureRasterJob {
         let timed: Vec<(DecodedFile, f64)> = crate::sim::parallel::map(&files, |file| {
             let began = std::time::Instant::now();
             let decoded = GamePictureFrames::stream(file.bytes.clone(), file.canvas)
+                .map(|mut frames| {
+                    // RA2 HD fork, phase 1.
+                    if let Some(shp) = &file.shp {
+                        frames.cover_shp_frames(shp);
+                    }
+                    frames
+                })
                 .map(std::sync::Arc::new)
                 .map_err(std::sync::Arc::new);
             (decoded, began.elapsed().as_secs_f64() * 1e3)
@@ -2237,5 +2320,51 @@ mod tests {
         assert_eq!(numbers, [0, 1, 2]);
         assert!(drawn.frames[1].1.sprite.house.is_some());
         assert!(drawn.frames[2].1.sprite.house.is_none());
+    }
+
+    /// RA2 HD fork, phase 1: a picture standing in for a retail SHP draws
+    /// each frame in a rectangle that covers the SHP frame's, so its Z seeds
+    /// from the SHP frame's bottom row; an SHP of another canvas or frame
+    /// count changes nothing, and an empty frame stays empty.
+    #[test]
+    fn a_drawn_frame_covers_its_retail_shp_frame() {
+        // An 8x8 canvas; frame 0 draws a 2x2 block at (3, 3), frame 1 nothing.
+        let mut drawn = vec![0u8; 8 * 8 * 4];
+        for y in 3..5 {
+            for x in 3..5 {
+                drawn[(y * 8 + x) * 4..(y * 8 + x) * 4 + 4].copy_from_slice(&[9, 9, 9, 255]);
+            }
+        }
+        let frames = || {
+            GamePictureFrames::shrink(
+                picture(8, 8, vec![drawn.clone(), vec![0; 8 * 8 * 4]]),
+                None,
+                None,
+            )
+            .expect("frames")
+        };
+        let shp = |canvas: [u16; 2], rects: &[[u16; 4]]| -> Vec<u8> {
+            let mut bytes = vec![0, 0];
+            for word in [canvas[0], canvas[1], rects.len() as u16] {
+                bytes.extend_from_slice(&word.to_le_bytes());
+            }
+            for rect in rects {
+                for word in rect {
+                    bytes.extend_from_slice(&word.to_le_bytes());
+                }
+                bytes.extend_from_slice(&[0; 16]);
+            }
+            bytes
+        };
+        let mut covered = frames();
+        assert_eq!(covered.drawn_rect(0), Some(([3, 3], [2, 2])));
+        covered.cover_shp_frames(&shp([8, 8], &[[2, 1, 3, 6], [0, 0, 8, 8]]));
+        assert_eq!(covered.drawn_rect(0), Some(([2, 1], [3, 6])));
+        assert_eq!(covered.drawn_rect(1), None);
+        let mut other = frames();
+        other.cover_shp_frames(&shp([8, 9], &[[0, 0, 8, 9], [0, 0, 8, 9]]));
+        assert_eq!(other.drawn_rect(0), Some(([3, 3], [2, 2])));
+        other.cover_shp_frames(&shp([8, 8], &[[0, 0, 8, 8]]));
+        assert_eq!(other.drawn_rect(0), Some(([3, 3], [2, 2])));
     }
 }
