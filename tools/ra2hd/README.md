@@ -1,0 +1,157 @@
+# RA2 HD fork of VERA20K
+
+This branch (`ra2hd/phase1`) carries the RA2 HD remaster's changes on top of
+upstream VERA20K (`origin`, https://github.com/yuriplanet/vera20k). It is
+never pushed to `origin`. Upstream moves fast (about 30 merged PRs a day in
+December 2026), so the fork is kept small, marked and easy to re-apply, and is
+synced often.
+
+The phase-1 plan and results are in the RA2HD workspace,
+`docs/phase1-vertical-slice.md`; the art tools are in `phase1/tools`. This
+file and the sync script live in `tools/ra2hd/`, a folder upstream does not
+have, because upstream's `.gitignore` ignores new Markdown files at the root
+and in `docs/`.
+
+## Rules for fork changes
+
+- **Mark every hunk.** A comment starting `RA2 HD fork` (or `Phase-0
+  benchmark` for test switches) says what the change is for. A conflict
+  shows at once which side is ours.
+- **Keep code in our own files.** New behaviour goes in fork-owned files
+  (`render/hd_terrain.rs`, `render/edge_smooth.rs`, `app/spawn_camera_pan.rs`,
+  ...); upstream files get thin hooks into them. A hook of a few lines
+  conflicts rarely and is quick to re-apply.
+- **Never change the simulation.** The fork is presentation, assets and
+  benchmark switches only. The fidelity check below proves it after each
+  sync.
+- **No formatting churn.** Run `rustfmt --edition 2024` only on lines you
+  wrote. Reformatting an upstream file made three of the first sync's
+  conflicts and changes nothing.
+- **One topic, one commit.** When a topic changes, amend or add commits on
+  it, so a topic can be reverted on its own (see "Same fix on both sides").
+
+## Topics
+
+Each topic: what it is for, where it lives, and how to check it still works.
+"Hooks" are the upstream files it touches.
+
+1. **HD pictures** (`draw HD pictures with owner weight and off the main
+   thread`). The mask's red is a continuous owner weight with an explicit
+   ramp step (`render/picture_atlas.rs`); an atlas refresh decodes and
+   draws its pictures in `PictureRasterJob` on the background pool, not on
+   the main thread; units drawn from HD pictures take the unmasked voxel
+   shadow; the atlas refresh logs its step times.
+   Hooks: `render/sprite_atlas*.rs`, `render/picture_zoom.rs`,
+   `render/selection_overlay.rs`, `sim/parallel.rs` (background pool),
+   `app/presentation/instances/units.rs`, `app/match_runtime/sim_tick.rs`.
+   Check: tests `sprite_atlas`, `picture_atlas`; house colours in a capture
+   (`phase1/work/colour`); no long `Sprite atlas:` refresh in the log.
+2. **HD terrain objects and bridges**. Overlay sprites (trees, ore, gems,
+   walls, low bridges, smudges) and high-bridge bodies drawn from declared
+   pictures go to the atlases' HD twins (`render/hd_terrain.rs`).
+   Hooks: `render/overlay_atlas.rs`, `render/bridge_atlas.rs`,
+   `render/tile_atlas.rs`, `render/hd_art.rs`, `presentation/render/*`.
+   Check: tests `hd_terrain`, `overlay_atlas`, `bridge_atlas`; trees and
+   bridges sharp in a 178% capture.
+3. **2x/4x art and packed archives**. A mod's `4x` folder
+   (`AssetManager::HD_DENSE_FOLDER`), `[VERA] HdArtDensity=`, the Options
+   page's HD art list, the `4x` folder's MIX archives.
+   Hooks: `assets/asset_manager.rs`, `app/process_assets.rs`,
+   `app/loading/pump.rs`, `app/spawn_probe.rs`, `app/persistence/*`,
+   `ui/main_menu_dialogs/options*`, `i18n/*.ini`.
+   Check: tests `options_profile`, `asset_manager`; the Options list shows
+   Off/2x/4x; the log's `HD art: ... 4x archives` line.
+4. **Whole zoom**. At 178% the composition is drawn at 200% and resampled
+   (`render/upscale_pass.rs`, `WholeZoom`, `[VERA] WholeZoom=`).
+   Hooks: `app/frame.rs`, `app/handler.rs`, `app/renderer_state.rs`,
+   `app/state.rs`, `presentation/render/{mod,draw_passes}.rs`.
+   Check: test `upscale_pass`; no shimmer while scrolling at 178%.
+5. **Edge smoothing**. FXAA over the tactical view and the sub-pixel
+   camera shift (`render/edge_smooth.rs`, `VERA20K_EDGE_SMOOTH=1`).
+   Hooks: `render/batch.rs`, `presentation/render/draw_passes.rs`.
+   Check: a capture with and without it (no unit tests yet).
+6. **VSync-off pacing**. An offline battle with VSync off (the default)
+   draws uncapped, services due ticks first and rests when drawing is slow.
+   Hooks: `app/handler.rs`, `app/frame.rs`, `app/mod.rs`,
+   `app/match_runtime/{frame_pacer,redraw_gate,sim_tick}.rs`,
+   `app/persistence/options_profile.rs` (VSync default).
+   Check: tests `redraw_gate`, `frame_pacer`, `options_profile`; the bench's
+   `uncapped` pass.
+7. **Bench switches**. `VERA20K_SPAWN_HIDDEN_SIZE`, `_FOCUS`,
+   `_SKIP_MOVIES`, `_CAMERA_PAN`, `_SHOT_FRAMES`, `VERA20K_CAMERA_ZOOM`, GPU
+   frame times, millisecond log stamps, and the architecture guards' counts
+   for the whole fork.
+   Check: `architecture_guards` tests; the bench runs.
+
+## Syncing with upstream
+
+`tools/ra2hd/sync_upstream.sh` does the routine part. Sync every one to
+three days: conflicts grow with the gap.
+
+1. `tools/ra2hd/sync_upstream.sh` checks the tree is clean, enables
+   `git rerere` (git then replays a conflict resolution it has seen
+   before), fetches `origin`, lists the upstream PRs that touch fork files,
+   and merges `origin/main` into a new branch `ra2hd/sync-<date>` cut from
+   `ra2hd/phase1`. We merge rather than rebase: one resolution per sync
+   instead of one per fork commit per sync, and the fork's commits keep
+   their hashes.
+2. If it stops on conflicts, resolve them (below), `git add` the files and
+   `git commit` (keep the generated merge message).
+3. `tools/ra2hd/sync_upstream.sh --check` builds, runs the fork's tests and
+   the fidelity check, and writes captures to compare with the last sync's.
+4. When the check passes and the captures look right, fast-forward:
+   `git switch ra2hd/phase1 && git merge --ff-only ra2hd/sync-<date>`. Then
+   rebuild the bench package if it is to be shipped.
+
+### Resolving a conflict
+
+- **Upstream's structure wins.** Take upstream's side of the hunk first,
+  then re-apply our intent (this file's topic entry) to the new code. Do
+  not keep our old version of upstream code: it reverts upstream's fix.
+- **Simulation files: upstream only.** If a conflict is in simulation code,
+  our side is a mistake; take upstream's.
+- **Counts and lists** (architecture guards, option arrays, i18n keys):
+  take upstream's list and add our entries again; rerun the guard test,
+  which prints the count it expects.
+- **Renames and moves**: git follows most (upstream moved `docs/*.md` to
+  `docs/en/`); when it does not, apply our hunk to the new path.
+- When a resolution is not obvious, look at the upstream PR that changed
+  the lines (`git log origin/main -L<start>,<end>:<file>`) to learn what it
+  was for before choosing.
+
+### Same fix on both sides
+
+Upstream may fix what we fixed (an atlas hitch, a memory peak, a pacing
+problem), often differently.
+
+- `sync_upstream.sh` lists upstream PRs whose titles or files overlap a
+  topic. Read those before resolving.
+- If upstream's fix covers ours: take upstream's, delete our code for it
+  (revert that part of our topic), and run our topic's check. If the check
+  passes, the fork just got smaller. Note it under "History" below.
+- If it covers part: take upstream's, keep only the part it lacks, as a
+  smaller hook.
+- If both fixes would apply (a double fix): keep upstream's, drop ours,
+  measure. Never stack two fixes for one problem.
+- Example from the first sync (2026-12-04): upstream bounded the memory of
+  an atlas refresh's picture decoding (`PICTURE_DECODE_CHUNK_BYTES`),
+  while topic 1 moved that decoding off the main thread. Upstream's chunks
+  stay; our raster job is re-applied over them only if the main-thread
+  time is still long.
+
+### Checks after each sync
+
+- `cargo build --release` and the fork's tests (the script's list).
+- Fidelity: the dense scene (seed 1700) to frame 3100 with and without
+  the HD mod, `VERA20K_PARITY_DIGEST` written each tick; the two digests
+  must be byte-identical. A difference means the fork touched the
+  simulation, or the mod changes the game.
+- Captures: the sign-off views at the same frames, HD and retail, compared
+  with the previous sync's. Upstream's own rendering changes show here
+  too: read them, do not just accept them.
+
+## History
+
+- 2026-12-02: fork base `66332f619` (upstream PR #5582).
+- 2026-12-04: phase-1 work committed as the seven topics above; first sync
+  with upstream (`c2491ea98`, PR #5666).
