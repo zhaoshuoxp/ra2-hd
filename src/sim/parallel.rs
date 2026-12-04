@@ -216,6 +216,31 @@ pub fn start_worker_pool() {
     });
 }
 
+/// Run `work` on a separate pool for long background jobs (a live sprite
+/// atlas refresh decodes whole picture files, some for hundreds of
+/// milliseconds). On the global pool such tasks would hold every worker,
+/// and a frame's pooled work ([`alongside`]) would wait for one to finish.
+/// The pool leaves two cores to the main and simulation threads. Its
+/// threads start on first use and persist.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn in_background<R: Send>(work: impl FnOnce() -> R + Send) -> R {
+    static POOL: std::sync::OnceLock<Option<rayon::ThreadPool>> = std::sync::OnceLock::new();
+    let pool = POOL.get_or_init(|| {
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(cores.saturating_sub(2).max(1))
+            .stack_size(crate::util::GAME_STACK_BYTES)
+            .thread_name(|index| format!("background worker {index}"))
+            .build()
+            .map_err(|error| log::warn!("No background pool, using the worker pool: {error}"))
+            .ok()
+    });
+    match pool {
+        Some(pool) => pool.install(work),
+        None => work(),
+    }
+}
+
 /// Run a fixture on the pool's only worker so deferred drops stay queued until it yields.
 #[cfg(all(not(target_arch = "wasm32"), any(test, feature = "test-support")))]
 pub fn on_single_worker_for_test(work: impl FnOnce() + Send) {

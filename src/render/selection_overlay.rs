@@ -410,7 +410,7 @@ impl CenteredShapeStrip {
         let page = PicturePage::compose(scale, [x, height + gap], max_side, &placed);
         let [atlas_w, atlas_h] = page.uv_extent();
         Some(Self {
-            texture: crate::render::picture_zoom::page_texture(device, queue, batch, &page),
+            texture: crate::render::picture_zoom::page_texture(device, queue, batch, &page, None),
             atlas_w,
             atlas_h,
             shape_w: canvas_w,

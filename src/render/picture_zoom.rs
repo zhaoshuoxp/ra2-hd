@@ -24,14 +24,27 @@ pub(crate) struct PictureHdPage {
 }
 
 impl PictureHdPage {
-    pub(crate) fn new(device: &wgpu::Device, queue: &wgpu::Queue, page: &PicturePage) -> Self {
+    /// `page` uploaded, with its mip levels from `mips` when they were
+    /// worked out ahead (`picture_atlas::PageMips`), else worked out here.
+    pub(crate) fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        page: &PicturePage,
+        mips: Option<crate::render::picture_atlas::PageMips>,
+    ) -> Self {
         use wgpu::util::DeviceExt;
         let size = wgpu::Extent3d {
             width: page.size[0],
             height: page.size[1],
             depth_or_array_layers: 1,
         };
-        let (chain, levels) = page.mip_chain();
+        let (chain, levels, house) = match mips {
+            Some(mips) => (mips.chain, mips.levels, mips.house),
+            None => {
+                let (chain, levels) = page.mip_chain();
+                (chain, levels, page.house_mip_chain())
+            }
+        };
         let texture = |label, format, mip_level_count, data: &[u8]| {
             device
                 .create_texture_with_data(
@@ -66,7 +79,7 @@ impl PictureHdPage {
                 1,
                 &page.indices,
             ),
-            house: page.house_mip_chain().map(|chain| {
+            house: house.map(|chain| {
                 texture(
                     "Picture page house layer",
                     wgpu::TextureFormat::Rg8Unorm,
@@ -231,6 +244,7 @@ pub(crate) fn page_texture(
     queue: &wgpu::Queue,
     batch: &BatchRenderer,
     page: &PicturePage,
+    mips: Option<crate::render::picture_atlas::PageMips>,
 ) -> BatchTexture {
-    PictureHdPage::new(device, queue, page).texture(device, batch)
+    PictureHdPage::new(device, queue, page, mips).texture(device, batch)
 }

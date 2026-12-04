@@ -4254,6 +4254,8 @@ pub(crate) fn refresh_entity_atlases(
         return;
     };
     let presentation = &mut match_state.match_presentation;
+    // RA2 HD fork, phase 1: main-thread time of a refresh, logged when long.
+    let refresh_began = crate::util::time::Instant::now();
     crate::render::unit_atlas::admit_world_and_image_models(
         &mut presentation.unit_atlas,
         rt.simulation.entities(),
@@ -4263,6 +4265,7 @@ pub(crate) fn refresh_entity_atlases(
         Some(rt.simulation.interner()),
         renderer.gpu.device().limits().max_texture_dimension_2d,
     );
+    let admit_ms = refresh_began.elapsed().as_secs_f64() * 1000.0;
     let house_colors = presentation
         .relation_color_map
         .as_ref()
@@ -4279,6 +4282,13 @@ pub(crate) fn refresh_entity_atlases(
         },
         presentation.sprite_atlas.as_ref(),
     );
+    let refresh_ms = refresh_began.elapsed().as_secs_f64() * 1000.0;
+    if refresh_ms >= 8.0 {
+        log::info!(
+            "Entity atlas refresh held the main thread {refresh_ms:.1} ms \
+             (voxel admission {admit_ms:.1} ms)"
+        );
+    }
     // A growth this found running checks the whole world again once it
     // publishes (`publish_entity_atlas_growth`).
     presentation

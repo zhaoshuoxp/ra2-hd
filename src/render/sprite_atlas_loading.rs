@@ -151,11 +151,12 @@ impl PreparedSpriteAtlas {
         };
         anyhow::ensure!(completion.initial, "loading must not replace a live atlas");
         let mut completion = completion;
-        let pictures = completion.take_pictures();
         // A map-load build that cannot draw a required frame fails here.
+        let profile_began = std::time::Instant::now();
         let (rendered, unrenderable, palettes) = completion
             .drawn(work.render())
             .map_err(sprite_atlas_load_error)?;
+        let pictures = completion.take_pictures();
         // A world whose every SHP is drawn from pictures (an art pack that
         // replaces them all) still makes the atlas, of picture pages only.
         if rendered.is_empty() && pictures.keys.is_empty() {
@@ -166,8 +167,14 @@ impl PreparedSpriteAtlas {
         let mut plan = plan_shp_pages(rendered, texture_limit);
         let (mut atlas, indices) =
             create_packed_shp_atlas(device, queue, batch, &mut plan, palettes);
+        let profile_shp = profile_began.elapsed();
         let pictures = if completion.picture_batches.is_empty() {
             atlas.append_pictures(device, queue, batch, pictures);
+            log::info!(
+                "Sprite atlas load: raster and SHP pages {:.1} ms, picture pages {:.1} ms",
+                profile_shp.as_secs_f64() * 1e3,
+                (profile_began.elapsed() - profile_shp).as_secs_f64() * 1e3
+            );
             None
         } else {
             Some(BrowserPictureUpload {

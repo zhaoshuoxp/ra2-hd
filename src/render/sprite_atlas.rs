@@ -940,6 +940,8 @@ impl SpriteAtlas {
     ) {
         let crate::render::picture_atlas::PreparedPictures {
             frames,
+            #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
+            pages: packed,
             empty,
             keys,
             ramps,
@@ -964,12 +966,23 @@ impl SpriteAtlas {
         if !ramps.is_empty() {
             batch.write_picture_ramps(queue, &ramps);
         }
-        let new: Vec<_> = frames.iter().map(|(id, _)| id.clone()).collect();
+        #[allow(unused_mut)]
+        let mut new: Vec<_> = frames.iter().map(|(id, _)| id.clone()).collect();
         #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
         {
-            let mut pages =
-                crate::render::picture_atlas::pack_picture_pages(frames, max_side).into_iter();
-            while let Some(page) = pages.next() {
+            // Pages the raster packed come first, then this call's frames.
+            new.extend(
+                packed
+                    .iter()
+                    .flat_map(|page| &page.frames)
+                    .map(|(frame, _)| frame.id.clone()),
+            );
+            let mut pages = packed
+                .into_iter()
+                .chain(crate::render::picture_atlas::pack_picture_pages(frames, max_side))
+                .collect::<Vec<_>>()
+                .into_iter();
+            while let Some(mut page) = pages.next() {
                 let index = self.pages.len();
                 let Ok(page_byte) = u8::try_from(index) else {
                     log::warn!(
@@ -992,8 +1005,10 @@ impl SpriteAtlas {
                     }
                     break;
                 };
-                let texture =
-                    crate::render::picture_zoom::page_texture(device, queue, batch, &page.page);
+                let mips = page.mips.take();
+                let texture = crate::render::picture_zoom::page_texture(
+                    device, queue, batch, &page.page, mips,
+                );
                 self.pages.push(SpriteAtlasPage { texture });
                 self.picture_pages.insert(index);
                 // UVs in game pixels over the page's extent in game pixels.
@@ -3178,6 +3193,7 @@ impl PreparedSpriteAtlas {
             Self::Abandoned(failure) => return Err(sprite_atlas_load_error(failure)),
             Self::Raster(work, upload) => (work, upload),
         };
+        let mut upload = upload;
         let drawn = upload
             .drawn(work.render())
             .map_err(sprite_atlas_load_error)?;
@@ -3240,6 +3256,9 @@ pub(crate) struct ShpRasterWork {
     harvest_overlay: Option<(Palette, SharedBytes)>,
     /// The device's 2D texture limit, which bounds the palette rows.
     max_rows: u32,
+    /// RA2 HD fork, phase 1: the new frames drawn from declared pictures,
+    /// decoded and drawn here rather than while the build was prepared.
+    pictures: crate::render::picture_atlas::PictureRasterJob,
 }
 
 /// What [`ShpRasterWork`] drew, or why its refresh must be abandoned.
@@ -3253,6 +3272,7 @@ enum ShpRaster {
         rendered: Vec<RenderedShpSprite>,
         unrenderable: Vec<ShpSpriteKey>,
         rows: ShpPalettes,
+        pictures: crate::render::picture_atlas::PictureRasterOutput,
     },
     Abandoned(String),
 }
@@ -3266,7 +3286,9 @@ impl ShpRasterWork {
             mut rows,
             harvest_overlay,
             max_rows,
+            pictures,
         } = self;
+        let pictures = pictures.run();
         let mut rendered: Vec<RenderedShpSprite> = Vec::with_capacity(keys.len());
         let mut unrenderable: Vec<ShpSpriteKey> = Vec::new();
         // Only the current type's decoded file is held.
@@ -3324,6 +3346,7 @@ impl ShpRasterWork {
             rendered,
             unrenderable,
             rows,
+            pictures,
         })
     }
 
@@ -3339,7 +3362,8 @@ impl ShpRasterWork {
         std::thread::Builder::new()
             .name("shp-atlas-raster".into())
             .spawn(move || {
-                let _ = sender.send(self.render());
+                // Off the frame's worker pool: see `parallel::in_background`.
+                let _ = sender.send(crate::sim::parallel::in_background(|| self.render()));
             })?;
         Ok(receiver)
     }
@@ -3375,7 +3399,7 @@ impl ShpAtlasUpload {
     /// prepared against. Whether it was published; an abandoned refresh
     /// leaves `atlas` as it was.
     pub(crate) fn finish(
-        self,
+        mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         batch: &BatchRenderer,
@@ -3401,6 +3425,7 @@ impl ShpAtlasUpload {
         atlas: &mut Option<SpriteAtlas>,
     ) -> bool {
         let mut upload = self;
+        let profile_began = Instant::now();
         let pictures = upload.take_pictures();
         let previous_count = atlas.as_ref().map_or(0, SpriteAtlas::sprite_count);
         let atlas = match atlas {
@@ -3416,13 +3441,20 @@ impl ShpAtlasUpload {
             }
             None => atlas.insert(pack_sprites(device, queue, batch, rendered, rows)),
         };
+        let sprites_ms = profile_began.elapsed().as_secs_f64() * 1e3;
+        let batch_count = upload.picture_batches.len();
         let mut buffered = BufferedPictureFrames::default();
         while let Some(group) = upload.picture_batches.pop_front() {
             let mut drawn = group.draw();
             buffered.coalesce(&mut drawn, upload.picture_batches.is_empty());
             atlas.append_pictures(device, queue, batch, drawn);
         }
+        let batches_ms = profile_began.elapsed().as_secs_f64() * 1e3 - sprites_ms;
         atlas.append_pictures(device, queue, batch, pictures);
+        log::info!(
+            "Sprite atlas publish: SHP sprites {sprites_ms:.1} ms, {batch_count} picture batches {batches_ms:.1} ms, picture pages {:.1} ms",
+            profile_began.elapsed().as_secs_f64() * 1e3 - sprites_ms - batches_ms
+        );
         upload.publish(atlas, previous_count, unrenderable);
         true
     }
@@ -3434,15 +3466,51 @@ impl ShpAtlasUpload {
     }
 
     /// The drawn frames, unrenderable keys and palette rows, or why the
-    /// raster abandoned them.
-    fn drawn(&self, output: ShpRasterOutput) -> Result<DrawnShpSprites, String> {
+    /// raster abandoned them. The frames the raster drew from pictures join
+    /// this upload's ([`Self::take_pictures`]), with the bounds they fold.
+    fn drawn(&mut self, output: ShpRasterOutput) -> Result<DrawnShpSprites, String> {
         match output.0 {
             ShpRaster::Drawn {
                 rendered,
                 unrenderable,
                 rows,
-            } => Ok((rendered, unrenderable, rows)),
+                pictures,
+            } => {
+                self.merge_pictures(pictures);
+                Ok((rendered, unrenderable, rows))
+            }
             ShpRaster::Abandoned(failure) => Err(failure),
+        }
+    }
+
+    /// RA2 HD fork, phase 1: add what the raster drew from pictures. A key
+    /// whose new frame drew nothing is unrenderable, as when the frames were
+    /// drawn while preparing.
+    fn merge_pictures(&mut self, drawn: crate::render::picture_atlas::PictureRasterOutput) {
+        let crate::render::picture_atlas::PictureRasterOutput {
+            frames,
+            #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
+            pages,
+            empty,
+            hd_sources,
+            bounds,
+        } = drawn;
+        self.building_type_bounds.extend(bounds);
+        self.pictures.frames.extend(frames);
+        #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
+        self.pictures.pages.extend(pages);
+        self.pictures.hd_sources.extend(hd_sources);
+        if !empty.is_empty() {
+            let blank: HashSet<_> = empty.iter().cloned().collect();
+            let unrenderable = &mut self.picture_unrenderable;
+            self.pictures.keys.retain(|key| {
+                let drawn = !blank.contains(&key.frame);
+                if !drawn {
+                    unrenderable.push(key.key.clone());
+                }
+                drawn
+            });
+            self.pictures.empty.extend(empty);
         }
     }
 

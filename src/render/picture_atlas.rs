@@ -404,6 +404,7 @@ impl GamePictureFrames {
         Some(crop_page_sprite(
             &source.rgba,
             |at| source.classes[at],
+            |_| None,
             self.canvas[0],
             1,
             origin,
@@ -531,7 +532,62 @@ pub(crate) fn hd_page_sprite(
             mask_class(&mask[at * 4..at * 4 + 4])
         })
     };
-    crop_page_sprite(rgba, class, canvas[0] * scale, scale, origin, size, house)
+    // RA2 HD fork, phase 1: the mask's red is a continuous owner weight and
+    // its blue, when set, the explicit ramp step (`(blue - 8) / 16`).
+    let weighted = |at: usize| mask.and_then(|mask| house_weight(&mask[at * 4..at * 4 + 4]));
+    crop_page_sprite(
+        rgba,
+        class,
+        weighted,
+        canvas[0] * scale,
+        scale,
+        origin,
+        size,
+        house,
+    )
+}
+
+/// RA2 HD fork, phase 1: the drawn rectangles `wanted` (frame, game-pixel
+/// origin and size on the canvas) of the picture `source` streams, at its own
+/// resolution as [`hd_page_sprite`] crops them, house-colour pixels in their
+/// own colour; one entry per `wanted`, None for a frame past the end. The
+/// file is read once, a frame at a time, up to the last frame wanted: the
+/// overlay atlas's HD twin takes trees, ore, walls and smudges from it
+/// (`hd_terrain::RgbaTwin`).
+pub(crate) fn hd_frame_crops(
+    source: &HdSource,
+    wanted: &[(usize, [u32; 2], [u32; 2])],
+) -> Result<Vec<Option<PageSprite>>, PictureError> {
+    let mut order: Vec<usize> = (0..wanted.len()).collect();
+    order.sort_by_key(|&at| wanted[at].0);
+    let mut crops: Vec<Option<PageSprite>> = vec![None; wanted.len()];
+    let mut stream = PictureFrameStream::new(&source.bytes)?;
+    let mut next = order.iter().peekable();
+    let mut frame = 0;
+    while next.peek().is_some() {
+        let Some(decoded) = stream.next_frame() else {
+            break;
+        };
+        let (rgba, mask) = decoded?;
+        while let Some(&&at) = next.peek() {
+            let (want, origin, size) = wanted[at];
+            if want != frame {
+                break;
+            }
+            crops[at] = Some(hd_page_sprite(
+                rgba,
+                mask,
+                source.canvas,
+                source.scale,
+                origin,
+                size,
+                HouseColor::Own,
+            ));
+            next.next();
+        }
+        frame += 1;
+    }
+    Ok(crops)
 }
 
 /// The browser build's: the page sprites of frames `wanted` (frame and
@@ -606,6 +662,7 @@ pub(crate) fn redraw_page_sprites(
 fn crop_page_sprite(
     rgba: &[u8],
     class_at: impl Fn(usize) -> MaskClass,
+    weight_at: impl Fn(usize) -> Option<(u8, Option<u8>)>,
     width: u32,
     scale: u32,
     origin: [u32; 2],
@@ -625,6 +682,45 @@ fn crop_page_sprite(
             if u32::from(pixel[3]) * 2 < 255 {
                 out.extend_from_slice(&[0; 4]);
                 indices.push(0);
+            } else if let Some((weight, step)) = weight_at(at)
+                && class_at(at) != MaskClass::Unlit
+            {
+                // A partly or wholly owner-coloured texel: its own colour
+                // keeps the share the owner's ramp does not take.
+                let step = step
+                    .map_or(ramp_step(pixel), usize::from)
+                    .min(RAMP_SIZE - 1);
+                let w = u32::from(weight);
+                let keep = |channel: u8| ((u32::from(channel) * (255 - w) + 127) / 255) as u8;
+                let (color, index) = match house {
+                    HouseColor::Baked(ramp) => {
+                        let ramp = ramp[step];
+                        let mix = |own: u8, owner: u8| {
+                            ((u32::from(own) * (255 - w) + u32::from(owner) * w + 127) / 255) as u8
+                        };
+                        (
+                            [
+                                mix(pixel[0], ramp.r),
+                                mix(pixel[1], ramp.g),
+                                mix(pixel[2], ramp.b),
+                            ],
+                            LIT_INDEX,
+                        )
+                    }
+                    HouseColor::Deferred => {
+                        let level = (step as u32 * u32::from(HOUSE_LAYER_STEP) * w + 127) / 255;
+                        on_layer = [level as u8, weight];
+                        let index = if weight >= 128 {
+                            HOUSE_INDEX + step as u8
+                        } else {
+                            LIT_INDEX
+                        };
+                        ([keep(pixel[0]), keep(pixel[1]), keep(pixel[2])], index)
+                    }
+                    HouseColor::Own => ([pixel[0], pixel[1], pixel[2]], LIT_INDEX),
+                };
+                out.extend_from_slice(&[color[0], color[1], color[2], 255]);
+                indices.push(index);
             } else {
                 let (color, index) = match (class_at(at), house) {
                     (MaskClass::Unlit, _) => ([pixel[0], pixel[1], pixel[2]], UNLIT_INDEX),
@@ -735,6 +831,13 @@ fn shrink_frame(
     out
 }
 
+/// RA2 HD fork, phase 1: a mask pixel's owner weight (red, 1 to 255) and its
+/// explicit ramp step (blue `8 + 16 * step`, 0 for none). None for a pixel
+/// the owner's colour does not touch.
+fn house_weight(pixel: &[u8]) -> Option<(u8, Option<u8>)> {
+    (pixel[0] > 0).then(|| (pixel[0], (pixel[2] >= 8).then(|| (pixel[2] - 8) / 16)))
+}
+
 /// A mask pixel's class: red at 128 or more marks house colour, else green at
 /// 128 or more marks an unlit pixel (`docs/picture-model-art.md`).
 fn mask_class(pixel: &[u8]) -> MaskClass {
@@ -841,6 +944,10 @@ impl PictureKey {
 #[derive(Default)]
 pub(crate) struct PreparedPictures {
     pub frames: Vec<(PictureFrameId, PictureFrame)>,
+    /// Frames already packed onto pages, with their mip levels: those the
+    /// raster drew ([`PictureRasterJob::run`]).
+    #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
+    pub pages: Vec<PackedPicturePage>,
     /// New frames that draw nothing.
     pub empty: Vec<PictureFrameId>,
     pub keys: Vec<PictureKey>,
@@ -979,24 +1086,6 @@ impl PictureSources {
         }
     }
 
-    /// Frame `frame` of `source`'s picture as the atlas keeps it, at game
-    /// pixels ([`GamePictureFrames::page_sprite`]), house colour as `house`
-    /// says; None when it draws nothing, or when [`Self::frames`] or
-    /// [`Self::prefetch`] has not decoded `source`. Reads only, so frames can
-    /// be drawn side by side.
-    pub(crate) fn frame(
-        &self,
-        source: &PictureSource,
-        frame: usize,
-        house: HouseColor<'_>,
-    ) -> Option<PictureFrame> {
-        let frames = self.decoded_frames(source)?;
-        Some(PictureFrame {
-            canvas: frames.canvas,
-            sprite: frames.page_sprite(frame, house)?,
-        })
-    }
-
     /// `BuildingTypeClass::GetRenderDimensions` (`0x00465570`) of a building
     /// drawn from pictures: [`building_render_bounds`] of its `body`,
     /// `buildup` and `bib` pictures. A buildup or bib picture that cannot be
@@ -1022,12 +1111,6 @@ impl PictureSources {
             buildup.and_then(|source| self.decoded_frames(source)),
             bib.and_then(|source| self.decoded_frames(source)),
         )
-    }
-
-    /// What streams `source`'s picture at its own resolution
-    /// ([`GamePictureFrames::hd_source`]), once decoded.
-    pub(crate) fn hd_source(&self, source: &PictureSource) -> Option<HdSource> {
-        self.decoded_frames(source)?.hd_source()
     }
 
     /// `source`'s picture if [`Self::frames`] decoded it.
@@ -1155,6 +1238,245 @@ fn report_decoded(
             );
             None
         }
+    }
+}
+
+/// RA2 HD fork, phase 1: the picture half of a sprite atlas build, run by its
+/// raster ([`crate::render::sprite_atlas::ShpRasterWork`]) instead of the
+/// thread that prepared it. Live growth rasters on a worker, so the frame
+/// that first shows a new object type no longer waits while its pictures are
+/// decoded, shrunk and drawn (a 1,238-frame infantry picture held the main
+/// thread for 0.3 s). Preparing it only finds each file and its mask; it owns
+/// shared bytes and plain data, no art registry or asset manager.
+#[derive(Default)]
+pub(crate) struct PictureRasterJob {
+    /// Each file once, by the file found and its `PictureSize=`.
+    files: Vec<JobFile>,
+    /// The new frames to draw, with their file in `files` (None: no file).
+    frames: Vec<(PictureFrameId, Option<usize>)>,
+    /// New building types whose bounds fold their body, Buildup and bib
+    /// pictures ([`building_render_bounds`]), by file in `files`.
+    bounds: Vec<(String, Option<usize>, Option<usize>, Option<usize>)>,
+    /// Each source looked up so far, with its file in `files`.
+    located: std::collections::HashMap<PictureSource, Option<usize>>,
+    /// The page side to pack the drawn frames on (0: leave them unpacked).
+    page_side: u32,
+}
+
+struct JobFile {
+    key: PictureFile,
+    bytes: PictureBytes,
+    canvas: Option<[u32; 2]>,
+    /// The sources that draw it, logged as decoded or not in this order.
+    sources: Vec<PictureSource>,
+}
+
+/// What a [`PictureRasterJob`] drew, for the upload to merge
+/// (`ShpAtlasUpload::drawn`).
+#[derive(Default)]
+pub(crate) struct PictureRasterOutput {
+    pub frames: Vec<(PictureFrameId, PictureFrame)>,
+    /// The drawn frames packed onto pages, when the job was given a page
+    /// side ([`PictureRasterJob::pack_on`]); `frames` is then empty.
+    #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
+    pub pages: Vec<PackedPicturePage>,
+    pub empty: Vec<PictureFrameId>,
+    pub hd_sources: Vec<(PictureFile, HdSource)>,
+    pub bounds: Vec<(String, [i32; 4])>,
+}
+
+impl PictureRasterJob {
+    /// Pack the drawn frames onto pages at most `max_side` texels a side and
+    /// work out their mip levels in the raster too.
+    pub(crate) fn pack_on(&mut self, max_side: u32) {
+        self.page_side = max_side;
+    }
+
+    /// The file `source` loads, found once per source and per file.
+    fn locate(
+        &mut self,
+        source: &PictureSource,
+        art: &crate::rules::art_data::ArtRegistry,
+        asset_manager: &crate::assets::asset_manager::AssetManager,
+        theater_name: &str,
+    ) -> Option<usize> {
+        if let Some(&found) = self.located.get(source) {
+            return found;
+        }
+        let found = locate_source(source, art, asset_manager, theater_name).map(|(file, bytes)| {
+            let key = (file, source.decl.size);
+            let index = match self.files.iter().position(|known| known.key == key) {
+                Some(index) => index,
+                None => {
+                    let bytes = picture_bytes(&key.0, bytes, asset_manager);
+                    self.files.push(JobFile {
+                        canvas: source.decl.size.map(|size| size.map(i32::unsigned_abs)),
+                        key,
+                        bytes,
+                        sources: Vec::new(),
+                    });
+                    self.files.len() - 1
+                }
+            };
+            self.files[index].sources.push(source.clone());
+            index
+        });
+        self.located.insert(source.clone(), found);
+        found
+    }
+
+    /// Draw frame `id` of `source`'s picture.
+    pub(crate) fn add_frame(
+        &mut self,
+        id: PictureFrameId,
+        source: &PictureSource,
+        art: &crate::rules::art_data::ArtRegistry,
+        asset_manager: &crate::assets::asset_manager::AssetManager,
+        theater_name: &str,
+    ) {
+        let file = self.locate(source, art, asset_manager, theater_name);
+        self.frames.push((id, file));
+    }
+
+    /// Fold the bounds of building `type_id` from its pictures.
+    pub(crate) fn add_bounds(
+        &mut self,
+        type_id: String,
+        body: &PictureSource,
+        buildup: Option<&PictureSource>,
+        bib: Option<&PictureSource>,
+        art: &crate::rules::art_data::ArtRegistry,
+        asset_manager: &crate::assets::asset_manager::AssetManager,
+        theater_name: &str,
+    ) {
+        let body = self.locate(body, art, asset_manager, theater_name);
+        let buildup =
+            buildup.and_then(|source| self.locate(source, art, asset_manager, theater_name));
+        let bib = bib.and_then(|source| self.locate(source, art, asset_manager, theater_name));
+        self.bounds.push((type_id, body, buildup, bib));
+    }
+
+    pub(crate) fn has_frames(&self) -> bool {
+        !self.frames.is_empty()
+    }
+
+    /// Decode every file once, side by side, then draw the frames side by
+    /// side, as [`PictureSources::prefetch`] did on the preparing thread, and
+    /// pack them onto pages when [`Self::pack_on`] gave a page side.
+    pub(crate) fn run(self) -> PictureRasterOutput {
+        let Self {
+            files,
+            frames,
+            bounds,
+            located: _,
+            page_side,
+        } = self;
+        let began = std::time::Instant::now();
+        let timed: Vec<(DecodedFile, f64)> = crate::sim::parallel::map(&files, |file| {
+            let began = std::time::Instant::now();
+            let decoded = GamePictureFrames::stream(file.bytes.clone(), file.canvas)
+                .map(std::sync::Arc::new)
+                .map_err(std::sync::Arc::new);
+            (decoded, began.elapsed().as_secs_f64() * 1e3)
+        });
+        // Diagnostics for the phase-1 benchmarks: the slowest file bounds a
+        // build, the summed time is its decoding work.
+        let (slowest, decode_work) = timed.iter().zip(&files).fold(
+            ((0.0, ""), 0.0),
+            |((slow_ms, slow_file), sum), ((_, ms), file)| {
+                let slowest = if *ms > slow_ms {
+                    (*ms, file.key.0.as_str())
+                } else {
+                    (slow_ms, slow_file)
+                };
+                (slowest, sum + ms)
+            },
+        );
+        let slowest = (slowest.0, slowest.1.to_string());
+        let decoded: Vec<DecodedFile> = timed.into_iter().map(|(decoded, _)| decoded).collect();
+        let usable: Vec<Option<std::sync::Arc<GamePictureFrames>>> = files
+            .iter()
+            .zip(&decoded)
+            .map(|(file, decoded)| {
+                let mut usable = None;
+                for source in &file.sources {
+                    usable = report_decoded(source, &file.key.0, decoded);
+                }
+                usable
+            })
+            .collect();
+        let picture = |file: Option<usize>| file.and_then(|file| usable[file].as_deref());
+        let decoded_at = began.elapsed();
+        let drawn = crate::sim::parallel::map(&frames, |(id, file)| {
+            let house = if id.deferred {
+                HouseColor::Deferred
+            } else {
+                HouseColor::Own
+            };
+            let frames = picture(*file)?;
+            Some(PictureFrame {
+                canvas: frames.canvas,
+                sprite: frames.page_sprite(id.frame, house)?,
+            })
+        });
+        let frames_len = frames.len();
+        let mut output = PictureRasterOutput::default();
+        let mut hd_files = std::collections::HashSet::new();
+        for ((id, file), drawn) in frames.into_iter().zip(drawn) {
+            if let Some(index) = file
+                && hd_files.insert(index)
+                && let Some(hd) = picture(Some(index)).and_then(GamePictureFrames::hd_source)
+            {
+                output.hd_sources.push((files[index].key.clone(), hd));
+            }
+            match drawn {
+                Some(drawn) => output.frames.push((id, drawn)),
+                None => output.empty.push(id),
+            }
+        }
+        for (type_id, body, buildup, bib) in bounds {
+            let bounds = picture(body).map_or([0; 4], |body| {
+                building_render_bounds(body, picture(buildup), picture(bib))
+            });
+            output.bounds.push((type_id, bounds));
+        }
+        let drawn_at = began.elapsed();
+        #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
+        if page_side > 0 && !output.frames.is_empty() {
+            let ids: Vec<PictureFrameId> = output.frames.iter().map(|(id, _)| id.clone()).collect();
+            let mut pages = pack_picture_pages(std::mem::take(&mut output.frames), page_side);
+            let packed_at = began.elapsed();
+            let mips = crate::sim::parallel::map(&pages, |page| page.page.mips());
+            for (page, mips) in pages.iter_mut().zip(mips) {
+                page.mips = Some(mips);
+            }
+            // A frame no page took (too large) draws nothing.
+            let placed: std::collections::HashSet<&PictureFrameId> = pages
+                .iter()
+                .flat_map(|page| &page.frames)
+                .map(|(frame, _)| &frame.id)
+                .collect();
+            let left: Vec<PictureFrameId> =
+                ids.into_iter().filter(|id| !placed.contains(id)).collect();
+            output.empty.extend(left);
+            log::info!(
+                "Picture raster: {} files decoded in {:.1} ms ({:.0} ms of work, slowest {} {:.1} ms), {} frames drawn in {:.1} ms, {} pages packed in {:.1} ms, mip levels {:.1} ms",
+                files.len(),
+                decoded_at.as_secs_f64() * 1e3,
+                decode_work,
+                slowest.1,
+                slowest.0,
+                frames_len,
+                (drawn_at - decoded_at).as_secs_f64() * 1e3,
+                pages.len(),
+                (packed_at - drawn_at).as_secs_f64() * 1e3,
+                (began.elapsed() - packed_at).as_secs_f64() * 1e3,
+            );
+            output.pages = pages;
+        }
+        #[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
+        let _ = page_side;
+        output
     }
 }
 
@@ -1385,6 +1707,26 @@ impl PicturePage {
     fn levels(&self) -> u32 {
         page_levels(self.scale).min(self.size[0].max(self.size[1]).ilog2() + 1)
     }
+
+    /// [`Self::mip_chain`] and [`Self::house_mip_chain`], worked out ahead
+    /// of the upload ([`PageMips`]).
+    pub(crate) fn mips(&self) -> PageMips {
+        let (chain, levels) = self.mip_chain();
+        PageMips {
+            chain,
+            levels,
+            house: self.house_mip_chain(),
+        }
+    }
+}
+
+/// RA2 HD fork, phase 1: a page's mip levels worked out before its upload,
+/// on the thread that drew its frames, so the thread that uploads it (the
+/// main thread, while a match runs) only copies them.
+pub(crate) struct PageMips {
+    pub chain: Vec<u8>,
+    pub levels: u32,
+    pub house: Option<Vec<u8>>,
 }
 
 /// Drop `sprite`'s house layer when it holds no house-colour texel. A frame
@@ -1415,6 +1757,8 @@ pub(crate) fn drop_empty_house_layer(sprite: &mut PageSprite) {
 pub(crate) struct PackedPicturePage {
     pub page: PicturePage,
     pub frames: Vec<(PagedFrame, [u32; 2])>,
+    /// The page's mip levels, when worked out ahead ([`PageMips`]).
+    pub mips: Option<PageMips>,
 }
 
 /// A frame on a page: what an atlas entry drawn from it needs.
@@ -1427,29 +1771,38 @@ pub(crate) struct PagedFrame {
 }
 
 /// `levels` mip levels of `level0`, `channels` bytes a texel: each the 2x2
-/// mean of the level above, one after another, level 0 first.
+/// mean of the level above, one after another, level 0 first. Each level's
+/// rows are worked out side by side (a map's first picture page is a few
+/// hundred MiB).
 fn mip_chain(level0: &[u8], size: [u32; 2], channels: usize, levels: u32) -> Vec<u8> {
     let mut chain = level0.to_vec();
-    let (mut level, mut size) = (level0.to_vec(), size);
+    // The level above starts at `start` in `chain`.
+    let (mut start, mut size) = (0, size);
     for _ in 1..levels {
         let next = size.map(|side| (side / 2).max(1));
-        let mut out = Vec::with_capacity(next[0] as usize * next[1] as usize * channels);
-        for y in 0..next[1] {
+        let rows: Vec<u32> = (0..next[1]).collect();
+        let (level_ref, size_now) = (&chain[start..], size);
+        let out_rows = crate::sim::parallel::map(&rows, |&y| {
+            let mut out = Vec::with_capacity(next[0] as usize * channels);
             for x in 0..next[0] {
                 let mut sum = [0u32; 4];
                 for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-                    let sx = (x * 2 + dx).min(size[0] - 1);
-                    let sy = (y * 2 + dy).min(size[1] - 1);
-                    let at = (sy * size[0] + sx) as usize * channels;
+                    let sx = (x * 2 + dx).min(size_now[0] - 1);
+                    let sy = (y * 2 + dy).min(size_now[1] - 1);
+                    let at = (sy * size_now[0] + sx) as usize * channels;
                     for channel in 0..channels {
-                        sum[channel] += u32::from(level[at + channel]);
+                        sum[channel] += u32::from(level_ref[at + channel]);
                     }
                 }
                 out.extend(sum[..channels].iter().map(|total| ((total + 2) / 4) as u8));
             }
+            out
+        });
+        start = chain.len();
+        for row in out_rows {
+            chain.extend_from_slice(&row);
         }
-        chain.extend_from_slice(&out);
-        (level, size) = (out, next);
+        size = next;
     }
     chain
 }
@@ -1569,6 +1922,7 @@ fn pack_scale(
                         )
                     })
                     .collect(),
+                mips: None,
             }
         })
         .collect()

@@ -24,6 +24,9 @@ pub(crate) fn prepare_sprite_atlas(
     anim_demand: &crate::render::sprite_atlas_demand::AnimDemand,
 ) -> PreparedSpriteAtlas {
     let started = Instant::now();
+    // RA2 HD fork, phase 1: when each step ended, for the log line below
+    // (a live growth holds the main thread for this whole function).
+    let mut stages: Vec<(&str, std::time::Duration)> = Vec::new();
     let previous_atlas = existing;
 
     // Step 1: object keys, for the (type, house colour) pairs the atlas has
@@ -178,6 +181,7 @@ pub(crate) fn prepare_sprite_atlas(
         picture_routes.as_mut(),
     );
 
+    stages.push(("objects", started.elapsed()));
     // Step 1b: Collect every declared building animation frame required by art
     // metadata. Runtime owns timing; atlas construction only ensures that a
     // live `BuildingAnimOverlays` frame is drawable.
@@ -307,6 +311,7 @@ pub(crate) fn prepare_sprite_atlas(
         active_anim_frame_counts.entry(anim_type).or_insert(count);
     }
 
+    stages.push(("building anims", started.elapsed()));
     // Step 1c: every frame of each registered building's make (build-up) SHP,
     // a separate file (e.g., GTCNSTMK.SHP) showing the building assembling.
     if let Some(art_reg) = art {
@@ -327,9 +332,13 @@ pub(crate) fn prepare_sprite_atlas(
     let mut building_type_bounds = previous_atlas
         .map(|atlas| atlas.building_type_bounds.clone())
         .unwrap_or_default();
+    // RA2 HD fork, phase 1: native builds decode and draw their pictures in
+    // the raster (a worker for live growth), new building bounds included.
+    let mut picture_job = crate::render::picture_atlas::PictureRasterJob::default();
     // VERA-only, experimental (docs/picture-model-art.md): the body, Buildup
-    // and bib pictures the bounds below fold, decoded side by side.
-    if !browser_pictures && let Some(routes) = picture_routes.as_ref() {
+    // and bib pictures the bounds below fold, decoded side by side. Only the
+    // browser build folds them here; native builds leave them to the raster.
+    if browser_pictures && let Some(routes) = picture_routes.as_ref() {
         let sources: Vec<PictureSource> = new_objects
             .iter()
             .filter(|(type_id, _)| !building_type_bounds.contains_key(type_id))
@@ -373,9 +382,19 @@ pub(crate) fn prepare_sprite_atlas(
                 .and_then(|bib| routes.bibs.get(&bib.to_ascii_uppercase()));
             // The browser keeps only this building's bounds inputs. Its atlas
             // decodes the compressed files later in bounded batches.
-            if browser_pictures {
-                pictures = PictureSources::default();
+            if !browser_pictures {
+                picture_job.add_bounds(
+                    type_id.clone(),
+                    &body,
+                    buildup.as_ref(),
+                    bib,
+                    routes.art,
+                    asset_manager,
+                    theater_name,
+                );
+                continue;
             }
+            pictures = PictureSources::default();
             let bounds = pictures.building_bounds(
                 routes.art,
                 asset_manager,
@@ -424,6 +443,7 @@ pub(crate) fn prepare_sprite_atlas(
         }
     }
 
+    stages.push(("buildups and bounds", started.elapsed()));
     // Step 1c': a war factory's unload art (`ArtEntry::factory_door`), every
     // frame of each SHP, shadows included. `BuildingClass::DrawIt @
     // 0x0043D290` draws it through the building's own DrawSHP, like the bib.
@@ -546,6 +566,7 @@ pub(crate) fn prepare_sprite_atlas(
         }
     }
 
+    stages.push(("doors and webs", started.elapsed()));
     // Step 1d: Pre-load world effect SHPs (warp animations, explosions, etc.)
     // once, at map load. Names come from rules.ini [General]
     // WarpIn=/WarpOut=/WarpAway= — NOT hardcoded. These use anim.pal (effect
@@ -839,6 +860,7 @@ pub(crate) fn prepare_sprite_atlas(
         return PreparedSpriteAtlas::Unchanged;
     }
 
+    stages.push(("effects and fallbacks", started.elapsed()));
     // Step 2: the keys to render — every one at map load, afterwards only those
     // the atlas neither holds nor has found unrenderable. Sorting groups each
     // type's keys so its SHP is decoded whole once.
@@ -861,11 +883,22 @@ pub(crate) fn prepare_sprite_atlas(
             new_keys.iter().map(|key| routes.key(key)).collect()
         });
     let picture_of = |index: usize| key_pictures.get(index).and_then(Option::as_ref);
+    stages.push(("keys", started.elapsed()));
+    let mut last = std::time::Duration::ZERO;
+    let steps: Vec<String> = stages
+        .iter()
+        .map(|(label, at)| {
+            let step = at.saturating_sub(last);
+            last = *at;
+            format!("{label} {:.1}", step.as_secs_f64() * 1000.0)
+        })
+        .collect();
     log::info!(
-        "Sprite atlas: {} already resolved, {} new to render, {} total needed",
+        "Sprite atlas: {} already resolved, {} new to render, {} total needed (ms: {})",
         needed.len() - new_keys.len(),
         new_keys.len(),
         needed.len(),
+        steps.join(", "),
     );
 
     // Load anim.pal for world effect SHPs. Anim types (explosions, warp flashes,
@@ -997,6 +1030,7 @@ pub(crate) fn prepare_sprite_atlas(
             .unwrap_or_default(),
         harvest_overlay: None,
         max_rows: max_texture_dimension_2d,
+        pictures: Default::default(),
     };
     let mut render_palette_rows: HashMap<
         (SpritePaletteChoice, &str, Option<HouseColorIndex>),
@@ -1011,7 +1045,7 @@ pub(crate) fn prepare_sprite_atlas(
     // entry's. Its frame is chosen from its picture's frame count as
     // render_shp_frame chooses an SHP's.
     if let (Some(art), Some(routes)) = (art, picture_routes.as_mut()) {
-        use crate::render::picture_atlas::{HouseColor, PictureFrameId, PictureKey};
+        use crate::render::picture_atlas::{PictureFrameId, PictureKey};
         let mut new_frames: Vec<(PictureFrameId, &PictureSource)> = Vec::new();
         let mut new_frame_ids = HashSet::new();
         for (index, key) in new_keys.iter().enumerate() {
@@ -1077,52 +1111,18 @@ pub(crate) fn prepare_sprite_atlas(
             picture_batches =
                 PictureBatch::plan(new_frames, asset_manager, PictureBatch::DECODE_BUDGET);
         } else {
-            // The new frames' pictures, decoded side by side, then the frames
-            // drawn side by side.
-            pictures.prefetch(
-                new_frames.iter().map(|(_, source)| *source),
-                art,
-                asset_manager,
-                theater_name,
-            );
-            let drawn = crate::sim::parallel::map(&new_frames, |(frame, source)| {
-                let house = if frame.deferred {
-                    HouseColor::Deferred
-                } else {
-                    HouseColor::Own
-                };
-                pictures.frame(source, frame.frame, house)
-            });
-            // VERA-only, experimental (docs/zoom-one-pass.md): what streams each
-            // new frame's file at its own resolution, for a camera zoomed in.
-            let mut hd_files = HashSet::new();
-            for (frame, source) in &new_frames {
-                let file = (frame.file.clone(), frame.size);
-                if hd_files.insert(file.clone())
-                    && let Some(hd) = pictures.hd_source(source)
-                {
-                    prepared_pictures.hd_sources.push((file, hd));
-                }
+            // RA2 HD fork, phase 1: the new frames' pictures are decoded and
+            // drawn by the raster ([`PictureRasterJob::run`]); the upload
+            // merges them, their streamed sources and the keys that drew
+            // nothing (`ShpAtlasUpload::merge_pictures`).
+            for (frame, source) in new_frames {
+                picture_job.add_frame(frame, source, art, asset_manager, theater_name);
             }
-            let mut empty = HashSet::new();
-            for ((id, _), drawn) in new_frames.into_iter().zip(drawn) {
-                match drawn {
-                    Some(drawn) => prepared_pictures.frames.push((id, drawn)),
-                    None => {
-                        empty.insert(id);
-                    }
-                }
-            }
-            prepared_pictures.keys.retain(|key| {
-                let drawn = !empty.contains(&key.frame);
-                if !drawn {
-                    picture_unrenderable.push(key.key.clone());
-                }
-                drawn
-            });
-            prepared_pictures.empty = empty.into_iter().collect();
         }
-        if !prepared_pictures.frames.is_empty() || !picture_batches.is_empty() {
+        if !prepared_pictures.frames.is_empty()
+            || !picture_batches.is_empty()
+            || picture_job.has_frames()
+        {
             prepared_pictures.ramps = crate::render::picture_atlas::ramp_strip(
                 rules.map_or(&HouseColorRamps::default(), |rules| {
                     &rules.house_color_ramps
@@ -1130,6 +1130,8 @@ pub(crate) fn prepare_sprite_atlas(
             );
         }
     }
+    picture_job.pack_on(max_texture_dimension_2d);
+    raster.pictures = picture_job;
     // The decoded pictures are done with; freeing a map's worth of them takes
     // a while, so a worker does it.
     if prepared_pictures.frames.is_empty() {

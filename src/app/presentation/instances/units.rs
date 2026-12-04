@@ -1346,7 +1346,12 @@ pub(crate) fn unit_visitor<'a>(
                             true,
                             Some(geometry.depth_xyz),
                         ) as f32;
-                        let native_shadow = !matches!(texture_source, UnitTextureSource::Pose(_))
+                        // RA2 HD fork, phase 1: a unit drawn from an HD picture takes
+                        // the unmasked shadow. The native mask cuts the shadow under the
+                        // native body's silhouette; an HD body inset from it would leave
+                        // ground showing between body and shadow.
+                        let native_shadow = body_picture.is_none()
+                            && !matches!(texture_source, UnitTextureSource::Pose(_))
                             && prepare_unit_shadow(
                                 renderer.unit_frame.poses(),
                                 &match_state.match_presentation,
@@ -3419,7 +3424,10 @@ fn emit_turret_unit_sprites(
         .map(|(entry, source)| (entry, source, offset))
     });
     let turret_layers = || turret_layers.iter().flatten().copied();
-    let native_shadow = body_entry_opt
+    // RA2 HD fork, phase 1: HD pictures take the unmasked shadow (see the
+    // turretless body path).
+    let native_shadow = pictures.is_none()
+        && body_entry_opt
         .is_some_and(|(_, source)| !matches!(source, UnitTextureSource::Pose(_)))
         && turret_layers().all(|(_, source, _)| !matches!(source, UnitTextureSource::Pose(_)))
         && prepare_unit_shadow(

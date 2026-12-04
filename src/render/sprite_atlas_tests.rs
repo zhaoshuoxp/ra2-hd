@@ -1264,7 +1264,7 @@ fn building_type_bounds_publish_with_color_growth_type_growth_and_abort() {
     // No GPU pages are needed to exercise the metadata publication owner.
     // The physical source decoder and complete prepare transaction run above.
     let publish = |prepared, old: Option<SpriteAtlas>| {
-        let PreparedSpriteAtlas::Raster(work, upload) = prepared else {
+        let PreparedSpriteAtlas::Raster(work, mut upload) = prepared else {
             panic!("physical sprite metadata required");
         };
         let (_, unrenderable, _) = upload.drawn(work.render()).expect("a drawn refresh");
@@ -1295,7 +1295,7 @@ fn building_type_bounds_publish_with_color_growth_type_growth_and_abort() {
         1,
         "house color does not own geometry"
     );
-    let PreparedSpriteAtlas::Raster(work, upload) =
+    let PreparedSpriteAtlas::Raster(work, mut upload) =
         prepare(&colors, &["CANEWY06", "CANEWY01"], Some(&colored), 0)
     else {
         panic!("a palette overflow is found while drawing");
@@ -1341,7 +1341,7 @@ fn a_4x_picture_is_paged_at_game_pixels_and_streams_its_resolution() {
     let assets = AssetManager::from_loose_root_for_test(&directory.0);
     let colors = HouseColorMap::from([("Americans".to_string(), HouseColorIndex(2))]);
     let entities = crate::sim::entity_store::EntityStore::new();
-    let PreparedSpriteAtlas::Raster(_, upload) = prepare_sprite_atlas(
+    let PreparedSpriteAtlas::Raster(work, mut upload) = prepare_sprite_atlas(
         8192,
         &entities,
         &assets,
@@ -1362,15 +1362,18 @@ fn a_4x_picture_is_paged_at_game_pixels_and_streams_its_resolution() {
         panic!("the picture building's keys are prepared");
     };
 
+    // The raster draws the frames and packs them onto pages.
+    upload.drawn(work.render()).expect("the picture building draws");
     let pictures = &upload.pictures;
-    assert!(!pictures.frames.is_empty());
-    for (_, frame) in &pictures.frames {
-        assert_eq!(frame.canvas, [2, 2]);
-        assert_eq!(
-            (frame.sprite.scale, frame.sprite.texel_size),
-            (1, frame.sprite.size),
-            "one texel a game pixel"
-        );
+    assert!(pictures.frames.is_empty(), "the raster packed every frame");
+    assert!(!pictures.pages.is_empty());
+    for page in &pictures.pages {
+        assert_eq!(page.page.scale, 1, "one texel a game pixel");
+        assert!(page.mips.is_some(), "the raster worked out the mip levels");
+        assert!(!page.frames.is_empty());
+        for (frame, _) in &page.frames {
+            assert_eq!(frame.canvas, [2, 2]);
+        }
     }
     assert_eq!(pictures.hd_sources.len(), 1, "one file streams");
     let (file, source) = &pictures.hd_sources[0];
