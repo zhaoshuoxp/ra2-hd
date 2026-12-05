@@ -284,7 +284,10 @@ pub(crate) fn skirmish_layout(
     if state.is_wide() {
         // Choose Map and the pages over it have their own large preview,
         // so the panel keeps the monitor on either layout.
-        let layout = if state.panel_map && state.choose_map_modal.is_none() {
+        // RA2 HD fork, phase 2: a window too narrow for the large map
+        // (16:10) takes the panel map under Choose Map as well.
+        let large = skirmish::fits_large_map(width, height);
+        let layout = if !large || (state.panel_map && state.choose_map_modal.is_none()) {
             let rows = selected_player_rows(state, maps.catalog().shell_maps());
             skirmish::compute_wide_panel_map_layout(width, height, rows)
         } else {
@@ -317,14 +320,17 @@ pub(crate) fn sync_skirmish_wide(
     maps: &Maps,
     options_profile: &RetailOptionsProfile,
 ) {
-    frontend.skirmish_shell_state.panel_map = options_profile.skirmish_panel_map();
+    // RA2 HD fork, phase 2: wide down to just past 4:3; where the large map
+    // does not fit, the map stays in the panel (`skirmish::fits_wide_pages`).
+    let (width, height) = (
+        renderer.render_width(&frontend.screen),
+        renderer.render_height(&frontend.screen),
+    );
+    frontend.skirmish_shell_state.panel_map =
+        options_profile.skirmish_panel_map() || !skirmish::fits_large_map(width, height);
     let wide = options_profile.wide_main_menu()
         && shows_skirmish_pages(frontend.shell_route)
-        && skirmish::compute_wide_layout(
-            renderer.render_width(&frontend.screen),
-            renderer.render_height(&frontend.screen),
-        )
-        .is_some();
+        && skirmish::fits_wide_pages(width, height);
     let entries = maps.catalog().shell_maps();
     let rows = skirmish::selected_player_rows(&frontend.skirmish_shell_state, entries);
     frontend.skirmish_shell_state.set_wide(wide, rows);

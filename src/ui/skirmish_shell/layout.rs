@@ -695,7 +695,7 @@ const WIDE_MENUS_Y: [i32; 2] = [312, 344];
 /// and then scale as on the 4:3 page. None where the space beside the panel
 /// cannot hold both columns, below about 16:9.
 pub fn compute_wide_layout(screen_w: u32, screen_h: u32) -> Option<SkirmishShellLayout> {
-    let WideFrame { scale, spare, left } = wide_frame(screen_w, screen_h)?;
+    let WideFrame { scale, spare, left, .. } = wide_frame(screen_w, screen_h)?;
     let mut page = compute_layout(SHELL_BASE_W as u32, SHELL_BASE_H as u32);
 
     page.shift_player_rows(left + WIDE_NAME_X - page.player_name.x);
@@ -750,7 +750,8 @@ pub fn compute_wide_panel_map_layout(
     screen_h: u32,
     player_rows: usize,
 ) -> Option<SkirmishShellLayout> {
-    let WideFrame { scale, spare, .. } = wide_frame(screen_w, screen_h)?;
+    // RA2 HD fork, phase 2: down to just past 4:3 ([`fitted_frame`]).
+    let WideFrame { scale, spare, .. } = fitted_frame(screen_w, screen_h)?;
     let (base_w, base_h) = (SHELL_BASE_W as u32, SHELL_BASE_H as u32);
     let mut page = compute_layout_for_rows(base_w, base_h, player_rows);
 
@@ -763,7 +764,13 @@ pub fn compute_wide_panel_map_layout(
     }
     page.status_help = page.status_help.translate(-spare, 0);
     page.statics.insert(0x695, page.status_help);
-    Some(page.with_layout_switch().scaled_rects(scale))
+    // RA2 HD fork, phase 2: Switch Layout only where both layouts fit.
+    let page = if fits_large_map(screen_w, screen_h) {
+        page.with_layout_switch()
+    } else {
+        SkirmishShellLayout { wide: true, ..page }
+    };
+    Some(page.scaled_rects(scale))
 }
 
 /// The wide pages' docked mapping, and in its 800x600 pixels the space it
@@ -772,6 +779,9 @@ struct WideFrame {
     scale: ShellScale,
     spare: i32,
     left: i32,
+    /// RA2 HD fork, phase 2: the columns' width, [`WIDE_W`] unless
+    /// [`fitted_frame`] narrows it.
+    width: i32,
 }
 
 /// None where the space beside the panel cannot hold [`WIDE_W`], for every
@@ -785,7 +795,52 @@ fn wide_frame(screen_w: u32, screen_h: u32) -> Option<WideFrame> {
         scale,
         spare,
         left: (content - WIDE_W) / 2 - spare,
+        width: WIDE_W,
     })
+}
+
+/// RA2 HD fork, phase 2: the narrowest columns [`fitted_frame`] lays out,
+/// the chooser's lists and its gap beside a preview a third as wide.
+const FITTED_MIN_W: i32 = 560;
+
+/// RA2 HD fork, phase 2: [`wide_frame`], or in a window wider than 4:3 whose
+/// space beside the panel is too narrow for it (16:10, 3:2), the same
+/// docked mapping with the columns narrowed to that space. The pages laid
+/// out on it fill such a window as they do a 16:9 one, with no bars: the
+/// player rows over the options with the map in the panel
+/// ([`compute_wide_panel_map_layout`]), the chooser's preview narrower.
+/// The large map under the player rows needs the full [`WIDE_W`].
+fn fitted_frame(screen_w: u32, screen_h: u32) -> Option<WideFrame> {
+    if let Some(frame) = wide_frame(screen_w, screen_h) {
+        return Some(frame);
+    }
+    let scale = crate::ui::shell::geom::shell_scale(screen_w as i32, screen_h as i32)
+        .anchored_right();
+    if scale.dialog_rect().x <= 0 {
+        return None;
+    }
+    let spare = (scale.dialog_rect().x as f32 / scale.factor()).floor() as i32;
+    let content = spare + SHELL_BASE_W - RIGHT_PANEL_WIDTH;
+    let width = content - 2 * WIDE_MARGIN;
+    (width >= FITTED_MIN_W).then(|| WideFrame {
+        scale,
+        spare,
+        left: (content - width) / 2 - spare,
+        width,
+    })
+}
+
+/// RA2 HD fork, phase 2: whether the skirmish pages are wide in this
+/// window ([`fitted_frame`]), and whether `0x102` has room for its large
+/// map there ([`compute_wide_layout`]); where it has not, it takes the
+/// panel map ([`compute_wide_panel_map_layout`]) and no Switch Layout.
+pub fn fits_wide_pages(screen_w: u32, screen_h: u32) -> bool {
+    fitted_frame(screen_w, screen_h).is_some()
+}
+
+/// RA2 HD fork, phase 2: see [`fits_wide_pages`].
+pub fn fits_large_map(screen_w: u32, screen_h: u32) -> bool {
+    wide_frame(screen_w, screen_h).is_some()
 }
 
 /// The wide chooser's gap between its lists and the map preview, the
@@ -805,7 +860,8 @@ pub fn compute_wide_choose_map_layout(
     screen_w: u32,
     screen_h: u32,
 ) -> Option<ChooseMapModalLayout> {
-    let WideFrame { scale, spare, left } = wide_frame(screen_w, screen_h)?;
+    // RA2 HD fork, phase 2: fitted, with its columns' width.
+    let WideFrame { scale, spare, left, width } = fitted_frame(screen_w, screen_h)?;
     let mut page = compute_choose_map_modal_layout(SHELL_BASE_W as u32, SHELL_BASE_H as u32);
 
     let dx = left - page.mode_list.x;
@@ -816,7 +872,7 @@ pub fn compute_wide_choose_map_layout(
     }
     page.map_search = page.map_search.translate(dx, 0);
 
-    page.preview = wide_side_preview(left);
+    page.preview = wide_side_preview(left, width);
     let menu = crate::ui::main_menu_shell::compute_layout(SHELL_BASE_W as u32, SHELL_BASE_H as u32);
     page.title = menu.title;
     page.status_help = page.status_help.translate(-spare, 0);
@@ -831,7 +887,7 @@ pub fn compute_wide_choose_map_layout(
     place(0x694, &|_| menu.title);
     place(0x695, &|rect| rect.translate(-spare, 0));
     // Select Engagement over the whole page, the lists' headings over them.
-    place(0x7130, &|rect| RectPx::new(left, rect.y, WIDE_W, rect.h));
+    place(0x7130, &|rect| RectPx::new(left, rect.y, width, rect.h));
     for id in [0x7131, 0x7132] {
         place(id, &|rect| rect.translate(dx, 0));
     }
@@ -843,20 +899,21 @@ pub fn compute_wide_choose_map_layout(
 }
 
 /// The large map preview beside the wide chooser's lists, in the shell's
-/// 800x600 pixels, which the pages it leads to keep in its place.
-fn wide_side_preview(left: i32) -> RectPx {
+/// 800x600 pixels, which the pages it leads to keep in its place. RA2 HD
+/// fork, phase 2: in columns `width` wide ([`fitted_frame`]).
+fn wide_side_preview(left: i32, width: i32) -> RectPx {
     let page = compute_choose_map_modal_layout(SHELL_BASE_W as u32, SHELL_BASE_H as u32);
     let lists_w = page.map_list.x + page.map_list.w - page.mode_list.x;
     let x = left + lists_w + WIDE_CHOOSER_GAP;
     let y = page.mode_list.y;
-    RectPx::new(x, y, left + WIDE_W - x, WIDE_CHOOSER_PREVIEW_H)
+    RectPx::new(x, y, left + width - x, WIDE_CHOOSER_PREVIEW_H)
 }
 
 /// Where VERA's wide Setups has its map preview while the panel keeps its
 /// monitor: where the chooser has it.
 pub fn compute_wide_side_preview(screen_w: u32, screen_h: u32) -> Option<RectPx> {
-    let WideFrame { scale, left, .. } = wide_frame(screen_w, screen_h)?;
-    Some(scale.scale_rect(wide_side_preview(left)))
+    let WideFrame { scale, left, width, .. } = fitted_frame(screen_w, screen_h)?;
+    Some(scale.scale_rect(wide_side_preview(left, width)))
 }
 
 /// VERA's wide `0x105` (`[VERA] WideMainMenu=`), where the wide chooser
@@ -866,7 +923,8 @@ pub fn compute_wide_random_map_setup_layout(
     screen_w: u32,
     screen_h: u32,
 ) -> Option<RandomMapSetupLayout> {
-    let WideFrame { scale, spare, left } = wide_frame(screen_w, screen_h)?;
+    // RA2 HD fork, phase 2: fitted ([`fitted_frame`]).
+    let WideFrame { scale, spare, left, width } = fitted_frame(screen_w, screen_h)?;
     let mut page = compute_random_map_setup_layout(SHELL_BASE_W as u32, SHELL_BASE_H as u32);
 
     let dx = left - page.label_rects[0].x;
@@ -884,7 +942,7 @@ pub fn compute_wide_random_map_setup_layout(
     let menu = crate::ui::main_menu_shell::compute_layout(SHELL_BASE_W as u32, SHELL_BASE_H as u32);
     page.title = menu.title;
     page.status_help = page.status_help.translate(-spare, 0);
-    page.preview = wide_side_preview(left);
+    page.preview = wide_side_preview(left, width);
     page.rects.insert(0x694, page.title);
     page.rects.insert(0x695, page.status_help);
     page.rects.insert(0x468, page.preview);
@@ -899,7 +957,7 @@ fn wide_browser(
     frame: WideFrame,
     preview: bool,
 ) -> SavedSeedLayout {
-    let WideFrame { scale, spare, left } = frame;
+    let WideFrame { scale, spare, left, .. } = frame;
     let dx = match preview {
         true => left - page.list.x,
         false => -(spare / 2),
@@ -920,7 +978,8 @@ pub fn compute_wide_saved_seed_layout(
     screen_w: u32,
     screen_h: u32,
 ) -> Option<SavedSeedLayout> {
-    let frame = wide_frame(screen_w, screen_h)?;
+    // RA2 HD fork, phase 2: fitted ([`fitted_frame`]).
+    let frame = fitted_frame(screen_w, screen_h)?;
     let page = compute_saved_seed_layout(mode, SHELL_BASE_W as u32, SHELL_BASE_H as u32);
     Some(wide_browser(page, frame, true))
 }
@@ -933,7 +992,8 @@ pub fn compute_wide_setups_layout(
     screen_h: u32,
     panel_map: bool,
 ) -> Option<SavedSeedLayout> {
-    let frame = wide_frame(screen_w, screen_h)?;
+    // RA2 HD fork, phase 2: fitted ([`fitted_frame`]).
+    let frame = fitted_frame(screen_w, screen_h)?;
     let page = compute_setups_layout(SHELL_BASE_W as u32, SHELL_BASE_H as u32);
     let title = frame.scale.scale_rect(page.title);
     let mut layout = wide_browser(page, frame, !panel_map);
@@ -1417,5 +1477,52 @@ mod tests {
         assert_eq!(layout.rect(0x7132), RectPx::new(338, 98, 215, 16));
         assert_eq!(layout.status_help, RectPx::new(122, 662, 456, 21));
         assert_eq!(layout.preview, RectPx::new(756, 121, 144, 112));
+    }
+}
+
+/// RA2 HD fork, phase 2: the wide skirmish pages down to just past 4:3
+/// ([`fitted_frame`]).
+#[cfg(all(test, tests_ui))]
+mod ra2hd_fitted_tests {
+    use super::*;
+
+    #[test]
+    fn a_16_10_window_takes_the_panel_map_page_with_no_bars() {
+        for (w, h) in [(2560, 1600), (1680, 1050), (2160, 1440), (1440, 960)] {
+            assert!(fits_wide_pages(w, h), "{w}x{h}");
+            assert!(!fits_large_map(w, h), "{w}x{h}");
+            assert!(compute_wide_layout(w, h).is_none(), "{w}x{h}");
+            let page = compute_wide_panel_map_layout(w, h, 2).unwrap();
+            assert!(page.is_wide(), "{w}x{h}");
+            // One layout fits, so there is nothing to switch to.
+            assert!(page.statics.get(LAYOUT_SWITCH).is_none(), "{w}x{h}");
+            let panel = page.right_panel.top;
+            assert_eq!(panel.x + panel.w, w as i32, "{w}x{h}: panel at the edge");
+            // The player rows and options stand left of the panel, with the
+            // same margin on either side of the 4:3 page's columns.
+            let name = page.player_name;
+            assert!(name.x > 0 && name.x + name.w < panel.x, "{w}x{h}");
+            let chooser = compute_wide_choose_map_layout(w, h).unwrap();
+            assert!(chooser.mode_list.x > 0, "{w}x{h}");
+            let preview = chooser.preview;
+            assert!(preview.x > chooser.map_list.x + chooser.map_list.w, "{w}x{h}");
+            assert!(preview.x + preview.w < panel.x, "{w}x{h}");
+            assert!(compute_wide_random_map_setup_layout(w, h).is_some(), "{w}x{h}");
+            assert!(compute_wide_setups_layout(w, h, true).is_some(), "{w}x{h}");
+        }
+    }
+
+    #[test]
+    fn a_16_9_window_keeps_upstreams_two_layouts_and_4_3_stays_centred() {
+        for (w, h) in [(1920, 1080), (2560, 1440), (3440, 1440)] {
+            assert!(fits_large_map(w, h), "{w}x{h}");
+            let page = compute_wide_panel_map_layout(w, h, 2).unwrap();
+            assert!(page.statics.get(LAYOUT_SWITCH).is_some(), "{w}x{h}");
+            assert!(compute_wide_layout(w, h).is_some(), "{w}x{h}");
+        }
+        for (w, h) in [(1600, 1200), (800, 600), (1280, 1024)] {
+            assert!(!fits_wide_pages(w, h), "{w}x{h}");
+            assert!(compute_wide_panel_map_layout(w, h, 2).is_none(), "{w}x{h}");
+        }
     }
 }

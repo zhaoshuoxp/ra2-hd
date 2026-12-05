@@ -30,6 +30,8 @@ pub use layout::{
     compute_random_map_setup_layout, compute_saved_seed_layout, compute_setups_layout,
     random_map_setup_dropdown_rect, FRAMED_EDIT_TEXT_INSET,
 };
+// RA2 HD fork, phase 2: the wide pages down to just past 4:3.
+pub use layout::{fits_large_map, fits_wide_pages};
 pub(crate) use state::CountryMenuCatalog;
 pub(crate) use state::status_help_key_for_hover_with_catalog;
 pub use state::{
