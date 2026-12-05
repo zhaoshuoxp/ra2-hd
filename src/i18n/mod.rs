@@ -84,6 +84,8 @@ use icu_plurals::{PluralCategory, PluralOperands, PluralRules};
 use crate::assets::csf_file::CsfFile;
 
 pub(crate) mod cameo_labels;
+// RA2 HD fork, phase 2: the mod's game text per language and edition.
+mod ra2hd_text;
 
 use cameo_labels::CameoLabel;
 
@@ -854,6 +856,9 @@ fn apply_catalog(catalog: &Catalog, csf: &mut CsfFile, show_keys: bool) {
             csf.set_override(&key, &text);
         }
     }
+    // RA2 HD fork, phase 2: the mod's game text for this language, behind
+    // the language file's own overrides (`ra2hd_text`).
+    ra2hd_text::apply(&catalog.selected.tag, csf);
     for (key, text) in catalog.selected.strings.iter().filter(single) {
         csf.set_override(key, text);
     }

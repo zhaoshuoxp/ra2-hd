@@ -271,6 +271,23 @@ Each topic: what it is for, where it lives, and how to check it still works.
     the mod's pack (`VERA20K_HD_ART_PACK`) logs "HD result banner
     lettered" and shows the banner over the battlefield before the score.
 
+19. **The game's text in the chosen language** (phase 2, W1.5). Upstream's
+    language files carry VERA's own text; the game's text (unit names,
+    menus, briefings) comes from the player's string table, so a Chinese
+    install showed Chinese game text with English chosen, and there was no
+    Traditional Chinese game text. `phase2/tools/convert_text.py` writes
+    RA2 HD's retail string tables (English, Simplified and Traditional
+    Chinese, both editions) into the mod as
+    `languages/ra2hd.<tag>.<edition>.ini`. Whenever the language is put
+    over the loaded table, the file for the language in use and the running
+    edition (`ra2` with RA2 Mode, else `yr`) answers the game's labels,
+    behind the language file's own overrides; VERA's labels stay the
+    language file's (`i18n/ra2hd_text.rs`). Hooks: `i18n/mod.rs`
+    (`apply_catalog`, the module). Check: tests `ra2hd_text_tests`;
+    `skirmish-0x102-steady` captures with `--mod RA2HD` and `--language
+    en` / `zh-TW` show the page wholly in that language and log "game
+    labels from".
+
 ## Syncing with upstream
 
 `tools/ra2hd/sync_upstream.sh` does the routine part. The fork takes
