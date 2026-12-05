@@ -26,6 +26,8 @@ mod atlas;
 mod fnt_fill;
 pub(crate) mod fnt_font;
 pub(crate) mod fonts;
+// RA2 HD fork, phase 2: smooth HD text.
+mod hd_text;
 mod pixels;
 pub(crate) mod web_fonts;
 
@@ -167,6 +169,10 @@ pub(crate) struct TextEngine {
     locale: Option<String>,
     /// The interface language reads right to left.
     right_to_left: bool,
+    /// RA2 HD fork, phase 2: smooth HD text ([`hd_text`]), and its CJK
+    /// face's families from the system, tried after Noto Sans.
+    hd: bool,
+    hd_cjk_families: Vec<String>,
     /// The `i18n::catalog_revision` `locale` and `right_to_left` were read
     /// at ([`Self::follow_interface_language`]); none before the first.
     language_revision: Option<u64>,
@@ -230,6 +236,8 @@ impl TextEngine {
             atlas: GlyphAtlas::new(gpu),
             locale: None,
             right_to_left: false,
+            hd: false,
+            hd_cjk_families: Vec::new(),
             language_revision: None,
         };
         for (place, font) in bundled.into_iter().enumerate() {
@@ -241,6 +249,12 @@ impl TextEngine {
             }
         }
         engine.add_fetched_fonts();
+        // RA2 HD fork, phase 2: HD text's CJK face, where the system has it.
+        if let Some(data) = hd_text::system_cjk() {
+            let shift = hd_text::CJK_BASELINE_SHIFT;
+            let families = engine.register(Blob::new(Arc::new(data)), shift, false);
+            engine.hd_cjk_families = hd_text::cjk_families(families);
+        }
         engine
     }
 
@@ -377,6 +391,15 @@ impl TextEngine {
         self.cached_layouts = 0;
     }
 
+    /// RA2 HD fork, phase 2: switch smooth HD text ([`hd_text`]); a change
+    /// lays text out again, without GAME.FNT or with it.
+    pub(crate) fn set_hd(&mut self, on: bool) {
+        if self.hd != on {
+            self.hd = on;
+            self.clear_layouts();
+        }
+    }
+
     pub(crate) fn atlas_texture(&self) -> Option<&BatchTexture> {
         self.atlas.texture()
     }
@@ -489,13 +512,22 @@ impl TextEngine {
         lines: &mut Vec<ShapedLine>,
     ) {
         let mut stack: Vec<FontFamilyName<'_>> = Vec::with_capacity(self.bundled_stack.len() + 1);
-        if let Some(family) = original_family(&self.original_families, fit) {
+        // RA2 HD fork, phase 2: HD text draws from the Noto fonts alone.
+        // RA2 HD fork, phase 2: HD text draws without GAME.FNT, its CJK from
+        // the system's face right after Noto Sans, the first bundled font.
+        let hd = self.hd;
+        if let Some(family) = original_family(&self.original_families, fit).filter(|_| !hd) {
             stack.push(FontFamilyName::Named(Cow::Borrowed(family)));
         }
+        let hd_cjk = self.hd_cjk_families.iter().filter(|_| hd);
+        let mut bundled = self.bundled_stack.iter().map(|(_, family)| family);
         stack.extend(
-            self.bundled_stack
-                .iter()
-                .map(|(_, family)| FontFamilyName::Named(Cow::Borrowed(family.as_str()))),
+            bundled
+                .next()
+                .into_iter()
+                .chain(hd_cjk)
+                .chain(bundled)
+                .map(|family| FontFamilyName::Named(Cow::Borrowed(family.as_str()))),
         );
         let locale = self
             .locale
@@ -524,12 +556,15 @@ impl TextEngine {
         // their reading size, both at their own weight and normal width, each
         // narrowed and shrunk as `fit` asks.
         let mut run: Option<(usize, TextClass)> = None;
+        let hd_cjk_weight = self.hd && !self.hd_cjk_families.is_empty();
         let push_run = |builder: &mut parley::RangedBuilder<'_, ()>,
                         start: usize,
                         end: usize,
                         class: TextClass| {
             let weight = match class {
                 TextClass::Latin => return,
+                // RA2 HD fork, phase 2: HD CJK in Hiragino Sans GB W6.
+                TextClass::Cjk if hd_cjk_weight => hd_text::CJK_WEIGHT,
                 TextClass::Cjk => CJK_WEIGHT,
                 TextClass::Other(_) => OTHER_WEIGHT,
             };
@@ -633,12 +668,19 @@ impl TextEngine {
             // into which pixels it lights.
             let (x, phase_x) = split_phase(glyph.x);
             let (y, phase_y) = split_phase(BASELINE + slot.baseline_shift + glyph.y);
+            // RA2 HD fork, phase 2: HD text keeps its exact pen (`hd_text`).
+            let (x, y, phase) = if self.hd {
+                let y = BASELINE + slot.baseline_shift + glyph.y;
+                (glyph.x, y, hd_text::PHASE)
+            } else {
+                (x, y, phase_x | phase_y << 4)
+            };
             if let Some(instance) = self.place_glyph(
                 glyph.font,
                 glyph.coords,
                 glyph.id,
                 glyph.size * scale,
-                (glyph.size, phase_x | phase_y << 4),
+                (glyph.size, phase),
                 [origin[0] + x * scale, origin[1] + y * scale],
                 depth,
                 color,
@@ -707,6 +749,11 @@ impl TextEngine {
     fn render_glyph(&mut self, key: GlyphKey) -> Option<RasterGlyph> {
         let slot = &self.slots[usize::from(key.font)];
         let font = swash::FontRef::from_index(slot.data.as_ref(), slot.index as usize)?;
+        // RA2 HD fork, phase 2: an HD glyph is smooth at its window size.
+        if key.phase == hd_text::PHASE {
+            let coords = &self.coords[usize::from(key.coords)];
+            return hd_text::render(&mut self.scale_cx, font, coords, key);
+        }
         let mut scaler = self
             .scale_cx
             .builder(font)

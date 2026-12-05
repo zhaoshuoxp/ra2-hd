@@ -138,6 +138,19 @@ Each topic: what it is for, where it lives, and how to check it still works.
     --cursor-x 1280 --cursor-y 800 --output <dir>` shows about four times
     the colours of the same capture without the variable.
 
+12. **HD text** (phase 2, W1.2). Under the same switch, interface text
+    is smooth type at the window's pixels: GAME.FNT steps aside, every text
+    is shaped from vector fonts at upstream's GAME.FNT-fitted sizes (layout
+    stays in native pixels, so the retail boxes hold it), and each glyph is
+    rasterised anti-aliased at its window size
+    (`render/text_engine/hd_text.rs`). Faces, the owner's choice: Noto Sans
+    for Latin, Greek and Cyrillic; Hiragino Sans GB W6 for CJK, read from
+    macOS's own fonts and never bundled (elsewhere the bundled Noto Sans CJK
+    draws). Hooks: `render/text_engine/mod.rs` (the font stack, the pen,
+    the raster), `render/bit_font.rs` (`set_hd_text`, the native paths),
+    `app/frame.rs`, and swash's `render` feature in `Cargo.toml`. Check:
+    tests `hd_text`; the HD menu capture above shows smooth text.
+
 ## Syncing with upstream
 
 `tools/ra2hd/sync_upstream.sh` does the routine part. Sync every one to

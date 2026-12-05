@@ -155,6 +155,9 @@ pub struct BitFont {
     fit: Cell<Fit>,
     /// Where the text drawn now lands ([`Self::set_raster`]).
     raster: Cell<TextRaster>,
+    /// RA2 HD fork, phase 2: smooth HD text, shaped without GAME.FNT's
+    /// native paths ([`Self::set_hd_text`]).
+    hd_text: bool,
 }
 
 /// Where the text a [`BitFont`] emits lands, and how finely it rasterizes
@@ -336,6 +339,14 @@ impl BitFont {
         self.source_identity.is_some() && self.source_identity.as_ref() == fnt.source_identity()
     }
 
+    /// RA2 HD fork, phase 2: switch smooth HD text
+    /// (`render::text_engine::hd_text`) for the frames that follow: every
+    /// text then measures, lays out and draws from vector fonts.
+    pub(crate) fn set_hd_text(&mut self, on: bool) {
+        self.hd_text = on;
+        self.engine.get_mut().set_hd(on);
+    }
+
     /// Start a frame: the glyph atlas may empty or grow here, never while
     /// instances that sample it are being built.
     pub fn begin_frame(&mut self, device: &wgpu::Device, batch: &BatchRenderer) {
@@ -351,6 +362,10 @@ impl BitFont {
     fn native(&self, text: &str) -> bool {
         if self.cells_only {
             return true;
+        }
+        // RA2 HD fork, phase 2: HD text is shaped from the Noto fonts.
+        if self.hd_text {
+            return false;
         }
         self.fit.get() == Fit::NONE
             && !self.glyphs.is_empty()
@@ -947,6 +962,7 @@ impl BitFont {
             darken_texture: None,
             engine: RefCell::new(engine),
             cells_only: false,
+            hd_text: false,
             fit: Cell::new(Fit::NONE),
             raster: Cell::new(TextRaster::NATIVE),
         }
@@ -1070,6 +1086,7 @@ impl BitFont {
             darken_texture,
             engine: RefCell::new(engine),
             cells_only: false,
+            hd_text: false,
             fit: Cell::new(Fit::NONE),
             raster: Cell::new(TextRaster::NATIVE),
         }
@@ -1096,6 +1113,7 @@ pub(crate) mod tests {
             darken_texture: None,
             engine: RefCell::new(TextEngine::new(None)),
             cells_only: false,
+            hd_text: false,
             fit: Cell::new(Fit::NONE),
             raster: Cell::new(TextRaster::NATIVE),
         }
@@ -1159,6 +1177,7 @@ pub(crate) mod tests {
             darken_texture: None,
             engine: RefCell::new(TextEngine::new(None)),
             cells_only: true,
+            hd_text: false,
             fit: Cell::new(Fit::NONE),
             raster: Cell::new(TextRaster::NATIVE),
         }

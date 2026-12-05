@@ -1371,6 +1371,7 @@ impl App {
             .renderer
             .shell_surface_presenter
             .set_hd_menus(hd_menus);
+        state.renderer.bit_font.set_hd_text(hd_menus);
         // An open Options page follows the system's playback devices.
         #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
         crate::app::shell_main_menu::follow_audio_outputs(
