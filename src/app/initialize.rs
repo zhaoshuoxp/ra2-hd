@@ -1337,6 +1337,7 @@ impl App {
                                 super_timer_blinks: Default::default(),
                                 super_timer_next_flip_ms: None,
                                 super_timer_dock: Default::default(),
+                                touch_hud_rects: Default::default(),
                                 super_timer_frame: Default::default(),
                                 super_timer_hud: crate::app::presentation::text_hud::TextHud::named(
                                     "Timers",
@@ -1509,6 +1510,7 @@ impl App {
                         wol_lobby_globals: Default::default(),
                         wol_preferences: Default::default(),
                         score_page: None,
+                        replays: Default::default(),
                         campaign_score_page: None,
                         coop_score_page: None,
                         score_art: None,

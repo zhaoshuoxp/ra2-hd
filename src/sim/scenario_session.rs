@@ -1046,8 +1046,9 @@ pub struct ScenarioSession {
     harvester_immune: bool,
     /// Scenario+11E0: a computer slot has a team. Cleared at `0x00683A3A`;
     /// `Create_Houses` sets it for a computer slot whose team (`+0x60`) is
-    /// not -1 (`0x006881F5..0x00688209`). Computer_Paranoid is its only
-    /// reader (`0x0050166D`).
+    /// not -1 (`0x006881F5..0x00688209`). Computer_Paranoid reads it
+    /// (`0x0050166D`), and VERA's RA2 Mode enemy search, which then passes
+    /// the computer's allies (`house_strategy::pick_enemy`).
     computer_slot_has_team: bool,
     /// `[0xB779C4]`: OnGameStart's copy of the WOL channel's tournament
     /// value `+0x14`, or 2 in a clan room (`0x007A7D0E..0x007A7D49`). Its
@@ -1153,6 +1154,9 @@ pub(crate) struct LocalViewIdentity {
     /// while its world keeps the House it last followed. Local identity, like
     /// the current House, outside the shared hash.
     pub(crate) observer_sidebar: bool,
+    /// Full-map presentation of a replay opened by the game shell.
+    #[serde(skip)]
+    replay_observer: bool,
 }
 
 impl ScenarioSession {
@@ -1861,6 +1865,19 @@ impl ScenarioSession {
     /// The watcher's Tab moves between a player's sidebar and the observer's.
     pub(crate) fn show_observer_sidebar(&mut self, shown: bool) {
         self.view.observer_sidebar = shown;
+    }
+
+    /// Whether the app is showing this replay through its observer view.
+    pub fn replay_observer(&self) -> bool {
+        self.view.replay_observer
+    }
+
+    pub(crate) fn enter_replay_observer_view(&mut self) {
+        self.view.replay_observer = true;
+    }
+
+    pub(crate) fn leave_replay_observer_view(&mut self) {
+        self.view.replay_observer = false;
     }
 
     /// Retire the existing admitted timing row at a shared EXIT/REMOVEPLAYER
