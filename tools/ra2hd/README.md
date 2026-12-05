@@ -122,6 +122,21 @@ Each topic: what it is for, where it lives, and how to check it still works.
     Check: tests `display_scale`; at 2560x1600 the sidebar is 1.78 times
     its size and the view shows the HD art at 178%.
 
+11. **HD menus** (phase 2, W1.2). With HD art on (in a capture only with
+    `VERA20K_HD_ART=1`), the
+    menu, loading and splash frames reach the screen in full colour, not
+    through the RGB565 codebook, and the menu art is stretched with the
+    smooth sampler upstream has for Smooth Online Menus
+    (`render/hd_ui.rs`, a switch the app sets once a frame). The credits'
+    edge fade keeps working on the 8-bit channels. Hooks:
+    `render/shell_surface_present.rs` (`encode_present`, the effects
+    words), `render/shell_surface_present.wgsl` (`full_color`),
+    `render/batch.rs` (`draw_chrome`), `app/frame.rs` (`render_frame`),
+    `render/mod.rs`. Check: tests `hd_ui`; `VERA20K_HD_ART=1 vera20k --mod
+    RA2HD --shell-capture main-menu-0xe2-steady --width 2560 --height 1600
+    --cursor-x 1280 --cursor-y 800 --output <dir>` shows about four times
+    the colours of the same capture without the variable.
+
 ## Syncing with upstream
 
 `tools/ra2hd/sync_upstream.sh` does the routine part. Sync every one to

@@ -10,7 +10,9 @@ var<storage, read> codebook: array<u32>;
 struct SurfaceEffects {
     fade_rows: u32,
     height: u32,
-    _pad0: u32,
+    // RA2 HD fork, phase 2: nonzero keeps the 8-bit channels, without the
+    // RGB565 codebook (`render::hd_ui`).
+    full_color: u32,
     _pad1: u32,
 };
 
@@ -40,6 +42,8 @@ fn fs_main(
     let encoded = textureLoad(source, pixel, 0);
     let encoded_bytes = vec4u(round(encoded * 255.0));
     var units = vec3u(encoded_bytes.r >> 3u, encoded_bytes.g >> 2u, encoded_bytes.b >> 3u);
+    // RA2 HD fork, phase 2: the fade factor, kept for the full-colour path.
+    var factor = 256u;
     if (effects.fade_rows > 0u) {
         let y = u32(pixel.y);
         var row = effects.fade_rows;
@@ -53,12 +57,17 @@ fn fs_main(
             // before the native arithmetic (0x004C3E30). Larger windows must
             // stretch the band, not feed rows >= 32 into its unsigned math.
             let native_row = row * 32u / effects.fade_rows;
-            units = (units * credits_fade_factor(native_row)) >> vec3u(8u);
+            factor = credits_fade_factor(native_row);
+            units = (units * factor) >> vec3u(8u);
         }
     }
     let red = codebook[units.r];
     let green = codebook[32u + units.g];
     let blue = codebook[units.b];
-    let presented = vec4u(red, green, blue, encoded_bytes.a);
+    var presented = vec4u(red, green, blue, encoded_bytes.a);
+    // RA2 HD fork, phase 2: full colour, the same fade on the 8-bit channels.
+    if (effects.full_color != 0u) {
+        presented = vec4u((encoded_bytes.rgb * factor) >> vec3u(8u), encoded_bytes.a);
+    }
     return vec4f(presented) / 255.0;
 }

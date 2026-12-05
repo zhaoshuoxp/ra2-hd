@@ -55,6 +55,8 @@ pub(crate) struct ShellSurfacePresenter {
     bind_group: wgpu::BindGroup,
     effects_bind_group: wgpu::BindGroup,
     pipeline: wgpu::RenderPipeline,
+    /// RA2 HD fork, phase 2: the menus' HD presentation (`render::hd_ui`).
+    hd_menus: bool,
     surface_format: wgpu::TextureFormat,
     encoded_format: wgpu::TextureFormat,
     width: u32,
@@ -135,11 +137,18 @@ impl ShellSurfacePresenter {
             bind_group: targets.bind_group,
             effects_bind_group: targets.effects_bind_group,
             pipeline,
+            hd_menus: false,
             surface_format,
             encoded_format,
             width: gpu.config().width,
             height: gpu.config().height,
         })
+    }
+
+    /// RA2 HD fork, phase 2: switch the menus' HD presentation
+    /// (`render::hd_ui`) for the frames that follow.
+    pub(crate) fn set_hd_menus(&mut self, on: bool) {
+        self.hd_menus = on;
     }
 
     /// Clone the sRGB offscreen view used by the existing shell painters.
@@ -223,6 +232,10 @@ impl ShellSurfacePresenter {
         encoder: &mut wgpu::CommandEncoder,
         destination: &wgpu::Texture,
     ) {
+        // RA2 HD fork, phase 2: the HD menus skip the RGB565 codebook.
+        if self.hd_menus {
+            return super::hd_ui::copy_full_color(encoder, &self.source_texture, destination);
+        }
         self.encode_present_with_group(encoder, destination, &self.bind_group);
     }
 
@@ -236,11 +249,10 @@ impl ShellSurfacePresenter {
         destination: &wgpu::Texture,
         effects: SurfaceEffects,
     ) {
-        queue.write_buffer(
-            &self.effects_buffer,
-            0,
-            bytemuck::cast_slice(&effects.words(self.height)),
-        );
+        let mut words = effects.words(self.height);
+        // RA2 HD fork, phase 2: the HD menus keep their 8-bit channels.
+        words[2] = u32::from(self.hd_menus);
+        queue.write_buffer(&self.effects_buffer, 0, bytemuck::cast_slice(&words));
         self.encode_present_with_group(encoder, destination, &self.effects_bind_group);
     }
 

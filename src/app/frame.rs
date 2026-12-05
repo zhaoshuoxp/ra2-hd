@@ -1364,6 +1364,16 @@ impl App {
             .renderer
             .gpu
             .set_color_vision_matrix(state.settings.color_vision_matrix());
+        // RA2 HD fork, phase 2: the menus' HD presentation, before any present.
+        // A capture keeps the original unless it asks with VERA20K_HD_ART=1.
+        let hd_menus = crate::app::state::hd_art_on(&state.settings).0
+            && (state.platform.capture.choices().is_none()
+                || crate::render::hd_switch::env_override().is_some_and(|(on, _)| on));
+        state.renderer.batch_renderer.set_hd_menus(hd_menus);
+        state
+            .renderer
+            .shell_surface_presenter
+            .set_hd_menus(hd_menus);
         // An open Options page follows the system's playback devices.
         #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
         crate::app::shell_main_menu::follow_audio_outputs(

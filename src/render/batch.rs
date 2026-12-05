@@ -809,6 +809,8 @@ pub struct BatchRenderer {
     frame_passthrough_pipeline: wgpu::RenderPipeline,
     /// The same direct store through VERA's smooth client (`fs_shell_smooth`).
     smooth_chrome_pipeline: wgpu::RenderPipeline,
+    /// RA2 HD fork, phase 2: the menus' HD presentation (`render::hd_ui`).
+    hd_menus: bool,
     surface_store_pipeline: wgpu::RenderPipeline,
     /// [`SurfaceStroke`] points (`surface_strokes.wgsl`): depth compare
     /// Always, no write, the live A for gated strokes.
@@ -1720,6 +1722,7 @@ impl BatchRenderer {
             overlay_passthrough_pipeline,
             frame_passthrough_pipeline,
             smooth_chrome_pipeline,
+            hd_menus: false,
             surface_store_pipeline,
             stroke_pipeline,
             stroke_block_pipeline,
@@ -2828,6 +2831,12 @@ impl BatchRenderer {
         self.draw_with_buffer_passthrough_range(render_pass, texture, buffer, 0, count);
     }
 
+    /// RA2 HD fork, phase 2: switch the menus' HD presentation
+    /// (`render::hd_ui`) for the frames that follow.
+    pub(crate) fn set_hd_menus(&mut self, on: bool) {
+        self.hd_menus = on;
+    }
+
     /// A chrome page's direct store. With `smooth`, an enlarged quad draws
     /// box-filtered with a little of xBR's rounding (`fs_shell_smooth`), for
     /// VERA's online client; a quad at its own size draws as it would without
@@ -2840,7 +2849,8 @@ impl BatchRenderer {
         count: u32,
         smooth: bool,
     ) {
-        if !smooth {
+        // RA2 HD fork, phase 2: the HD menus scale their art smoothly.
+        if !smooth && !self.hd_menus {
             self.draw_with_buffer_passthrough(render_pass, texture, buffer, count);
             return;
         }
