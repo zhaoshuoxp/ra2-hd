@@ -104,7 +104,8 @@ Each topic: what it is for, where it lives, and how to check it still works.
    the settings beside it, and links the data folder's `Mods/RA2HD` to the
    bundle's mod on every launch, and starts its first VERA.INI with HD art
    on at 2x, the Widescreen Menus, the HD radar and VSync on and an
-   autosave every ten minutes, the Options zoom left at Auto, which then
+   autosave every ten minutes and the original game's AI for computer
+   players (`OriginalAI=yes`, as the bench), the Options zoom left at Auto, which then
    frames the match on RA2 HD's 900-pixel height (topic 10)
    (`util/ra2hd_app.rs`). Upstream's
    app-bundle mode does the rest (data folder as working directory, the

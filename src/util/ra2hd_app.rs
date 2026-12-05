@@ -11,8 +11,9 @@
 //! - on its first launch starts config.toml with the HD mod selected and
 //!   the settings beside it, before upstream's game folder question fills in
 //!   `ra2_dir` (that question edits an existing config.toml in place), and
-//!   VERA.INI with HD art and the Widescreen Menus on
-//!   ([`FIRST_SETTINGS`]), which upstream keeps off;
+//!   VERA.INI with HD art and the Widescreen Menus on and the original
+//!   game's AI for computer players ([`FIRST_SETTINGS`]), which upstream
+//!   keeps off;
 //! - links the data folder's `Mods/RA2HD` to the bundle's copy of the mod on
 //!   every launch, so a moved or rebuilt app is still found. A real folder
 //!   there is the player's own and is left alone.
@@ -90,6 +91,7 @@ WideMainMenu=yes
 HdRadar=yes
 VSync=yes
 AutosaveMinutes=10
+OriginalAI=yes
 ";
 
 /// The config.toml a first launch starts from: upstream's documented
