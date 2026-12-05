@@ -72,14 +72,19 @@ pub fn prepare_data_folder() {
 /// The VERA.INI a first launch starts from: HD art on at 2x, and VERA's
 /// Widescreen Menus on, so the menus fill windows wider than 4:3 (owner
 /// decision, phase 2). The Options zoom stays Auto, which with HD art frames
-/// the match on RA2 HD's 900-pixel height (`app::display_scale`). Every
-/// other setting keeps its default.
+/// the match on RA2 HD's 900-pixel height (`app::display_scale`). Phase 2,
+/// W1.4 item 4.4: the radar at the sidebar's whole multiple (RA2 HD's sharp
+/// radar), presenting in step with the display, and a save every ten
+/// minutes of play. Every other setting keeps its default.
 const FIRST_SETTINGS: &str = "\
 ; RA2 HD fork: the RA2HD app's first settings (src/util/ra2hd_app.rs).
 [VERA]
 HdArt=yes
 HdArtDensity=2
 WideMainMenu=yes
+HdRadar=yes
+VSync=yes
+AutosaveMinutes=10
 ";
 
 /// The config.toml a first launch starts from: upstream's documented

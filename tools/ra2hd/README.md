@@ -103,8 +103,9 @@ Each topic: what it is for, where it lives, and how to check it still works.
    (not VERA20K's), starts its first config.toml with `mod = "RA2HD"` and
    the settings beside it, and links the data folder's `Mods/RA2HD` to the
    bundle's mod on every launch, and starts its first VERA.INI with HD art
-   on at 2x and the Widescreen Menus on, the Options zoom left at Auto,
-   which then frames the match on RA2 HD's 900-pixel height (topic 10)
+   on at 2x, the Widescreen Menus, the HD radar and VSync on and an
+   autosave every ten minutes, the Options zoom left at Auto, which then
+   frames the match on RA2 HD's 900-pixel height (topic 10)
    (`util/ra2hd_app.rs`). Upstream's
    app-bundle mode does the rest (data folder as working directory, the
    game folder question). Hooks: `util/config.rs` (`default_settings_dir`),
