@@ -388,7 +388,8 @@ pub(crate) fn render_game(
         state.match_state.input.zoom_target = zoom;
     } else if state.renderer.hd_art_zoom.take_first_frame_ease()
         && hd_art_on
-        && state.settings.mouse_wheel_zoom()
+        // RA2 HD fork, phase 2: the HD view (`app::display_scale`) needs no
+        // wheel zoom; without it the view stays where the ease leaves it.
         && state.match_state.input.zoom_target < crate::render::hd_switch::EASE_BELOW
     {
         // A match's first frame with HD art on starts zoomed in, so the HD
@@ -399,7 +400,10 @@ pub(crate) fn render_game(
             &state.frontend.screen,
             &mut state.match_state,
             &state.settings,
-            crate::render::hd_switch::DEFAULT_ZOOM,
+            // RA2 HD fork, phase 2: RA2 HD's view, 900 game pixels high.
+            crate::app::display_scale::camera_zoom(
+                state.renderer.render_size(&state.frontend.screen).1,
+            ),
         );
     }
     // Posed voxels are drawn afresh each frame: make their HD picture only

@@ -363,6 +363,15 @@ pub(crate) fn sidebar_frame_for(
     if let Some(percent) = crate::app::mobile_hud::sidebar_percent(platform, width) {
         return crate::ui::sidebar::SidebarFrame::for_layout(width, height, percent, spec);
     }
+    // RA2 HD fork, phase 2: with HD art, the HUD's display scale.
+    if let Some(percent) = crate::app::display_scale::sidebar_percent(
+        settings,
+        platform.capture.choices().is_none() && hd_art_on(settings).0,
+        width,
+        height,
+    ) {
+        return crate::ui::sidebar::SidebarFrame::for_layout(width, height, percent, spec);
+    }
     let size = settings.sidebar_size(platform.capture.choices());
     // The side's layout decides how wide the column is and where it and
     // the bar sit.

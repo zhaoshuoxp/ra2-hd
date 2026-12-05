@@ -69,6 +69,8 @@ pub(crate) mod quit_guard;
 /// Which screen the game opens on: the Display list's own translation between
 /// VERA's profile value and the window system's monitors.
 pub(crate) mod display_target;
+// RA2 HD fork, phase 2: the HUD's display scale (W1.2).
+pub(crate) mod display_scale;
 mod external_launch;
 mod frame;
 pub mod frontend;
