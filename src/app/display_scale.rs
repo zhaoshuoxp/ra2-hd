@@ -5,6 +5,13 @@
 //! the display, window height / 900, and the battlefield shows 900 game
 //! pixels from top to bottom. With HD art on, this build does the same:
 //!
+//! - **Frame**: at the Options zoom Auto the match frame is framed 900
+//!   pixels high ([`hd_zoom_percent`], hooked into
+//!   `App::match_zoom_geometry`): 178% at 2560x1600, 240% at 4K. Everything
+//!   the frame lays out (battlefield text, active-game menus, the sidebar)
+//!   then scales by `height / 900`, drawn at the window's pixels; the
+//!   battlefield's whole zoom keeps the HD art sharp. The two rules below
+//!   then give 100 and 1: they do the work at a fixed Options zoom.
 //! - **HUD**: the sidebar and the command bar (`ui::sidebar::SidebarFrame`)
 //!   take [`sidebar_percent`] in place of the Options Sidebar size's 100,
 //!   150 or 200. The Sidebar size's rows become steps on top of it (Normal
@@ -19,8 +26,8 @@
 //!
 //! With HD art off, or in a capture that does not ask with
 //! `VERA20K_HD_ART=1` (`app::state::hd_ui_on`), nothing here applies: the
-//! original sizes stay byte for byte. Presentation only: no value here reaches the
-//! simulation, a save or the network.
+//! original sizes stay byte for byte. Presentation only: no value here
+//! reaches the simulation, a save or the network.
 
 use crate::app::persistence::options_profile::RetailOptionsProfile;
 use crate::ui::main_menu_dialogs::options::SidebarSize;
@@ -68,6 +75,18 @@ pub(crate) fn sidebar_percent(
     applies.then(|| percent_for(width, height, settings.sidebar_size(None)))
 }
 
+/// The Options zoom, in percent, that makes a `width` x `height` window's
+/// match frame [`REFERENCE_HEIGHT`] pixels high: RA2 HD's logical screen.
+/// The whole frame (the battlefield, the sidebar, the battlefield's text,
+/// the active-game menus) then scales by `height / 900`, as RA2 HD's does,
+/// and the battlefield shows 900 game pixels. The window must hold the
+/// gamemd's smallest mode, 640x480, at that zoom; never below 100.
+pub(crate) fn hd_zoom_percent(width: u32, height: u32) -> u32 {
+    let wanted = (height as f32 * 100.0 / REFERENCE_HEIGHT).round() as u32;
+    let fits = (width * 100 / 640).min(height * 100 / 480);
+    wanted.min(fits).max(100)
+}
+
 /// The wheel zoom that shows [`REFERENCE_HEIGHT`] game pixels on a battle
 /// frame `frame_height` high, within the wheel's range (`app::input::camera`
 /// `MIN_ZOOM`..`MAX_ZOOM`). Below 1 (a frame lower than 900) the original
@@ -105,6 +124,16 @@ mod tests {
     fn a_small_frame_keeps_the_original_sizes() {
         assert_eq!(percent_for(800, 600, SidebarSize::ExtraLarge), 100);
         assert_eq!(percent_for(1280, 720, SidebarSize::Normal), 100);
+    }
+
+    #[test]
+    fn the_hd_zoom_frames_the_match_900_pixels_high() {
+        assert_eq!(hd_zoom_percent(2560, 1600), 178);
+        assert_eq!(hd_zoom_percent(3840, 2160), 240);
+        assert_eq!(hd_zoom_percent(1920, 1080), 120);
+        // A very wide, low window keeps 640 pixels across; a small one 100.
+        assert_eq!(hd_zoom_percent(1000, 1600), 156);
+        assert_eq!(hd_zoom_percent(1280, 720), 100);
     }
 
     #[test]

@@ -103,7 +103,8 @@ Each topic: what it is for, where it lives, and how to check it still works.
    (not VERA20K's), starts its first config.toml with `mod = "RA2HD"` and
    the settings beside it, and links the data folder's `Mods/RA2HD` to the
    bundle's mod on every launch, and starts its first VERA.INI with HD art
-   on at 2x and the Options zoom at 100 (`util/ra2hd_app.rs`). Upstream's
+   on at 2x, the Options zoom left at Auto, which then frames the match on
+   RA2 HD's 900-pixel height (topic 10) (`util/ra2hd_app.rs`). Upstream's
    app-bundle mode does the rest (data folder as working directory, the
    game folder question). Hooks: `util/config.rs` (`default_settings_dir`),
    `util/mod.rs`, `main.rs`. Check: tests `ra2hd_app`; open the app,
@@ -112,16 +113,23 @@ Each topic: what it is for, where it lives, and how to check it still works.
 
 10. **Display scale** (phase 2, W1.2). With HD art on (in a capture only
     with `VERA20K_HD_ART=1`, `app/state.rs` `hd_ui_on`),
-    the HUD follows RA2 HD's 900-pixel reference height: the sidebar and
-    command bar take `frame height / 900` (never below 100) times the
-    Sidebar size's step (Normal 1, Large 1.25, Extra Large 1.5) as their
-    percent, and a match's first frame eases the camera to RA2 HD's view,
-    900 game pixels high, with or without the wheel zoom setting
-    (`app/display_scale.rs`). HD art off keeps the original sizes.
-    Hooks: `app/state.rs` (`sidebar_frame_for`),
-    `app/presentation/render/mod.rs` (the first-frame ease), `app/mod.rs`.
-    Check: tests `display_scale`; at 2560x1600 the sidebar is 1.78 times
-    its size and the view shows the HD art at 178%.
+    the match follows RA2 HD's 900-pixel reference height
+    (`app/display_scale.rs`). At the Options zoom Auto the frame is framed
+    900 pixels high (178% at 2560x1600, 240% at 4K), so everything it lays
+    out (battlefield text, active-game menus, sidebar) scales by
+    `height / 900` at the window's pixels and the battlefield shows 900
+    game pixels; the whole zoom keeps the HD art sharp. At a fixed Options
+    zoom the sidebar and command bar take `frame height / 900` (never below
+    100) times the Sidebar size's step (Normal 1, Large 1.25, Extra Large
+    1.5) as their percent, and a match's first frame eases the camera to
+    the 900-pixel view. HD art off keeps the original sizes. Hooks:
+    `app/handler.rs` (`match_zoom_geometry`), `app/state.rs`
+    (`sidebar_frame_for`, `hd_ui_on`), `app/presentation/render/mod.rs` (the
+    first-frame ease), `app/mod.rs`. Check: tests `display_scale`; hidden
+    battles at Auto at 1920x1080, 2560x1600 and 3840x2160 show the same
+    900-pixel view and HUD proportions. Known gap: with wheel zoom on at a
+    fixed Options zoom, the middle-button reset goes to 1, not to the HD
+    view (its callers' layer may not read the HD switch).
 
 11. **HD menus** (phase 2, W1.2). With HD art on (in a capture only with
     `VERA20K_HD_ART=1`), the

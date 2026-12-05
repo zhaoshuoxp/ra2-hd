@@ -366,6 +366,15 @@ impl App {
         } else {
             (profile.zoom().percent(width, height), FrameShape::Window)
         };
+        // RA2 HD fork, phase 2: with the HD interface, Auto (and an opted-in
+        // capture) frames the match on RA2 HD's 900-pixel height.
+        let auto = platform.capture.choices().is_some()
+            || profile.zoom() == crate::ui::main_menu_dialogs::options::Zoom::Auto;
+        let percent = if auto && crate::app::state::hd_ui_on(platform, profile) {
+            crate::app::display_scale::hd_zoom_percent(width, height)
+        } else {
+            percent
+        };
         ZoomGeometry::new(width, height, percent, shape)
     }
 
