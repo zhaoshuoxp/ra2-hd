@@ -227,6 +227,25 @@ Each topic: what it is for, where it lives, and how to check it still works.
     captures with `--wide-main-menu` at 2560x1600, 3440x1440 and 1920x1080
     fill the window.
 
+17. **HD menu art** (phase 2, W1.3). With the HD interface on, every menu,
+    dialog and loading atlas packs a piece from RA2 HD's own picture when
+    the mod has one (`hd_art/pack/shell/<hash>.png`, a whole multiple 2 to 8
+    of the piece, named by `hd_art::frame_hash` as the HD sidebar names its
+    pictures). The entry keeps the piece's pixel size, so layouts, hit tests
+    and draws stay upstream's; only the texels under the quad are denser.
+    A page the HD pictures would make too large for the GPU keeps the 1x
+    art. `VERA20K_HD_DUMP_SHELL=<folder>` writes the pieces the mod lacks,
+    which `phase2/tools/convert_ui.py shell` matches to RA2 HD's interface
+    pack (menu buttons, check boxes, flags, dialog and save-list pictures).
+    Art RA2 HD never drew (the main menu's own buttons, panels and warning
+    light) stays retail. The HD sidebar, the cursor (`mouse.png`) and the
+    score pictures (`widescreen/`) come from the same tool and need no
+    engine change. Hooks: `render/chrome_atlas.rs` (`pack_chrome_atlas`),
+    `render/ra2hd_shell_art.rs`, `render/mod.rs`. Check: tests
+    `ra2hd_shell_art`; a `skirmish-0x102-steady` capture with `--mod RA2HD`
+    and `VERA20K_HD_ART=1` logs "(39 HD)" on the skirmish atlas and shows
+    the HD buttons and flags.
+
 ## Syncing with upstream
 
 `tools/ra2hd/sync_upstream.sh` does the routine part. The fork takes

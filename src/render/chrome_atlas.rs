@@ -427,10 +427,34 @@ pub(crate) fn pack_chrome_atlas(
     if pieces.is_empty() {
         return None;
     }
-    let sizes: Vec<_> = pieces
-        .iter()
-        .map(|piece| (piece.width, piece.height))
-        .collect();
+    // RA2 HD fork, phase 2: RA2 HD's pictures for the pieces it has, at
+    // their own density (`render/ra2hd_shell_art.rs`); a page they would make
+    // too large for this GPU keeps the 1x pieces.
+    let mut hd = crate::render::ra2hd_shell_art::hd_pieces(
+        batch.hd_menus(),
+        pieces
+            .iter()
+            .map(|piece| (piece.width, piece.height, piece.rgba.as_slice())),
+    );
+    let stored = |hd: &[Option<crate::render::ra2hd_shell_art::HdPiece>]| -> Vec<(u32, u32)> {
+        pieces
+            .iter()
+            .enumerate()
+            .map(|(index, piece)| match hd.get(index) {
+                Some(Some(picture)) => (picture.width, picture.height),
+                _ => (piece.width, piece.height),
+            })
+            .collect()
+    };
+    let mut sizes = stored(&hd);
+    if hd.iter().flatten().next().is_some() {
+        let page = layout(&sizes);
+        if !crate::render::gpu::texture_fits(gpu.device(), [page.width, page.height]) {
+            log::warn!("{atlas_name} atlas: the HD pictures do not fit; keeping the 1x art");
+            hd.clear();
+            sizes = stored(&hd);
+        }
+    }
     // Mod art replaces every piece; a page taller than the device allows
     // fails validation instead of drawing, and the callers already turn a
     // missing atlas into the startup message naming the art.
@@ -451,18 +475,24 @@ pub(crate) fn pack_chrome_atlas(
     } = layout;
 
     let mut rgba = vec![0u8; (width * height * 4) as usize];
-    for (piece, &[px, py]) in pieces.iter().zip(&origins) {
-        let len = (piece.width * 4) as usize;
-        for row in 0..piece.height {
-            let src = (row * piece.width * 4) as usize;
+    for (index, (piece, &[px, py])) in pieces.iter().zip(&origins).enumerate() {
+        // RA2 HD fork: the HD picture's texels where it has one.
+        let (piece_width, piece_height, pixels) = match hd.get(index) {
+            Some(Some(picture)) => (picture.width, picture.height, &picture.rgba),
+            _ => (piece.width, piece.height, &piece.rgba),
+        };
+        let len = (piece_width * 4) as usize;
+        for row in 0..piece_height {
+            let src = (row * piece_width * 4) as usize;
             let dst = (((py + row) * width + px) * 4) as usize;
-            rgba[dst..dst + len].copy_from_slice(&piece.rgba[src..src + len]);
+            rgba[dst..dst + len].copy_from_slice(&pixels[src..src + len]);
         }
     }
 
     log::info!(
-        "{atlas_name} atlas: {width}x{height} px, {} pieces",
-        pieces.len()
+        "{atlas_name} atlas: {width}x{height} px, {} pieces ({} HD)",
+        pieces.len(),
+        hd.iter().flatten().count()
     );
     for piece in pieces {
         log::debug!("  {}: {}x{}", piece.label, piece.width, piece.height);
@@ -472,14 +502,19 @@ pub(crate) fn pack_chrome_atlas(
     let entries = pieces
         .iter()
         .zip(origins)
-        .map(|(piece, [px, py])| ChromeAtlasEntry {
-            uv_origin: [px as f32 / width as f32, py as f32 / height as f32],
-            uv_size: [
-                piece.width as f32 / width as f32,
-                piece.height as f32 / height as f32,
-            ],
-            pixel_size: [piece.width as f32, piece.height as f32],
-        })
+        .zip(&sizes)
+        .map(
+            |((piece, [px, py]), &(stored_w, stored_h))| ChromeAtlasEntry {
+                uv_origin: [px as f32 / width as f32, py as f32 / height as f32],
+                // RA2 HD fork: the texels stored, an HD picture's included; the
+                // pixel size stays the piece's own.
+                uv_size: [
+                    stored_w as f32 / width as f32,
+                    stored_h as f32 / height as f32,
+                ],
+                pixel_size: [piece.width as f32, piece.height as f32],
+            },
+        )
         .collect();
     Some((texture, entries))
 }
