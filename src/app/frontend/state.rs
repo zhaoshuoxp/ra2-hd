@@ -23,6 +23,10 @@ pub(crate) struct FrontendState {
     pub(crate) single_player_shell_state: crate::ui::single_player_shell::SinglePlayerShellState,
 
     pub(crate) main_menu_movie: Option<crate::render::bink_movie::BinkMovieSurface>,
+    /// RA2 HD fork, phase 2: the main menu's HD radar scene
+    /// (`render::hd_menu_scene`), drawn in place of the movie on the wide
+    /// page with the HD interface.
+    pub(crate) hd_menu_scene: crate::render::hd_menu_scene::HdMenuSceneSlot,
     pub(crate) main_menu_movie_identity:
         Option<crate::app::frontend::main_menu_shell_render::Ra2tsMovieSessionIdentity>,
     pub(crate) main_menu_movie_clock: super::main_menu_shell_render::MenuMovieClock,

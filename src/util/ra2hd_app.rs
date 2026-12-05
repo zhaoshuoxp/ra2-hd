@@ -11,8 +11,8 @@
 //! - on its first launch starts config.toml with the HD mod selected and
 //!   the settings beside it, before upstream's game folder question fills in
 //!   `ra2_dir` (that question edits an existing config.toml in place), and
-//!   VERA.INI with HD art on ([`FIRST_SETTINGS`]), which upstream keeps
-//!   off;
+//!   VERA.INI with HD art and the Widescreen Menus on
+//!   ([`FIRST_SETTINGS`]), which upstream keeps off;
 //! - links the data folder's `Mods/RA2HD` to the bundle's copy of the mod on
 //!   every launch, so a moved or rebuilt app is still found. A real folder
 //!   there is the player's own and is left alone.
@@ -69,14 +69,17 @@ pub fn prepare_data_folder() {
     }
 }
 
-/// The VERA.INI a first launch starts from: HD art on at 2x. The Options
-/// zoom stays Auto, which with HD art frames the match on RA2 HD's 900-pixel
-/// height (`app::display_scale`). Every other setting keeps its default.
+/// The VERA.INI a first launch starts from: HD art on at 2x, and VERA's
+/// Widescreen Menus on, so the menus fill windows wider than 4:3 (owner
+/// decision, phase 2). The Options zoom stays Auto, which with HD art frames
+/// the match on RA2 HD's 900-pixel height (`app::display_scale`). Every
+/// other setting keeps its default.
 const FIRST_SETTINGS: &str = "\
 ; RA2 HD fork: the RA2HD app's first settings (src/util/ra2hd_app.rs).
 [VERA]
 HdArt=yes
 HdArtDensity=2
+WideMainMenu=yes
 ";
 
 /// The config.toml a first launch starts from: upstream's documented
@@ -191,6 +194,7 @@ mod tests {
         assert!(data.join("config.toml").is_file());
         let settings = std::fs::read_to_string(data.join("VERA.INI")).unwrap();
         assert!(settings.contains("HdArt=yes") && !settings.contains("Zoom="));
+        assert!(settings.contains("WideMainMenu=yes"));
         prepare(&two, &data).unwrap();
         assert_eq!(
             std::fs::read_link(&link).unwrap(),

@@ -103,8 +103,9 @@ Each topic: what it is for, where it lives, and how to check it still works.
    (not VERA20K's), starts its first config.toml with `mod = "RA2HD"` and
    the settings beside it, and links the data folder's `Mods/RA2HD` to the
    bundle's mod on every launch, and starts its first VERA.INI with HD art
-   on at 2x, the Options zoom left at Auto, which then frames the match on
-   RA2 HD's 900-pixel height (topic 10) (`util/ra2hd_app.rs`). Upstream's
+   on at 2x and the Widescreen Menus on, the Options zoom left at Auto,
+   which then frames the match on RA2 HD's 900-pixel height (topic 10)
+   (`util/ra2hd_app.rs`). Upstream's
    app-bundle mode does the rest (data folder as working directory, the
    game folder question). Hooks: `util/config.rs` (`default_settings_dir`),
    `util/mod.rs`, `main.rs`. Check: tests `ra2hd_app`; open the app,
@@ -127,9 +128,10 @@ Each topic: what it is for, where it lives, and how to check it still works.
     (`sidebar_frame_for`, `hd_ui_on`), `app/presentation/render/mod.rs` (the
     first-frame ease), `app/mod.rs`. Check: tests `display_scale`; hidden
     battles at Auto at 1920x1080, 2560x1600 and 3840x2160 show the same
-    900-pixel view and HUD proportions. Known gap: with wheel zoom on at a
-    fixed Options zoom, the middle-button reset goes to 1, not to the HD
-    view (its callers' layer may not read the HD switch).
+    900-pixel view and HUD proportions. Wheel zoom and its middle-button
+    reset stay upstream's (`[VERA] MouseWheelZoom=`, off by default, owner
+    decision 2026-12-04: players who want them turn them on); the reset
+    goes to 1, which is the HD view at Auto.
 
 11. **HD menus** (phase 2, W1.2). With HD art on (in a capture only with
     `VERA20K_HD_ART=1`), the
@@ -158,6 +160,40 @@ Each topic: what it is for, where it lives, and how to check it still works.
     the raster), `render/bit_font.rs` (`set_hd_text`, the native paths),
     `app/frame.rs`, and swash's `render` feature in `Cargo.toml`. Check:
     tests `hd_text`; the HD menu capture above shows smooth text.
+
+13. **Wide skirmish pages down to 16:10** (phase 2, W1.4). With VERA's
+    Widescreen Menus on, upstream lays the Skirmish page and the pages over
+    it (Choose Map, Create Random Map, the saved-seed browser, Setups) out
+    wide only from about 16:9, where the large map fits beside the options;
+    16:10 and 3:2 windows fell back to the 4:3 page between black bars.
+    There they now take the docked panel too, with the columns narrowed to
+    the space beside it (`fitted_frame`): Skirmish keeps the map in the
+    panel (upstream's `SkirmishPanelMap` page) and shows no Switch Layout,
+    the chooser's preview is narrower. 16:9 and wider keep upstream's pages.
+    Hooks: `ui/skirmish_shell/layout.rs` (`fitted_frame`, `fits_wide_pages`,
+    `fits_large_map`), `ui/skirmish_shell/mod.rs`,
+    `app/frontend/shell_layout.rs` (`skirmish_layout`,
+    `sync_skirmish_wide`). Check: tests `ra2hd_fitted_tests`; shell captures
+    of `skirmish-0x102-steady`, `skirmish-0x6b-steady`,
+    `skirmish-0x105-steady` and `skirmish-0x102-setups` at 2560x1600 with
+    `--wide-main-menu` fill the window.
+
+14. **HD main menu scene** (phase 2, W1.4). With the HD interface on, the
+    wide main menu draws RA2 HD's redrawn radar scene over the space beside
+    the panel, covering it in any window shape, instead of the retail movie,
+    its blurred copy and the parent background: the darkened plate, the lit
+    plate through a sweep turning once in 14 s, the edition's logo on top
+    (`render/hd_menu_scene.rs`). The pictures are the mod's
+    `hd_art/ui/menu/{ra2,yr}-{dark,lit,logo}.png`, baked from RA2 HD's art
+    by `phase2/tools/convert_menu_scene.py` (outside this repository);
+    without them the page stays upstream's. The RA2HD app's first VERA.INI
+    turns the Widescreen Menus on (topic 9). Hooks:
+    `app/frontend/main_menu_shell_render.rs` (`render_main_menu`),
+    `app/frontend/state.rs` and `app/initialize.rs` (the scene's slot),
+    `render/batch.rs` (`batch_texture_for`, `hd_menus`), `render/mod.rs`.
+    Check: test `the_menu_scene_shader_validates`; a `main-menu-0xe2-steady`
+    capture with `--mod RA2HD --wide-main-menu` and `VERA20K_HD_ART=1` at
+    2560x1600, 2560x1440 and 3440x1440 shows the scene edge to edge.
 
 ## Syncing with upstream
 

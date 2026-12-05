@@ -2697,6 +2697,56 @@ impl BatchRenderer {
         (texture, batch_tex)
     }
 
+    /// RA2 HD fork, phase 2: `texture`, a colour target another pass draws
+    /// (`render::hd_menu_scene`), bound as [`Self::create_updatable_texture`]
+    /// binds its own, sampled linearly.
+    pub(crate) fn batch_texture_for(
+        &self,
+        device: &wgpu::Device,
+        texture: &wgpu::Texture,
+    ) -> BatchTexture {
+        let view = texture.create_view(&Default::default());
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("RA2 HD target batch sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("RA2 HD target batch BG"),
+            layout: &self.texture_bind_group_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&self.default_source_indices),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(&self.default_source_house),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::TextureView(&self.default_source_ramps),
+                },
+            ],
+        });
+        BatchTexture {
+            bind_group,
+            view,
+            source_indices: self.default_source_indices.clone(),
+            width: texture.width(),
+            height: texture.height(),
+        }
+    }
+
     /// Draw instances using the overlay pipeline (LessEqual, depth write ON).
     ///
     /// Used for UI/debug passes that intentionally write depth.
@@ -2835,6 +2885,12 @@ impl BatchRenderer {
     /// (`render::hd_ui`) for the frames that follow.
     pub(crate) fn set_hd_menus(&mut self, on: bool) {
         self.hd_menus = on;
+    }
+
+    /// RA2 HD fork, phase 2: whether the menus draw in HD this frame, which
+    /// the app set from its HD interface switch (`app::frame`).
+    pub(crate) fn hd_menus(&self) -> bool {
+        self.hd_menus
     }
 
     /// A chrome page's direct store. With `smooth`, an enlarged quad draws

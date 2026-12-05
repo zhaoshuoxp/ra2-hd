@@ -20,7 +20,7 @@ runs="${RA2HD_RUNS:-$HOME/RA2HD/phase1/work/runs.noindex/sync}"
 # Tests of the files the fork changes (tools/ra2hd/README.md, "Topics").
 tests="sprite_atlas picture_atlas hd_terrain overlay_atlas bridge_atlas hd_art asset_manager
   options_profile upscale_pass redraw_gate frame_pacer architecture_guards ra2hd_app display_scale
-  hd_ui hd_text shell_surface_present text_engine bit_font"
+  hd_ui hd_text shell_surface_present text_engine bit_font ra2hd_fitted_tests hd_menu_scene"
 
 check() {
   local stamp out

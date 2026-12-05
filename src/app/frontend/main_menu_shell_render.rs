@@ -868,6 +868,23 @@ fn render_main_menu<R>(
     let layout = shell_layout::main_menu_layout(&renderer.gpu, wide_main_menu);
     let page = layout.page();
     sync_wide_backdrop(renderer, shell_art, frontend, &page, WidePage::MainMenu);
+    // RA2 HD fork, phase 2: with the HD interface, the wide page draws RA2
+    // HD's radar scene over the space beside the panel, in place of the
+    // movie, its blurred copy and the parent background.
+    let scene_area = (page.is_wide() && renderer.batch_renderer.hd_menus())
+        .then(|| crate::ui::shell::geom::RectPx::new(0, 0, page.right_panel.top.x, page.lower_strip.y));
+    let hd_scene = scene_area.is_some_and(|area| {
+        use crate::render::hd_menu_scene::Edition;
+        let edition = if settings.ra2_mode() {
+            Edition::RedAlert2
+        } else {
+            Edition::YurisRevenge
+        };
+        let scene = frontend.hd_menu_scene.get(&renderer.gpu, edition);
+        scene
+            .map(|scene| scene.encode(&renderer.gpu, &renderer.batch_renderer, encoder, area))
+            .is_some()
+    });
     // The teardown slide starts with a full dialog repaint (`0x00622C4F`)
     // that covers the children, and the engine pumps no messages until it
     // ends: the heading, status and version statics stay blank and the
@@ -911,9 +928,23 @@ fn render_main_menu<R>(
     );
     frame.backdrop = true;
     frame.wide = wide_backdrop_draws(renderer, shell_art, frontend, &page, WidePage::MainMenu);
+    // RA2 HD fork, phase 2: the HD radar scene instead (see above).
+    if let (true, Some(area)) = (hd_scene, scene_area) {
+        frame.backdrop = false;
+        let scene = frontend.hd_menu_scene.loaded();
+        let quad = scene.and_then(|scene| scene.instance(area, shell_paint::WIDE_BACKDROP_DEPTH));
+        frame.wide = Some(
+            quad.map(|(texture, instance)| TexturedDraw {
+                texture,
+                instances: vec![instance],
+            })
+            .into_iter()
+            .collect(),
+        );
+    }
     frame
         .under
-        .extend(movie_draw(&frontend.main_menu_movie, page.movie).filter(|_| movie_shown));
+        .extend(movie_draw(&frontend.main_menu_movie, page.movie).filter(|_| movie_shown && !hd_scene));
     if !backdrop && !leaving {
         frame.labels = version_labels(&frontend.mods, &layout);
     }

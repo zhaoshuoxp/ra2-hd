@@ -1467,6 +1467,8 @@ impl App {
                             crate::ui::single_player_shell::SinglePlayerShellState::default(),
 
                         main_menu_movie: None,
+                        // RA2 HD fork, phase 2.
+                        hd_menu_scene: Default::default(),
                         main_menu_movie_identity: None,
                         main_menu_movie_clock: Default::default(),
                         main_menu_shell_error,

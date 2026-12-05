@@ -55,6 +55,8 @@ pub(crate) mod hd_switch;
 pub(crate) mod hd_terrain;
 // RA2 HD fork, phase 2: the menus' HD presentation.
 pub(crate) mod hd_ui;
+// RA2 HD fork, phase 2: the main menu's HD radar scene.
+pub(crate) mod hd_menu_scene;
 pub(crate) mod hd_voxel;
 pub(crate) mod hud_paint;
 pub(crate) mod interface_picture;
