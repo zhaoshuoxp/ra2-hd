@@ -53,6 +53,9 @@ pub(crate) struct RendererState {
     /// InitGame52C1EF..52C302's immutable GRFXTXT.SHP/PAL result surface.
     pub(crate) outcome_banner_art:
         Option<crate::app::presentation::outcome_banner::OutcomeBannerArt>,
+    /// RA2 HD fork, phase 2: RA2 HD's result banner, lettered for the
+    /// current text (`render/ra2hd_result_banner.rs`).
+    pub(crate) ra2hd_result_banner: crate::render::ra2hd_result_banner::ResultBanner,
     /// This frame's posed bodies and declared models.
     pub(crate) unit_frame: UnitFrameCaches,
     /// Previous presented pre-cursor composition, retained for input-time
@@ -353,6 +356,8 @@ impl RendererState {
             bit_font,
             window_ui,
             outcome_banner_art,
+            // RA2 HD fork, phase 2.
+            ra2hd_result_banner: Default::default(),
             unit_frame: Default::default(),
             retail_screenshot_frame_cache: Default::default(),
             terrain_picture: Default::default(),

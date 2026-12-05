@@ -1393,6 +1393,17 @@ fn upload_to_gpu(
     );
     state.match_state.match_presentation.message_hud = message_hud;
     let verdict = crate::app::presentation::outcome_banner::visible_verdict(&state.match_state);
+    // RA2 HD fork, phase 2: letter RA2 HD's result banner for the current
+    // text before the banner is laid out (`render/ra2hd_result_banner.rs`).
+    if verdict.is_some() {
+        let renderer = &mut state.renderer;
+        renderer.ra2hd_result_banner.prepare(
+            &renderer.gpu,
+            &renderer.batch_renderer,
+            &state.strings.text("TXT_VICTORIOUS"),
+            &state.strings.text("TXT_LOST"),
+        );
+    }
     let mut banner_huds =
         std::mem::take(&mut state.match_state.match_presentation.outcome_banner_huds);
     let (outcome_shape, outcome_text) = match verdict {

@@ -1295,11 +1295,18 @@ pub(super) fn dispatch_draw_passes(
         &mut pass,
         &renderer.batch_renderer,
         pool,
-        crate::app::presentation::outcome_banner::texture(
+        // RA2 HD fork, phase 2: RA2 HD's result banner where the instances
+        // chose it.
+        crate::app::presentation::outcome_banner::ra2hd_texture(
+            &renderer.ra2hd_result_banner,
+            match_state,
+            settings,
+        )
+        .or(crate::app::presentation::outcome_banner::texture(
             &renderer.outcome_banner_art,
             match_state,
             settings,
-        ),
+        )),
         "outcome_shape",
     );
     if text_in_frame {

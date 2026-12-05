@@ -237,14 +237,38 @@ Each topic: what it is for, where it lives, and how to check it still works.
     art. `VERA20K_HD_DUMP_SHELL=<folder>` writes the pieces the mod lacks,
     which `phase2/tools/convert_ui.py shell` matches to RA2 HD's interface
     pack (menu buttons, check boxes, flags, dialog and save-list pictures).
-    Art RA2 HD never drew (the main menu's own buttons, panels and warning
-    light) stays retail. The HD sidebar, the cursor (`mouse.png`) and the
+    The loading art goes through the same hook: `convert_ui.py loading`
+    lays RA2 HD's unit picture for each country into its 800x600 loading
+    art (Yuri: RA2 HD's whole background), at 2x, from pieces dumped by one
+    spawn per country. Art RA2 HD never drew (the main menu's own buttons,
+    panels and warning light) stays retail. The HD sidebar, the cursor (`mouse.png`) and the
     score pictures (`widescreen/`) come from the same tool and need no
     engine change. Hooks: `render/chrome_atlas.rs` (`pack_chrome_atlas`),
     `render/ra2hd_shell_art.rs`, `render/mod.rs`. Check: tests
     `ra2hd_shell_art`; a `skirmish-0x102-steady` capture with `--mod RA2HD`
     and `VERA20K_HD_ART=1` logs "(39 HD)" on the skirmish atlas and shows
     the HD buttons and flags.
+
+18. **HD result banner** (phase 2, W1.3). Upstream ends a match with the
+    retail `GRFXTXT` frame in the battlefield's centre, or the result's
+    text in white where that art is missing. With the HD interface on, a
+    skirmish shows RA2 HD's banner instead: its 436x112 framed picture
+    (`hd_art/pack/result/{victory,defeat}.png`, RA2 HD's 2x pictures,
+    copied by `convert_ui.py result`) with the game's own `TXT_VICTORIOUS`
+    or `TXT_LOST` lettered over it in RA2 HD's gold, stroke and shadow, in
+    the owner's HD faces (Noto Sans; Hiragino Sans GB W6 read from macOS,
+    bundled Noto Sans CJK elsewhere). The banner is lettered when it first
+    shows and again when the text changes, and sampled linearly. Campaign
+    missions, a country's `[EndGameScreens]` card and a mod without the
+    pictures keep upstream's banner. Hooks: `app/renderer_state.rs` (the
+    field), `app/presentation/render/mod.rs` (lettering before the banner
+    is laid out), `app/presentation/outcome_banner.rs` (`banner_quad`,
+    `ra2hd_banner_shows`, `ra2hd_texture`),
+    `app/presentation/render/draw_passes.rs` (the banner's atlas),
+    `render/mod.rs`. Check: tests `ra2hd_result_banner`; the
+    `skirmish-defeat-score` route at 800x600 with `VERA20K_HD_ART=1` and
+    the mod's pack (`VERA20K_HD_ART_PACK`) logs "HD result banner
+    lettered" and shows the banner over the battlefield before the score.
 
 ## Syncing with upstream
 

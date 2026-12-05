@@ -400,6 +400,35 @@ impl OutcomeBannerArt {
     }
 }
 
+/// RA2 HD fork, phase 2: whether RA2 HD's result banner takes the slot,
+/// and for which result: a skirmish's verdict with no country card up.
+fn ra2hd_banner_shows(
+    match_state: &MatchState,
+    options_profile: &RetailOptionsProfile,
+) -> Option<bool> {
+    if active_art(match_state, options_profile).is_some() {
+        return None;
+    }
+    let skirmish = match_state
+        .sim_runtime
+        .presentation()?
+        .simulation
+        .session()
+        .game_mode_nonzero();
+    skirmish.then_some(())?;
+    visible_verdict(match_state).map(|kind| kind == HouseOutcomeKind::Victory)
+}
+
+/// RA2 HD fork, phase 2: the atlas of RA2 HD's result banner when the
+/// banner instances drew it; `None` leaves [`texture`]'s choice.
+pub(crate) fn ra2hd_texture<'a>(
+    banner: &'a crate::render::ra2hd_result_banner::ResultBanner,
+    match_state: &MatchState,
+    options_profile: &RetailOptionsProfile,
+) -> Option<&'a BatchTexture> {
+    ra2hd_banner_shows(match_state, options_profile).and_then(|victory| banner.texture(victory))
+}
+
 fn result_view(kind: HouseOutcomeKind, campaign: bool) -> (usize, &'static str) {
     match (campaign, kind) {
         (true, HouseOutcomeKind::Victory) => (0, "TXT_SCENARIO_WON"),
@@ -546,6 +575,12 @@ fn banner_quad(
         FieldPart::Banner,
     );
     if let Some(quad) = active_art(match_state, settings).and_then(|art| art.fit_quad(view, camera))
+    {
+        return BannerQuad::Picture(quad, camera);
+    }
+    // RA2 HD fork, phase 2: RA2 HD's result banner in a skirmish.
+    if let Some(quad) = ra2hd_banner_shows(match_state, settings)
+        .and_then(|victory| renderer.ra2hd_result_banner.quad(victory, view, camera))
     {
         return BannerQuad::Picture(quad, camera);
     }
