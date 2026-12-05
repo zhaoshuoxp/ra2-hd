@@ -2,7 +2,11 @@
 # RA2 HD fork: merge upstream VERA20K into a sync branch, then check it.
 # See tools/ra2hd/README.md, "Syncing with upstream".
 #
-#   tools/ra2hd/sync_upstream.sh            fetch, report overlaps, merge into ra2hd/sync-<date>
+#   tools/ra2hd/sync_upstream.sh            fetch, report overlaps, merge the newest release
+#                                           tag into ra2hd/sync-<date>
+#
+# The fork takes upstream's release tags only (vX.Y.Z, owner decision
+# 2026-12-04), never origin/main between them.
 #   tools/ra2hd/sync_upstream.sh --check    build, fork tests, fidelity, captures
 #
 # Environment: RA2HD_BENCH (default ~/RA2HD-Phase1-Bench), RA2HD_RUNS (where
@@ -11,12 +15,12 @@ set -euo pipefail
 repo="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$repo"
 fork=ra2hd/phase1
-upstream=origin/main
 bench="${RA2HD_BENCH:-$HOME/RA2HD-Phase1-Bench}"
 runs="${RA2HD_RUNS:-$HOME/RA2HD/phase1/work/runs.noindex/sync}"
 # Tests of the files the fork changes (tools/ra2hd/README.md, "Topics").
 tests="sprite_atlas picture_atlas hd_terrain overlay_atlas bridge_atlas hd_art asset_manager
-  options_profile upscale_pass redraw_gate frame_pacer architecture_guards"
+  options_profile upscale_pass redraw_gate frame_pacer architecture_guards ra2hd_app display_scale
+  hd_ui hd_text shell_surface_present text_engine bit_font"
 
 check() {
   local stamp out
@@ -92,7 +96,19 @@ if [ -n "$(git status --porcelain)" ]; then
 fi
 git config rerere.enabled true
 git config rerere.autoupdate true
-git fetch --quiet origin
+git fetch --quiet --tags origin
+# The newest release tag on upstream's main: vX.Y.Z, no dev-build suffix.
+upstream=$(git tag --merged origin/main --sort=-v:refname --list 'v*' |
+  grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -1 || true)
+if [ -z "$upstream" ]; then
+  echo "no release tag on origin/main" >&2
+  exit 1
+fi
+if git merge-base --is-ancestor "$upstream" "$fork"; then
+  echo "the fork already has $upstream, upstream's newest release: nothing to sync"
+  exit 0
+fi
+echo "== syncing to upstream release $upstream ($(git rev-parse --short "$upstream^{commit}"))"
 base=$(git merge-base "$fork" "$upstream")
 echo "== upstream since the last sync: $(git rev-list --count --first-parent "$base..$upstream") merges"
 fork_files=$(git diff --name-only "$base" "$fork")
@@ -102,7 +118,7 @@ for file in $fork_files; do
 done | sort | uniq -c | sort -rn
 branch="ra2hd/sync-$(date +%Y%m%d)"
 git switch --quiet -c "$branch" "$fork"
-if git merge --no-ff --no-edit -m "Merge upstream VERA20K $(git rev-parse --short "$upstream") into the RA2 HD fork" "$upstream"; then
+if git merge --no-ff --no-edit -m "Merge upstream VERA20K $upstream ($(git rev-parse --short "$upstream^{commit}")) into the RA2 HD fork" "$upstream"; then
   echo "merged cleanly on $branch; now run: tools/ra2hd/sync_upstream.sh --check"
 else
   echo

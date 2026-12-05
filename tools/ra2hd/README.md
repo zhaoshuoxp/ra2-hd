@@ -153,14 +153,19 @@ Each topic: what it is for, where it lives, and how to check it still works.
 
 ## Syncing with upstream
 
-`tools/ra2hd/sync_upstream.sh` does the routine part. Sync every one to
-three days: conflicts grow with the gap.
+`tools/ra2hd/sync_upstream.sh` does the routine part. The fork takes
+upstream's release tags only (`vX.Y.Z`, about every two to three days),
+never `origin/main` between them (owner decision, 2026-12-04): sync when a
+new release is out. The last sync before this rule brought v0.4.5+51
+(untagged); the next is v0.4.6.
 
 1. `tools/ra2hd/sync_upstream.sh` checks the tree is clean, enables
    `git rerere` (git then replays a conflict resolution it has seen
-   before), fetches `origin`, lists the upstream PRs that touch fork files,
-   and merges `origin/main` into a new branch `ra2hd/sync-<date>` cut from
-   `ra2hd/phase1`. We merge rather than rebase: one resolution per sync
+   before), fetches `origin` with its tags, picks the newest release tag on
+   `origin/main` (stopping if the fork already has it), lists the upstream
+   PRs that touch fork files, and merges that tag into a new branch
+   `ra2hd/sync-<date>` cut from `ra2hd/phase1`; the merge message names
+   the tag. We merge rather than rebase: one resolution per sync
    instead of one per fork commit per sync, and the fork's commits keep
    their hashes.
 2. If it stops on conflicts, resolve them (below), `git add` the files and
