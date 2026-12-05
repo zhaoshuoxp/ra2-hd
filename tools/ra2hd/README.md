@@ -212,6 +212,21 @@ Each topic: what it is for, where it lives, and how to check it still works.
     `--mod RA2HD --wide-main-menu` and `VERA20K_HD_ART=1` at 2560x1600,
     3440x1440 and 1920x1080 has no black bars.
 
+16. **Wide Options category pages** (phase 2, W1.4). Upstream's wide
+    Options (`[VERA] WideMainMenu=`) covers the launcher's main,
+    Enhancements, Experimental and Extensions pages only; the category
+    pages the older column opens (Display, Game, Interface, Sound,
+    Controls, General) stayed the centred 4:3 page between black bars. In
+    the windows that take the wide main page they now dock the column's
+    panel at the window's right edge too, over upstream's wide background,
+    with the heading and rows moved to the middle of the space beside it at
+    their authored sizes (`LauncherOptionsLayout::ra2hd_wide_category`).
+    Hooks: `ui/main_menu_dialogs/options/shell.rs` (`wide`, the column and
+    rows moved into `category_page_controls` so both pages share them).
+    Check: tests `ra2hd_wide_category_tests`; `options-0xd5-settings-*`
+    captures with `--wide-main-menu` at 2560x1600, 3440x1440 and 1920x1080
+    fill the window.
+
 ## Syncing with upstream
 
 `tools/ra2hd/sync_upstream.sh` does the routine part. The fork takes

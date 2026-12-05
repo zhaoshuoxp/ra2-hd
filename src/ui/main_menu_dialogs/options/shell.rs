@@ -381,6 +381,49 @@ fn page_button(
     Some((Control::Button(id), px(dlu_rect(ROW_X, end + 6, 83, 15))))
 }
 
+/// A category page's column, heading and rows: the authored rects put on
+/// screen by `px`, the column's buttons on `panel`.
+fn category_page_controls(
+    panel: &menu_page::MenuPageLayout,
+    category: Category,
+    px: impl Fn(RectPx) -> RectPx,
+) -> Vec<(Control, RectPx)> {
+    let keyboard = (
+        KEYBOARD_BUTTON,
+        LauncherButton::Exit(LauncherParentResult::Keyboard),
+    );
+    let column = std::iter::once(keyboard)
+        .chain(
+            CATEGORY_BUTTONS
+                .into_iter()
+                .zip(Category::ALL.map(LauncherButton::Category)),
+        )
+        .chain([
+            (
+                MODS_BUTTON,
+                LauncherButton::Exit(LauncherParentResult::Mods),
+            ),
+            (
+                MAIN_MENU_BUTTON,
+                LauncherButton::Exit(LauncherParentResult::Back),
+            ),
+        ]);
+    let mut controls: Vec<_> = column
+        .filter_map(|(id, button)| Some((Control::Button(button), panel.button_rect(id)?)))
+        .collect();
+    controls.push((
+        Control::Label(PageLabel::Heading),
+        px(dlu_rect(HEADING.0, HEADING.1, 298, 10)),
+    ));
+    controls.push((
+        Control::Label(PageLabel::Blank),
+        px(dlu_rect(2, 355, 303, 12)),
+    ));
+    let end = page_rows(&mut controls, &category.settings(), FIRST_ROW, &px);
+    controls.extend(page_button(category, end, &px));
+    controls
+}
+
 impl LauncherOptionsLayout {
     /// Gamemd's centred `0xD5`: the authored dialog placed in the window at
     /// `RETAIL_SCALE`, or fitted where the panel is too short for the
@@ -401,7 +444,10 @@ impl LauncherOptionsLayout {
     /// panel moves. All four pages go wide together. None in a window that
     /// cannot hold the columns, and for a page the launcher does not show.
     pub(crate) fn wide(width: i32, height: i32, category: Category) -> Option<Self> {
-        launcher_slide_column(category)?;
+        // RA2 HD fork, phase 2: the category pages go wide too.
+        if launcher_slide_column(category).is_none() {
+            return Self::ra2hd_wide_category(width, height, category);
+        }
         let scale = crate::ui::shell::geom::shell_scale(width, height).anchored_right();
         let docked = scale.dialog_rect().x;
         let spare = (docked as f32 / scale.factor()).floor() as i32;
@@ -415,6 +461,35 @@ impl LauncherOptionsLayout {
         let controls = launcher_pages::controls(category, &panel, Some(&columns), |rect| {
             scale.scale_rect(rect.translate(dx, 0))
         })?;
+        let size = (width.max(0) as u32, height.max(0) as u32);
+        Some(Self {
+            category,
+            title: panel.title,
+            warning: panel.warning_monitor,
+            status_help: panel.status_help.translate(-docked, 0),
+            controls,
+            scale,
+            screen: size,
+            battle_frame: size,
+            surface: OptionsSurface::Launcher,
+        })
+    }
+
+    /// RA2 HD fork, phase 2: a category page (Display, Game, Interface, ...)
+    /// in the windows that take the wide main page: the column's panel at the
+    /// window's right edge, as on the main page, and the page's heading and
+    /// rows in the middle of the space beside it. Every control keeps its
+    /// authored size.
+    fn ra2hd_wide_category(width: i32, height: i32, category: Category) -> Option<Self> {
+        let scale = crate::ui::shell::geom::shell_scale(width, height).anchored_right();
+        let docked = scale.dialog_rect().x;
+        let spare = (docked as f32 / scale.factor()).floor() as i32;
+        launcher_pages::WideColumns::new(spare)?;
+        let panel = menu_page::compute_layout_on(&OPTIONS_PAGE, scale);
+        let dx = -(spare / 2);
+        let controls = category_page_controls(&panel, category, |rect| {
+            scale.scale_rect(rect.translate(dx, 0))
+        });
         let size = (width.max(0) as u32, height.max(0) as u32);
         Some(Self {
             category,
@@ -483,39 +558,7 @@ impl LauncherOptionsLayout {
                 surface: OptionsSurface::Launcher,
             };
         }
-        let keyboard = (
-            KEYBOARD_BUTTON,
-            LauncherButton::Exit(LauncherParentResult::Keyboard),
-        );
-        let column = std::iter::once(keyboard)
-            .chain(
-                CATEGORY_BUTTONS
-                    .into_iter()
-                    .zip(Category::ALL.map(LauncherButton::Category)),
-            )
-            .chain([
-                (
-                    MODS_BUTTON,
-                    LauncherButton::Exit(LauncherParentResult::Mods),
-                ),
-                (
-                    MAIN_MENU_BUTTON,
-                    LauncherButton::Exit(LauncherParentResult::Back),
-                ),
-            ]);
-        let mut controls: Vec<_> = column
-            .filter_map(|(id, button)| Some((Control::Button(button), panel.button_rect(id)?)))
-            .collect();
-        controls.push((
-            Control::Label(PageLabel::Heading),
-            px(dlu_rect(HEADING.0, HEADING.1, 298, 10)),
-        ));
-        controls.push((
-            Control::Label(PageLabel::Blank),
-            px(dlu_rect(2, 355, 303, 12)),
-        ));
-        let end = page_rows(&mut controls, &category.settings(), FIRST_ROW, px);
-        controls.extend(page_button(category, end, px));
+        let controls = category_page_controls(&panel, category, px);
         let size = (width.max(0) as u32, height.max(0) as u32);
         Self {
             category,
@@ -1951,5 +1994,55 @@ mod tests {
             (3, 0),
             "an absent screen still falls back to Auto's row"
         );
+    }
+}
+
+/// RA2 HD fork, phase 2: the category pages in a wide window.
+#[cfg(test)]
+mod ra2hd_wide_category_tests {
+    use super::*;
+
+    const CATEGORIES: [Category; 6] = [
+        Category::Display,
+        Category::Gameplay,
+        Category::Interface,
+        Category::Audio,
+        Category::Controls,
+        Category::General,
+    ];
+
+    #[test]
+    fn category_pages_go_wide_with_the_main_page() {
+        for (w, h) in [(2560, 1600), (1920, 1080), (3440, 1440)] {
+            let main = LauncherOptionsLayout::wide(w, h, Category::LauncherMain);
+            for category in CATEGORIES {
+                let page = LauncherOptionsLayout::wide(w, h, category)
+                    .unwrap_or_else(|| panic!("{category:?} at {w}x{h}"));
+                assert!(page.is_wide());
+                assert_eq!(page.scale, main.as_ref().unwrap().scale);
+                // The column sits on the panel at the window's right edge.
+                let back = page
+                    .button_rect(LauncherButton::Exit(LauncherParentResult::Back))
+                    .unwrap();
+                let panel_left = 800 - crate::ui::shell::geom::RIGHT_PANEL_WIDTH;
+                let panel_x = page.scale.scale_rect(RectPx::new(panel_left, 0, 0, 0)).x;
+                assert!(back.x >= panel_x, "{category:?} {back:?}");
+                assert!(back.x + back.w <= w);
+                // The rows stay in the space beside the panel, in the window.
+                for (setting, rect) in page.settings() {
+                    assert!(
+                        rect.x >= 0 && rect.x + rect.w < back.x,
+                        "{setting:?} {rect:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_four_by_three_window_keeps_the_centred_category_page() {
+        for category in CATEGORIES {
+            assert!(LauncherOptionsLayout::wide(1600, 1200, category).is_none());
+        }
     }
 }
