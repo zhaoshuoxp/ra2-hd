@@ -994,7 +994,13 @@ impl App {
             GameScreen::MissionResult { .. } => {
                 if action == SpawnAction::Leave {
                     log::info!("Spawn action: pressing Continue on the score screen");
-                    if Self::score_shell_active(&state.shell_art, &state.frontend) {
+                    // RA2 HD fork, phase 1: a press repeated while the page
+                    // stays up (external_launch::SCORE_CONTINUE_RETRY) finds
+                    // the first press's slide stalled: leave without it.
+                    if state.frontend.shell_exit.take().is_some() {
+                        log::warn!("Spawn action: the score page's slide stalled; leaving at once");
+                        Self::leave_mission_result_screen(state);
+                    } else if Self::score_shell_active(&state.shell_art, &state.frontend) {
                         Self::leave_shell_dialog(
                             state,
                             crate::app::frontend::shell_transition::ShellSlideKind::Score,

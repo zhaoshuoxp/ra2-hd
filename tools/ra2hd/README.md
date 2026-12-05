@@ -89,8 +89,11 @@ Each topic: what it is for, where it lives, and how to check it still works.
    `phase1/work/maps/guns.map`.
 8. **Bench switches**. `VERA20K_SPAWN_HIDDEN_SIZE`, `_FOCUS`,
    `_SKIP_MOVIES`, `_CAMERA_PAN`, `_SHOT_FRAMES`, `VERA20K_CAMERA_ZOOM`, GPU
-   frame times, millisecond log stamps, and the architecture guards' counts
-   for the whole fork.
+   frame times, millisecond log stamps, the leave-at-frame Continue also
+   pressed on a score page that comes early (since the upstream sync the
+   `dense` bench match is lost at about frame 6750, before its leave frame,
+   which left runs on the score page) and again while the page stays up,
+   and the architecture guards' counts for the whole fork.
    Check: `architecture_guards` tests; the bench runs.
 
 ## Syncing with upstream

@@ -108,7 +108,16 @@ pub(crate) struct SpawnActionsFired {
     /// on the score page after it.
     leave_at_frame: bool,
     leave_score: bool,
+    /// RA2 HD fork, phase 1: when that Continue was last pressed, to press
+    /// it again while the score page stays up (`SCORE_CONTINUE_RETRY`).
+    leave_score_at: Option<Instant>,
 }
+
+/// RA2 HD fork, phase 1: how long the score page may stay up after the
+/// leave-at-frame Continue before it is pressed again. A press can be lost
+/// (on the bench PC, on a cold first launch), which left an automated run
+/// waiting on the score page for good.
+const SCORE_CONTINUE_RETRY: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// The desktop test switch `VERA20K_SPAWN_LEAVE_AT_FRAME=<frame>`
 /// (tools/spawn/README.md): press Leave once the match has reached that
@@ -124,14 +133,33 @@ fn leave_at_frame_due(
     leave_at: u32,
     frames: u32,
     on_score: bool,
+    decided: bool,
+    now: Instant,
     fired: &mut SpawnActionsFired,
 ) -> Option<SpawnAction> {
+    // RA2 HD fork, phase 1: a match decided before the frame (the local
+    // House lost or won) shows its score page early: press its Continue, so
+    // the launch still ends by itself.
+    if !fired.leave_at_frame && on_score && decided {
+        fired.leave_at_frame = true;
+        fired.leave_score = true;
+        fired.leave_score_at = Some(now);
+        return Some(SpawnAction::Leave);
+    }
     if !fired.leave_at_frame {
         fired.leave_at_frame = frames >= leave_at;
         return fired.leave_at_frame.then_some(SpawnAction::Leave);
     }
     if on_score && !fired.leave_score {
         fired.leave_score = true;
+        fired.leave_score_at = Some(now);
+        return Some(SpawnAction::Leave);
+    }
+    // RA2 HD fork, phase 1: press Continue again while the page stays up.
+    if let Some(pressed) = fired.leave_score_at.filter(|_| on_score)
+        && now.saturating_duration_since(pressed) >= SCORE_CONTINUE_RETRY
+    {
+        fired.leave_score_at = Some(now);
         return Some(SpawnAction::Leave);
     }
     None
@@ -360,11 +388,15 @@ impl ExternalLaunch {
     /// Continue once the score page (`on_score`) follows.
     #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     pub(crate) fn request_leave_at_frame(&mut self, leave_at: u32, on_score: bool) {
+        // RA2 HD fork, phase 1: whether this launch's match was decided.
+        let decided = self.result.is_some();
         let progress = &mut self.progress;
         if let Some(action) = leave_at_frame_due(
             leave_at,
             progress.frames,
             on_score,
+            decided,
+            Instant::now(),
             &mut progress.actions_fired,
         ) {
             log::info!(
@@ -467,21 +499,87 @@ mod tests {
 
     #[test]
     fn leave_at_frame_leaves_the_match_once_then_the_score_page_once() {
+        let now = Instant::now();
         let mut fired = SpawnActionsFired::default();
-        assert_eq!(leave_at_frame_due(900, 899, false, &mut fired), None);
         assert_eq!(
-            leave_at_frame_due(900, 900, false, &mut fired),
+            leave_at_frame_due(900, 899, false, false, now, &mut fired),
+            None
+        );
+        assert_eq!(
+            leave_at_frame_due(900, 900, false, false, now, &mut fired),
             Some(SpawnAction::Leave)
         );
         // The match is still up while the Leave runs: nothing more to press.
-        assert_eq!(leave_at_frame_due(900, 905, false, &mut fired), None);
         assert_eq!(
-            leave_at_frame_due(900, 905, true, &mut fired),
+            leave_at_frame_due(900, 905, false, false, now, &mut fired),
+            None
+        );
+        assert_eq!(
+            leave_at_frame_due(900, 905, true, false, now, &mut fired),
             Some(SpawnAction::Leave)
         );
-        assert_eq!(leave_at_frame_due(900, 905, true, &mut fired), None);
+        assert_eq!(
+            leave_at_frame_due(900, 905, true, false, now, &mut fired),
+            None
+        );
         // A score page before the frame is another match's: it stays.
         let mut early = SpawnActionsFired::default();
-        assert_eq!(leave_at_frame_due(900, 10, true, &mut early), None);
+        assert_eq!(
+            leave_at_frame_due(900, 10, true, false, now, &mut early),
+            None
+        );
+    }
+
+    // RA2 HD fork, phase 1: a lost Continue is pressed again.
+    #[test]
+    fn leave_at_frame_presses_continue_again_while_the_score_page_stays() {
+        let now = Instant::now();
+        let later = now + SCORE_CONTINUE_RETRY;
+        let mut fired = SpawnActionsFired::default();
+        leave_at_frame_due(900, 900, false, false, now, &mut fired);
+        leave_at_frame_due(900, 900, true, false, now, &mut fired);
+        let soon = now + SCORE_CONTINUE_RETRY / 2;
+        assert_eq!(
+            leave_at_frame_due(900, 900, true, false, soon, &mut fired),
+            None
+        );
+        assert_eq!(
+            leave_at_frame_due(900, 900, true, false, later, &mut fired),
+            Some(SpawnAction::Leave)
+        );
+        assert_eq!(
+            leave_at_frame_due(900, 900, true, false, later, &mut fired),
+            None
+        );
+        // Once the page is gone nothing more is pressed.
+        let much_later = later + SCORE_CONTINUE_RETRY * 4;
+        assert_eq!(
+            leave_at_frame_due(900, 900, false, false, much_later, &mut fired),
+            None
+        );
+    }
+
+    // RA2 HD fork, phase 1: a match decided before the frame still ends.
+    #[test]
+    fn leave_at_frame_continues_a_score_page_its_match_decided_early() {
+        let now = Instant::now();
+        let mut fired = SpawnActionsFired::default();
+        assert_eq!(
+            leave_at_frame_due(900, 600, false, true, now, &mut fired),
+            None
+        );
+        assert_eq!(
+            leave_at_frame_due(900, 600, true, true, now, &mut fired),
+            Some(SpawnAction::Leave)
+        );
+        assert_eq!(
+            leave_at_frame_due(900, 600, true, true, now, &mut fired),
+            None
+        );
+        let later = now + SCORE_CONTINUE_RETRY;
+        assert_eq!(
+            leave_at_frame_due(900, 600, true, true, later, &mut fired),
+            Some(SpawnAction::Leave)
+        );
     }
 }
