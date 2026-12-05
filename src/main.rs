@@ -80,6 +80,8 @@ fn run() -> Result<i32> {
     let app_bundle = vera20k::app::app_bundle::enter_data_folder();
     let log_path = vera20k::entry::init_logging();
     vera20k::entry::log_banner(log_path.as_deref());
+    // RA2 HD fork, phase 2: the RA2HD app's first config.toml and mod link.
+    vera20k::util::ra2hd_app::prepare_data_folder();
 
     vera20k::entry::finish(vera20k::entry::run(app_bundle))
 }

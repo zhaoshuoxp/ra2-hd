@@ -193,6 +193,10 @@ pub fn default_settings_dir() -> Result<PathBuf> {
         std::env::var_os("HOME").context("Cannot locate VERA's user settings folder")?,
     );
     if cfg!(target_os = "macos") {
+        // RA2 HD fork, phase 2: the RA2HD app keeps its own data folder.
+        if let Some(folder) = super::ra2hd_app::data_folder(&home) {
+            return Ok(folder);
+        }
         Ok(home.join("Library/Application Support/VERA20k"))
     } else {
         Ok(linux_data_home(std::env::var_os("XDG_DATA_HOME"), &home).join("VERA20k"))

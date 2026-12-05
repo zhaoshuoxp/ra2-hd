@@ -13,6 +13,8 @@ pub const GAME_STACK_BYTES: usize = 8 << 20;
 pub mod ares_launch;
 pub mod archive_names;
 pub mod base64;
+// RA2 HD fork, phase 2: the playable RA2HD.app (util/ra2hd_app.rs).
+pub mod ra2hd_app;
 pub mod android_ime;
 pub mod android_memory;
 pub mod android_credentials;

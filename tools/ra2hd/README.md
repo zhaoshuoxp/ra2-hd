@@ -96,6 +96,19 @@ Each topic: what it is for, where it lives, and how to check it still works.
    and the architecture guards' counts for the whole fork.
    Check: `architecture_guards` tests; the bench runs.
 
+9. **Playable build** (phase 2, W5). `tools/ra2hd/build_app.sh` writes
+   `RA2HD.app` (default `~/RA2HD-Phase2`): the release program named
+   `RA2HD`, the HD mod in `Contents/Resources/Mods/RA2HD`. Started from it,
+   the program keeps its data in `~/Library/Application Support/RA2HD`
+   (not VERA20K's), starts its first config.toml with `mod = "RA2HD"` and
+   the settings beside it, and links the data folder's `Mods/RA2HD` to the
+   bundle's mod on every launch (`util/ra2hd_app.rs`). Upstream's
+   app-bundle mode does the rest (data folder as working directory, the
+   game folder question). Hooks: `util/config.rs` (`default_settings_dir`),
+   `util/mod.rs`, `main.rs`. Check: tests `ra2hd_app`; open the app,
+   choose the game folder once, play a skirmish, quit, reopen: the HD art
+   and the options are kept.
+
 ## Syncing with upstream
 
 `tools/ra2hd/sync_upstream.sh` does the routine part. Sync every one to

@@ -1,0 +1,175 @@
+//! RA2 HD fork, phase 2 (W5): the playable `RA2HD.app` for the owner's tests.
+//!
+//! `tools/ra2hd/build_app.sh` assembles `RA2HD.app` with the program named
+//! [`PROGRAM`] and the HD mod in `Contents/Resources/Mods/RA2HD`. Started
+//! from that bundle (upstream's app-bundle mode, `app::app_bundle`), the
+//! program:
+//!
+//! - keeps its own data folder, `~/Library/Application Support/RA2HD`, so
+//!   its config.toml, VERA.INI, saves and logs never mix with a VERA20K
+//!   install's ([`data_folder`], hooked into `config::default_settings_dir`);
+//! - on its first launch starts config.toml with the HD mod selected and
+//!   the settings beside it, before upstream's game folder question fills in
+//!   `ra2_dir` (that question edits an existing config.toml in place);
+//! - links the data folder's `Mods/RA2HD` to the bundle's copy of the mod on
+//!   every launch, so a moved or rebuilt app is still found. A real folder
+//!   there is the player's own and is left alone.
+//!
+//! Outside that bundle (cargo runs, the bench, other platforms) nothing here
+//! changes anything.
+
+use std::path::{Path, PathBuf};
+
+/// The program's file name inside the bundle; it is what marks the bundle.
+pub const PROGRAM: &str = "RA2HD";
+/// The mod folder's name, in the bundle and in the data folder's Mods.
+pub const MOD: &str = "RA2HD";
+
+/// The bundle when this process is `<name>.app/Contents/MacOS/RA2HD`.
+fn bundle() -> Option<PathBuf> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    bundle_of(&std::env::current_exe().ok()?)
+}
+
+fn bundle_of(executable: &Path) -> Option<PathBuf> {
+    if executable.file_name()? != PROGRAM {
+        return None;
+    }
+    let macos = executable.parent()?;
+    let contents = macos.parent()?;
+    let app = contents.parent()?;
+    (macos.file_name()? == "MacOS"
+        && contents.file_name()? == "Contents"
+        && app.extension()? == "app")
+        .then(|| app.to_path_buf())
+}
+
+/// The RA2HD app's data folder below `home`; None outside the bundle.
+pub fn data_folder(home: &Path) -> Option<PathBuf> {
+    bundle().map(|_| data_folder_below(home))
+}
+
+fn data_folder_below(home: &Path) -> PathBuf {
+    home.join("Library/Application Support").join(PROGRAM)
+}
+
+/// Prepare the data folder, the working directory once upstream's
+/// `enter_data_folder` ran: the first config.toml and the mod link. Call it
+/// after the logger exists and before anything loads the config.
+pub fn prepare_data_folder() {
+    let Some(app) = bundle() else {
+        return;
+    };
+    if let Err(error) = prepare(&app, Path::new(".")) {
+        log::warn!("RA2HD app: could not prepare the data folder: {error:#}");
+    }
+}
+
+/// The config.toml a first launch starts from: upstream's documented
+/// template with the settings beside it and the HD mod selected.
+fn first_config() -> String {
+    use crate::util::config::set_paths_key;
+    const TEMPLATE: &str = include_str!("../../config.toml.example");
+    set_paths_key(&set_paths_key(TEMPLATE, "settings_dir", "."), "mod", MOD)
+}
+
+#[cfg(unix)]
+fn prepare(app: &Path, data: &Path) -> anyhow::Result<()> {
+    use anyhow::Context;
+    let config = data.join("config.toml");
+    if !config.exists() {
+        std::fs::write(&config, first_config())
+            .with_context(|| format!("writing {}", config.display()))?;
+        log::info!("RA2HD app: first config.toml, mod {MOD}");
+    }
+    let source = app.join("Contents/Resources/Mods").join(MOD);
+    if !source.is_dir() {
+        log::warn!("RA2HD app: no mod in {}", source.display());
+        return Ok(());
+    }
+    let mods = data.join("Mods");
+    std::fs::create_dir_all(&mods)?;
+    let link = mods.join(MOD);
+    match std::fs::symlink_metadata(&link) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            if std::fs::read_link(&link)? != source {
+                std::fs::remove_file(&link)?;
+                std::os::unix::fs::symlink(&source, &link)?;
+                log::info!("RA2HD app: mod link now {}", source.display());
+            }
+        }
+        Ok(_) => log::info!("RA2HD app: {} is a folder; kept", link.display()),
+        Err(_) => {
+            std::os::unix::fs::symlink(&source, &link)?;
+            log::info!("RA2HD app: mod linked to {}", source.display());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn prepare(_app: &Path, _data: &Path) -> anyhow::Result<()> {
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_ra2hd_program_in_an_app_bundle_counts() {
+        let app = Path::new("/Applications/RA2HD.app");
+        assert_eq!(
+            bundle_of(&app.join("Contents/MacOS/RA2HD")).as_deref(),
+            Some(app)
+        );
+        assert!(bundle_of(&app.join("Contents/MacOS/VERA20K")).is_none());
+        assert!(bundle_of(Path::new("/tmp/target/release/RA2HD")).is_none());
+        assert!(bundle_of(Path::new("/tmp/RA2HD.app/MacOS/RA2HD")).is_none());
+    }
+
+    #[test]
+    fn the_data_folder_is_apart_from_vera20k() {
+        assert_eq!(
+            data_folder_below(Path::new("/Users/x")),
+            Path::new("/Users/x/Library/Application Support/RA2HD")
+        );
+    }
+
+    #[test]
+    fn a_first_config_selects_the_mod_and_keeps_settings_beside_it() {
+        let config = first_config();
+        let paths: Vec<&str> = config
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.starts_with('#'))
+            .collect();
+        assert!(paths.contains(&r#"mod = "RA2HD""#), "{config}");
+        assert!(paths.contains(&r#"settings_dir = ".""#), "{config}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_mod_link_follows_the_app_and_spares_a_real_folder() {
+        let root = std::env::temp_dir().join(format!("ra2hd_app_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (one, two, data) = (root.join("one.app"), root.join("two.app"), root.join("data"));
+        for app in [&one, &two] {
+            std::fs::create_dir_all(app.join("Contents/Resources/Mods").join(MOD)).unwrap();
+        }
+        std::fs::create_dir_all(&data).unwrap();
+        prepare(&one, &data).unwrap();
+        let link = data.join("Mods").join(MOD);
+        assert_eq!(std::fs::read_link(&link).unwrap(), one.join("Contents/Resources/Mods").join(MOD));
+        assert!(data.join("config.toml").is_file());
+        prepare(&two, &data).unwrap();
+        assert_eq!(std::fs::read_link(&link).unwrap(), two.join("Contents/Resources/Mods").join(MOD));
+        std::fs::remove_file(&link).unwrap();
+        std::fs::create_dir(&link).unwrap();
+        prepare(&one, &data).unwrap();
+        assert!(!std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+}
