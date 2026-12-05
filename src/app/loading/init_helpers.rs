@@ -372,9 +372,44 @@ pub(crate) fn bind_rules_art_metadata(
     crate::rules::art_problems::begin();
     let mut art = crate::rules::art_data::ArtRegistry::from_ini(fixed_art);
     adopt_game_folder_pictures(&mut art, assets, theater_ext, theater_name);
+    // RA2 HD fork, phase 2 (W2.2): one mod for every theater.
+    let dropped = art.drop_pictures_the_theater_lacks(theater_name, |file| assets.contains(file));
+    if !dropped.is_empty() {
+        log::info!(
+            "{} art sections draw their SHP, their picture lacking in {theater_name}, such as {}",
+            dropped.len(),
+            dropped[..dropped.len().min(8)].join(", ")
+        );
+    }
+    let fitted =
+        art.fit_theater_picture_sizes(theater_name, |file| assets.contains(file), mod_picture_size);
+    if !fitted.is_empty() {
+        log::info!(
+            "{} art sections take their {theater_name} picture's own canvas, such as {}",
+            fitted.len(),
+            fitted[..fitted.len().min(8)].join(", ")
+        );
+    }
     rules.install_art_data(art);
     let (populated, fallback) = rules.populate_anim_frame_dims(assets, theater_ext, theater_name);
     log::info!("Anim frame dims: {populated} populated, {fallback} fallback (defaults to 30x30)");
+}
+
+/// RA2 HD fork, phase 2 (W2.2): the size of PNG `file` in the selected
+/// mod's folder, from its header; None for any other file.
+fn mod_picture_size(file: &str) -> Option<[u32; 2]> {
+    use std::io::Read;
+    let path = crate::map::source::mod_dir()?.join(file);
+    let mut header = [0u8; 24];
+    std::fs::File::open(path)
+        .ok()?
+        .read_exact(&mut header)
+        .ok()?;
+    if &header[..8] != b"\x89PNG\r\n\x1a\n" || &header[12..16] != b"IHDR" {
+        return None;
+    }
+    let read = |at: usize| u32::from_be_bytes(header[at..at + 4].try_into().expect("four bytes"));
+    Some([read(16), read(20)])
 }
 
 /// The largest game-folder art INI [`adopt_game_folder_pictures`] reads.

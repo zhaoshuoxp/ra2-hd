@@ -288,6 +288,27 @@ Each topic: what it is for, where it lives, and how to check it still works.
     en` / `zh-TW` show the page wholly in that language and log "game
     labels from".
 
+20. **One mod for every theater** (phase 2, W2.2). The mod declares
+    `Picture=` once for all six theaters in one `artmd.ini`
+    (`phase2/tools/convert_theaters.py` adds the other theaters' RA2 HD
+    art, the retail buildups it lacks and the declarations), but upstream
+    draws nothing for a declared picture it cannot find, and a theater
+    substitution can find another theater's art. Once the theater is known
+    and before the art is installed (`rules/ra2hd_theater_pictures.rs`):
+    a picture named without theater rules, and a building's buildup and
+    bib, follow the SHP name the theater loads; a section whose picture
+    the theater lacks (or whose found picture is another theater's while
+    the theater's own SHP is there, or whose buildup, bib or door picture
+    is missing beside its SHP) drops `Picture=` and draws its SHP as the
+    original game does; and a picture whose size is no whole multiple of
+    the section's one `PictureSize=` (a theater SHP of another canvas)
+    takes its own canvas, half its 2x size. Hooks: `rules/art_data.rs`
+    (the child module), `app/loading/init_helpers.rs`
+    (`bind_rules_art_metadata`, `mod_picture_size`). Check: tests
+    `ra2hd_theater_pictures`; a hidden HD match on a snow, urban, new
+    urban and desert map logs "draw their SHP" and "take their ...
+    picture's own canvas" and shows no art problem on screen.
+
 ## Syncing with upstream
 
 `tools/ra2hd/sync_upstream.sh` does the routine part. The fork takes
