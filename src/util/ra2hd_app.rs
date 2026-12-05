@@ -10,7 +10,10 @@
 //!   install's ([`data_folder`], hooked into `config::default_settings_dir`);
 //! - on its first launch starts config.toml with the HD mod selected and
 //!   the settings beside it, before upstream's game folder question fills in
-//!   `ra2_dir` (that question edits an existing config.toml in place);
+//!   `ra2_dir` (that question edits an existing config.toml in place), and
+//!   VERA.INI with the HD settings on ([`FIRST_SETTINGS`]): upstream keeps HD
+//!   art off and the Options zoom at Auto, which composes a 2560x1600 window
+//!   at 1280x800 and so halves the HD art;
 //! - links the data folder's `Mods/RA2HD` to the bundle's copy of the mod on
 //!   every launch, so a moved or rebuilt app is still found. A real folder
 //!   there is the player's own and is left alone.
@@ -67,6 +70,17 @@ pub fn prepare_data_folder() {
     }
 }
 
+/// The VERA.INI a first launch starts from: HD art on at 2x, and the Options
+/// zoom at 100 so the window's own pixels show it (the HUD and the view then
+/// follow `app::display_scale`). Every other setting keeps its default.
+const FIRST_SETTINGS: &str = "\
+; RA2 HD fork: the RA2HD app's first settings (src/util/ra2hd_app.rs).
+[VERA]
+HdArt=yes
+HdArtDensity=2
+Zoom=100
+";
+
 /// The config.toml a first launch starts from: upstream's documented
 /// template with the settings beside it and the HD mod selected.
 fn first_config() -> String {
@@ -83,6 +97,12 @@ fn prepare(app: &Path, data: &Path) -> anyhow::Result<()> {
         std::fs::write(&config, first_config())
             .with_context(|| format!("writing {}", config.display()))?;
         log::info!("RA2HD app: first config.toml, mod {MOD}");
+    }
+    let settings = data.join("VERA.INI");
+    if !settings.exists() {
+        std::fs::write(&settings, FIRST_SETTINGS)
+            .with_context(|| format!("writing {}", settings.display()))?;
+        log::info!("RA2HD app: first VERA.INI, HD art on");
     }
     let source = app.join("Contents/Resources/Mods").join(MOD);
     if !source.is_dir() {
@@ -164,6 +184,8 @@ mod tests {
         let link = data.join("Mods").join(MOD);
         assert_eq!(std::fs::read_link(&link).unwrap(), one.join("Contents/Resources/Mods").join(MOD));
         assert!(data.join("config.toml").is_file());
+        let settings = std::fs::read_to_string(data.join("VERA.INI")).unwrap();
+        assert!(settings.contains("HdArt=yes") && settings.contains("Zoom=100"));
         prepare(&two, &data).unwrap();
         assert_eq!(std::fs::read_link(&link).unwrap(), two.join("Contents/Resources/Mods").join(MOD));
         std::fs::remove_file(&link).unwrap();
