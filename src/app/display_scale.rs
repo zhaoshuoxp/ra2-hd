@@ -43,12 +43,16 @@ fn step(size: SidebarSize) -> f32 {
 /// largest that fits.
 pub(crate) fn percent_for(width: u32, height: u32, size: SidebarSize) -> u32 {
     let fits = |percent: u32| width * 100 >= 640 * percent && height * 100 >= 480 * percent;
-    [SidebarSize::ExtraLarge, SidebarSize::Large, SidebarSize::Normal]
-        .into_iter()
-        .filter(|row| *row <= size)
-        .map(|row| ((height as f32 * 100.0 * step(row) / REFERENCE_HEIGHT).round() as u32).max(100))
-        .find(|percent| *percent == 100 || fits(*percent))
-        .unwrap_or(100)
+    [
+        SidebarSize::ExtraLarge,
+        SidebarSize::Large,
+        SidebarSize::Normal,
+    ]
+    .into_iter()
+    .filter(|row| *row <= size)
+    .map(|row| ((height as f32 * 100.0 * step(row) / REFERENCE_HEIGHT).round() as u32).max(100))
+    .find(|percent| *percent == 100 || fits(*percent))
+    .unwrap_or(100)
 }
 
 /// [`percent_for`] with the profile's Sidebar size when `applies` (the

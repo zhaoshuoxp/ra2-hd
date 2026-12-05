@@ -175,23 +175,38 @@ mod tests {
     fn the_mod_link_follows_the_app_and_spares_a_real_folder() {
         let root = std::env::temp_dir().join(format!("ra2hd_app_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let (one, two, data) = (root.join("one.app"), root.join("two.app"), root.join("data"));
+        let (one, two, data) = (
+            root.join("one.app"),
+            root.join("two.app"),
+            root.join("data"),
+        );
         for app in [&one, &two] {
             std::fs::create_dir_all(app.join("Contents/Resources/Mods").join(MOD)).unwrap();
         }
         std::fs::create_dir_all(&data).unwrap();
         prepare(&one, &data).unwrap();
         let link = data.join("Mods").join(MOD);
-        assert_eq!(std::fs::read_link(&link).unwrap(), one.join("Contents/Resources/Mods").join(MOD));
+        assert_eq!(
+            std::fs::read_link(&link).unwrap(),
+            one.join("Contents/Resources/Mods").join(MOD)
+        );
         assert!(data.join("config.toml").is_file());
         let settings = std::fs::read_to_string(data.join("VERA.INI")).unwrap();
         assert!(settings.contains("HdArt=yes") && settings.contains("Zoom=100"));
         prepare(&two, &data).unwrap();
-        assert_eq!(std::fs::read_link(&link).unwrap(), two.join("Contents/Resources/Mods").join(MOD));
+        assert_eq!(
+            std::fs::read_link(&link).unwrap(),
+            two.join("Contents/Resources/Mods").join(MOD)
+        );
         std::fs::remove_file(&link).unwrap();
         std::fs::create_dir(&link).unwrap();
         prepare(&one, &data).unwrap();
-        assert!(!std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert!(
+            !std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
         std::fs::remove_dir_all(&root).unwrap();
     }
 }
