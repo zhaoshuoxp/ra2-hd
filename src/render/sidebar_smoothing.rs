@@ -31,6 +31,10 @@ pub struct SmoothSource {
     /// Pixels the copy draws as blocks, one flag per pixel of `rgba`; empty
     /// for none.
     sharp: Vec<bool>,
+    /// RA2 HD fork: each piece's cameo name, lettered over the piece's HD
+    /// picture in place of its sharp pixels (`render::ra2hd_cameo_names`);
+    /// empty for none.
+    names: Vec<Option<crate::render::ra2hd_cameo_names::CameoName>>,
 }
 
 impl SmoothSource {
@@ -42,7 +46,22 @@ impl SmoothSource {
             size,
             pieces,
             sharp: Vec::new(),
+            names: Vec::new(),
         }
+    }
+
+    /// RA2 HD fork: the pieces' rectangles, and their names to letter over
+    /// their HD pictures, one per piece (`render::ra2hd_cameo_names`).
+    pub(crate) fn pieces(&self) -> &[[u32; 4]] {
+        &self.pieces
+    }
+
+    pub(crate) fn set_names(
+        &mut self,
+        names: Vec<Option<crate::render::ra2hd_cameo_names::CameoName>>,
+    ) {
+        assert_eq!(names.len(), self.pieces.len());
+        self.names = names;
     }
 
     /// Keep the flagged pixels, one flag per pixel, as blocks in the copy.
@@ -64,11 +83,34 @@ impl SmoothSource {
         let stride = self.size[0] as usize;
         let row = stride * scale;
         let mut out = vec![0; row * self.size[1] as usize * scale * 4];
-        for &piece in &self.pieces {
-            let [x, y, width, _] = piece.map(|value| value as usize);
-            let Some(scaled) = scale_piece(&self.rgba, stride, piece, factor, hd_art) else {
+        // RA2 HD fork: pixels of pieces lettered with their name, whose
+        // retail name stays off.
+        let pixels = self.size[0] as usize * self.size[1] as usize;
+        let mut lettered = vec![false; if self.names.is_empty() { 0 } else { pixels }];
+        let mut faces = crate::render::ra2hd_cameo_names::Faces::default();
+        for (index, &piece) in self.pieces.iter().enumerate() {
+            let [x, y, width, height] = piece.map(|value| value as usize);
+            let Some((mut scaled, hd)) = scale_piece(&self.rgba, stride, piece, factor, hd_art)
+            else {
                 continue;
             };
+            if hd
+                && let Some(Some(name)) = self.names.get(index)
+                && !lettered.is_empty()
+            {
+                if crate::render::ra2hd_cameo_names::letter(
+                    &mut scaled,
+                    width * factor,
+                    height * factor,
+                    factor as f32,
+                    name,
+                    &mut faces,
+                ) {
+                    for line in y..y + height {
+                        lettered[line * stride + x..][..width].fill(true);
+                    }
+                }
+            }
             for (line, pixels) in scaled.chunks_exact(width * factor * 4).enumerate() {
                 for repeat in 0..block {
                     let start = ((y * scale + line * block + repeat) * row + x * scale) * 4;
@@ -88,7 +130,12 @@ impl SmoothSource {
                 }
             }
         }
-        for (index, _) in self.sharp.iter().enumerate().filter(|(_, sharp)| **sharp) {
+        for (index, _) in self
+            .sharp
+            .iter()
+            .enumerate()
+            .filter(|(index, sharp)| **sharp && !lettered.get(*index).copied().unwrap_or(false))
+        {
             let [x, y] = [index % stride, index / stride];
             let pixel = &self.rgba[index * 4..][..4];
             for line in y * scale..(y + 1) * scale {
@@ -165,20 +212,21 @@ const STRENGTH: u16 = 4;
 /// [`STRENGTH`], or with `hd_art` on taken from the pack's picture of it when
 /// there is one. xBR continues a piece's edge pixels past it, so a piece that
 /// tiles or meets another keeps its corners. None for an empty piece.
+/// Also whether the piece took the pack's picture.
 fn scale_piece(
     rgba: &[u8],
     stride: usize,
     piece: [u32; 4],
     factor: usize,
     hd_art: bool,
-) -> Option<Vec<u8>> {
+) -> Option<(Vec<u8>, bool)> {
     let [_, _, width, height] = piece.map(|value| value as usize);
     if width == 0 || height == 0 {
         return None;
     }
     let pixels = piece_pixels(rgba, stride, piece);
     if hd_art && let Some(picture) = hd_picture(&pixels, width, height, factor) {
-        return Some(picture);
+        return Some((picture, true));
     }
     let mut scaled = xbr::scale(&pixels, width, height, factor);
     let row = width * factor;
@@ -191,7 +239,7 @@ fn scale_piece(
             *channel = ((mixed + 5) / 10) as u8;
         }
     }
-    Some(scaled)
+    Some((scaled, false))
 }
 
 fn piece_pixels(rgba: &[u8], stride: usize, piece: [u32; 4]) -> Vec<u8> {

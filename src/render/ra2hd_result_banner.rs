@@ -146,14 +146,14 @@ impl ResultBanner {
 }
 
 /// Whether RA2 HD letters `text` as Chinese (`\p{Script=Han}`).
-fn is_han(text: &str) -> bool {
+pub(super) fn is_han(text: &str) -> bool {
     text.chars().any(|c| {
         matches!(u32::from(c), 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x20000..=0x3134F)
     })
 }
 
 /// The face `text` is lettered in: its bytes and its index in a collection.
-fn face_for(text: &str) -> Option<(std::borrow::Cow<'static, [u8]>, usize)> {
+pub(crate) fn face_for(text: &str) -> Option<(std::borrow::Cow<'static, [u8]>, usize)> {
     use std::borrow::Cow;
     if !is_han(text) {
         return Some((
@@ -191,7 +191,7 @@ fn face_for(text: &str) -> Option<(std::borrow::Cow<'static, [u8]>, usize)> {
 /// The lettering's coverage on a `w` x `h` canvas: `text` at `size` px,
 /// centred on `centre`, its baseline at `baseline`, each glyph widened by
 /// `embolden` px; with the text box's top and bottom (the gradient's span).
-fn coverage(
+pub(crate) fn coverage(
     font: swash::FontRef<'_>,
     text: &str,
     [w, h]: [u32; 2],
@@ -275,7 +275,7 @@ fn blur(mask: &mut [f32], w: usize, h: usize, sigma: f32) {
 }
 
 /// `colour` at `alpha` over the straight-alpha pixel `dst`.
-fn over(dst: &mut [u8], colour: [u8; 3], alpha: f32) {
+pub(crate) fn over(dst: &mut [u8], colour: [u8; 3], alpha: f32) {
     if alpha <= 0.0 {
         return;
     }

@@ -309,6 +309,24 @@ Each topic: what it is for, where it lives, and how to check it still works.
     urban and desert map logs "draw their SHP" and "take their ...
     picture's own canvas" and shows no art problem on screen.
 
+21. **Cameo names lettered live** (phase 2, W1.5, owner's Q6). Retail
+    cameos carry their English name drawn into the picture. With HD art
+    on, a cameo the pack has an RA2 HD picture for gets the type's
+    `UIName=` in the language in use lettered over its bottom band at the
+    sidebar copy's resolution, white with a black outline as RA2 HD does,
+    and the retail name pixels stay off it; the side word (Allied, Soviet,
+    and Yuri but on infantry) is left out to save room (owner decision),
+    a long name narrows to fit or goes on two lines, Latin names in the
+    system's Arial Narrow where there is one
+    (`render/ra2hd_cameo_names.rs`). Hooks: `render/sidebar_smoothing.rs`
+    (`SmoothSource::names`, lettering in `upscale`),
+    `render/sidebar_cameo_atlas.rs` (`name_cameos`),
+    `app/loading/init_helpers.rs` (the names from the rules and the
+    string table), `render/ra2hd_result_banner.rs` (the shared lettering
+    helpers). Check: tests `ra2hd_cameo_names` and `sidebar_smoothing`; a
+    hidden single-player run of `phase2/tools/make_base_map.py`'s map in
+    English and Chinese shows the names on the build icons.
+
 ## Syncing with upstream
 
 `tools/ra2hd/sync_upstream.sh` does the routine part. The fork takes

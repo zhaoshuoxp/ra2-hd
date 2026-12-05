@@ -57,6 +57,7 @@ pub(crate) mod hd_terrain;
 pub(crate) mod hd_ui;
 // RA2 HD fork, phase 2: the main menu's HD radar scene.
 pub(crate) mod hd_menu_scene;
+pub(crate) mod ra2hd_cameo_names;
 pub(crate) mod ra2hd_loading_bezel;
 pub(crate) mod ra2hd_result_banner;
 pub(crate) mod ra2hd_shell_art;

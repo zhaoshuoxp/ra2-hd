@@ -717,7 +717,23 @@ pub(crate) fn finish_presentation_assets(
             Err(_) => log::debug!("{cameo_mix} not found (optional)"),
         }
     }
-    let sidebar_cameo_atlas = build_sidebar_cameo_atlas(gpu, batch, asset_manager, Some(rules));
+    let mut sidebar_cameo_atlas = build_sidebar_cameo_atlas(gpu, batch, asset_manager, Some(rules));
+    // RA2 HD fork (Q6): cameo names lettered live over the HD cameos.
+    if let Some(atlas) = sidebar_cameo_atlas.as_mut() {
+        atlas.name_cameos(|type_id, superweapon| {
+            use crate::rules::object_type::ObjectCategory;
+            let (ui_name, person) = if superweapon {
+                (rules.super_weapons.get(type_id)?.ui_name.as_deref(), false)
+            } else {
+                let object = rules.object(type_id)?;
+                let person = object.category == ObjectCategory::Infantry;
+                (object.ui_name.as_deref(), person)
+            };
+            let text = crate::assets::csf_file::type_ui_name(ui_name?.into(), csf.as_ref());
+            let short = crate::render::ra2hd_cameo_names::short_name(text.trim(), person);
+            Some(short.to_owned())
+        });
+    }
     let match_layout_ini = read_match_layouts(asset_manager);
     #[cfg(feature = "phobos")]
     let uimd_bytes = asset_manager.get_ref("UIMD.INI");

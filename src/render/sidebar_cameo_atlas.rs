@@ -70,6 +70,49 @@ impl SidebarCameoAtlas {
         );
     }
 
+    /// RA2 HD fork: letter each cameo's name, `name` its type's text, over
+    /// its HD picture in the HD sidebar copy (`render::ra2hd_cameo_names`).
+    pub(crate) fn name_cameos(&mut self, name: impl Fn(&str, bool) -> Option<String>) {
+        let size = [self.texture.width, self.texture.height];
+        let entry = |superweapon: bool| {
+            move |(type_id, entry): (&String, &SidebarCameoEntry)| {
+                (
+                    (type_id.clone(), superweapon),
+                    entry.uv_origin,
+                    entry.canvas_size,
+                    entry.crop_origin,
+                )
+            }
+        };
+        let entries: Vec<_> = self
+            .entries
+            .iter()
+            .map(entry(false))
+            .chain(self.alt_entries.iter().map(entry(false)))
+            .chain(self.superweapon_entries.iter().map(entry(true)))
+            .collect();
+        let mut keyed = HashMap::new();
+        let flat = entries
+            .into_iter()
+            .map(|((type_id, superweapon), uv, canvas, crop)| {
+                let key = format!("{}{type_id}", if superweapon { "\u{1}" } else { "" });
+                keyed.insert(key.clone(), (type_id, superweapon));
+                (key, uv, canvas, crop)
+            });
+        let flat: Vec<_> = flat.collect();
+        let names = crate::render::ra2hd_cameo_names::piece_names(
+            self.smooth_source.pieces(),
+            size,
+            flat.into_iter(),
+            |key| {
+                let (type_id, superweapon) = keyed.get(key)?;
+                name(type_id, *superweapon)
+            },
+        );
+        self.smooth_source.set_names(names);
+        self.smooth = None;
+    }
+
     /// The texture the sidebar draws its cameos from: the smooth copy when
     /// there is one. It keeps the atlas's layout, so entries map unchanged.
     pub fn sidebar_texture(&self) -> &BatchTexture {

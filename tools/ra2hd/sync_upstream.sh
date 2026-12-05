@@ -21,7 +21,7 @@ runs="${RA2HD_RUNS:-$HOME/RA2HD/phase1/work/runs.noindex/sync}"
 tests="sprite_atlas picture_atlas hd_terrain overlay_atlas bridge_atlas hd_art asset_manager
   options_profile upscale_pass redraw_gate frame_pacer architecture_guards ra2hd_app display_scale
   hd_ui hd_text shell_surface_present text_engine bit_font ra2hd_fitted_tests hd_menu_scene ra2hd_loading_bezel ra2hd_wide_category_tests ra2hd_shell_art ra2hd_result_banner ra2hd_text_tests
-  ra2hd_theater_pictures"
+  ra2hd_theater_pictures ra2hd_cameo_names sidebar_smoothing"
 
 check() {
   local stamp out
