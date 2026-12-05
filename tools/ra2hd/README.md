@@ -188,3 +188,11 @@ problem), often differently.
   the lazy page iterator). Fidelity held (HD and no-HD digests identical
   over 3100 ticks; they differ from before the sync because upstream
   changed the AI and rules).
+- 2026-12-04 (second sync, start of phase 2): upstream `e73167f97` (PR
+  #5676, 20 merges since the first sync) merged cleanly, no conflicts. The
+  upstream PRs that touched fork files were about replays, library checks
+  and online INI caching; none overlaps a topic. Fork tests passed;
+  fidelity held over 3100 ticks. Captures differ from the phase-1 sign-off
+  by about as much in retail as in HD (upstream changed the AI, so the
+  battle differs); the HD views were read and look right. From this sync
+  on, `--check` keeps its captures in the runs folder for the next compare.
