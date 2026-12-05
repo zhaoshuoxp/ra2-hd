@@ -291,6 +291,9 @@ pub struct LoadingScreenAtlas {
     /// VERA: the player's own picture, which a wide window shows instead of
     /// the country's background ([`LoadingScreenArtInput::background_name`]).
     pub(crate) wide_picture: Option<crate::render::movie_backdrop::MovieBackdrop>,
+    /// RA2 HD fork, phase 2: whether a wide window with no picture of the
+    /// player's own stretches the standard art's frame to its edges.
+    pub(crate) bezel_fill: bool,
     pub background: Option<LoadingScreenEntry>,
     pub progress_frame0: LoadingScreenEntry,
     /// Source-node order, matching ProgressScreen643C0B's row iteration.
@@ -461,6 +464,7 @@ pub fn build_loading_screen_atlas_with_composition<'a>(
     Some(LoadingScreenAtlas {
         texture,
         wide_picture: None,
+        bezel_fill: false,
         background: background_label.and_then(|label| by_label.get(&label).copied()),
         progress_frame0: *by_label.get("progbarm.shp")?,
         participants: participant_labels
@@ -509,6 +513,7 @@ pub fn build_campaign_loading_screen_atlas(
     Some(LoadingScreenAtlas {
         texture,
         wide_picture: None,
+        bezel_fill: false,
         background: Some(*by_label.get(CAMPAIGN_BACKGROUND_LABEL)?),
         progress_frame0: *by_label.get(CAMPAIGN_PROGRESS_LABEL)?,
         participants: Vec::new(),

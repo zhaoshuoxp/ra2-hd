@@ -467,14 +467,31 @@ fn build_native_loading_instances(
         // Standard art hangs off the same base origin as its row and copy,
         // mapped through the scale as they are.
         let [x, y] = scale.scale_point(base_origin);
-        push_entry_scaled(
-            &mut instances,
-            background,
-            [x as f32, y as f32],
-            scale.art_size(background.pixel_size[0], background.pixel_size[1]),
-            BACKGROUND_DEPTH,
-            [1.0; 3],
-        );
+        let size = scale.art_size(background.pixel_size[0], background.pixel_size[1]);
+        // RA2 HD fork, phase 2: the frame stretched to a wide window's edges.
+        let bezel = (atlas.bezel_fill && is_wide(scale))
+            .then(|| {
+                crate::render::ra2hd_loading_bezel::bezel_quads(
+                    background,
+                    [x as f32, y as f32],
+                    size,
+                    scale.window().w as f32,
+                    BACKGROUND_DEPTH,
+                )
+            })
+            .flatten();
+        if let Some(bezel) = bezel {
+            instances.extend(bezel);
+        } else {
+            push_entry_scaled(
+                &mut instances,
+                background,
+                [x as f32, y as f32],
+                size,
+                BACKGROUND_DEPTH,
+                [1.0; 3],
+            );
+        }
     }
 
     if campaign.is_none()

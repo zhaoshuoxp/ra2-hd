@@ -195,6 +195,23 @@ Each topic: what it is for, where it lives, and how to check it still works.
     capture with `--mod RA2HD --wide-main-menu` and `VERA20K_HD_ART=1` at
     2560x1600, 2560x1440 and 3440x1440 shows the scene edge to edge.
 
+15. **Wide loading screen** (phase 2, W1.4). With the HD interface and the
+    Widescreen Menus on, a window wider than 4:3 with no picture of the
+    player's own (`widescreen/loading__<art>.png`) no longer shows the
+    800x600 loading art between black bars: the art's metal frame (columns
+    `0..10` and `790..800`) moves out to the window's edges and one plain
+    column beside each frame stretches over the gap, so the top rail, the
+    bottom rail and the title strip run to the edges. The middle keeps its
+    place under the map preview, the copy and the rows
+    (`render/ra2hd_loading_bezel.rs`). Other art widths, the campaign
+    loading screen and a player's own picture stay upstream's. Hooks:
+    `render/loading_screen_chrome.rs` (`bezel_fill`),
+    `app/loading/pump.rs` (sets it), `app/loading/pump/render.rs`
+    (`build_native_loading_instances`), `render/mod.rs`. Check: tests
+    `ra2hd_loading_bezel`; a `skirmish-loading-first-frame` capture with
+    `--mod RA2HD --wide-main-menu` and `VERA20K_HD_ART=1` at 2560x1600,
+    3440x1440 and 1920x1080 has no black bars.
+
 ## Syncing with upstream
 
 `tools/ra2hd/sync_upstream.sh` does the routine part. The fork takes

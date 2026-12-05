@@ -3269,6 +3269,9 @@ pub(crate) fn ensure_native_loading_atlas(
         &participant_art,
     )
     .map(|atlas| LoadingScreenAtlas {
+        // RA2 HD fork, phase 2: the HD interface closes the frame around a
+        // wide window (`render/ra2hd_loading_bezel.rs`).
+        bezel_fill: shell_layout.wide() && renderer.batch_renderer.hd_menus(),
         wide_picture,
         ..atlas
     });
