@@ -256,6 +256,34 @@ fn advance(font: swash::FontRef<'_>, text: &str, size: f32) -> f32 {
 /// The system's condensed Latin face, where it has one.
 const NARROW: &str = "/System/Library/Fonts/Supplemental/Arial Narrow.ttf";
 
+/// Rows at the bottom of a 48-row retail cameo that hold its own name.
+const RETAIL_NAME_ROWS: usize = 11;
+
+/// Cover the retail name in the bottom rows of a `width` x `height` cameo
+/// scaled by `factor` (one with no RA2 HD picture): the rows above are
+/// mirrored down over it and darkened towards the bottom edge, so the
+/// lettered name reads as on an HD cameo.
+pub(crate) fn cover_retail_name(rgba: &mut [u8], width: usize, height: usize, factor: usize) {
+    let band = RETAIL_NAME_ROWS * factor;
+    if rgba.len() != width * height * 4 || height <= 2 * band {
+        return;
+    }
+    let top = height - band;
+    let row = width * 4;
+    for line in top..height {
+        let mirrored = 2 * top - line - 1;
+        let shade = 1.0 - 0.45 * (line - top + 1) as f32 / band as f32;
+        let (above, below) = rgba.split_at_mut(line * row);
+        let source = &above[mirrored * row..][..row];
+        for (dst, src) in below[..row].chunks_exact_mut(4).zip(source.chunks_exact(4)) {
+            for channel in 0..3 {
+                dst[channel] = (f32::from(src[channel]) * shade).round() as u8;
+            }
+            dst[3] = dst[3].max(src[3]);
+        }
+    }
+}
+
 /// The faces names are lettered in, each read from disk on its first use
 /// and kept for the rest of one lettering pass.
 #[derive(Default)]
@@ -286,6 +314,27 @@ impl Faces {
 #[cfg(test)]
 mod ra2hd_cameo_names_tests {
     use super::*;
+
+    #[test]
+    fn a_retail_name_is_covered_by_the_picture_above_it() {
+        let (w, h, factor) = (4, 48, 1);
+        let mut rgba = vec![0u8; w * h * 4];
+        for line in 0..h {
+            let value = if line >= h - RETAIL_NAME_ROWS {
+                255
+            } else {
+                100
+            };
+            for pixel in rgba[line * w * 4..][..w * 4].chunks_exact_mut(4) {
+                pixel.copy_from_slice(&[value, value, value, 255]);
+            }
+        }
+        cover_retail_name(&mut rgba, w, h, factor);
+        let at = |line: usize| rgba[line * w * 4];
+        assert_eq!(at(h - RETAIL_NAME_ROWS - 1), 100);
+        assert!(at(h - RETAIL_NAME_ROWS) <= 100);
+        assert!(at(h - 1) < at(h - RETAIL_NAME_ROWS));
+    }
 
     #[test]
     fn each_piece_takes_its_cameos_name_once() {

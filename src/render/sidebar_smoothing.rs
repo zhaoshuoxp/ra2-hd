@@ -94,10 +94,18 @@ impl SmoothSource {
             else {
                 continue;
             };
-            if hd
-                && let Some(Some(name)) = self.names.get(index)
+            if let Some(Some(name)) = self.names.get(index)
                 && !lettered.is_empty()
             {
+                // A retail cameo's own name is covered first.
+                if !hd {
+                    crate::render::ra2hd_cameo_names::cover_retail_name(
+                        &mut scaled,
+                        width * factor,
+                        height * factor,
+                        factor,
+                    );
+                }
                 if crate::render::ra2hd_cameo_names::letter(
                     &mut scaled,
                     width * factor,

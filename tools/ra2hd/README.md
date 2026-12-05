@@ -315,7 +315,10 @@ Each topic: what it is for, where it lives, and how to check it still works.
     on, a cameo the pack has an RA2 HD picture for gets the type's
     `UIName=` in the language in use lettered over its bottom band at the
     sidebar copy's resolution, white with a black outline as RA2 HD does,
-    and the retail name pixels stay off it; the side word (Allied, Soviet,
+    and the retail name pixels stay off it (a cameo with no RA2 HD picture
+    keeps its retail picture, its own name covered by the rows above it,
+    and is lettered too; `phase2/tools/convert_ui.py`'s `CAMEO_BY_EYE`
+    matches the cameos RA2 HD redrew too freely); the side word (Allied, Soviet,
     and Yuri but on infantry) is left out to save room (owner decision),
     a long name narrows to fit or goes on two lines, Latin names in the
     system's Arial Narrow where there is one
