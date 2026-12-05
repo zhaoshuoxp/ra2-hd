@@ -332,6 +332,19 @@ pub(crate) fn sidebar_frame(
     }
 }
 
+/// RA2 HD fork, phase 2: whether the HD interface is on (the HUD's display
+/// scale, `app::display_scale`; the HD menus and text, `render::hd_ui`):
+/// with HD art, and in a capture only when `VERA20K_HD_ART=1` asks, so
+/// captures keep the original presentation byte for byte.
+pub(crate) fn hd_ui_on(
+    platform: &PlatformState,
+    settings: &crate::app::persistence::options_profile::RetailOptionsProfile,
+) -> bool {
+    hd_art_on(settings).0
+        && (platform.capture.choices().is_none()
+            || crate::render::hd_switch::env_override().is_some_and(|(on, _)| on))
+}
+
 /// Whether HD art is on (`render::hd_switch`), and whether its debug tint is: the
 /// `VERA20K_HD_ART` capture override, else `[VERA] HdArt=`, which the Options
 /// list and the HD art key (Page Up) set. Either way only with an HD art pack
@@ -366,7 +379,7 @@ pub(crate) fn sidebar_frame_for(
     // RA2 HD fork, phase 2: with HD art, the HUD's display scale.
     if let Some(percent) = crate::app::display_scale::sidebar_percent(
         settings,
-        platform.capture.choices().is_none() && hd_art_on(settings).0,
+        hd_ui_on(platform, settings),
         width,
         height,
     ) {

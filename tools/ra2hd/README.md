@@ -110,7 +110,8 @@ Each topic: what it is for, where it lives, and how to check it still works.
    choose the game folder once, play a skirmish, quit, reopen: the HD art
    and the options are kept.
 
-10. **Display scale** (phase 2, W1.2). With HD art on, outside captures,
+10. **Display scale** (phase 2, W1.2). With HD art on (in a capture only
+    with `VERA20K_HD_ART=1`, `app/state.rs` `hd_ui_on`),
     the HUD follows RA2 HD's 900-pixel reference height: the sidebar and
     command bar take `frame height / 900` (never below 100) times the
     Sidebar size's step (Normal 1, Large 1.25, Extra Large 1.5) as their

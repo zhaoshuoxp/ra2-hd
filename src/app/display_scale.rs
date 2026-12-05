@@ -17,8 +17,9 @@
 //! window divided by the Options zoom, so `frame height / 900` is the same
 //! HUD size in the window at every Options zoom.
 //!
-//! With HD art off, or in a capture, nothing here applies: the original
-//! sizes stay byte for byte. Presentation only: no value here reaches the
+//! With HD art off, or in a capture that does not ask with
+//! `VERA20K_HD_ART=1` (`app::state::hd_ui_on`), nothing here applies: the
+//! original sizes stay byte for byte. Presentation only: no value here reaches the
 //! simulation, a save or the network.
 
 use crate::app::persistence::options_profile::RetailOptionsProfile;
