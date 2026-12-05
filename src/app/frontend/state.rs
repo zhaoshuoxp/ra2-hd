@@ -27,6 +27,9 @@ pub(crate) struct FrontendState {
     /// (`render::hd_menu_scene`), drawn in place of the movie on the wide
     /// page with the HD interface.
     pub(crate) hd_menu_scene: crate::render::hd_menu_scene::HdMenuSceneSlot,
+    /// RA2 HD fork, phase 2 (Q3): the RA2HD app's startup edition page
+    /// (`app::ra2hd_edition_page`), over the main menu until a pick.
+    pub(crate) ra2hd_edition_page: crate::app::ra2hd_edition_page::EditionPage,
     pub(crate) main_menu_movie_identity:
         Option<crate::app::frontend::main_menu_shell_render::Ra2tsMovieSessionIdentity>,
     pub(crate) main_menu_movie_clock: super::main_menu_shell_render::MenuMovieClock,

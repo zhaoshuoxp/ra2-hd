@@ -988,6 +988,43 @@ fn render_main_menu<R>(
             destination,
         );
     }
+    // RA2 HD fork, phase 2 (Q3): the RA2HD app's startup edition page over
+    // the menu until a pick.
+    if frontend
+        .ra2hd_edition_page
+        .prepare(renderer, strings, settings.ra2_mode())
+    {
+        let cursor = crate::app::frontend::shell_pass::top_software_cursor(
+            platform,
+            renderer,
+            shell_art,
+            frontend,
+            movie_player,
+            movies,
+            shell_layout,
+            match_state,
+            rules_source,
+            shell_rules,
+            settings,
+            saved_games,
+            0.0001,
+        );
+        if let Some(draws) = frontend.ra2hd_edition_page.draws() {
+            crate::app::frontend::shell_pass::encode_shell_pass_over_page(
+                renderer,
+                encoder,
+                destination,
+                "RA2HD edition page",
+                crate::app::frontend::shell_pass::ShellComposition {
+                    draws: &draws,
+                    text: &[],
+                    cursor,
+                    effects: None,
+                    smooth_art: false,
+                },
+            );
+        }
+    }
     Ok(true)
 }
 

@@ -2897,7 +2897,9 @@ impl App {
         );
     }
 
-    fn confirm_edition_switch(state: &mut AppState, ra2: bool) {
+    // RA2 HD fork, phase 2 (Q3): also the startup edition page's pick
+    // (`app::ra2hd_edition_page`).
+    pub(crate) fn confirm_edition_switch(state: &mut AppState, ra2: bool) {
         let settings_dir = state
             .config
             .game_config()

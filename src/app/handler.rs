@@ -2849,6 +2849,57 @@ impl ApplicationHandler for App {
                 _ => state.platform.redraw_gate.note_input(),
             }
         }
+        // RA2 HD fork, phase 2 (Q3): the startup edition page takes the
+        // pointer's buttons and the keys while it is up.
+        if let Some(state) = self.state.as_mut() {
+            use crate::app::ra2hd_edition_page::PageEvent;
+            let ra2_mode = state.settings.ra2_mode();
+            match state
+                .frontend
+                .ra2hd_edition_page
+                .window_event(&event, ra2_mode)
+            {
+                PageEvent::Passed => {}
+                PageEvent::Taken => {
+                    state.platform.window.request_redraw();
+                    return;
+                }
+                PageEvent::Language(tag) => {
+                    let rules_source = crate::app::shell_rules::RulesSource::of(
+                        state.frontend.shell_route,
+                        &state.frontend.screen,
+                    );
+                    if crate::app::shell_main_menu::use_language(
+                        &mut state.frontend,
+                        &mut state.maps,
+                        &mut state.match_state,
+                        rules_source,
+                        &state.shell_rules,
+                        &mut state.strings,
+                        &tag,
+                    ) {
+                        state.settings.choose_language(tag);
+                    }
+                    state.platform.window.request_redraw();
+                    return;
+                }
+                PageEvent::Edition(ra2) => {
+                    let settings_dir = state
+                        .config
+                        .game_config()
+                        .map(|config| config.paths.settings_dir().to_path_buf());
+                    if state.frontend.ra2hd_edition_page.close_for_edition(
+                        ra2,
+                        ra2_mode,
+                        settings_dir.as_deref(),
+                    ) {
+                        Self::confirm_edition_switch(state, ra2);
+                    }
+                    state.platform.window.request_redraw();
+                    return;
+                }
+            }
+        }
         // docs/en/sim-thread.md: an event may write the world, which takes it
         // back from a tick still on the simulation thread. The browser's main
         // thread cannot wait for that, and on desktop the wait would hold the

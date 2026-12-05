@@ -130,6 +130,8 @@ mod recent_replays;
 #[cfg(any(feature = "telemetry-dashboard", feature = "perf"))]
 pub(crate) mod process_stats;
 pub(crate) mod radar_movie;
+// RA2 HD fork, phase 2 (Q3): the RA2HD app's startup edition page.
+pub(crate) mod ra2hd_edition_page;
 pub(crate) mod random_map_file;
 #[cfg(all(test, tests_app))]
 mod random_map_lifecycle_tests;

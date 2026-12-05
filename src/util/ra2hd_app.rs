@@ -48,6 +48,11 @@ fn bundle_of(executable: &Path) -> Option<PathBuf> {
         .then(|| app.to_path_buf())
 }
 
+/// Whether this process is the RA2HD app's program.
+pub fn running() -> bool {
+    bundle().is_some()
+}
+
 /// The RA2HD app's data folder below `home`; None outside the bundle.
 pub fn data_folder(home: &Path) -> Option<PathBuf> {
     bundle().map(|_| data_folder_below(home))
