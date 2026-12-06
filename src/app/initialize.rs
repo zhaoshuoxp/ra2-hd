@@ -557,8 +557,13 @@ impl App {
                 let (w, h) = value.split_once('x')?;
                 Some((w.trim().parse::<u32>().ok()?, h.trim().parse::<u32>().ok()?))
             });
+        // RA2 HD fork, phase 2 (owner): the RA2HD app's edition picker is a
+        // window of its own size, never full screen (`util::ra2hd_app`).
+        let ra2hd_picker = !capture && !hidden_spawn_window && crate::util::ra2hd_app::picks();
         let inner_size: winit::dpi::Size = if let Some((w, h)) = hidden_size {
             PhysicalSize::new(w, h).into()
+        } else if ra2hd_picker {
+            winit::dpi::LogicalSize::new(1280, 720).into()
         } else if capture {
             PhysicalSize::new(window_width, window_height).into()
         } else {
@@ -576,8 +581,11 @@ impl App {
             }
             _ => Vec::new(),
         };
-        let fullscreen = (!capture && !hidden_spawn_window && options_profile.full_screen())
-            .then(|| super::display_target::fullscreen_for(&displays, options_profile.display()));
+        let fullscreen = (!capture
+            && !hidden_spawn_window
+            && !ra2hd_picker
+            && options_profile.full_screen())
+        .then(|| super::display_target::fullscreen_for(&displays, options_profile.display()));
         // A hidden run's window has a title of its own, so a second launch's
         // single-instance search (`util::single_instance`) finds the player's.
         let title = if capture {
@@ -591,7 +599,7 @@ impl App {
         let mut window_attrs: WindowAttributes = WindowAttributes::default()
             .with_title(title)
             .with_inner_size(inner_size)
-            .with_resizable(!capture)
+            .with_resizable(!capture && !ra2hd_picker)
             .with_fullscreen(fullscreen)
             .with_visible(window_visible && !show_when_placed)
             .with_active(window_visible);
@@ -918,7 +926,10 @@ impl App {
         // `[VERA] SkipIntro=` starts straight at the main menu: no logo, no
         // splash and no first-run intro, which stays due for a later start.
         // The load then runs behind the black frame presented below.
-        let play_startup = process_movies && !options_profile.skip_intro();
+        // RA2 HD fork: the RA2HD app's edition picker skips them too; the
+        // game copy it starts plays them (`util::ra2hd_app`).
+        let play_startup =
+            process_movies && !options_profile.skip_intro() && !crate::util::ra2hd_app::picks();
         let mut startup_splash = if play_startup {
             startup_asset_manager.as_ref().and_then(|assets| {
                 startup_splash::StartupSplashPresentation::build(

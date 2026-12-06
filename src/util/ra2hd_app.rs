@@ -18,6 +18,15 @@
 //!   every launch, so a moved or rebuilt app is still found. A real folder
 //!   there is the player's own and is left alone.
 //!
+//! The app runs as one of two copies (owner, 2026-12-05). Opened by hand,
+//! it is the edition picker: a window, never full screen, with the startup
+//! edition page (`app::ra2hd_edition_page`) and nothing else. A pick saves
+//! the edition, leaves a play marker ([`queue_play`]) and starts the app
+//! again; that next copy claims the marker ([`plays`]) and is the game,
+//! full screen as the settings say, with the EA logo and splash, and no
+//! edition switch on the main menu. Leaving the game, any ordinary way,
+//! starts the picker again (`entry::finish`); closing the picker quits.
+//!
 //! Outside that bundle (cargo runs, the bench, other platforms) nothing here
 //! changes anything.
 
@@ -54,6 +63,55 @@ pub fn running() -> bool {
     bundle().is_some()
 }
 
+/// The marker a pick leaves for the next copy, in the data folder.
+const PLAY_NEXT: &str = "play-next";
+/// The marker naming the game copy, by its process ID.
+const PLAYING: &str = "playing";
+
+/// The data folder; None outside the bundle.
+fn data() -> Option<PathBuf> {
+    running()
+        .then(|| crate::util::config::default_settings_dir().ok())
+        .flatten()
+}
+
+/// Whether this process is the RA2HD app's game copy: it claimed a pick's
+/// play marker as it started.
+pub fn plays() -> bool {
+    data().is_some_and(|data| holds_play(&data, std::process::id()))
+}
+
+/// Whether this process is the RA2HD app's edition picker.
+pub fn picks() -> bool {
+    running() && !plays()
+}
+
+fn holds_play(data: &Path, pid: u32) -> bool {
+    std::fs::read_to_string(data.join(PLAYING)).is_ok_and(|held| held.trim() == pid.to_string())
+}
+
+/// Leave the play marker for the copy the picker starts next.
+pub fn queue_play() -> std::io::Result<()> {
+    let Some(data) = data() else {
+        return Ok(());
+    };
+    std::fs::write(data.join(PLAY_NEXT), b"")
+}
+
+/// At startup: claim a pick's marker as process `pid`, which makes this
+/// copy the game. A copy started by hand finds none and is the picker; the
+/// game copy that is gone may still be named, by a process ID no longer
+/// running.
+fn claim_play(data: &Path, pid: u32) -> std::io::Result<bool> {
+    let next = data.join(PLAY_NEXT);
+    if !next.exists() {
+        return Ok(false);
+    }
+    std::fs::write(data.join(PLAYING), pid.to_string())?;
+    std::fs::remove_file(next)?;
+    Ok(true)
+}
+
 /// The RA2HD app's data folder below `home`; None outside the bundle.
 pub fn data_folder(home: &Path) -> Option<PathBuf> {
     bundle().map(|_| data_folder_below(home))
@@ -72,6 +130,14 @@ pub fn prepare_data_folder() {
     };
     if let Err(error) = prepare(&app, Path::new(".")) {
         log::warn!("RA2HD app: could not prepare the data folder: {error:#}");
+    }
+    let Some(data) = data() else {
+        return;
+    };
+    match claim_play(&data, std::process::id()) {
+        Ok(true) => log::info!("RA2HD app: the game copy"),
+        Ok(false) => log::info!("RA2HD app: the edition picker"),
+        Err(error) => log::warn!("RA2HD app: could not read the play marker: {error}"),
     }
 }
 
@@ -161,6 +227,28 @@ mod tests {
         assert!(bundle_of(&app.join("Contents/MacOS/VERA20K")).is_none());
         assert!(bundle_of(Path::new("/tmp/target/release/RA2HD")).is_none());
         assert!(bundle_of(Path::new("/tmp/RA2HD.app/MacOS/RA2HD")).is_none());
+    }
+
+    #[test]
+    fn a_pick_marks_the_next_copy_only() {
+        let data = std::env::temp_dir().join(format!("ra2hd_play_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        std::fs::create_dir_all(&data).unwrap();
+        assert!(!claim_play(&data, 8).unwrap(), "no pick: the picker");
+        assert!(!holds_play(&data, 8));
+        queue_marker(&data);
+        assert!(claim_play(&data, 9).unwrap(), "a pick: the game");
+        assert!(holds_play(&data, 9) && !data.join(PLAY_NEXT).exists());
+        assert!(
+            !claim_play(&data, 10).unwrap(),
+            "the next copy by hand picks"
+        );
+        assert!(!holds_play(&data, 10));
+        std::fs::remove_dir_all(&data).unwrap();
+    }
+
+    fn queue_marker(data: &Path) {
+        std::fs::write(data.join(PLAY_NEXT), b"").unwrap();
     }
 
     #[test]

@@ -357,6 +357,11 @@ pub fn finish(result: Result<RunEnd>) -> Result<i32> {
     }
     log::logger().flush();
     let RunEnd { status, restart } = result?;
+    // RA2 HD fork, phase 2 (owner): leaving the RA2HD app's game copy goes
+    // back to its edition picker (`util::ra2hd_app`).
+    let restart = restart.or_else(|| {
+        crate::util::ra2hd_app::plays().then_some(crate::app::restart::Restart::Edition)
+    });
     if status == 0
         && let Some(restart) = restart
     {

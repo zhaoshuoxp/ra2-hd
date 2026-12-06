@@ -17,6 +17,12 @@ pub(crate) const HAS_EDITION_SWITCH: bool = !cfg!(any(
     target_os = "android",
     all(target_arch = "wasm32", target_os = "unknown")
 ));
+/// Whether the main menu offers the edition switch: where the platform can
+/// restart, but not in the RA2HD app, whose edition picker is the only way
+/// to change it (RA2 HD fork, phase 2; `util::ra2hd_app`).
+pub(crate) fn has_edition_switch() -> bool {
+    HAS_EDITION_SWITCH && !crate::util::ra2hd_app::running()
+}
 /// VERA-only id, outside the retail controls on this dialog.
 pub(super) const SWITCH_EDITION: u16 = 0x7FA0;
 pub(super) const REPLAYS: u16 = 0x7FA1;
@@ -58,7 +64,7 @@ impl MainMenuControlId {
             REPLAYS => Self::Replays,
             0x0686 => Self::MoviesAndCredits0x686,
             0x055C => Self::Options0x55c,
-            SWITCH_EDITION if HAS_EDITION_SWITCH => Self::SwitchEdition,
+            SWITCH_EDITION if has_edition_switch() => Self::SwitchEdition,
             0x03EE => Self::ExitGame0x3ee,
             _ => return None,
         })
@@ -201,7 +207,7 @@ mod tests {
             pressed(&c),
             Some(MainMenuControlId::SinglePlayer0x683.resource_id())
         );
-        if HAS_EDITION_SWITCH {
+        if has_edition_switch() {
             down(&mut c, 700, 493);
             assert_eq!(pressed(&c), Some(SWITCH_EDITION));
             assert_eq!(

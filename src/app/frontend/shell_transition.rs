@@ -188,7 +188,7 @@ impl ShellSlideKind {
         }
         .column(rows);
         if self == Self::MainMenu {
-            column.button_above_back = crate::ui::main_menu_shell::HAS_EDITION_SWITCH;
+            column.button_above_back = crate::ui::main_menu_shell::has_edition_switch();
         }
         column
     }
@@ -995,7 +995,7 @@ mod tests {
         );
         assert_eq!(
             ShellSlideKind::MainMenu.column(9, None).button_above_back,
-            crate::ui::main_menu_shell::HAS_EDITION_SWITCH
+            crate::ui::main_menu_shell::has_edition_switch()
         );
         assert_eq!(
             top_and_bottom(ShellSlideKind::Mods),

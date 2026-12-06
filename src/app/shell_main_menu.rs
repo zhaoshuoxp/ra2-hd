@@ -2919,6 +2919,13 @@ impl App {
             );
             return;
         }
+        // The RA2HD app's edition picker starts the game copy
+        // (`util::ra2hd_app`).
+        if crate::util::ra2hd_app::picks()
+            && let Err(error) = crate::util::ra2hd_app::queue_play()
+        {
+            log::warn!("RA2HD app: could not leave the play marker: {error}");
+        }
 
         state
             .exit

@@ -2,13 +2,15 @@
 //!
 //! RA2 HD opens on a page that asks which game to play, Red Alert 2 or
 //! Yuri's Revenge (`EditionSelect.tsx`): the two box covers with their names,
-//! a language choice and the copyright lines. The RA2HD app shows the same
-//! page over the main menu the first time the menu comes up in a launch. The
-//! edition in use goes on to the menu; the other one is saved and the game
-//! starts again in it, as the main menu's edition switch does
-//! (`App::confirm_edition_switch`, docs/en/ra2-mode.md), and that next launch
-//! goes straight to the menu. A language button puts the interface language
-//! in use at once, as the Options page's list does, and keeps it.
+//! a language choice and the copyright lines. The RA2HD app's edition picker
+//! (`util::ra2hd_app`, a window that skips the intro) shows the same page
+//! over the main menu as soon as the menu comes up, and it never closes
+//! there: a pick of either edition saves it and starts the game copy in it,
+//! as the main menu's edition switch starts the game again
+//! (`App::confirm_edition_switch`, docs/en/ra2-mode.md). The game copy
+//! never shows the page and has no edition switch; leaving it starts the
+//! picker again (owner, 2026-12-05). A language button puts the interface
+//! language in use at once, as the Options page's list does, and keeps it.
 //!
 //! The page is composed on the CPU at the window's size, in RA2 HD's colours
 //! and proportions, from the mod's `hd_art/ui/edition` covers and its labels
@@ -73,12 +75,12 @@ pub(crate) struct EditionPage {
 const LANGUAGE_ORDER: [&str; 3] = ["zh-CN", "zh-TW", "en"];
 
 impl EditionPage {
-    /// The page a launch starts with: open in the RA2HD app on every start,
-    /// the one a pick of the other edition makes too (owner, 2026-12-05),
-    /// but not in a capture unless `VERA20K_RA2HD_EDITION_PAGE=1`.
+    /// The page a launch starts with: open in the RA2HD app's edition
+    /// picker (owner, 2026-12-05), but not in a capture unless
+    /// `VERA20K_RA2HD_EDITION_PAGE=1`.
     pub(crate) fn at_startup(capture: bool) -> Self {
         let forced = std::env::var_os("VERA20K_RA2HD_EDITION_PAGE").is_some_and(|v| v == "1");
-        let open = forced || (crate::util::ra2hd_app::running() && !capture);
+        let open = forced || (crate::util::ra2hd_app::picks() && !capture);
         if open {
             log::info!("RA2HD app: the startup edition page");
         }
@@ -679,12 +681,13 @@ impl EditionPage {
         }
     }
 
-    /// Close the page on a pick of `ra2`. True when that is not the edition
-    /// in use (`ra2_mode`) and the app must start again in it.
+    /// Close the page on a pick of `ra2`. True when the app must start
+    /// again in it: always in the RA2HD app's edition picker, else when it
+    /// is not the edition in use (`ra2_mode`).
     pub(crate) fn close_for_edition(&mut self, ra2: bool, ra2_mode: bool) -> bool {
         self.open = false;
         self.composed = None;
-        if ra2 == ra2_mode {
+        if ra2 == ra2_mode && !crate::util::ra2hd_app::picks() {
             log::info!("RA2HD edition page: on in the edition in use");
             return false;
         }

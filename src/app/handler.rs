@@ -433,6 +433,11 @@ impl App {
             return;
         }
         let full_screen = platform.window.fullscreen().is_some();
+        // RA2 HD fork: the RA2HD app's edition picker is always a window;
+        // the saved Full Screen choice is the game copy's.
+        if !full_screen && crate::util::ra2hd_app::picks() {
+            return;
+        }
         #[cfg(target_os = "macos")]
         if !full_screen {
             show_menu_bar_and_dock_after_full_screen();

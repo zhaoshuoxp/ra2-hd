@@ -347,25 +347,38 @@ Each topic: what it is for, where it lives, and how to check it still works.
     trigger running action 33 for supers 10 and 11 opens on the Defense
     tab and shows the superweapon names.
 
-22. **Startup edition page** (phase 2, owner's Q3). The RA2HD app opens
-    on RA2 HD's edition page over the main menu: the two box covers
-    (`hd_art/ui/edition`, `phase2/tools/convert_edition_page.py`), the
-    heading, language buttons and copyright lines (RA2 HD's `HD:` labels,
-    which `convert_text.py` keeps for it). The edition in use goes on to
-    the menu; the other is saved and the game starts again in it through
-    the main menu's edition switch, a new start with the EA logo, the
-    loading splash and the page again (owner, 2026-12-05)
-    (`app/ra2hd_edition_page.rs`). Hooks: `app/frontend/state.rs` (the
-    field), `app/initialize.rs` (`EditionPage::at_startup`),
-    `app/frontend/main_menu_shell_render.rs` (drawn after the menu),
-    `app/handler.rs` (the page takes clicks and keys first; the handler
-    applies a language or edition pick), `app/shell_main_menu.rs`
-    (`confirm_edition_switch` made crate-wide), `util/ra2hd_app.rs`
-    (`running`), `architecture_guards/client_layers.rs` (the page's layer,
-    Pages: it takes no `AppState`). Check: tests `ra2hd_edition_page`;
-    `VERA20K_RA2HD_EDITION_PAGE=1` with a `main-menu-0xe2-steady` capture
-    shows the page; in RA2HD.app, picking the other edition starts the game
-    again in it, through the EA logo and the splash to the page.
+22. **Startup edition picker** (phase 2, owner's Q3). The RA2HD app runs
+    as one of two copies (owner, 2026-12-05). Opened by hand it is the
+    edition picker: a 1280x720 window, never full screen and not resizable,
+    that skips the EA logo and splash and shows RA2 HD's edition page over
+    the main menu: the two box covers (`hd_art/ui/edition`,
+    `phase2/tools/convert_edition_page.py`), the heading, language buttons
+    and copyright lines (RA2 HD's `HD:` labels, which `convert_text.py`
+    keeps for it). A pick of either edition saves it, leaves the
+    `play-next` marker in the data folder and starts the app again; that
+    copy claims the marker (`playing`, its process ID) and is the game:
+    full screen as VERA.INI says, the EA logo and the splash, and no
+    edition switch on the main menu. Leaving the game copy the ordinary
+    way (Exit Game) starts the picker again; closing the picker quits. The
+    system's Quit (Cmd+Q) ends either copy at once
+    (`app/ra2hd_edition_page.rs`, `util/ra2hd_app.rs`: `picks`, `plays`,
+    `queue_play`). Hooks: `app/frontend/state.rs` (the field),
+    `app/initialize.rs` (`EditionPage::at_startup`; the picker's window
+    and no intro), `app/frontend/main_menu_shell_render.rs` (drawn after
+    the menu), `app/handler.rs` (the page takes clicks and keys first; the
+    handler applies a language or edition pick; the picker's window leaves
+    the saved Full Screen choice alone), `app/shell_main_menu.rs`
+    (`confirm_edition_switch` made crate-wide; the picker's play marker),
+    `entry.rs` (`finish`: the game copy's end starts the picker),
+    `ui/main_menu_shell/state.rs` (`has_edition_switch`, used by its
+    layout and `app/frontend/shell_transition.rs`),
+    `util/ra2hd_app.rs` (`running`; the marker is claimed in
+    `prepare_data_folder`), `architecture_guards/client_layers.rs` (the
+    page's layer, Pages: it takes no `AppState`). Check: tests
+    `ra2hd_edition_page` and `ra2hd_app`; `VERA20K_RA2HD_EDITION_PAGE=1`
+    with a `main-menu-0xe2-steady` capture shows the page; RA2HD.app opened
+    by hand logs `the edition picker` with a 1280x720 window, and with a
+    `play-next` file in its data folder logs `the game copy` full screen.
 
 ## Syncing with upstream
 
