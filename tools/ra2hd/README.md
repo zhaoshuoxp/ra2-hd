@@ -380,6 +380,24 @@ Each topic: what it is for, where it lives, and how to check it still works.
     by hand logs `the edition picker` with a 1280x720 window, and with a
     `play-next` file in its data folder logs `the game copy` full screen.
 
+23. **Each edition's splash and intro** (phase 2, owner 2026-12-05). In
+    the RA2HD app the startup splash after the EA logo follows the edition,
+    not YR Original Style: Red Alert 2's Statue of Liberty and Kirovs
+    (`GLSL.SHP`), Yuri's Revenge's Brutes and Genetic Mutator
+    (`GLSLMD.SHP`). The mod's `hd_art/ui/splash/ra2.png` and `yr.png`, when
+    there, replace the retail art: drawn over the whole window, cropped to
+    its shape (made 16:9, so the retail 4:3 picture is not used for them),
+    with the splash's text over them as before. The first-run intro
+    (`A00_F00E`, Red Alert 2's in `MOVIES01.MIX` under RA2 Mode, Yuri's
+    Revenge's in `movmd03.mix`) plays once per edition: RA2 Mode keeps its
+    flag as `[Intro] PlayRA2=`. Hooks: `app/initialize.rs` (the splash's
+    edition), `app/frontend/startup_splash.rs` (`ra2hd_splash`,
+    `cover_uv`, the HD layer in `render_and_present`),
+    `app/persistence/intro_play.rs` (`key`). Check: tests `startup_splash`
+    and `intro_play`; with a file in the app's mod copy
+    (`RA2HD.app/Contents/Resources/Mods/RA2HD`, rebuilt by `build_app.sh`),
+    the game copy logs `Startup splash uses the HD art`.
+
 ## Syncing with upstream
 
 `tools/ra2hd/sync_upstream.sh` does the routine part. The fork takes

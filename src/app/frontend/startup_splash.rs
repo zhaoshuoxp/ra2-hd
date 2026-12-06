@@ -134,6 +134,9 @@ impl VisibleHold {
 
 pub(crate) struct StartupSplashPresentation {
     texture: BatchTexture,
+    /// RA2 HD fork, phase 2: the mod's HD splash for the edition, drawn over
+    /// the whole window in place of the composed art ([`ra2hd_splash`]).
+    hd: Option<BatchTexture>,
     /// The text in composition pixels, drawn over the art at the current surface size.
     lines: Vec<SplashLine>,
     hold: VisibleHold,
@@ -168,8 +171,11 @@ impl StartupSplashPresentation {
             compose_startup_splash(assets, width as usize, height as usize, yr_original_style)?;
         let lines = splash_lines(csf, font, width as i32, height as i32);
         let texture = batch.create_texture(gpu, &rgba, width, height);
+        let hd = ra2hd_splash(assets, yr_original_style)
+            .map(|image| batch.create_texture(gpu, image.as_raw(), image.width(), image.height()));
         Ok(Self {
             texture,
+            hd,
             lines,
             hold: VisibleHold::default(),
         })
@@ -241,9 +247,27 @@ pub(crate) fn render_and_present(
             alpha: 1.0,
             ..SpriteInstance::default()
         };
+        // RA2 HD fork: the HD splash covers the window, cropped to its shape.
+        let (texture, art) = match &splash.hd {
+            Some(hd) => {
+                let (uv_origin, uv_size) = cover_uv(
+                    [hd.width as f32, hd.height as f32],
+                    [gpu.config().width as f32, gpu.config().height as f32],
+                );
+                let cover = SpriteInstance {
+                    position: [0.0, 0.0],
+                    size: [gpu.config().width as f32, gpu.config().height as f32],
+                    uv_origin,
+                    uv_size,
+                    ..art
+                };
+                (hd, cover)
+            }
+            None => (&splash.texture, art),
+        };
         [
             TexturedDraw {
-                texture: &splash.texture,
+                texture,
                 instances: vec![art],
             },
             TexturedDraw {
@@ -278,6 +302,37 @@ pub(crate) fn render_and_present(
     gpu.queue().submit(std::iter::once(encoder.finish()));
     output.present(gpu.queue());
     Ok(true)
+}
+
+/// RA2 HD fork, phase 2 (owner, 2026-12-05): the mod's HD startup splash
+/// for the edition, `hd_art/ui/splash/yr.png` for Yuri's Revenge and
+/// `ra2.png` for Red Alert 2, made wide so it covers a widescreen window
+/// (`tools/ra2hd/README.md`, topic 23). None without a mod or the file, and
+/// the retail art shows as before.
+fn ra2hd_splash(assets: &AssetManager, yr: bool) -> Option<image::RgbaImage> {
+    if !assets.mod_selected() {
+        return None;
+    }
+    let path = crate::map::source::mod_dir()?
+        .join("hd_art/ui/splash")
+        .join(if yr { "yr.png" } else { "ra2.png" });
+    let image = image::open(&path).ok()?.into_rgba8();
+    log::info!("Startup splash uses the HD art {}", path.display());
+    Some(image)
+}
+
+/// The part of an `image`-sized picture that covers a `window` of another
+/// shape, centred: its UV origin and size.
+fn cover_uv(image: [f32; 2], window: [f32; 2]) -> ([f32; 2], [f32; 2]) {
+    let image_aspect = image[0] / image[1];
+    let window_aspect = window[0] / window[1];
+    if window_aspect > image_aspect {
+        let height = image_aspect / window_aspect;
+        ([0.0, (1.0 - height) / 2.0], [1.0, height])
+    } else {
+        let width = window_aspect / image_aspect;
+        ([(1.0 - width) / 2.0, 0.0], [width, 1.0])
+    }
 }
 
 /// The size the splash is composed at and where it sits in the window. The two
@@ -680,6 +735,19 @@ mod tests {
                 ([800, 600], menu.scale.dialog_rect())
             );
         }
+    }
+
+    #[test]
+    fn the_hd_splash_crops_to_cover_any_window() {
+        assert_eq!(
+            cover_uv([1920.0, 1080.0], [1920.0, 1080.0]),
+            ([0.0, 0.0], [1.0, 1.0])
+        );
+        let (origin, size) = cover_uv([1600.0, 900.0], [1600.0, 1200.0]);
+        assert_eq!(origin, [0.125, 0.0]);
+        assert_eq!(size, [0.75, 1.0]);
+        let (origin, size) = cover_uv([1600.0, 900.0], [2560.0, 1080.0]);
+        assert!((origin[1] - (1.0 - size[1]) / 2.0).abs() < 1e-6 && size[0] == 1.0);
     }
 
     #[test]

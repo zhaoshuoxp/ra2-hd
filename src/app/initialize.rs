@@ -940,7 +940,11 @@ impl App {
                     &bit_font,
                     gpu.config().width,
                     gpu.config().height,
-                    options_profile.plays_yr_original_style(),
+                    // RA2 HD fork, phase 2 (owner): the RA2HD app shows each
+                    // edition's own splash, whatever YR Original Style says.
+                    options_profile.plays_yr_original_style()
+                        || (crate::util::ra2hd_app::running()
+                            && !crate::util::ra2_launch::enabled()),
                 )
                 .map_err(|err| log::warn!("Could not build retail startup splash: {err:#}"))
                 .ok()

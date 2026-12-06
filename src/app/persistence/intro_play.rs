@@ -10,6 +10,11 @@
 //! `VERA.INI` the writable profile (`profile_file`), so the key lives there,
 //! like the Phobos client switches. An absent key is a fresh install: it plays
 //! the intro and records `no`.
+//!
+//! RA2 HD fork, phase 2 (owner, 2026-12-05): each edition has its own intro
+//! (`A00_F00E` resolves to RA2's in `MOVIES01.MIX` under RA2 Mode, to YR's
+//! in `movmd03.mix` otherwise), so the RA2HD app plays each on that
+//! edition's first start: RA2 Mode there keeps its flag as `PlayRA2`.
 
 use std::path::Path;
 
@@ -18,6 +23,24 @@ use crate::util::ini_writer::set_ini_values;
 
 const SECTION: &str = "Intro";
 const KEY: &str = "Play";
+/// The RA2HD app's flag for Red Alert 2's own intro.
+const RA2HD_RA2_KEY: &str = "PlayRA2";
+
+/// The flag this start reads and stores.
+fn key() -> &'static str {
+    key_for(
+        crate::util::ra2hd_app::running(),
+        crate::util::ra2_launch::enabled(),
+    )
+}
+
+fn key_for(ra2hd_app: bool, ra2_mode: bool) -> &'static str {
+    if ra2hd_app && ra2_mode {
+        RA2HD_RA2_KEY
+    } else {
+        KEY
+    }
+}
 
 /// Read `[Intro] Play=` and, when it asks for the intro, store `no` so no later
 /// launch plays it again. Returns whether this launch plays the intro.
@@ -25,10 +48,11 @@ const KEY: &str = "Play";
 /// An unreadable or malformed profile keeps the native default and still
 /// records the value, exactly as WinMain's read-then-write pair does.
 pub(crate) fn consume(settings_dir: &Path) -> bool {
+    let key = key();
     let path = super::profile_file::path(settings_dir);
     let play = match crate::util::file_system::read(&path) {
         Ok(bytes) => match IniFile::from_bytes(&bytes) {
-            Ok(ini) => ini.section_or_empty(SECTION).read_bool(KEY, true),
+            Ok(ini) => ini.section_or_empty(SECTION).read_bool(key, true),
             Err(error) => {
                 log::warn!(
                     "Could not parse {} for [Intro] Play: {error}",
@@ -48,10 +72,10 @@ pub(crate) fn consume(settings_dir: &Path) -> bool {
     };
     if play
         && let Err(error) = super::profile_file::update(settings_dir, |bytes| {
-            set_ini_values(bytes, SECTION, &[(KEY, "no")])
+            set_ini_values(bytes, SECTION, &[(key, "no")])
         })
     {
-        log::warn!("Could not store [Intro] Play=no: {error}");
+        log::warn!("Could not store [Intro] {key}=no: {error}");
     }
     play
 }
@@ -79,6 +103,13 @@ mod tests {
         let ini = IniFile::from_bytes(&bytes).unwrap();
         ini.section(SECTION)
             .and_then(|section| section.read_bool_value(KEY))
+    }
+
+    #[test]
+    fn the_ra2hd_app_keeps_red_alert_2s_intro_flag_apart() {
+        assert_eq!(key_for(false, true), KEY);
+        assert_eq!(key_for(true, false), KEY);
+        assert_eq!(key_for(true, true), RA2HD_RA2_KEY);
     }
 
     #[test]
