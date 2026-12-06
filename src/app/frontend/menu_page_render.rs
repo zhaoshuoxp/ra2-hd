@@ -645,6 +645,9 @@ pub(crate) fn render_menu_page<R>(
     let tree = page.tree(&renderer.gpu, frontend, dialogs, wide_main_menu);
     let layout = page.layout(&renderer.gpu, wide_main_menu);
     movie::sync_wide_backdrop(renderer, shell_art, frontend, &layout, page.wide_page());
+    // RA2 HD fork, phase 2: the HD radar scene beside the panel, as on the
+    // main menu.
+    let scene_area = movie::encode_hd_scene(renderer, frontend, settings, &layout, encoder);
     let panel = page_panel_state(
         shell_art,
         frontend,
@@ -661,9 +664,14 @@ pub(crate) fn render_menu_page<R>(
     frame.backdrop = sliding;
     frame.wide =
         movie::wide_backdrop_draws(renderer, shell_art, frontend, &layout, page.wide_page());
-    frame
-        .under
-        .extend(movie::movie_draw(&frontend.main_menu_movie, layout.movie).filter(|_| !sliding));
+    frame.under.extend(
+        movie::movie_draw(&frontend.main_menu_movie, layout.movie)
+            .filter(|_| !sliding && scene_area.is_none()),
+    );
+    if let Some(area) = scene_area {
+        frame.backdrop = false;
+        frame.wide = Some(movie::hd_scene_draws(frontend, area));
+    }
     let frame = frame.on(dialogs, page.dialog(), &tree);
     encode_family_page(
         platform,

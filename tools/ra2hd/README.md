@@ -181,7 +181,8 @@ Each topic: what it is for, where it lives, and how to check it still works.
     `--wide-main-menu` fill the window.
 
 14. **HD main menu scene** (phase 2, W1.4). With the HD interface on, the
-    wide main menu draws RA2 HD's redrawn radar scene over the space beside
+    wide main menu and its Single Player and Movies & Credits pages draw
+    RA2 HD's redrawn radar scene over the space beside
     the panel, covering it in any window shape, instead of the retail movie,
     its blurred copy and the parent background: the darkened plate, the lit
     plate through a sweep turning once in 14 s, the edition's logo on top
@@ -190,12 +191,15 @@ Each topic: what it is for, where it lives, and how to check it still works.
     by `phase2/tools/convert_menu_scene.py` (outside this repository);
     without them the page stays upstream's. The RA2HD app's first VERA.INI
     turns the Widescreen Menus on (topic 9). Hooks:
-    `app/frontend/main_menu_shell_render.rs` (`render_main_menu`),
+    `app/frontend/main_menu_shell_render.rs` (`render_main_menu`,
+    `encode_hd_scene`, `hd_scene_draws`), `app/frontend/menu_page_render.rs`
+    (the Single Player and Movies & Credits pages),
     `app/frontend/state.rs` and `app/initialize.rs` (the scene's slot),
     `render/batch.rs` (`batch_texture_for`, `hd_menus`), `render/mod.rs`.
     Check: test `the_menu_scene_shader_validates`; a `main-menu-0xe2-steady`
     capture with `--mod RA2HD --wide-main-menu` and `VERA20K_HD_ART=1` at
-    2560x1600, 2560x1440 and 3440x1440 shows the scene edge to edge.
+    2560x1600, 2560x1440 and 3440x1440 shows the scene edge to edge, and
+    so does `movies-0x101-steady` (the page Single Player shares).
 
 15. **Wide loading screen** (phase 2, W1.4). With the HD interface and the
     Widescreen Menus on, a window wider than 4:3 with no picture of the

@@ -868,23 +868,9 @@ fn render_main_menu<R>(
     let layout = shell_layout::main_menu_layout(&renderer.gpu, wide_main_menu);
     let page = layout.page();
     sync_wide_backdrop(renderer, shell_art, frontend, &page, WidePage::MainMenu);
-    // RA2 HD fork, phase 2: with the HD interface, the wide page draws RA2
-    // HD's radar scene over the space beside the panel, in place of the
-    // movie, its blurred copy and the parent background.
-    let scene_area = (page.is_wide() && renderer.batch_renderer.hd_menus())
-        .then(|| crate::ui::shell::geom::RectPx::new(0, 0, page.right_panel.top.x, page.lower_strip.y));
-    let hd_scene = scene_area.is_some_and(|area| {
-        use crate::render::hd_menu_scene::Edition;
-        let edition = if settings.ra2_mode() {
-            Edition::RedAlert2
-        } else {
-            Edition::YurisRevenge
-        };
-        let scene = frontend.hd_menu_scene.get(&renderer.gpu, edition);
-        scene
-            .map(|scene| scene.encode(&renderer.gpu, &renderer.batch_renderer, encoder, area))
-            .is_some()
-    });
+    // RA2 HD fork, phase 2: the HD radar scene (`encode_hd_scene`).
+    let scene_area = encode_hd_scene(renderer, frontend, settings, &page, encoder);
+    let hd_scene = scene_area.is_some();
     // The teardown slide starts with a full dialog repaint (`0x00622C4F`)
     // that covers the children, and the engine pumps no messages until it
     // ends: the heading, status and version statics stay blank and the
@@ -929,18 +915,9 @@ fn render_main_menu<R>(
     frame.backdrop = true;
     frame.wide = wide_backdrop_draws(renderer, shell_art, frontend, &page, WidePage::MainMenu);
     // RA2 HD fork, phase 2: the HD radar scene instead (see above).
-    if let (true, Some(area)) = (hd_scene, scene_area) {
+    if let Some(area) = scene_area {
         frame.backdrop = false;
-        let scene = frontend.hd_menu_scene.loaded();
-        let quad = scene.and_then(|scene| scene.instance(area, shell_paint::WIDE_BACKDROP_DEPTH));
-        frame.wide = Some(
-            quad.map(|(texture, instance)| TexturedDraw {
-                texture,
-                instances: vec![instance],
-            })
-            .into_iter()
-            .collect(),
-        );
+        frame.wide = Some(hd_scene_draws(frontend, area));
     }
     frame
         .under
@@ -1026,6 +1003,49 @@ fn render_main_menu<R>(
         }
     }
     Ok(true)
+}
+
+/// RA2 HD fork, phase 2: with the HD interface, a wide menu page (the main
+/// menu, Single Player, Movies & Credits) draws RA2 HD's radar scene over
+/// the space beside the panel, in place of the movie, its blurred copy and
+/// the parent background. Encodes the scene and gives its area; None when
+/// the page is not wide, the HD menus are off or the scene is missing.
+pub(super) fn encode_hd_scene(
+    renderer: &RendererState,
+    frontend: &mut FrontendState,
+    settings: &RetailOptionsProfile,
+    page: &MenuPageLayout,
+    encoder: &mut wgpu::CommandEncoder,
+) -> Option<crate::ui::shell::geom::RectPx> {
+    use crate::render::hd_menu_scene::Edition;
+    if !(page.is_wide() && renderer.batch_renderer.hd_menus()) {
+        return None;
+    }
+    let area = crate::ui::shell::geom::RectPx::new(0, 0, page.right_panel.top.x, page.lower_strip.y);
+    let edition = if settings.ra2_mode() {
+        Edition::RedAlert2
+    } else {
+        Edition::YurisRevenge
+    };
+    let scene = frontend.hd_menu_scene.get(&renderer.gpu, edition)?;
+    scene.encode(&renderer.gpu, &renderer.batch_renderer, encoder, area);
+    Some(area)
+}
+
+/// RA2 HD fork, phase 2: the encoded HD radar scene as the page's wide
+/// draws over `area`.
+pub(super) fn hd_scene_draws(
+    frontend: &FrontendState,
+    area: crate::ui::shell::geom::RectPx,
+) -> Vec<TexturedDraw<'_>> {
+    let scene = frontend.hd_menu_scene.loaded();
+    let quad = scene.and_then(|scene| scene.instance(area, shell_paint::WIDE_BACKDROP_DEPTH));
+    quad.map(|(texture, instance)| TexturedDraw {
+        texture,
+        instances: vec![instance],
+    })
+    .into_iter()
+    .collect()
 }
 
 /// Back-to-front depths for the quit-confirm modal overlay. They sit in the clear
