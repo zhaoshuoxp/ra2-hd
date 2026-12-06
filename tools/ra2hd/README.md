@@ -325,6 +325,8 @@ Each topic: what it is for, where it lives, and how to check it still works.
     (`render/ra2hd_cameo_names.rs`). Hooks: `render/sidebar_smoothing.rs`
     (`SmoothSource::names`, lettering in `upscale`),
     `render/sidebar_cameo_atlas.rs` (`name_cameos`),
+    `app/presentation/render/draw_passes.rs` (the superweapon column
+    draws the HD copy too),
     `app/loading/init_helpers.rs` (the names from the rules and the
     string table), `render/ra2hd_result_banner.rs` (the shared lettering
     helpers). Check: tests `ra2hd_cameo_names` and `sidebar_smoothing`; a

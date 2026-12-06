@@ -1494,10 +1494,12 @@ pub(super) fn dispatch_draw_passes(
             &mut pass,
             &renderer.batch_renderer,
             pool,
+            // RA2 HD fork: the superweapon column takes the HD sidebar copy
+            // too, as the strip does (its layout is the atlas's).
             presentation
                 .sidebar_cameo_atlas
                 .as_ref()
-                .map(|atlas| &atlas.texture),
+                .map(|atlas| atlas.sidebar_texture()),
             "sw_sidebar_cameo",
         );
         draw_pooled_ui(
