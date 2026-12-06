@@ -404,7 +404,14 @@ Each topic: what it is for, where it lives, and how to check it still works.
 upstream's release tags only (`vX.Y.Z`, about every two to three days),
 never `origin/main` between them (owner decision, 2026-12-04): sync when a
 new release is out. The last sync before this rule brought v0.4.5+51
-(untagged); the next is v0.4.6.
+(untagged); the first under it (2026-12-05) took v0.4.7, which had come
+out the same day as v0.4.6 and contains it. v0.4.7 needed
+`texture_binding_view_dimension` in the fork's `TextureDescriptor`s and a
+three-axis building turret offset in `hd_building_guns.rs`. Known upstream
+fault at v0.4.7, not the fork's: a single-player scenario in RA2 Mode
+panics in `rules/native_processing/ra2_base_defense.rs` (the map pass has
+no Projectile family); RA2 skirmish is unaffected, so RA2 Mode checks use
+a skirmish spawn until upstream fixes it.
 
 1. `tools/ra2hd/sync_upstream.sh` checks the tree is clean, enables
    `git rerere` (git then replays a conflict resolution it has seen
