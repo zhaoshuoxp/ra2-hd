@@ -339,8 +339,8 @@ Each topic: what it is for, where it lives, and how to check it still works.
     heading, language buttons and copyright lines (RA2 HD's `HD:` labels,
     which `convert_text.py` keeps for it). The edition in use goes on to
     the menu; the other is saved and the game starts again in it through
-    the main menu's edition switch, leaving `ra2hd-edition-picked` in the
-    settings folder so that next launch skips the page
+    the main menu's edition switch, a new start with the EA logo, the
+    loading splash and the page again (owner, 2026-12-05)
     (`app/ra2hd_edition_page.rs`). Hooks: `app/frontend/state.rs` (the
     field), `app/initialize.rs` (`EditionPage::at_startup`),
     `app/frontend/main_menu_shell_render.rs` (drawn after the menu),
@@ -350,8 +350,8 @@ Each topic: what it is for, where it lives, and how to check it still works.
     (`running`), `architecture_guards/client_layers.rs` (the page's layer,
     Pages: it takes no `AppState`). Check: tests `ra2hd_edition_page`;
     `VERA20K_RA2HD_EDITION_PAGE=1` with a `main-menu-0xe2-steady` capture
-    shows the page; in RA2HD.app, picking the other edition restarts into
-    it without the page.
+    shows the page; in RA2HD.app, picking the other edition starts the game
+    again in it, through the EA logo and the splash to the page.
 
 ## Syncing with upstream
 

@@ -22,7 +22,7 @@
 //! changes; `VERA20K_RA2HD_EDITION_PAGE=1` shows the page anyway, for checks.
 //! Presentation and the saved edition and language only.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::keyboard::{KeyCode, PhysicalKey};
@@ -69,32 +69,16 @@ pub(crate) struct EditionPage {
     highlight: Option<BatchTexture>,
 }
 
-/// A file the page leaves when it starts the game again in the other
-/// edition, so the next launch goes straight to the menu.
-const PICKED: &str = "ra2hd-edition-picked";
-
 /// RA2 HD's language buttons, in its order.
 const LANGUAGE_ORDER: [&str; 3] = ["zh-CN", "zh-TW", "en"];
 
 impl EditionPage {
-    /// The page a launch starts with: open in the RA2HD app (or with
-    /// `VERA20K_RA2HD_EDITION_PAGE=1`, also in a capture), unless the previous
-    /// copy picked the edition just before starting this one, or this is a
-    /// capture.
-    pub(crate) fn at_startup(settings_dir: Option<&Path>, capture: bool) -> Self {
+    /// The page a launch starts with: open in the RA2HD app on every start,
+    /// the one a pick of the other edition makes too (owner, 2026-12-05),
+    /// but not in a capture unless `VERA20K_RA2HD_EDITION_PAGE=1`.
+    pub(crate) fn at_startup(capture: bool) -> Self {
         let forced = std::env::var_os("VERA20K_RA2HD_EDITION_PAGE").is_some_and(|v| v == "1");
-        let wanted = forced || crate::util::ra2hd_app::running();
-        let picked = settings_dir.map(|dir| dir.join(PICKED));
-        let just_picked = picked.as_deref().is_some_and(|path| {
-            let fresh = std::fs::metadata(path)
-                .and_then(|meta| meta.modified())
-                .ok()
-                .and_then(|time| time.elapsed().ok())
-                .is_some_and(|age| age.as_secs() < 120);
-            let _ = std::fs::remove_file(path);
-            fresh
-        });
-        let open = (forced || (wanted && !capture)) && !just_picked;
+        let open = forced || (crate::util::ra2hd_app::running() && !capture);
         if open {
             log::info!("RA2HD app: the startup edition page");
         }
@@ -696,14 +680,8 @@ impl EditionPage {
     }
 
     /// Close the page on a pick of `ra2`. True when that is not the edition
-    /// in use (`ra2_mode`) and the app must start again in it; the marker in
-    /// `settings_dir` then keeps the page shut on that start.
-    pub(crate) fn close_for_edition(
-        &mut self,
-        ra2: bool,
-        ra2_mode: bool,
-        settings_dir: Option<&Path>,
-    ) -> bool {
+    /// in use (`ra2_mode`) and the app must start again in it.
+    pub(crate) fn close_for_edition(&mut self, ra2: bool, ra2_mode: bool) -> bool {
         self.open = false;
         self.composed = None;
         if ra2 == ra2_mode {
@@ -714,9 +692,6 @@ impl EditionPage {
             "RA2HD edition page: starting again in {}",
             if ra2 { "Red Alert 2" } else { "Yuri's Revenge" }
         );
-        if let Some(dir) = settings_dir {
-            let _ = std::fs::write(dir.join(PICKED), b"");
-        }
         true
     }
 }

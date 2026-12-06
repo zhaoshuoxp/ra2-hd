@@ -2884,15 +2884,11 @@ impl ApplicationHandler for App {
                     return;
                 }
                 PageEvent::Edition(ra2) => {
-                    let settings_dir = state
-                        .config
-                        .game_config()
-                        .map(|config| config.paths.settings_dir().to_path_buf());
-                    if state.frontend.ra2hd_edition_page.close_for_edition(
-                        ra2,
-                        ra2_mode,
-                        settings_dir.as_deref(),
-                    ) {
+                    if state
+                        .frontend
+                        .ra2hd_edition_page
+                        .close_for_edition(ra2, ra2_mode)
+                    {
                         Self::confirm_edition_switch(state, ra2);
                     }
                     state.platform.window.request_redraw();

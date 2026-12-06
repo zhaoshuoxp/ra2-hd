@@ -1250,9 +1250,6 @@ impl App {
                 let config = crate::app::config::Config::new(game_config);
                 // RA2 HD fork, phase 2 (Q3): the startup edition page.
                 let ra2hd_edition_page = crate::app::ra2hd_edition_page::EditionPage::at_startup(
-                    config
-                        .game_config()
-                        .map(|config| config.paths.settings_dir()),
                     capture_dimensions.is_some(),
                 );
                 let high_terrain_lift = config.high_terrain_building_lift();
