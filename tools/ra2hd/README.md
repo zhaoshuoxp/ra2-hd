@@ -307,11 +307,17 @@ Each topic: what it is for, where it lives, and how to check it still works.
     is missing beside its SHP) drops `Picture=` and draws its SHP as the
     original game does; and a picture whose size is no whole multiple of
     the section's one `PictureSize=` (a theater SHP of another canvas)
-    takes its own canvas, half its 2x size. Hooks: `rules/art_data.rs`
+    takes its own canvas, half its 2x size; a section that keeps its
+    picture forgets a `Buildup=` the theater has neither the SHP nor the
+    picture of (YR's lunar `YACOMD`), as the game has no buildup then. The
+    urban, new urban, desert and lunar buildups take temperate's RA2 HD
+    art where the retail SHPs match in canvas and frames (owner decision;
+    `convert_theaters.py`'s `BORROW_TEMPERATE`). Hooks: `rules/art_data.rs`
     (the child module), `app/loading/init_helpers.rs`
     (`bind_rules_art_metadata`, `mod_picture_size`). Check: tests
     `ra2hd_theater_pictures`; a hidden HD match on a snow, urban, new
-    urban and desert map logs "draw their SHP" and "take their ...
+    urban and desert map, and on YR's lunar `sov06lmd.map` (with a
+    reveal-map trigger added), logs "draw their SHP" and "take their ...
     picture's own canvas" and shows no art problem on screen.
 
 21. **Cameo names lettered live** (phase 2, W1.5, owner's Q6). Retail

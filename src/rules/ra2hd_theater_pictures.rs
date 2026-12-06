@@ -31,6 +31,9 @@
 //!   picture is missing would otherwise lose its buildup (build and sell
 //!   time, `CanSell`).
 //!
+//! A section that keeps its picture forgets a `Buildup=` the theater has
+//! neither the SHP nor the picture of, as the game has no buildup then.
+//!
 //! The pictures kept are the same art the SHP draws, frame for frame, so the
 //! simulation reads the original facts either way.
 //!
@@ -67,6 +70,9 @@ impl ArtRegistry {
                 entry.picture = None;
                 entry.picture_size = None;
                 dropped.push(section);
+            }
+            for (section, entry) in entries.iter_mut() {
+                forget_absent_buildup(section, entry, theater_name, &found);
             }
         }
         dropped.sort();
@@ -166,6 +172,32 @@ fn loaded_name(
     let loaded = names.into_iter().find(|candidate| found(candidate))?;
     let stem = loaded.strip_suffix(".SHP").unwrap_or(&loaded).to_owned();
     (stem != upper).then_some(stem)
+}
+
+/// Forget the `Buildup=` of a section that keeps its picture when this
+/// theater has neither the buildup's SHP nor its picture (YR's lunar
+/// `YACOMD`): the game then has no buildup, as a missing SHP binds, but a
+/// declared picture would still be looked up and reported missing.
+fn forget_absent_buildup(
+    section: &str,
+    entry: &mut ArtEntry,
+    theater_name: &str,
+    found: &impl Fn(&str) -> bool,
+) {
+    let Some(buildup) = entry.buildup.as_deref() else {
+        return;
+    };
+    if entry.picture.is_none() {
+        return;
+    }
+    let shp_there = found(&format!("{}.SHP", buildup.to_ascii_uppercase()))
+        || building_shp_names(buildup, theater_name)
+            .iter()
+            .any(|name| found(name));
+    if !shp_there && !matches(entry, &format!("{buildup}.png"), theater_name, found) {
+        log::debug!("{section}: no {buildup} in {theater_name}, so no buildup");
+        entry.buildup = None;
+    }
 }
 
 /// Whether `entry`, declared in `section`, lacks its picture in this theater.
@@ -361,6 +393,31 @@ mod ra2hd_theater_pictures_tests {
             art.drop_pictures_the_theater_lacks("SNOW", found),
             vec!["TREE01"]
         );
+    }
+
+    #[test]
+    fn a_buildup_with_neither_shp_nor_picture_is_forgotten() {
+        let files = [
+            "YLCOMD.png",
+            "YLCOMD.SHP",
+            "GLPOWR.png",
+            "GLPOWRMK.png",
+            "GLPOWRMK.SHP",
+        ];
+        let found = |name: &str| files.iter().any(|file| file.eq_ignore_ascii_case(name));
+        let ini = "[YACOMD]\nPicture=YACOMD.png\nNewTheater=yes\nBuildup=YACOMDMK\n\
+                   [GAPOWR]\nPicture=GAPOWR.png\nNewTheater=yes\nBuildup=GAPOWRMK\n";
+        let mut art = registry(ini);
+        assert!(
+            art.drop_pictures_the_theater_lacks("LUNAR", found)
+                .is_empty()
+        );
+        assert_eq!(art.get("YACOMD").unwrap().buildup, None);
+        assert_eq!(
+            art.get("GAPOWR").unwrap().buildup.as_deref(),
+            Some("GAPOWRMK")
+        );
+        assert_eq!(picture(&art, "YACOMD").as_deref(), Some("YACOMD.png"));
     }
 
     #[test]
