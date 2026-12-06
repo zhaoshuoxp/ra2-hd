@@ -38,7 +38,7 @@ fn gun_images(image: &str) -> (Option<String>, String) {
 /// those the building draw loads (`building_voxel_pair_names`): a `TUR`
 /// turret with its barrel when one loaded, else the one image, which the
 /// draw holds as a barrel. None without a picture, and for a turret whose
-/// barrel `TurretOffset=` (`turret_offset`) sets apart: pitched, it moves
+/// barrel `TurretOffset=` (`turret_offset`, any axis) sets apart: pitched, it moves
 /// from the turret, which no picture of both shows (`hd_units::gun_pictures`).
 pub(super) fn picture(
     hd: Option<&HdVoxels>,
@@ -46,7 +46,7 @@ pub(super) fn picture(
     object: &crate::rules::object_type::ObjectType,
     type_id: &str,
     facing: u16,
-    turret_offset: i32,
+    turret_offset: [i32; 3],
     house: HouseColorIndex,
 ) -> Option<ShpSpriteEntry> {
     let hd = hd?;
@@ -58,7 +58,7 @@ pub(super) fn picture(
                 .frame_counts
                 .contains_key(&(type_id.into(), VxlLayer::Barrel, 0))
                 .then_some(barrel);
-            if barrel.is_some() && turret_offset != 0 {
+            if barrel.is_some() && turret_offset != [0; 3] {
                 return None;
             }
             [turret.into(), barrel.unwrap_or_default().into()]

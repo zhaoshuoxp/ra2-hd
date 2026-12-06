@@ -547,6 +547,7 @@ fn create_index_texture(device: &wgpu::Device, label: &str, size: [u32; 2]) -> w
         dimension: wgpu::TextureDimension::D2,
         format: wgpu::TextureFormat::R8Uint,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        texture_binding_view_dimension: None,
         view_formats: &[],
     })
 }

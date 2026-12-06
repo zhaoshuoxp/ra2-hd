@@ -250,7 +250,7 @@ fn blur(mask: &mut [f32], w: usize, h: usize, sigma: f32) {
         .map(|i| (-(i * i) as f32 / (2.0 * sigma * sigma)).exp())
         .collect();
     let total: f32 = kernel.iter().sum();
-    let mut pass = |mask: &mut [f32], horizontal: bool| {
+    let pass = |mask: &mut [f32], horizontal: bool| {
         let source = mask.to_vec();
         for y in 0..h as i32 {
             for x in 0..w as i32 {
