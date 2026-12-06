@@ -83,7 +83,7 @@ pub(crate) mod receiver_fixture;
 
 #[cfg(all(test, tests_sim_combat_a_c))]
 mod aegis_launch_tests;
-#[cfg(all(test, tests_sim_combat_a_c, feature = "phobos"))]
+#[cfg(all(test, tests_sim_combat_a_c))]
 mod airstrike_target_tests;
 #[cfg(all(test, tests_sim_combat_a_c))]
 mod ares_armor_tests;
@@ -227,6 +227,7 @@ use techno_death::fire_death_weapon_payload;
 use std::collections::BTreeSet;
 
 use self::combat_targeting::{AttackerSnapshot, GarrisonSnapshot};
+#[cfg(test)]
 use self::combat_weapon::WeaponSlot;
 use crate::map::entities::EntityCategory;
 use crate::map::resolved_terrain::ResolvedTerrainGrid;

@@ -50,6 +50,7 @@ impl PictureHdPage {
                 .create_texture_with_data(
                     queue,
                     &wgpu::TextureDescriptor {
+                        texture_binding_view_dimension: None,
                         label: Some(label),
                         size,
                         mip_level_count,
@@ -98,6 +99,7 @@ impl PictureHdPage {
         let texture = |label, format, mip_level_count| {
             device
                 .create_texture(&wgpu::TextureDescriptor {
+                    texture_binding_view_dimension: None,
                     label: Some(label),
                     size: wgpu::Extent3d {
                         width: side,
@@ -133,6 +135,7 @@ impl PictureHdPage {
         let texture = |label, format, mip_level_count| {
             device
                 .create_texture(&wgpu::TextureDescriptor {
+                    texture_binding_view_dimension: None,
                     label: Some(label),
                     size: wgpu::Extent3d {
                         width: side,
@@ -257,7 +260,7 @@ pub(crate) fn page_texture(
 /// frame's first submit.
 #[cfg(target_os = "android")]
 pub(crate) fn retire_page_upload(device: &wgpu::Device, queue: &wgpu::Queue) {
-    queue.submit(std::iter::empty());
+    let _ = queue.submit(std::iter::empty());
     if let Err(error) = device.poll(wgpu::PollType::wait_indefinitely()) {
         log::warn!("Picture page upload could not wait for the GPU: {error}");
     }

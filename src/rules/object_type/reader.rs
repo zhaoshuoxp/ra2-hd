@@ -779,7 +779,11 @@ impl ObjectType {
             },
             movement_zone: section
                 .read_name("MovementZone", 0x20)
-                .map(MovementZone::from_ini)
+                .map(if crate::util::ra2_launch::enabled() {
+                    MovementZone::from_ra2_ini
+                } else {
+                    MovementZone::from_ini
+                })
                 .unwrap_or_default(),
             movement_restricted_to: section.read_name("MovementRestrictedTo", 0x80).and_then(
                 |value| {
@@ -1079,8 +1083,9 @@ impl ObjectType {
             sabotage_cursor: section.read_bool("SabotageCursor", false),
             c4: category != ObjectCategory::Infantry && section.read_bool("C4", false),
             can_c4: section.read_bool("CanC4", category == ObjectCategory::Building),
-            #[cfg(feature = "phobos")]
-            allow_airstrike: section.read_bool_value("AllowAirstrike"),
+            allow_airstrike: crate::rules::phobos_switch::phobos_read(|| {
+                section.read_bool_value("AllowAirstrike")
+            }),
             eligible_for_delay_kill: section.read_bool("EligibleForDelayKill", false),
             invisible: section.read_bool("Invisible", false),
             legal_target: section.read_bool("LegalTarget", true),

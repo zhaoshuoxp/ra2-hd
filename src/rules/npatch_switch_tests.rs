@@ -219,6 +219,87 @@ fn npatch_side_gate_lists_keep_their_side_index() {
     );
 }
 
+const NPATCH_ACTION_INI: &str = "[SuperWeaponTypes]\n\
+    0=IronCurtainSpecial\n\
+    [IronCurtainSpecial]\n\
+    Type=IronCurtain\n\
+    Action=NewIronCurtain\n";
+
+/// NPatch's extra `Action=` names are a feature key, but `NPatch=Off` and
+/// `[General] NPatch=no` still own the answer: a stock game must not keep the
+/// name and launch where gamemd keeps None.
+#[test]
+fn npatch_superweapon_action_names_follow_the_switch() {
+    let auto = rules_with(NPATCH_ACTION_INI, NpatchSetting::Auto);
+    assert!(auto.npatch());
+    assert_eq!(
+        auto.super_weapon("IronCurtainSpecial")
+            .unwrap()
+            .action
+            .as_deref(),
+        Some("NewIronCurtain")
+    );
+
+    let on = rules_with(NPATCH_ACTION_INI, NpatchSetting::On);
+    assert!(on.npatch());
+    assert_eq!(
+        on.super_weapon("IronCurtainSpecial")
+            .unwrap()
+            .action
+            .as_deref(),
+        Some("NewIronCurtain")
+    );
+
+    let off = rules_with(NPATCH_ACTION_INI, NpatchSetting::Off);
+    assert!(!off.npatch());
+    assert_eq!(
+        off.super_weapon("IronCurtainSpecial")
+            .unwrap()
+            .action
+            .as_deref(),
+        None
+    );
+
+    let no = rules_with(
+        "[General]\nNPatch=no\n\
+         [SuperWeaponTypes]\n0=IronCurtainSpecial\n\
+         [IronCurtainSpecial]\nType=IronCurtain\nAction=NewIronCurtain\n",
+        NpatchSetting::Auto,
+    );
+    assert!(!no.npatch());
+    assert_eq!(
+        no.super_weapon("IronCurtainSpecial")
+            .unwrap()
+            .action
+            .as_deref(),
+        None
+    );
+}
+
+/// Saving and restoring processed rules with an NPatch superweapon `Action=`
+/// preserves the recorded key and keeps NPatch enabled.
+#[test]
+fn saved_npatch_superweapon_action_restores_the_switch() {
+    use crate::util::save_codec;
+
+    let processed = RulesLayerStack::new(IniFile::from_str(NPATCH_ACTION_INI))
+        .with_npatch_setting(NpatchSetting::Auto)
+        .process()
+        .unwrap();
+    let bytes = save_codec::serialize(&processed).unwrap();
+    let restored =
+        RuleSet::from_processed_rules(&save_codec::deserialize(&bytes).unwrap()).unwrap();
+    assert!(restored.npatch());
+    assert_eq!(
+        restored
+            .super_weapon("IronCurtainSpecial")
+            .unwrap()
+            .action
+            .as_deref(),
+        Some("NewIronCurtain")
+    );
+}
+
 /// A retail skirmish map holds no key that only an NPatch reader reads, so the
 /// switch stays off where Ares stays off.
 #[test]
