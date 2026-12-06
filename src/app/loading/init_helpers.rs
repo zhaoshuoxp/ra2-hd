@@ -723,7 +723,7 @@ pub(crate) fn finish_presentation_assets(
         atlas.name_cameos(|type_id, superweapon| {
             use crate::rules::object_type::ObjectCategory;
             let (ui_name, person) = if superweapon {
-                (rules.super_weapons.get(type_id)?.ui_name.as_deref(), false)
+                (rules.super_weapon(type_id)?.ui_name.as_deref(), false)
             } else {
                 let object = rules.object(type_id)?;
                 let person = object.category == ObjectCategory::Infantry;

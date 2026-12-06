@@ -338,10 +338,14 @@ Each topic: what it is for, where it lives, and how to check it still works.
     `app/presentation/render/draw_passes.rs` (the superweapon column
     draws the HD copy too),
     `app/loading/init_helpers.rs` (the names from the rules and the
-    string table), `render/ra2hd_result_banner.rs` (the shared lettering
+    string table; superweapons are looked up case-blind, as the atlas
+    keys them in upper case), `render/ra2hd_result_banner.rs` (the shared lettering
     helpers). Check: tests `ra2hd_cameo_names` and `sidebar_smoothing`; a
     hidden single-player run of `phase2/tools/make_base_map.py`'s map in
-    English and Chinese shows the names on the build icons.
+    English and Chinese shows the names on the build icons; the same map
+    without the Construction Yard, Barracks and War Factory and with a
+    trigger running action 33 for supers 10 and 11 opens on the Defense
+    tab and shows the superweapon names.
 
 22. **Startup edition page** (phase 2, owner's Q3). The RA2HD app opens
     on RA2 HD's edition page over the main menu: the two box covers
