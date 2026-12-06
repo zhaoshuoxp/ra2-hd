@@ -319,6 +319,14 @@ Each topic: what it is for, where it lives, and how to check it still works.
     urban and desert map, and on YR's lunar `sov06lmd.map` (with a
     reveal-map trigger added), logs "draw their SHP" and "take their ...
     picture's own canvas" and shows no art problem on screen.
+    The Red Alert 2 edition reads `art.ini`, not `artmd.ini`, so the mod
+    also carries an `art.ini` (`phase2/tools/convert_ra2_art.py`): RA2's
+    retail `art.ini` with the same declarations in each section whose
+    shapes and bytes RA2 Mode draws as YR does. RA2 Mode mounts the RA2
+    archives ahead of the md ones, so the cloning vat, psychic sensor and
+    a few urban civilian buildings, whose RA2 SHPs differ from YR's, stay
+    retail there. Check: an RA2 Mode skirmish (`[VERA] RA2Mode=yes`) logs
+    "Loading art.ini ... from loose:" the mod and draws HD art.
 
 21. **Cameo names lettered live** (phase 2, W1.5, owner's Q6). Retail
     cameos carry their English name drawn into the picture. With HD art
