@@ -115,6 +115,12 @@ pub(crate) fn picture_name(file_name: &str) -> String {
     format!("{}.png", stem(file_name))
 }
 
+/// RA2 HD fork: `NAME.ra2.png`, the picture RA2 Mode prefers for
+/// `NAME.shp` (`find`).
+fn ra2_picture_name(file_name: &str) -> String {
+    format!("{}.ra2.png", stem(file_name))
+}
+
 /// `file_name` without its extension: the art section named for it.
 fn stem(file_name: &str) -> &str {
     file_name
@@ -137,7 +143,15 @@ pub(crate) fn find<'a>(
     lookup: impl Fn(&str) -> Option<&'a [u8]>,
 ) -> Option<InterfacePicture> {
     let png_name = picture_name(file_name);
-    let (name, bytes) = crate::assets::picture_file::find_picture(&png_name, &lookup)?;
+    // RA2 HD fork: RA2 Mode looks for `NAME.ra2.png` first. One mod serves
+    // both editions and some interface SHPs differ between them (RA2's
+    // PIPS.SHP has 19 frames on a 10x15 canvas, YR's 21 on 16x16), while a
+    // picture is drawn only when it has its SHP's frames.
+    let ra2_name = crate::util::ra2_launch::enabled().then(|| ra2_picture_name(file_name));
+    let (name, bytes) = ra2_name
+        .as_deref()
+        .and_then(|ra2| crate::assets::picture_file::find_picture(ra2, &lookup))
+        .or_else(|| crate::assets::picture_file::find_picture(&png_name, &lookup))?;
     let mask_png = format!("{}.mask.png", stem(file_name));
     // An interface file is small: its bytes are copied once, so the strips
     // can stream it again at its own resolution.
@@ -310,6 +324,7 @@ mod tests {
     fn the_picture_beside_a_file_is_found_by_name_and_a_misfit_reported() {
         assert_eq!(picture_name("pips.shp"), "pips.png");
         assert_eq!(picture_name("mouse.sha"), "mouse.png");
+        assert_eq!(ra2_picture_name("pips.shp"), "pips.ra2.png");
         let shp = shape(2, 1, 2);
         let good =
             crate::assets::picture_file::encode_frames(4, 2, &sized(4, 2, 2).frames).unwrap();

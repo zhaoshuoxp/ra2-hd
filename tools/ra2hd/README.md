@@ -406,6 +406,18 @@ Each topic: what it is for, where it lives, and how to check it still works.
     (`RA2HD.app/Contents/Resources/Mods/RA2HD`, rebuilt by `build_app.sh`),
     the game copy logs `Startup splash uses the HD art`.
 
+24. **HD building health pips** (phase 2, owner 2026-12-07). The mod's
+    `pips.png` (`phase2/tools/make_hd_pips.py`) redraws the building pips
+    (PIPS frames 1/2/4 and the empty 0) as RA2 HD's small cubes, at 4x,
+    through upstream's interface pictures; unit pips and the other frames
+    keep retail's pixels. RA2 Mode looks for `NAME.ra2.png` first, since
+    its PIPS.SHP (19 frames, 10x15) differs from YR's (21, 16x16) and a
+    picture needs its SHP's frames; the mod ships `pips.ra2.png` for it.
+    Hook: `render/interface_picture.rs` (`find`, `ra2_picture_name`).
+    Check: test `interface_picture`; a capture with `[VERA] HealthBars=1`
+    logs `pips.shp drawn from pips.png` (`pips.ra2.png` under `-ra2`) and
+    shows cubes on building bars.
+
 ## Syncing with upstream
 
 `tools/ra2hd/sync_upstream.sh` does the routine part. The fork takes
