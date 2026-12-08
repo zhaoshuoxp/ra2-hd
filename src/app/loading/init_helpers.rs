@@ -714,9 +714,9 @@ pub(crate) fn finish_presentation_assets(
     resolved_terrain: &ResolvedTerrainGrid,
     lighting_config: &crate::map::lighting::LightingConfig,
     detail_level: u32,
-    tile_atlas: Option<TileAtlas>,
+    mut tile_atlas: Option<TileAtlas>,
     manifest: PresentationManifest,
-    overlays: crate::app::frontend::skirmish::OverlayPresentationAssets,
+    mut overlays: crate::app::frontend::skirmish::OverlayPresentationAssets,
     house_color_map: HouseColorMap,
     csf: Option<crate::assets::csf_file::CsfFile>,
 ) -> anyhow::Result<crate::app::loading::init::PresentationLoadAssets> {
@@ -867,6 +867,16 @@ pub(crate) fn finish_presentation_assets(
     } else {
         log::warn!("Software cursor NOT loaded (mouse.sha missing?) — using OS cursor");
     }
+    // RA2 HD fork: with HD art on, the terrain twins are made and their art
+    // read now, on the loading screen, not on the match's first frame.
+    crate::render::hd_art::prepare_hd_twins(
+        gpu.device(),
+        gpu.queue(),
+        batch,
+        tile_atlas.as_mut(),
+        overlays.overlay_atlas.as_mut(),
+        overlays.bridge_atlas.as_mut(),
+    );
     let lighting_grid = crate::app::presentation::lighting::rebuild_lighting_grid_from_sim(
         resolved_terrain,
         lighting_config,

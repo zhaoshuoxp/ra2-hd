@@ -461,20 +461,34 @@ Each topic: what it is for, where it lives, and how to check it still works.
     `the_menu_loading_box_scales_with_the_page`; the
     `load-saved-game-0xb7-box` shell capture with a save in `saves/`.
 
-27. **The opening waits for HD ground** (phase 2, owner 2026-12-08). On
-    Windows and on a busy Mac a match's first frames showed the whole map's
-    ground at 1x, doubled, and turned it HD about 0.3 s later: the terrain
-    twins (tile, overlay and bridge atlases, about 3300 pictures) are made
-    on the first frame zoomed in and read their art over the following
-    frames. The frame a twin is made now waits, up to
-    `picture_stream::OPENING` (5 s), for every picture's art from the pack
-    readers and the declared pictures' readers (`RgbaTwin::wait_for_art`,
-    `HdLoader::wait`), as the opening picture stream does for its
-    pictures; the log says how long each twin waited. A capture
-    (`hd_switch::capture_zoom`) already read everything at once.
-    Hooks: `render/hd_terrain.rs`, `render/hd_loader.rs`.
-    Check: the first spawn capture frames show HD ground; the log's
-    `twin waited ... ms` lines.
+27. **HD ground is ready when the match opens** (phase 2, owner
+    2026-12-08). On Windows and on a busy Mac a match's first frames showed
+    the whole map's ground at 1x, doubled, and turned it HD about 0.3 s
+    later: the terrain twins (tile, overlay and bridge atlases, about 3300
+    pictures) were made on the first frame zoomed in and read their art
+    over the following frames. Waiting for it on that frame lengthened the
+    black screen before the match, so with HD art on each twin now starts
+    its readers when its atlas is built during loading
+    (`RgbaTwin::new`, `request_art`, `start_picture_readers`), and the
+    loading screen's end (`init_helpers::finish_presentation_assets`, also
+    for saved games) makes the twins and waits, up to
+    `picture_stream::OPENING` (5 s), for the rest (`hd_art::prepare_hd_twins`,
+    `RgbaTwin::wait_for_art`, `HdLoader::wait`); the match's frames then
+    only bind or unbind them by the zoom. The HD art switch the loader
+    reads is the one `app::state::hd_art_on` last saw
+    (`hd_art::note_switch`, also noted at start-up for a spawn). With HD
+    art off nothing is read until the switch is turned on, and the first
+    frame zoomed in then waits as before. The log says how long each twin
+    waited and how long the preparation took (about 0.6 s on an idle M2,
+    most of it making the textures).
+    Hooks: `render/hd_terrain.rs`, `render/hd_loader.rs`,
+    `render/hd_art.rs`, `app/loading/init_helpers.rs`, `app/state.rs`,
+    `app/initialize.rs`, `architecture_guards/client_owners.rs` (one more
+    `Atomic*`).
+    Check: test `client_statics_are_pinned_per_file_and_kind_with_a_reason`;
+    a spawn capture's log shows `terrain twins prepared on the loading
+    screen` and no `twin waited` line after it; its first frame shows HD
+    ground.
 
 ## Syncing with upstream
 

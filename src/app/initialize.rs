@@ -533,6 +533,9 @@ impl App {
         crate::map::source::set_mod_dir(mods.dir().map(std::path::Path::to_owned));
         // HD art can be on only when the mod brings an HD art pack.
         crate::render::hd_art::refresh_pack_available();
+        // RA2 HD fork: note the HD art switch (`render::hd_art::switch_on`)
+        // for a match loaded before any menu draws (a spawn, a capture).
+        let _ = crate::app::state::hd_art_on(&options_profile);
         let (window_width, window_height, window_visible) =
             startup_window_projection(profile_screen, capture_dimensions);
         let window_visible = window_visible && !hidden_spawn_window;

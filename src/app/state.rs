@@ -353,10 +353,15 @@ pub(crate) fn hd_ui_on(
 pub(crate) fn hd_art_on(
     settings: &crate::app::persistence::options_profile::RetailOptionsProfile,
 ) -> (bool, bool) {
-    if !crate::render::hd_art::pack_available() {
-        return (false, false);
-    }
-    crate::render::hd_switch::env_override().unwrap_or((settings.hd_art_on(), false))
+    let switch = if crate::render::hd_art::pack_available() {
+        crate::render::hd_switch::env_override().unwrap_or((settings.hd_art_on(), false))
+    } else {
+        (false, false)
+    };
+    // RA2 HD fork: the terrain twins made while a match loads read it
+    // (`render::hd_art::switch_on`).
+    crate::render::hd_art::note_switch(switch.0);
+    switch
 }
 
 /// [`sidebar_frame`] for a frame of `width` x `height`. Captures take their

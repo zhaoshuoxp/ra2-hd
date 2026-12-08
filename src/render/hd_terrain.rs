@@ -25,7 +25,7 @@
 //! an offline upscaler.
 
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::Receiver;
 
 use super::hd_art::{TwinSwap, compose_rgba_twin, create_twin_texture, write_twin};
 use super::hd_loader::HdLoader;
@@ -179,6 +179,9 @@ pub(crate) struct RgbaTwin {
     crops: Option<Receiver<PictureCrop>>,
     /// Picture files whose crops are still being read.
     jobs_left: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    /// RA2 HD fork: the declared pictures' readers have been started
+    /// ([`Self::read_picture_art`], or early in [`Self::new`]).
+    picture_readers: bool,
 }
 
 impl RgbaTwin {
@@ -202,7 +205,10 @@ impl RgbaTwin {
             return None;
         }
         let indices = indices.filter(|plane| plane.len() == (size[0] * size[1]) as usize);
-        (rgba.len() == (size[0] * size[1] * 4) as usize).then_some(Self {
+        if rgba.len() != (size[0] * size[1] * 4) as usize {
+            return None;
+        }
+        let mut twin = Self {
             dir,
             rgba,
             size,
@@ -221,7 +227,42 @@ impl RgbaTwin {
             arts,
             crops: None,
             jobs_left: Default::default(),
-        })
+            picture_readers: false,
+        };
+        // RA2 HD fork: with HD art on, the art is read from here on, while
+        // the match goes on loading; the loading screen's end makes the twin
+        // and waits for the rest (`hd_art::prepare_hd_twins`), so the
+        // match's first frame shows HD ground at once.
+        #[cfg(not(target_arch = "wasm32"))]
+        if super::hd_art::switch_on() && !super::hd_art::read_at_once() {
+            if twin.dir.is_none() {
+                twin.asked = twin.pictures.len();
+            }
+            twin.request_art(usize::MAX);
+            twin.start_picture_readers();
+        }
+        Some(twin)
+    }
+
+    /// RA2 HD fork: ask the pack readers for the next pictures' art, until
+    /// `limit` are in flight or every picture has been asked for.
+    fn request_art(&mut self, limit: usize) {
+        while self.asked < self.pictures.len()
+            && self
+                .loader
+                .as_ref()
+                .is_none_or(|loader| loader.in_flight() < limit)
+        {
+            let index = self.asked;
+            self.asked += 1;
+            if self.has_art(index) {
+                continue;
+            }
+            let (path, size) = self.art_path(index);
+            self.loader
+                .get_or_insert_with(|| HdLoader::new("HD terrain reader"))
+                .request(index as u64, path, size);
+        }
     }
 
     /// Whether picture `index` takes its art from its declared picture.
@@ -258,28 +299,39 @@ impl RgbaTwin {
     /// Start reading every declared picture's art: on reader threads, or at
     /// once where there are none or a capture wants it all now.
     fn read_picture_art(&mut self, queue: &wgpu::Queue, texture: &wgpu::Texture) {
+        if self.picture_readers {
+            return;
+        }
+        let at_once = super::hd_art::read_at_once() || cfg!(target_arch = "wasm32");
+        if !at_once {
+            self.start_picture_readers();
+            return;
+        }
+        self.picture_readers = true;
         let jobs = self.picture_jobs();
         if jobs.is_empty() {
             return;
         }
-        let (sender, receiver) = channel();
-        let at_once = super::hd_art::read_at_once() || cfg!(target_arch = "wasm32");
-        if at_once {
-            for job in &jobs {
-                for crop in read_picture_job(job) {
-                    let _ = sender.send(crop);
-                }
-            }
-            drop(sender);
-            self.crops = Some(receiver);
-            while let Some(crop) = self.crops.as_ref().and_then(|crops| crops.try_recv().ok()) {
+        for job in &jobs {
+            for crop in read_picture_job(job) {
                 self.put_crop(queue, texture, crop);
             }
-            self.crops = None;
+        }
+    }
+
+    /// RA2 HD fork: start the declared pictures' reader threads, whose crops
+    /// arrive on `crops` ([`Self::read_picture_art`] for the rest).
+    fn start_picture_readers(&mut self) {
+        self.picture_readers = true;
+        let jobs = self.picture_jobs();
+        if jobs.is_empty() {
             return;
         }
+        #[cfg(target_arch = "wasm32")]
+        drop(jobs);
         #[cfg(not(target_arch = "wasm32"))]
         {
+            let (sender, receiver) = std::sync::mpsc::channel();
             use std::sync::atomic::Ordering;
             use std::sync::{Arc, Mutex};
             self.jobs_left.store(jobs.len(), Ordering::Relaxed);
@@ -345,35 +397,22 @@ impl RgbaTwin {
         rgba
     }
 
-    /// RA2 HD fork: on the frame the twin is made, wait (up to
+    /// RA2 HD fork: when the twin is made, wait (up to
     /// `picture_stream::OPENING`) for every picture's art, from the pack
     /// readers and the declared pictures' readers alike. Read over the
     /// following frames, the match's first frames showed the 1x ground
     /// doubled and turned HD a moment later, the whole map at once (seen on
-    /// Windows and on a busy Mac); the opening picture stream waits the same
-    /// way for its pictures.
+    /// Windows and on a busy Mac). With HD art on the twin is made at the
+    /// loading screen's end (`hd_art::prepare_hd_twins`), its art read since
+    /// the atlas was built, so the wait falls on the loading screen; else on
+    /// the first frame that zooms in.
     #[cfg(not(target_arch = "wasm32"))]
     fn wait_for_art(&mut self, queue: &wgpu::Queue, texture: &wgpu::Texture) {
         use std::sync::mpsc::RecvTimeoutError;
         let start = std::time::Instant::now();
         let deadline = start + super::picture_stream::OPENING;
         loop {
-            while self.asked < self.pictures.len()
-                && self
-                    .loader
-                    .as_ref()
-                    .is_none_or(|loader| loader.in_flight() < MAX_IN_FLIGHT)
-            {
-                let index = self.asked;
-                self.asked += 1;
-                if self.has_art(index) {
-                    continue;
-                }
-                let (path, size) = self.art_path(index);
-                self.loader
-                    .get_or_insert_with(|| HdLoader::new("HD terrain reader"))
-                    .request(index as u64, path, size);
-            }
+            self.request_art(MAX_IN_FLIGHT);
             let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) else {
                 break;
             };
@@ -562,22 +601,7 @@ impl RgbaTwin {
                     }
                     self.asked = self.pictures.len();
                 } else {
-                    while self.asked < self.pictures.len()
-                        && self
-                            .loader
-                            .as_ref()
-                            .is_none_or(|loader| loader.in_flight() < MAX_IN_FLIGHT)
-                    {
-                        let index = self.asked;
-                        self.asked += 1;
-                        if self.has_art(index) {
-                            continue;
-                        }
-                        let (path, size) = self.art_path(index);
-                        self.loader
-                            .get_or_insert_with(|| HdLoader::new("HD terrain reader"))
-                            .request(index as u64, path, size);
-                    }
+                    self.request_art(MAX_IN_FLIGHT);
                 }
             }
             #[cfg(not(target_arch = "wasm32"))]

@@ -192,6 +192,57 @@ pub(crate) fn bind_hd_twins(
     }
 }
 
+/// RA2 HD fork: the HD art switch as `app::state::hd_art_on` last read it
+/// (pack, `VERA20K_HD_ART` and `[VERA] HdArt=`), for the terrain twins made
+/// while a match loads (`hd_terrain::RgbaTwin::new`), which start reading
+/// their art at once when it is on.
+static SWITCH_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// RA2 HD fork: note the HD art switch ([`switch_on`]).
+pub(crate) fn note_switch(on: bool) {
+    SWITCH_ON.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// RA2 HD fork: the HD art switch as last noted ([`note_switch`]).
+pub(crate) fn switch_on() -> bool {
+    SWITCH_ON.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// RA2 HD fork: at the loading screen's end, with HD art on, make the
+/// terrain twins and wait for their art (`RgbaTwin::wait_for_art`), which
+/// their readers have been reading since each atlas was built: the match's
+/// first frame then shows HD ground at once instead of waiting for it on a
+/// black screen. The frames that follow bind or unbind the twins by the
+/// camera's zoom ([`bind_hd_twins`]).
+pub(crate) fn prepare_hd_twins(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    batch: &BatchRenderer,
+    tiles: Option<&mut TileAtlas>,
+    overlays: Option<&mut OverlayAtlas>,
+    bridges: Option<&mut crate::render::bridge_atlas::BridgeAtlas>,
+) {
+    if !switch_on() || read_at_once() {
+        return;
+    }
+    let start = std::time::Instant::now();
+    bind_hd_twins(
+        device,
+        queue,
+        batch,
+        None,
+        tiles,
+        overlays,
+        bridges,
+        super::hd_switch::DEFAULT_ZOOM,
+        true,
+    );
+    log::info!(
+        "HD art: terrain twins prepared on the loading screen in {} ms",
+        start.elapsed().as_millis()
+    );
+}
+
 /// Whether pack pictures are read at once on the render thread instead of
 /// by the readers: a capture (`hd_switch::capture_zoom`) shows one frame, so
 /// it reads all it needs before drawing it.
