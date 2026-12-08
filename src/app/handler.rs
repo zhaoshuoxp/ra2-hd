@@ -4210,9 +4210,11 @@ impl ApplicationHandler for App {
                 |state| {
                     crate::app::shell_maps::poll_pictures(
                         &state.platform,
+                        &state.config,
                         &mut state.shell_art,
                         &state.frontend,
                         &mut state.maps,
+                        &state.process_assets,
                         &state.settings,
                     )
                 },

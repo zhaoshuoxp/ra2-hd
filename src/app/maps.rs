@@ -266,6 +266,20 @@ impl Maps {
             .picture_for_map(config, mods, process_assets, &self.catalog, map_index)
     }
 
+    /// RA2 HD fork: want the picture of the next local map without one
+    /// ([`MapPictures::want_next_unpictured`]); true while maps are left to
+    /// look at.
+    #[cfg(not(target_os = "android"))]
+    pub(crate) fn want_next_picture(
+        &mut self,
+        config: &crate::app::config::Config,
+        mods: &crate::app::mods::Mods,
+        process_assets: &crate::app::process_assets::ProcessAssets,
+    ) -> bool {
+        self.pictures
+            .want_next_unpictured(config, mods, process_assets, &self.catalog)
+    }
+
     /// Takes a finished picture run and starts the next while the menus show
     /// (`menus_shown`). The next poll, and whether a new picture was drawn.
     pub(crate) fn poll_pictures(

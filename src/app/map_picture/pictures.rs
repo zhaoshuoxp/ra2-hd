@@ -19,6 +19,11 @@ use crate::util::time::{Duration, Instant};
 /// A run longer than this is stopped; the run itself gives up sooner.
 const RUN_TIMEOUT: Duration = Duration::from_secs(180);
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
+/// RA2 HD fork: catalog rows looked at per call for a map without a
+/// picture ([`MapPictures::want_next_unpictured`]): each one not seen yet
+/// reads its map file once for its SHA-256.
+#[cfg(not(target_os = "android"))]
+const UNPICTURED_ROWS_PER_CALL: usize = 8;
 /// How long a quitting game waits for its run to end: on Windows a running
 /// copy keeps the executable from being replaced by an update.
 #[cfg(not(target_os = "android"))]
@@ -49,6 +54,10 @@ pub(crate) struct MapPictures {
     /// The switch that gives a run this game's mod, or none
     /// (`Mods::child_args`), taken with `folder`.
     mod_args: Vec<std::ffi::OsString>,
+    /// RA2 HD fork: the next catalog row to look at for a map without a
+    /// picture ([`Self::want_next_unpictured`]).
+    #[cfg(not(target_os = "android"))]
+    next_unpictured: usize,
 }
 
 struct Identity {
@@ -77,24 +86,7 @@ impl MapPictures {
         catalog: &ScenarioCatalog,
         map_index: usize,
     ) -> Option<DecodedPreview> {
-        let folder = match &self.folder {
-            Some(folder) => folder.clone(),
-            None => {
-                let paths = &config.game_config()?.paths;
-                let mod_folder = mods
-                    .active
-                    .as_ref()
-                    .map(|active| paths.mods_dir().join(&active.folder));
-                let folder = super::generation_folder(
-                    &paths.map_pictures_dir(),
-                    &paths.ra2_dir,
-                    mod_folder.as_deref(),
-                );
-                self.mod_args = mods.child_args();
-                self.folder = Some(folder.clone());
-                folder
-            }
-        };
+        let folder = self.folder(config, mods)?;
         let record = catalog.records().get(map_index)?;
         let (sha256, map) = match &record.source {
             SkirmishScenarioSource::Online(sha256) => (sha256.clone(), None),
@@ -110,16 +102,79 @@ impl MapPictures {
             return Some(picture);
         }
         if let Some(map) = map {
-            let mut request = MapPictureRequest::for_menus(map, sha256, output);
-            request.prepared_mod = mods.active.as_ref().and_then(|active| {
-                active
-                    .dir
-                    .is_prepared()
-                    .then(|| active.dir.path().to_path_buf())
-            });
-            want(self, request);
+            want(self, menus_request(mods, map, sha256, output));
         }
         None
+    }
+
+    /// The pictures' folder for the game folder and mod, found on first use.
+    fn folder(
+        &mut self,
+        config: &crate::app::config::Config,
+        mods: &crate::app::mods::Mods,
+    ) -> Option<PathBuf> {
+        if let Some(folder) = &self.folder {
+            return Some(folder.clone());
+        }
+        let paths = &config.game_config()?.paths;
+        let mod_folder = mods
+            .active
+            .as_ref()
+            .map(|active| paths.mods_dir().join(&active.folder));
+        let folder = super::generation_folder(
+            &paths.map_pictures_dir(),
+            &paths.ra2_dir,
+            mod_folder.as_deref(),
+        );
+        self.mod_args = mods.child_args();
+        self.folder = Some(folder.clone());
+        Some(folder)
+    }
+
+    /// RA2 HD fork: with no run going and none wanted, want the picture of
+    /// the next map in `catalog` that has none kept, so every local map gets
+    /// its picture while the menus show, not only the maps the player
+    /// selects (a selected map's request still goes first: it replaces a
+    /// wanted one). Looks at up to [`UNPICTURED_ROWS_PER_CALL`] rows; true
+    /// while rows are left to look at.
+    #[cfg(not(target_os = "android"))]
+    pub(crate) fn want_next_unpictured(
+        &mut self,
+        config: &crate::app::config::Config,
+        mods: &crate::app::mods::Mods,
+        process_assets: &crate::app::process_assets::ProcessAssets,
+        catalog: &ScenarioCatalog,
+    ) -> bool {
+        let records = catalog.records();
+        if self.running.is_some() || self.wanted.is_some() {
+            return self.next_unpictured < records.len();
+        }
+        let Some(folder) = self.folder(config, mods) else {
+            return false;
+        };
+        for _ in 0..UNPICTURED_ROWS_PER_CALL {
+            let Some(record) = records.get(self.next_unpictured) else {
+                return false;
+            };
+            self.next_unpictured += 1;
+            if matches!(record.source, SkirmishScenarioSource::Online(_))
+                || crate::map::rmg::is_seed_selection(&record.file_name)
+            {
+                continue;
+            }
+            let map = record.file_name.clone();
+            let Some(sha256) = self.map_sha256(config, process_assets, &map) else {
+                continue;
+            };
+            let output = super::picture_path(&folder, &sha256);
+            if self.failed.contains(&sha256) || output.exists() {
+                continue;
+            }
+            log::info!("Drawing the picture of {map} ahead of its showing");
+            want(self, menus_request(mods, map, sha256, output));
+            break;
+        }
+        self.next_unpictured < records.len()
     }
 
     /// The SHA-256 of the file a game of `map` would load, read once per file.
@@ -298,6 +353,24 @@ impl MapPictures {
             }
         }
     }
+}
+
+/// The menus' request for `map`'s picture, with the active mod's prepared
+/// folder when it has one.
+fn menus_request(
+    mods: &crate::app::mods::Mods,
+    map: String,
+    sha256: String,
+    output: PathBuf,
+) -> MapPictureRequest {
+    let mut request = MapPictureRequest::for_menus(map, sha256, output);
+    request.prepared_mod = mods.active.as_ref().and_then(|active| {
+        active
+            .dir
+            .is_prepared()
+            .then(|| active.dir.path().to_path_buf())
+    });
+    request
 }
 
 fn file_stamp(path: &std::path::Path) -> Option<(u64, Option<SystemTime>)> {

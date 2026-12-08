@@ -68,18 +68,35 @@ pub(crate) fn poll(
 
 /// Takes a finished picture run and starts the next while the menus show.
 /// A new picture replaces the map's own preview on the screen showing it.
+///
+/// RA2 HD fork: with no run going, the next local map without a picture
+/// gets one, so every map's preview is HD by the time it is looked at.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn poll_pictures(
     platform: &crate::app::PlatformState,
+    config: &crate::app::config::Config,
     shell_art: &mut ShellArt,
     frontend: &FrontendState,
     maps: &mut Maps,
+    process_assets: &crate::app::process_assets::ProcessAssets,
     settings: &crate::app::persistence::options_profile::RetailOptionsProfile,
 ) -> Option<Instant> {
     let menus_shown = frontend.screen == GameScreen::MainMenu;
-    let (next, drawn) = maps.poll_pictures(platform, settings, menus_shown);
+    #[allow(unused_mut)]
+    let (mut next, drawn) = maps.poll_pictures(platform, settings, menus_shown);
     if drawn {
         shell_art.map_picture_drawn();
     }
+    #[cfg(not(target_os = "android"))]
+    if menus_shown
+        && settings.shows_hd_map_previews(platform.capture.choices())
+        && maps.want_next_picture(config, &frontend.mods, process_assets)
+    {
+        let soon = Instant::now() + std::time::Duration::from_millis(100);
+        next = Some(next.map_or(soon, |next| next.min(soon)));
+    }
+    #[cfg(target_os = "android")]
+    let _ = (config, process_assets);
     next
 }
 
