@@ -757,7 +757,8 @@ const LAYER_PINS: &[(&str, Layer, usize)] = &[
     ("app/presentation/observer_strip.rs", Layer::Entry, 1),
     ("app/presentation/outcome_banner.rs", Layer::Entry, 1),
     ("app/presentation/player_layout.rs", Layer::Entry, 1),
-    ("app/presentation/render/build_instances.rs", Layer::Entry, 4),
+    // RA2 HD fork: +1, `app::state::hd_art_on` for world-sized health bars.
+    ("app/presentation/render/build_instances.rs", Layer::Entry, 5),
     ("app/presentation/render/draw_passes.rs", Layer::Entry, 3),
     ("app/presentation/render/draw_passes.rs", Layer::Pages, 1),
     ("app/presentation/render/draw_passes.rs", Layer::Menus, 1),

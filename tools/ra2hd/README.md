@@ -490,6 +490,25 @@ Each topic: what it is for, where it lives, and how to check it still works.
     screen` and no `twin waited` line after it; its first frame shows HD
     ground.
 
+28. **Map pictures stay out of the Dock** (phase 2, owner 2026-12-08).
+    The menus draw each local map's picture in a run of their own, about
+    one every 5 s while pictures are missing. On macOS that run built a
+    winit event loop, and AppKit checked the process in as the bundle's
+    regular app before winit applied the `Prohibited` policy at launch's
+    end, so a second game icon flashed in the Dock for about half a second
+    each time (LaunchServices showed the run as `Foreground`, then
+    `BackgroundOnly`). On macOS the run now draws with no window and no
+    event loop, through the renderer the Android helper pumps by hand
+    (`App::run_map_picture_headless`, which now also passes the picture's
+    `Ares=` as the windowed run does), and never reaches AppKit; the
+    picture is pixel for pixel the same. A map-picture run also no longer
+    prepares the RA2HD data folder: it could take the play marker a pick
+    left for the next game copy.
+    Hooks: `entry.rs` (`run_with_args`), `app/headless.rs`, `main.rs`.
+    Check: run `RA2HD.app/Contents/MacOS/RA2HD --map-picture <map> --sha256
+    <hash> --output <png>` while polling `lsappinfo list` for its PID: it
+    never appears; the PNG matches the previous build's.
+
 ## Syncing with upstream
 
 `tools/ra2hd/sync_upstream.sh` does the routine part. The fork takes

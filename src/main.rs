@@ -81,7 +81,11 @@ fn run() -> Result<i32> {
     let log_path = vera20k::entry::init_logging();
     vera20k::entry::log_banner(log_path.as_deref());
     // RA2 HD fork, phase 2: the RA2HD app's first config.toml and mod link.
-    vera20k::util::ra2hd_app::prepare_data_folder();
+    // A map-picture run the menus start is neither the picker nor the game:
+    // it must not take the marker a pick left for the next game copy.
+    if !vera20k::app::map_picture::is_invocation(std::env::args_os().skip(1)) {
+        vera20k::util::ra2hd_app::prepare_data_folder();
+    }
 
     vera20k::entry::finish(vera20k::entry::run(app_bundle))
 }

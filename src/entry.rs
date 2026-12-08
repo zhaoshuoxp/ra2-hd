@@ -163,6 +163,26 @@ fn run_with_args(app_bundle: bool, args: impl IntoIterator<Item = OsString>) -> 
         return Ok(RunEnd::status(print_exit(exit)));
     }
 
+    // RA2 HD fork, phase 2: a map-picture run on macOS draws with no window
+    // and no event loop. Building one makes AppKit check the process in as
+    // the bundle's regular app, so the Dock shows a second game icon until
+    // winit applies the Prohibited policy below; the menus start such a run
+    // every few seconds while they draw the map pictures, and the icon kept
+    // flashing (owner, 2026-12-08). The picture comes from the same renderer
+    // the Android helper pumps by hand (`app::headless`).
+    #[cfg(target_os = "macos")]
+    let launch_mode = match launch_mode {
+        AppLaunchMode::MapPicture(mut request) => {
+            crate::sim::parallel::start_worker_pool();
+            let mod_switch = request.take_mod_switch(mod_switch)?;
+            crate::app::map_picture::watch_lifetime();
+            crate::app::App::run_map_picture_headless(request, mod_switch)?;
+            log::info!("VERA20k shut down cleanly");
+            return Ok(RunEnd::status(0));
+        }
+        other => other,
+    };
+
     // gamemd's 1 ms Windows timer period, until the event loop returns.
     let _wall_clock_period = crate::app::match_runtime::frame_pacer::WallClockPeriod::hold();
 

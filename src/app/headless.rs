@@ -79,8 +79,9 @@ impl App {
     /// Render one picture with no window, no audio and no player.
     ///
     /// Returns the run's outcome: `Ok` after the PNG is written, the session's
-    /// error otherwise.
-    fn run_map_picture_headless(
+    /// error otherwise. RA2 HD fork: also the macOS desktop's map-picture run
+    /// (`entry::run_with_args`).
+    pub(crate) fn run_map_picture_headless(
         request: MapPictureRequest,
         mod_switch: Option<ModSwitch>,
     ) -> Result<()> {
@@ -92,6 +93,12 @@ impl App {
             .map(|run| run.size())
             .unwrap_or((2048, 2048));
         let startup_options = app.startup_options;
+        // RA2 HD fork: the picture's `Ares=`, as the windowed run passes it
+        // (`App::resumed`).
+        let ares = app
+            .hidden_run
+            .as_ref()
+            .and_then(crate::app::hidden_run::HiddenRun::ares_setting);
         let step = App::initialize(
             WindowHost::Headless { size },
             Some(size),
@@ -100,7 +107,7 @@ impl App {
             None,
             false,
             app.mod_switch.as_ref(),
-            None,
+            ares,
         )?;
         match step.finish_synchronously()? {
             InitializationStep::Ready(state, _events) => app.state = Some(*state),
