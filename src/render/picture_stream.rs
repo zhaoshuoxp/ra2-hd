@@ -70,14 +70,16 @@ const READY_TILES: usize = 8;
 /// animation or a buildup flickered between the two. Larger files
 /// (infantry, with every sequence in one file) stream frame by frame.
 const WHOLE_FILE_FRAMES: usize = 96;
-/// How long the first hook with the camera zoomed in may wait for what the
-/// first picture drew (RA2 HD fork): the match's first frames otherwise
-/// show every object at game pixels until its HD copy streams in.
-const FIRST_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+/// How long the match's opening lasts from the first hook with the camera
+/// zoomed in and something to stream (RA2 HD fork): through it every hook
+/// waits for what its picture drew, so the opening frames do not show
+/// objects at game pixels until their HD copies stream in (a slower PC
+/// showed the switch a few frames into the match).
+pub(crate) const OPENING: std::time::Duration = std::time::Duration::from_secs(5);
 /// Frames between two cache summaries in the log.
 const SUMMARY_FRAMES: u64 = 600;
 /// Whether this build can decode on threads of its own: not the browser's.
-const THREADS: bool = !cfg!(all(
+pub(crate) const THREADS: bool = !cfg!(all(
     feature = "wasm",
     target_arch = "wasm32",
     target_os = "unknown"
@@ -115,9 +117,9 @@ pub(crate) struct PictureStream {
     worker: Option<Worker>,
     /// The workers could not be started: no HD.
     no_worker: bool,
-    /// No hook has yet waited for the first picture's frames
-    /// ([`FIRST_WAIT`]).
-    first_wait: bool,
+    /// When the match's opening ends ([`OPENING`]); None before the
+    /// first hook with frames to stream.
+    opening: Option<std::time::Instant>,
 }
 
 /// A file whose frames stream at their own resolution.
@@ -186,7 +188,7 @@ impl PictureStream {
             gpu: Vec::new(),
             worker: None,
             no_worker: false,
-            first_wait: true,
+            opening: None,
         }
     }
 
@@ -349,13 +351,14 @@ impl PictureStream {
             self.summary();
             return;
         }
-        // The first hook zoomed in with frames to stream waits for them all
-        // (up to `FIRST_WAIT`), as a capture does for every frame.
-        let first = self.first_wait && !demand.is_empty();
-        if first {
-            self.first_wait = false;
+        // Through the opening (`OPENING`) a hook waits for every frame
+        // its picture drew, as a capture does for every frame.
+        let now = std::time::Instant::now();
+        if self.opening.is_none() && !demand.is_empty() {
+            self.opening = Some(now + OPENING);
         }
-        let deadline = std::time::Instant::now() + FIRST_WAIT;
+        let deadline = self.opening.unwrap_or(now);
+        let first = now < deadline;
         self.want(demand);
         self.dispatch();
         // A capture (`hd_switch::capture_zoom`) shows few frames: it waits

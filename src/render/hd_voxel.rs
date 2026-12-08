@@ -196,6 +196,12 @@ pub(crate) struct HdVoxels {
     entries: HashMap<ShpSpriteKey, ShpSpriteEntry>,
     stream: PictureStream,
     active: bool,
+    /// When the match's opening ends (`picture_stream::OPENING`): until
+    /// then images are looked for at once, on the hook, so the opening
+    /// frames do not draw units at game pixels while the reader works (a
+    /// slower PC showed the switch a few frames in). None before the first
+    /// image is drawn.
+    opening: Option<std::time::Instant>,
 }
 
 impl HdVoxels {
@@ -215,6 +221,7 @@ impl HdVoxels {
             entries: HashMap::new(),
             stream: PictureStream::with_limits(PAGE_BUDGET, PAGE_LEVELS),
             active: false,
+            opening: None,
         }
     }
 
@@ -293,6 +300,14 @@ impl HdVoxels {
     fn look_for_demand(&mut self, vxl: impl Fn(&str) -> Option<SharedBytes>) -> Vec<Looked> {
         let demand =
             std::mem::take(&mut *self.demand.lock().unwrap_or_else(PoisonError::into_inner));
+        if self.opening.is_none() && !demand.is_empty() && super::picture_stream::THREADS {
+            self.opening =
+                Some(std::time::Instant::now() + super::picture_stream::OPENING);
+        }
+        let at_once = super::hd_art::read_at_once()
+            || self
+                .opening
+                .is_some_and(|end| std::time::Instant::now() < end);
         let mut finished = Vec::new();
         for parts in demand {
             if self.parts.contains_key(&parts) {
@@ -303,7 +318,7 @@ impl HdVoxels {
             let Some(files) = images.map(|image| vxl(image)).collect::<Option<Vec<_>>>() else {
                 continue;
             };
-            if super::hd_art::read_at_once() {
+            if at_once {
                 finished.push(look(&self.dir, parts, &files));
                 continue;
             }

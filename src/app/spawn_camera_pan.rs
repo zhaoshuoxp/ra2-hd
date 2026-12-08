@@ -3,18 +3,22 @@
 //! match is on screen, the view is centred on cell (rx, ry) and then moved by
 //! `sin(frame / 180) * 850` world pixels horizontally and
 //! `sin(frame / 360) * 450` vertically, the camera path of the RA2 HD M4.1
-//! measurement contract. Nothing here reaches the simulation.
+//! measurement contract. `<rx>,<ry>,still` holds the view on the cell, for
+//! captures that compare an object's frames (RA2 HD fork). Nothing here
+//! reaches the simulation.
 
 use std::sync::OnceLock;
 
-fn requested() -> Option<(u16, u16)> {
-    static CELL: OnceLock<Option<(u16, u16)>> = OnceLock::new();
+/// The cell to centre on, and whether the view pans around it.
+fn requested() -> Option<((u16, u16), bool)> {
+    static CELL: OnceLock<Option<((u16, u16), bool)>> = OnceLock::new();
     *CELL.get_or_init(|| {
         let value = std::env::var("VERA20K_SPAWN_CAMERA_PAN").ok()?;
-        let (rx, ry) = value.split_once(',')?;
-        let cell = (rx.trim().parse().ok()?, ry.trim().parse().ok()?);
-        log::info!("Spawn test switch: camera pan around cell {cell:?}");
-        Some(cell)
+        let mut parts = value.split(',').map(str::trim);
+        let cell = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
+        let pans = parts.next() != Some("still");
+        log::info!("Spawn test switch: camera on cell {cell:?}, panning {pans}");
+        Some((cell, pans))
     })
 }
 
@@ -43,7 +47,7 @@ pub(crate) fn apply(state: &mut crate::app::AppState, frame: u32, drawn_frame: f
         state.match_state.input.retail_screenshot_requested = true;
         log::info!("Spawn test switch: screenshot at frame {frame}");
     }
-    let Some((rx, ry)) = requested() else {
+    let Some(((rx, ry), pans)) = requested() else {
         return;
     };
     crate::app::input::camera::center_camera_on_cell(
@@ -55,7 +59,7 @@ pub(crate) fn apply(state: &mut crate::app::AppState, frame: u32, drawn_frame: f
         rx,
         ry,
     );
-    let t = drawn_frame.max(0.0);
+    let t = if pans { drawn_frame.max(0.0) } else { 0.0 };
     let input = &mut state.match_state.input;
     let point = (
         input.camera_x + (t / 180.0).sin() * 850.0,
