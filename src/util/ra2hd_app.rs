@@ -27,8 +27,16 @@
 //! edition switch on the main menu. Leaving the game, any ordinary way,
 //! starts the picker again (`entry::finish`); closing the picker quits.
 //!
-//! Outside that bundle (cargo runs, the bench, other platforms) nothing here
-//! changes anything.
+//! On Windows the playable build is a folder `phase2/bench/windows/playable.ps1`
+//! assembles: the program named `RA2HD.exe` with config.toml, VERA.INI and
+//! the mod link beside it. That program is the app too ([`running`]): its
+//! data folder is the program's own folder, where the play marker goes, and
+//! it runs as the same two copies. The first settings and the mod link are
+//! the script's there ([`prepare_data_folder`] prepares the macOS bundle
+//! only).
+//!
+//! Outside that bundle and that program (cargo runs, the bench, other
+//! platforms) nothing here changes anything.
 
 use std::path::{Path, PathBuf};
 
@@ -58,9 +66,27 @@ fn bundle_of(executable: &Path) -> Option<PathBuf> {
         .then(|| app.to_path_buf())
 }
 
-/// Whether this process is the RA2HD app's program.
+/// The Windows playable build's folder when this process is its
+/// `RA2HD.exe` (module docs).
+fn windows_program_folder() -> Option<PathBuf> {
+    if !cfg!(target_os = "windows") {
+        return None;
+    }
+    windows_program_folder_of(&std::env::current_exe().ok()?)
+}
+
+fn windows_program_folder_of(executable: &Path) -> Option<PathBuf> {
+    executable
+        .file_stem()?
+        .eq_ignore_ascii_case(PROGRAM)
+        .then(|| executable.parent().map(Path::to_path_buf))
+        .flatten()
+}
+
+/// Whether this process is the RA2HD app's program: the macOS bundle's, or
+/// the Windows playable build's `RA2HD.exe`.
 pub fn running() -> bool {
-    bundle().is_some()
+    bundle().is_some() || windows_program_folder().is_some()
 }
 
 /// The marker a pick leaves for the next copy, in the data folder.
@@ -68,11 +94,13 @@ const PLAY_NEXT: &str = "play-next";
 /// The marker naming the game copy, by its process ID.
 const PLAYING: &str = "playing";
 
-/// The data folder; None outside the bundle.
+/// The data folder; None outside the bundle and the Windows program.
 fn data() -> Option<PathBuf> {
-    running()
-        .then(|| crate::util::config::default_settings_dir().ok())
-        .flatten()
+    if let Some(folder) = windows_program_folder() {
+        return Some(folder);
+    }
+    bundle()
+        .and_then(|_| crate::util::config::default_settings_dir().ok())
 }
 
 /// Whether this process is the RA2HD app's game copy: it claimed a pick's
@@ -125,10 +153,9 @@ fn data_folder_below(home: &Path) -> PathBuf {
 /// `enter_data_folder` ran: the first config.toml and the mod link. Call it
 /// after the logger exists and before anything loads the config.
 pub fn prepare_data_folder() {
-    let Some(app) = bundle() else {
-        return;
-    };
-    if let Err(error) = prepare(&app, Path::new(".")) {
+    if let Some(app) = bundle()
+        && let Err(error) = prepare(&app, Path::new("."))
+    {
         log::warn!("RA2HD app: could not prepare the data folder: {error:#}");
     }
     let Some(data) = data() else {
@@ -216,6 +243,20 @@ fn prepare(_app: &Path, _data: &Path) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_windows_program_named_ra2hd_counts_whatever_its_case() {
+        let folder = Path::new("D:/RA2HD-Phase2-Bench/RA2HD-Play");
+        assert_eq!(
+            windows_program_folder_of(&folder.join("RA2HD.exe")),
+            Some(folder.to_path_buf())
+        );
+        assert_eq!(
+            windows_program_folder_of(&folder.join("ra2hd.EXE")),
+            Some(folder.to_path_buf())
+        );
+        assert_eq!(windows_program_folder_of(&folder.join("vera20k.exe")), None);
+    }
 
     #[test]
     fn only_the_ra2hd_program_in_an_app_bundle_counts() {

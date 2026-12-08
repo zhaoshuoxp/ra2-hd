@@ -387,6 +387,14 @@ Each topic: what it is for, where it lives, and how to check it still works.
     with a `main-menu-0xe2-steady` capture shows the page; RA2HD.app opened
     by hand logs `the edition picker` with a 1280x720 window, and with a
     `play-next` file in its data folder logs `the game copy` full screen.
+    On Windows the playable build's `RA2HD.exe`
+    (`phase2/bench/windows/playable.ps1`) is the app too, with the picker,
+    the game copy, each edition's splash and intro (topic 23); its data
+    folder, where the markers go, is the program's own folder
+    (`util/ra2hd_app.rs`: `windows_program_folder`). Check: test
+    `a_windows_program_named_ra2hd_counts_whatever_its_case`; on Windows,
+    the desktop shortcut opens the picker, a pick starts the game full
+    screen with that edition's splash.
 
 23. **Each edition's splash and intro** (phase 2, owner 2026-12-05). In
     the RA2HD app the startup splash after the EA logo follows the edition,
