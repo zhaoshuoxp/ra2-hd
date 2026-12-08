@@ -16,8 +16,11 @@
 //! 2 and 4 pixels in turn). The pass shifts the finished battlefield by the
 //! rounding's remainder in whole target pixels, reading inside the tactical
 //! rect (the edge pixels repeat for the remainder's width), with or without
-//! the smoothing. Fog and the UI draw after it, unshifted: the fog edge can
-//! sit up to half a world pixel off.
+//! the smoothing. RA2 HD fork, phase 2: the shift runs after the objects'
+//! Extras (health strips, brackets), which then scroll with their objects;
+//! the smoothing stays before them. Later layers (lasers, beacons, the band
+//! box, fog, the UI) draw after it, unshifted: the fog edge can sit up to
+//! half a world pixel off.
 
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
@@ -67,7 +70,6 @@ impl EdgeSmoothPass {
     pub(crate) fn encode(
         &self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         target: &wgpu::Texture,
         view: &wgpu::TextureView,
@@ -102,7 +104,19 @@ impl EdgeSmoothPass {
             (x + width) as f32,
             (y + height) as f32,
         ];
-        queue.write_buffer(&resources.params, 0, bytemuck::cast_slice(&params));
+        // The parameters go in through the encoder, not the queue: a queue
+        // write lands before the whole submission, so a second pass in the
+        // same frame (the shift after the Extras, `draw_passes`) would hand
+        // its parameters to the first.
+        let staging = wgpu::util::DeviceExt::create_buffer_init(
+            device,
+            &wgpu::util::BufferInitDescriptor {
+                label: Some("Edge smoothing parameters (staging)"),
+                contents: bytemuck::cast_slice(&params),
+                usage: wgpu::BufferUsages::COPY_SRC,
+            },
+        );
+        encoder.copy_buffer_to_buffer(&staging, 0, &resources.params, 0, 32);
         encoder.copy_texture_to_texture(
             target.as_image_copy(),
             resources.scratch.as_image_copy(),

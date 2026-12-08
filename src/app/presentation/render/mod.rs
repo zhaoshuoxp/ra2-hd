@@ -592,8 +592,13 @@ pub(crate) fn render_game(
         .zshape_skips
         .borrow_mut()
         .upload(&state.renderer.batch_renderer, state.renderer.gpu.queue());
-    for layer in &mut world.object_layers {
-        object_extras::defer_health_to_frame(layer, world_camera.camera_pos, z);
+    // RA2 HD fork, phase 2: zoomed in with HD art on, the strips keep the
+    // world's size and stay in the world pass, which the edge pass shifts by
+    // the camera's remainder (`ui_overlays::world_scaled_health`).
+    if !crate::app::presentation::ui_overlays::world_scaled_health(hd_art_on, z) {
+        for layer in &mut world.object_layers {
+            object_extras::defer_health_to_frame(layer, world_camera.camera_pos, z);
+        }
     }
     let after_world = render_started.map(|_| Instant::now());
 

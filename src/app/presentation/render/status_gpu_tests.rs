@@ -109,6 +109,7 @@ fn a_selected_mobile_shield_background_keeps_its_pipbrd_binding() {
             size: size.map(|n| n as f32),
             zoom: 1.0,
             ignore_visibility: true,
+            world_scaled_health: false,
         },
         HealthBarMode::Vanilla,
     );
@@ -352,6 +353,7 @@ fn native_self_heal_draw_fault_order() {
                 size: [160.0, 120.0],
                 zoom: 1.0,
                 ignore_visibility: true,
+                world_scaled_health: false,
             },
             HealthBarMode::Vanilla,
         );
@@ -1453,6 +1455,7 @@ fn native_status_controls(fixture: &'static str, type_name: &str, category: Enti
                         size: size.map(|x| x as f32),
                         zoom: 1.0,
                         ignore_visibility: false,
+                        world_scaled_health: false,
                     },
                     HealthBarMode::Vanilla,
                 );

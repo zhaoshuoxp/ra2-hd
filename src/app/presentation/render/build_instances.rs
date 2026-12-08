@@ -659,6 +659,10 @@ pub(super) fn build_world_instances(
                         size: [sw, sh],
                         zoom: match_state.input.zoom_level,
                         ignore_visibility: match_state.sandbox_full_visibility,
+                        world_scaled_health: crate::app::presentation::ui_overlays::world_scaled_health(
+                            crate::app::state::hd_art_on(settings).0,
+                            match_state.input.zoom_level,
+                        ),
                     },
                     settings.health_bars(),
                 );
@@ -744,6 +748,10 @@ pub(super) fn build_world_instances(
                                 size: [sw, sh],
                                 zoom: match_state.input.zoom_level,
                                 ignore_visibility: match_state.sandbox_full_visibility,
+                                world_scaled_health: crate::app::presentation::ui_overlays::world_scaled_health(
+                                    crate::app::state::hd_art_on(settings).0,
+                                    match_state.input.zoom_level,
+                                ),
                             },
                             true,
                         );
@@ -997,6 +1005,10 @@ pub(super) fn build_world_instances(
                     size: [sw, sh],
                     zoom: match_state.input.zoom_level,
                     ignore_visibility: match_state.sandbox_full_visibility,
+                    world_scaled_health: crate::app::presentation::ui_overlays::world_scaled_health(
+                        crate::app::state::hd_art_on(settings).0,
+                        match_state.input.zoom_level,
+                    ),
                 },
             };
             crate::app::ui_modules::field::build(ui, &view, &renderer.bit_font)

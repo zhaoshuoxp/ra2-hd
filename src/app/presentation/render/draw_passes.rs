@@ -895,23 +895,21 @@ pub(super) fn dispatch_draw_passes(
     );
 
     // RA2 HD fork, phase 1: smooth the silhouettes the world's bodies left,
-    // and move the battlefield by the camera's sub-world-pixel remainder,
-    // before debug overlays, fog and UI (`render::edge_smooth`).
+    // before debug overlays, the Extras, fog and UI (`render::edge_smooth`).
     let smooth = crate::render::edge_smooth::enabled();
     let shift = renderer
         .batch_renderer
         .camera_remainder_px()
         .map(f32::round);
-    if smooth || shift != [0.0; 2] {
+    if smooth {
         crate::render::edge_smooth::pass().encode(
             renderer.gpu.device(),
-            renderer.gpu.queue(),
             encoder,
             renderer.combat_light_renderer.composition_texture(),
             view,
             [tac_x, tac_y, tac_w, tac_h],
-            shift,
-            smooth,
+            [0.0; 2],
+            true,
         );
     }
 
@@ -1024,6 +1022,23 @@ pub(super) fn dispatch_draw_passes(
                 .map(|(buffer, _)| buffer),
             Some(renderer.bit_font.atlas()),
             objects,
+        );
+    }
+    // RA2 HD fork, phase 2: move the battlefield by the camera's
+    // sub-world-pixel remainder once its objects' Extras (health strips,
+    // brackets, pips, ranks) are on it, so they scroll with their objects
+    // instead of stepping against them by whole world pixels
+    // (`render::edge_smooth`). Shifted before them, a building's strip
+    // shook against its roof while the view scrolled.
+    if shift != [0.0; 2] {
+        crate::render::edge_smooth::pass().encode(
+            renderer.gpu.device(),
+            encoder,
+            renderer.combat_light_renderer.composition_texture(),
+            view,
+            [tac_x, tac_y, tac_w, tac_h],
+            shift,
+            false,
         );
     }
     // Original6D4664 -> Spotlight5FFFA0 edits the destination after the first

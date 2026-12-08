@@ -1603,6 +1603,20 @@ pub(crate) struct StatusViewport {
     pub zoom: f32,
     /// Existing sandbox view policy; ordinary retail views ask the Cell owner.
     pub ignore_visibility: bool,
+    /// RA2 HD fork, phase 2: health strips take the world's size under wheel
+    /// zoom ([`world_scaled_health`]).
+    pub world_scaled_health: bool,
+}
+
+/// RA2 HD fork, phase 2: with HD art on and the wheel zoomed in, a unit's
+/// health strip grows with the world as RA2 HD draws it (the unit's own
+/// size, not whole steps of its pixels), and every health strip draws in the
+/// world pass instead of on the frame's lattice afterwards
+/// (`render::object_extras::defer_health_to_frame`), so it scrolls with the
+/// battlefield's sub-pixel shift (`render::edge_smooth`) instead of
+/// stepping against it. Off, or zoomed out, upstream's rules stand.
+pub(crate) fn world_scaled_health(hd_art_on: bool, wheel_zoom: f32) -> bool {
+    hd_art_on && wheel_zoom > 1.0
 }
 
 impl StatusViewport {
@@ -1778,6 +1792,16 @@ fn unit_strip_pixel_zoom(zoom: f32) -> f32 {
     // Within 1/64 below a step counts as that step: four wheel notches from
     // 100% reach 200% only to f32 precision.
     zoom / (zoom + 1.0 / 64.0).floor().max(1.0)
+}
+
+/// The zoom a unit's health strip keeps its pixels against: none when it
+/// takes the world's size ([`world_scaled_health`]).
+fn unit_strip_zoom(viewport: StatusViewport) -> f32 {
+    if viewport.world_scaled_health {
+        1.0
+    } else {
+        unit_strip_pixel_zoom(viewport.zoom)
+    }
 }
 
 /// The point of a unit's health strip that wheel zoom keeps where the world
@@ -2680,7 +2704,7 @@ pub(crate) fn techno_extras_for_parent(
     }
     let (Some(rules), Some(object), Some(shape)) = (rules, object, overlay.pips()) else {
         let middle = unit_strip_middle(&strip, strip.fills.len(), num_pips).unwrap_or((sx, sy));
-        keep_health_strip_screen_size(&mut strip, middle, unit_strip_pixel_zoom(viewport.zoom));
+        keep_health_strip_screen_size(&mut strip, middle, unit_strip_zoom(viewport));
         strip.cull_health_to_viewport(viewport);
         return strip;
     };
@@ -2798,7 +2822,7 @@ pub(crate) fn techno_extras_for_parent(
     // self-heal materials (including destination-halving601) rasterize on
     // the native world lattice and scale once with the completed scene.
     let middle = unit_strip_middle(&strip, first_pip, num_pips).unwrap_or((sx, sy));
-    keep_health_strip_screen_size(&mut strip, middle, unit_strip_pixel_zoom(viewport.zoom));
+    keep_health_strip_screen_size(&mut strip, middle, unit_strip_zoom(viewport));
     strip.cull_health_to_viewport(viewport);
     strip
 }
