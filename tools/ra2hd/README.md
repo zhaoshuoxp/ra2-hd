@@ -88,7 +88,9 @@ Each topic: what it is for, where it lives, and how to check it still works.
    Check: building voxel tests; the guns sharp in a 178% capture of
    `phase1/work/maps/guns.map`.
 8. **Bench switches**. `VERA20K_SPAWN_HIDDEN_SIZE`, `_FOCUS`,
-   `_SKIP_MOVIES`, `_CAMERA_PAN`, `_SHOT_FRAMES`, `VERA20K_CAMERA_ZOOM`, GPU
+   `_SKIP_MOVIES`, `_CAMERA_PAN` (`rx,ry,still` holds the view on the
+   cell, for captures comparing an object's frames), `_SHOT_FRAMES`,
+   `VERA20K_CAMERA_ZOOM`, GPU
    frame times, millisecond log stamps, the leave-at-frame Continue also
    pressed on a score page that comes early (since the upstream sync the
    `dense` bench match is lost at about frame 6750, before its leave frame,
@@ -425,6 +427,36 @@ Each topic: what it is for, where it lives, and how to check it still works.
     Check: test `interface_picture`; a capture with `[VERA] HealthBars=1`
     logs `pips.shp drawn from pips.png` (`pips.ra2.png` under `-ra2`) and
     shows cubes on building bars.
+25. **Opening without game-pixel frames** (phase 2, owner 2026-12-08).
+    Through a match's first 5 s (`picture_stream::OPENING`, from the first
+    hook with something to stream) each hook waits for the HD frames its
+    picture drew, and HD voxel units are looked for on the hook instead of
+    the reader thread (`hd_voxel`), so the opening never shows buildings
+    or units at game pixels first (a slower PC switched a few frames in).
+    Files of at most 96 frames decode whole (`WHOLE_FILE_FRAMES`), so a
+    buildup or an animation does not flicker between game pixels and HD.
+    Hooks: `render/picture_stream.rs`, `render/hd_voxel.rs`.
+    Check: tests `picture_stream`, `hd_voxel`.
+26. **Menu fixes** (phase 2, owner 2026-12-08). The saved-game browser's
+    message box (Delete's question on Load Saved Game) scales with a page
+    scaled to the window (`saved_file_input::box_scale`); upstream drew it
+    at retail size over the scaled page. The Replays page has a Delete
+    button (`replays_shell::DELETE`, `recent_replays::delete`): it removes
+    the replay's history folder and its loose diagnostic segments. In a
+    zoomed match a message box (Save Mission's "saved" note) cut the texts
+    under it at shell-surface pixels while those texts are laid out for
+    the window, so list rows showed through it; the box's rect is now
+    mapped into the texts' scissor pixels first (`SkirmishBoxDraw`,
+    `exclude_text_under`).
+    Hooks: `ui/shell/saved_file_input.rs`,
+    `app/frontend/skirmish_shell_render/shell_box.rs`, `.../text.rs`,
+    `app/frontend/skirmish_shell_render/saved_games.rs`,
+    `ui/replays_shell.rs`, `app/recent_replays.rs`,
+    `app/shell_movies_credits.rs`, `app/frontend/movies_credits_render.rs`,
+    `i18n/vera20k.en.ini` (`VERA:DeleteReplayHelp`).
+    Check: tests `recent_replays`, `saved_file_input`,
+    `a_box_cuts_window_laid_out_text_under_its_window_rect`; the
+    `load-saved-game-0xb7-box` shell capture with a save in `saves/`.
 
 ## Syncing with upstream
 

@@ -23,6 +23,20 @@ pub enum BrowserInputResult<I> {
     Cue(PageCue),
 }
 
+/// The mapping a browser's message box takes on `layout` (RA2 HD fork): a
+/// front-end page scaled up to the window scales its box with it, centred,
+/// as the other front-end boxes are (`shell_layout::shell_box_parts`); in a
+/// match, and on a page at retail size, the box keeps the retail mapping.
+/// The box was drawn at retail size over a scaled Load page.
+pub(crate) fn box_scale(layout: &SavedSeedLayout) -> crate::ui::shell::geom::ShellScale {
+    use crate::ui::shell::geom::{RETAIL_SCALE, shell_scale_for_window};
+    if layout.scale == RETAIL_SCALE {
+        RETAIL_SCALE
+    } else {
+        shell_scale_for_window(layout.screen.w, layout.screen.h)
+    }
+}
+
 /// Puts the widgets on `layout` (a control without a rect is hidden) with
 /// the enable rules, and the box's buttons on its template in `extent`.
 fn sync<I: Clone + PartialEq>(
@@ -41,8 +55,7 @@ fn sync<I: Clone + PartialEq>(
     // The box with its texts, on its template.
     let prompt = browser.prompt.as_ref().map(|prompt| {
         let shell_box = prompt.shell_box();
-        let retail = crate::ui::shell::geom::RETAIL_SCALE;
-        let parts = shell_box.parts(extent.0 as i32, extent.1 as i32, retail);
+        let parts = shell_box.parts(extent.0 as i32, extent.1 as i32, box_scale(layout));
         (shell_box, parts)
     });
     let rows = Value::Int(browser.entries.len() as i32);

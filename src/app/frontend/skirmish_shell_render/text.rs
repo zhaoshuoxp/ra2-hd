@@ -874,8 +874,14 @@ pub(super) fn start_marker_label_origin(
 
 /// Chrome is drawn before text in this renderer: cut a message box's
 /// rectangle out of the text already queued so it cannot paint through the
-/// box's panel.
-pub(super) fn exclude_text_under(out: &mut Vec<ShellTextDraw>, dialog: RectPx) {
+/// box's panel. `dialog` is in the texts' scissor pixels
+/// ([`crate::render::shell_text::ScissorRect::of`]).
+pub(super) fn exclude_text_under(
+    out: &mut Vec<ShellTextDraw>,
+    dialog: crate::render::shell_text::ScissorRect,
+) {
+    let (dx, dy) = (dialog.x as i32, dialog.y as i32);
+    let (dw, dh) = (dialog.w as i32, dialog.h as i32);
     let underlying = std::mem::take(out);
     for draw in underlying {
         let clip = draw.scissor;
@@ -883,10 +889,10 @@ pub(super) fn exclude_text_under(out: &mut Vec<ShellTextDraw>, dialog: RectPx) {
         let y0 = clip.y as i32;
         let x1 = x0 + clip.w as i32;
         let y1 = y0 + clip.h as i32;
-        let cut_x0 = dialog.x.clamp(x0, x1);
-        let cut_x1 = (dialog.x + dialog.w).clamp(x0, x1);
-        let cut_y0 = dialog.y.clamp(y0, y1);
-        let cut_y1 = (dialog.y + dialog.h).clamp(y0, y1);
+        let cut_x0 = dx.clamp(x0, x1);
+        let cut_x1 = (dx + dw).clamp(x0, x1);
+        let cut_y0 = dy.clamp(y0, y1);
+        let cut_y1 = (dy + dh).clamp(y0, y1);
         for (left, top, right, bottom) in [
             (x0, y0, x1, cut_y0),
             (x0, cut_y1, x1, y1),
@@ -969,6 +975,34 @@ pub(super) fn choose_map_prompt_labels(
 #[cfg(all(test, tests_app_frontend))]
 mod tests {
     use super::*;
+
+    /// RA2 HD fork: in a zoomed match the texts are laid out for the window
+    /// and the box for the shell surface; a row under the box, at window
+    /// pixels, is cut out whole, not only where the shell-sized rect falls.
+    #[test]
+    fn a_box_cuts_window_laid_out_text_under_its_window_rect() {
+        use crate::render::bit_font::TextRaster;
+        use crate::render::shell_text::ScissorRect;
+        let raster = TextRaster {
+            scale: 1.78,
+            origin: [0.0; 2],
+            camera: [0.0; 2],
+        };
+        let dialog = RectPx::new(288, 208, 351, 252);
+        let cut = ScissorRect::of(TextRect::of(dialog), raster);
+        // A list row inside the drawn box, right of the shell-sized rect.
+        let row = ScissorRect { x: 640, y: 395, w: 480, h: 20 };
+        let mut out = vec![ShellTextDraw { instances: Vec::new(), scissor: row }];
+        exclude_text_under(&mut out, cut);
+        assert!(out.is_empty(), "{:?}", out.iter().map(|d| d.scissor).collect::<Vec<_>>());
+        // A row below the box keeps its whole scissor.
+        let below = ScissorRect { x: 640, y: 900, w: 500, h: 20 };
+        let mut out = vec![ShellTextDraw { instances: Vec::new(), scissor: below }];
+        exclude_text_under(&mut out, cut);
+        assert_eq!(out.len(), 1);
+        let kept = out[0].scissor;
+        assert_eq!((kept.x, kept.y, kept.w, kept.h), (below.x, below.y, below.w, below.h));
+    }
 
     /// `0x105` hides a text an open list touches; that is exact only while
     /// every list ends in the gap between rows.

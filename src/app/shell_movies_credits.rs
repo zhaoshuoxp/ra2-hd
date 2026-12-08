@@ -8,7 +8,7 @@ use crate::util::time::Instant;
 use std::sync::Arc;
 
 use crate::app::frontend::{shell_layout, shell_transition::ShellSlideKind};
-use crate::ui::replays_shell::{self, DIALOG as REPLAYS_DIALOG, WATCH};
+use crate::ui::replays_shell::{self, DELETE as DELETE_REPLAY, DIALOG as REPLAYS_DIALOG, WATCH};
 use super::{App, AppState};
 use crate::app::audio_runtime::AppAudioRuntime;
 use crate::app::frontend::credits_roll::{
@@ -775,7 +775,7 @@ impl App {
             REPLAYS_DIALOG,
             replays_shell::nodes,
             |id| layout.rect_of(id),
-            &[(WATCH, has_selection)],
+            &[(WATCH, has_selection), (DELETE_REPLAY, has_selection)],
             down,
         );
         play_ui_sounds(
@@ -786,8 +786,36 @@ impl App {
         );
         match pressed {
             Some(WATCH) => Some(ClientStep::WatchReplay(ShellSlideKind::Replays)),
+            Some(DELETE_REPLAY) => {
+                Self::delete_selected_replay(frontend, dialogs);
+                None
+            }
             Some(replays_shell::BACK) => Some(ClientStep::CloseReplays),
             _ => None,
+        }
+    }
+
+    /// RA2 HD fork: remove the selected replay's files and show the list
+    /// without it, the selection on the row that took its place.
+    fn delete_selected_replay(
+        frontend: &mut crate::app::frontend::state::FrontendState,
+        dialogs: &mut crate::ui::shell::controller::DialogController,
+    ) {
+        use crate::ui::movies_credits_shell::{find_family_list, set_family_list};
+        let Some(row) = family_list_selected(dialogs, REPLAYS_DIALOG) else {
+            return;
+        };
+        let Some(replay) = frontend.replays.entries().get(row) else {
+            return;
+        };
+        if let Err(error) = crate::app::recent_replays::delete(replay) {
+            log::warn!("Could not delete replay {}: {error}", replay.path.display());
+        }
+        frontend.replays.open();
+        let rows = frontend.replays.entries().len();
+        if let Some(node) = find_family_list(dialogs, REPLAYS_DIALOG) {
+            let selected = (rows != 0).then(|| row.min(rows - 1));
+            set_family_list(dialogs.gui_mut(), node, rows, selected, 0);
         }
     }
 

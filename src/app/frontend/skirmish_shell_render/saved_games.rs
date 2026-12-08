@@ -6,7 +6,7 @@
 
 use super::gui_paint::{ButtonArt, CellRow, GuiStyle, paint_gui_into};
 use super::in_game_shell::{InGamePaint, render_in_game_shell_frame};
-use super::shell_box::{BoxLook, push_skirmish_box, skirmish_parts};
+use super::shell_box::{BoxLook, push_skirmish_box};
 use super::{SHELL_LABEL_TEXT_RGB, SHELL_MODAL_PANEL_RGB};
 use crate::app::frontend::fullscreen_movie::MoviePlayer;
 use crate::app::frontend::movies_page::MoviesPage;
@@ -163,7 +163,9 @@ pub(crate) fn push_saved_browser_box<I>(
     };
     let look = BoxLook::prompt(atlas.and_then(|atlas| atlas.mode_two_dialog_background(side)));
     let shell_box = prompt.shell_box();
-    let parts = skirmish_parts(&shell_box, (layout.screen.w, layout.screen.h));
+    // RA2 HD fork: the box scales with a scaled page (`box_scale`).
+    let scale = crate::ui::shell::saved_file_input::box_scale(layout);
+    let parts = shell_box.parts(layout.screen.w, layout.screen.h, scale);
     let pressed = |id| browser.pressed(id);
     let texts = (texts, true);
     // Its widgets, which the browser's input put on it.

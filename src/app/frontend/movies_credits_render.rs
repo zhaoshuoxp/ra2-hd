@@ -116,10 +116,12 @@ pub(crate) fn render_playback_list<R>(
         )
     };
     let (page, dialog) = (&layout.page, spec.dialog);
-    let enabled = [(
-        replays_shell::WATCH,
-        family_list_selected(dialogs, dialog).is_some(),
-    )];
+    let selected = family_list_selected(dialogs, dialog).is_some();
+    // RA2 HD fork: Delete takes a selected replay as Watch does.
+    let enabled = [
+        (replays_shell::WATCH, selected),
+        (replays_shell::DELETE, selected),
+    ];
     let rect_of = |id| layout.rect_of(id);
     let tree = page_tree(
         dialogs,

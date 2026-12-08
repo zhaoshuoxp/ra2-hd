@@ -173,6 +173,52 @@ pub(super) fn archive(
     Ok(target.join(RECORDING))
 }
 
+/// Remove `replay` (RA2 HD fork): its history folder, map included, and
+/// every diagnostic segment of the same match left loose beside it, which
+/// [`list`] would otherwise show in its place.
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+pub(crate) fn delete(replay: &RecentReplay) -> std::io::Result<()> {
+    delete_in(Path::new(REPLAYS_DIR), &replay.path)
+}
+
+/// The browser keeps no replays ([`AVAILABLE`]): nothing to remove.
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub(crate) fn delete(_replay: &RecentReplay) -> std::io::Result<()> {
+    Ok(())
+}
+
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+fn delete_in(root: &Path, path: &Path) -> std::io::Result<()> {
+    let name = |path: &Path| path.file_name()?.to_str().map(str::to_owned);
+    let stem = if path.file_name().is_some_and(|name| name == RECORDING) {
+        path.parent().and_then(name).map(|stem| format!("{stem}.json"))
+    } else {
+        name(path)
+    };
+    let Some(key) = stem.as_deref().and_then(segment_age) else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("not a replay: {}", path.display()),
+        ));
+    };
+    let gone = |result: std::io::Result<()>| match result {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    };
+    for (archived, folder) in archives(&root.join(HISTORY)) {
+        if archived == key {
+            gone(std::fs::remove_dir_all(folder))?;
+        }
+    }
+    for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
+        let same = entry.file_name().to_str().and_then(segment_age) == Some(key);
+        if same && entry.file_type().is_ok_and(|kind| kind.is_file()) {
+            gone(std::fs::remove_file(entry.path()))?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 fn preserve_map(path: &Path, len: usize, digest: &str, target: &Path) -> anyhow::Result<()> {
     use std::io::Read;
@@ -248,6 +294,26 @@ mod tests {
             list(root.path()).is_empty(),
             "diagnostics without startup stay out of history"
         );
+    }
+
+    #[test]
+    fn delete_removes_the_history_copy_and_its_loose_segments() {
+        let root = tempfile::tempdir().unwrap();
+        let history = root.path().join(HISTORY);
+        for stem in ["replay_tick100_5", "replay_tick100_6"] {
+            fs::create_dir_all(history.join(stem)).unwrap();
+            fs::write(history.join(stem).join(RECORDING), b"x").unwrap();
+            fs::write(root.path().join(format!("{stem}.json")), b"x").unwrap();
+        }
+        fs::write(root.path().join("replay_tick100_5_1.json.gz"), b"x").unwrap();
+        delete_in(root.path(), &history.join("replay_tick100_5").join(RECORDING)).unwrap();
+        assert!(!history.join("replay_tick100_5").exists());
+        assert!(!root.path().join("replay_tick100_5.json").exists());
+        assert!(root.path().join("replay_tick100_5_1.json.gz").exists(), "another segment");
+        assert!(history.join("replay_tick100_6").join(RECORDING).is_file());
+        delete_in(root.path(), &root.path().join("replay_tick100_6.json")).unwrap();
+        assert!(!history.join("replay_tick100_6").exists());
+        assert!(delete_in(root.path(), Path::new("notes.txt")).is_err());
     }
 }
 

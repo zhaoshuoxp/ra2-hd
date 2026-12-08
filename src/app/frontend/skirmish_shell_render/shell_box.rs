@@ -26,7 +26,7 @@ use crate::render::hud_paint::{HudPaint, Material};
 use crate::render::shell_paint::{
     ModalDepths, ModalDraw, SHELL_TEXT_RGB_ENABLED, paint_modal_sprites,
 };
-use crate::render::shell_text::ShellTextDraw;
+use crate::render::shell_text::{ScissorRect, ShellTextDraw, TextRect};
 use crate::render::skirmish_shell_chrome::{SkirmishShellChromeAtlas, SkirmishShellChromeEntry};
 use crate::ui::game_screen::GameScreen;
 use crate::ui::shell::controller::DialogController;
@@ -200,7 +200,10 @@ pub(crate) fn paint_shell_box(
 /// ([`Self::push_texts`]).
 pub(crate) struct SkirmishBoxDraw {
     paint: HudPaint,
-    dialog: RectPx,
+    /// The box's rect in the pixels its texts land on: in a match the texts
+    /// are laid out for the window ([`BitFont::raster`]), the box for the
+    /// shell surface.
+    dialog: ScissorRect,
 }
 
 impl SkirmishBoxDraw {
@@ -262,7 +265,7 @@ fn skirmish_box_into(
     );
     SkirmishBoxDraw {
         paint,
-        dialog: parts.dialog,
+        dialog: ScissorRect::of(TextRect::of(parts.dialog), bit_font.raster()),
     }
 }
 
