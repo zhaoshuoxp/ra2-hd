@@ -63,6 +63,17 @@ const JOBS_IN_FLIGHT: usize = 2 * WORKERS;
 /// Finished tiles waiting for the hook: a worker waits while this many are,
 /// so decoded art is never held unbounded.
 const READY_TILES: usize = 8;
+/// A file of at most this many frames is decoded whole once one of its
+/// frames is wanted (RA2 HD fork): a building, its animations and its
+/// buildup play their frames one after another, and a frame first drawn
+/// before its HD copy is up shows at game pixels for a few frames, so an
+/// animation or a buildup flickered between the two. Larger files
+/// (infantry, with every sequence in one file) stream frame by frame.
+const WHOLE_FILE_FRAMES: usize = 96;
+/// How long the first hook with the camera zoomed in may wait for what the
+/// first picture drew (RA2 HD fork): the match's first frames otherwise
+/// show every object at game pixels until its HD copy streams in.
+const FIRST_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 /// Frames between two cache summaries in the log.
 const SUMMARY_FRAMES: u64 = 600;
 /// Whether this build can decode on threads of its own: not the browser's.
@@ -104,6 +115,9 @@ pub(crate) struct PictureStream {
     worker: Option<Worker>,
     /// The workers could not be started: no HD.
     no_worker: bool,
+    /// No hook has yet waited for the first picture's frames
+    /// ([`FIRST_WAIT`]).
+    first_wait: bool,
 }
 
 /// A file whose frames stream at their own resolution.
@@ -172,6 +186,7 @@ impl PictureStream {
             gpu: Vec::new(),
             worker: None,
             no_worker: false,
+            first_wait: true,
         }
     }
 
@@ -334,11 +349,18 @@ impl PictureStream {
             self.summary();
             return;
         }
+        // The first hook zoomed in with frames to stream waits for them all
+        // (up to `FIRST_WAIT`), as a capture does for every frame.
+        let first = self.first_wait && !demand.is_empty();
+        if first {
+            self.first_wait = false;
+        }
+        let deadline = std::time::Instant::now() + FIRST_WAIT;
         self.want(demand);
         self.dispatch();
         // A capture (`hd_switch::capture_zoom`) shows few frames: it waits
         // for everything its frame drew.
-        let capture = super::hd_switch::capture_zoom().is_some();
+        let capture = super::hd_switch::capture_zoom().is_some() || first;
         let budget = if capture {
             u64::MAX
         } else {
@@ -354,7 +376,12 @@ impl PictureStream {
                 .get_mut()
                 .unwrap_or_else(PoisonError::into_inner);
             let message = if capture && !(self.jobs.is_empty() && self.wanted.is_empty()) {
-                results.recv().ok()
+                if first {
+                    let left = deadline.saturating_duration_since(std::time::Instant::now());
+                    results.recv_timeout(left).ok()
+                } else {
+                    results.recv().ok()
+                }
             } else {
                 results.try_recv().ok()
             };
@@ -370,11 +397,12 @@ impl PictureStream {
     }
 
     /// Want the slots the draws asked for, and with a whole file's slot
-    /// every other idle one of that file.
+    /// (or one of a file of at most [`WHOLE_FILE_FRAMES`] frames) every
+    /// other idle one of that file.
     fn want(&mut self, demand: Vec<u32>) {
         for &slot in &demand {
             let file = &self.files[self.slots[slot as usize].file];
-            if !file.whole {
+            if !file.whole && file.slots.len() > WHOLE_FILE_FRAMES {
                 continue;
             }
             let slots = &self.slots;
