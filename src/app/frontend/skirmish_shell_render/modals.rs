@@ -106,12 +106,22 @@ pub(crate) fn render_saved_game_loading<R>(
         true => RectPx::new(0, 0, width, height),
         false => menu_area(width, height),
     };
-    let layout = message_box_parts(1, area);
     let body = strings.label("TXT_LOADING", "Mission is loading. Please wait...");
     let shell_box = crate::ui::shell::modal::ShellBox::new(
         crate::ui::shell::descriptor::DialogResourceId(0xF0),
         body,
     );
+    // RA2 HD fork: over a menu page scaled up to the window the box scales
+    // with it, as the browser's own boxes do (`saved_file_input::box_scale`);
+    // it was drawn at retail size over the scaled Load page.
+    let layout = match in_match {
+        true => message_box_parts(1, area),
+        false => shell_box.parts(
+            width,
+            height,
+            crate::ui::shell::geom::shell_scale_for_window(width, height),
+        ),
+    };
     // Its widgets, which only this paint keeps.
     let loading_box = saved_games.lay_out_loading_box(&shell_box, &layout);
     // A zoomed match's text is drawn in the window (`window_ui`).

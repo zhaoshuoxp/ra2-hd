@@ -874,6 +874,26 @@ mod tests {
         rect.translate(-dialog.x, -dialog.y)
     }
 
+    /// RA2 HD fork: the menu's F0 loading box on the page's mapping keeps
+    /// the retail box in an 800x600 window and grows with the page in a
+    /// larger one, centred on the scaled menu area.
+    #[test]
+    fn the_menu_loading_box_scales_with_the_page() {
+        let shell_box = ShellBox::new(super::super::descriptor::DialogResourceId(0xF0), String::new());
+        let retail = shell_box.parts(800, 600, geom::shell_scale_for_window(800, 600));
+        assert_eq!(retail.dialog, menu_message_box(1, 800, 600).dialog);
+        let (w, h) = (2000, 1300);
+        let scale = geom::shell_scale_for_window(w, h);
+        assert!(!scale.is_unscaled());
+        let scaled = shell_box.parts(w, h, scale);
+        assert!(scaled.dialog.w > MESSAGE_BOX_W * 3 / 2, "{:?}", scaled.dialog);
+        let area = menu_area(w, h);
+        let centre = |r: RectPx| (r.x * 2 + r.w, r.y * 2 + r.h);
+        let (cx, cy) = centre(scaled.dialog);
+        let (ax, ay) = centre(area);
+        assert!((cx - ax).abs() <= 4 && (cy - ay).abs() <= 4, "{:?} in {:?}", scaled.dialog, area);
+    }
+
     /// Saved-game loading's F0 shares the CE box: its body and hidden Cancel
     /// sit at CE's body and OK.
     #[test]

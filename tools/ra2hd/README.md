@@ -440,7 +440,9 @@ Each topic: what it is for, where it lives, and how to check it still works.
 26. **Menu fixes** (phase 2, owner 2026-12-08). The saved-game browser's
     message box (Delete's question on Load Saved Game) scales with a page
     scaled to the window (`saved_file_input::box_scale`); upstream drew it
-    at retail size over the scaled page. The Replays page has a Delete
+    at retail size over the scaled page; so does the F0 "Mission is
+    loading" box Load shows on the menu (`skirmish_shell_render/modals.rs`).
+    The Replays page has a Delete
     button (`replays_shell::DELETE`, `recent_replays::delete`): it removes
     the replay's history folder and its loose diagnostic segments. In a
     zoomed match a message box (Save Mission's "saved" note) cut the texts
@@ -455,8 +457,24 @@ Each topic: what it is for, where it lives, and how to check it still works.
     `app/shell_movies_credits.rs`, `app/frontend/movies_credits_render.rs`,
     `i18n/vera20k.en.ini` (`VERA:DeleteReplayHelp`).
     Check: tests `recent_replays`, `saved_file_input`,
-    `a_box_cuts_window_laid_out_text_under_its_window_rect`; the
+    `a_box_cuts_window_laid_out_text_under_its_window_rect`,
+    `the_menu_loading_box_scales_with_the_page`; the
     `load-saved-game-0xb7-box` shell capture with a save in `saves/`.
+
+27. **The opening waits for HD ground** (phase 2, owner 2026-12-08). On
+    Windows and on a busy Mac a match's first frames showed the whole map's
+    ground at 1x, doubled, and turned it HD about 0.3 s later: the terrain
+    twins (tile, overlay and bridge atlases, about 3300 pictures) are made
+    on the first frame zoomed in and read their art over the following
+    frames. The frame a twin is made now waits, up to
+    `picture_stream::OPENING` (5 s), for every picture's art from the pack
+    readers and the declared pictures' readers (`RgbaTwin::wait_for_art`,
+    `HdLoader::wait`), as the opening picture stream does for its
+    pictures; the log says how long each twin waited. A capture
+    (`hd_switch::capture_zoom`) already read everything at once.
+    Hooks: `render/hd_terrain.rs`, `render/hd_loader.rs`.
+    Check: the first spawn capture frames show HD ground; the log's
+    `twin waited ... ms` lines.
 
 ## Syncing with upstream
 

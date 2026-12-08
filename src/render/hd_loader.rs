@@ -87,6 +87,18 @@ impl HdLoader {
         self.in_flight = self.in_flight.saturating_sub(1);
         Some(loaded)
     }
+
+    /// RA2 HD fork: a finished picture, waiting up to `timeout` for one;
+    /// `None` when none came in time or none is in flight.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn wait(&mut self, timeout: std::time::Duration) -> Option<Loaded> {
+        if self.in_flight == 0 {
+            return None;
+        }
+        let loaded = self.finished.recv_timeout(timeout).ok()?;
+        self.in_flight = self.in_flight.saturating_sub(1);
+        Some(loaded)
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]

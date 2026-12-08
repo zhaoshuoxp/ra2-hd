@@ -345,6 +345,74 @@ impl RgbaTwin {
         rgba
     }
 
+    /// RA2 HD fork: on the frame the twin is made, wait (up to
+    /// `picture_stream::OPENING`) for every picture's art, from the pack
+    /// readers and the declared pictures' readers alike. Read over the
+    /// following frames, the match's first frames showed the 1x ground
+    /// doubled and turned HD a moment later, the whole map at once (seen on
+    /// Windows and on a busy Mac); the opening picture stream waits the same
+    /// way for its pictures.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn wait_for_art(&mut self, queue: &wgpu::Queue, texture: &wgpu::Texture) {
+        use std::sync::mpsc::RecvTimeoutError;
+        let start = std::time::Instant::now();
+        let deadline = start + super::picture_stream::OPENING;
+        loop {
+            while self.asked < self.pictures.len()
+                && self
+                    .loader
+                    .as_ref()
+                    .is_none_or(|loader| loader.in_flight() < MAX_IN_FLIGHT)
+            {
+                let index = self.asked;
+                self.asked += 1;
+                if self.has_art(index) {
+                    continue;
+                }
+                let (path, size) = self.art_path(index);
+                self.loader
+                    .get_or_insert_with(|| HdLoader::new("HD terrain reader"))
+                    .request(index as u64, path, size);
+            }
+            let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) else {
+                break;
+            };
+            if let Some(crops) = self.crops.as_ref() {
+                match crops.recv_timeout(left) {
+                    Ok(crop) => self.put_crop(queue, texture, crop),
+                    // Every reader is done and what it sent is taken.
+                    Err(RecvTimeoutError::Disconnected) => self.crops = None,
+                    Err(RecvTimeoutError::Timeout) => break,
+                }
+                continue;
+            }
+            let Some(loader) = self.loader.as_mut() else {
+                break;
+            };
+            if loader.in_flight() == 0 && self.asked == self.pictures.len() {
+                break;
+            }
+            let Some(loaded) = loader.wait(left) else {
+                break;
+            };
+            if let Some(art) = loaded.rgba {
+                self.put_art(queue, texture, loaded.key as usize, &art);
+                self.generation += 1;
+            }
+        }
+        let missing = self.loader.as_ref().map_or(0, HdLoader::in_flight)
+            + (self.pictures.len() - self.asked);
+        log::info!(
+            "HD art: {} twin waited {} ms for its art{}",
+            self.label,
+            start.elapsed().as_millis(),
+            match missing {
+                0 => String::new(),
+                _ => format!(", {missing} pictures still to come"),
+            }
+        );
+    }
+
     /// Where picture `index`'s art is in the pack, and its size there.
     fn art_path(&self, index: usize) -> (PathBuf, [u32; 2]) {
         let (origin, size) = self.pictures[index];
@@ -393,7 +461,10 @@ impl RgbaTwin {
         on: bool,
         make: impl FnOnce(&wgpu::TextureView, Option<&wgpu::TextureView>) -> wgpu::BindGroup,
     ) {
+        // RA2 HD fork: the twin was made in this call (`wait_for_art`).
+        let mut made = false;
         if on && !self.left_out && self.texture.is_none() {
+            made = true;
             let size = self.size.map(|side| side * 2);
             let max = device.limits().max_texture_dimension_2d;
             if size[0] > max || size[1] > max {
@@ -508,6 +579,10 @@ impl RgbaTwin {
                             .request(index as u64, path, size);
                     }
                 }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            if made && self.binding.is_some() && !super::hd_art::read_at_once() {
+                self.wait_for_art(queue, &texture);
             }
             let crops_done = self.crops.is_none()
                 || self.jobs_left.load(std::sync::atomic::Ordering::Relaxed) == 0;
