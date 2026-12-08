@@ -381,8 +381,13 @@ pub(crate) fn bind_rules_art_metadata(
             dropped[..dropped.len().min(8)].join(", ")
         );
     }
-    let fitted =
-        art.fit_theater_picture_sizes(theater_name, |file| assets.contains(file), mod_picture_size);
+    // A packed mod (`expandmd90.mix`) holds its pictures in an archive, not
+    // as files in its folder: their size then comes from the archive.
+    let fitted = art.fit_theater_picture_sizes(
+        theater_name,
+        |file| assets.contains(file),
+        |file| mod_picture_size(file).or_else(|| assets.get_ref(file).and_then(png_size)),
+    );
     if !fitted.is_empty() {
         log::info!(
             "{} art sections take their {theater_name} picture's own canvas, such as {}",
@@ -405,6 +410,12 @@ fn mod_picture_size(file: &str) -> Option<[u32; 2]> {
         .ok()?
         .read_exact(&mut header)
         .ok()?;
+    png_size(&header)
+}
+
+/// A PNG's size in pixels, from the start of its bytes (its IHDR chunk).
+fn png_size(bytes: &[u8]) -> Option<[u32; 2]> {
+    let header = bytes.get(..24)?;
     if &header[..8] != b"\x89PNG\r\n\x1a\n" || &header[12..16] != b"IHDR" {
         return None;
     }
