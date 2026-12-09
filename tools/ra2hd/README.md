@@ -599,8 +599,11 @@ Each topic: what it is for, where it lives, and how to check it still works.
       bar's native buttons (`CommandBar:<n>`: 4 deploys or undeploys, 6
       guards), lists a house's live objects (`Census:<house>`), clicks a
       house's first live object out of limbo (`Attack:<house>`, or its
-      first of a type: `Attack:<house>/<type>`), places finished
-      buildings near the Construction Yard (`Place:`, `PlaceFar:`), and
+      first of a type: `Attack:<house>/<type>`, or its building nearest
+      the selection: `Attack:<house>/@building`; each click logs the
+      target's and the selection's mission and attack action), places
+      finished buildings near the Construction Yard (`Place:`,
+      `PlaceFar:`), and
       `DeployScan` logs where the first MCV could deploy (the sim's
       `ra2hd_trainer_test_deploy_cells`). The shell capture `options-0xd5-settings-ra2hd-trainer`
       shows the Options page.
