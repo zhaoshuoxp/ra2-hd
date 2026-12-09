@@ -758,9 +758,20 @@ fn targets(state: &AppState) -> (Vec<u64>, Option<u64>) {
         .sim_runtime
         .runtime()
         .map(|runtime| {
-            runtime
-                .simulation
-                .ra2hd_trainer_test_targets(&runtime.resources.rules)
+            let sim = &runtime.simulation;
+            let (own, target) = sim.ra2hd_trainer_test_targets(&runtime.resources.rules);
+            // RA2 HD fork: leave out objects in limbo, as a player's box
+            // cannot take them: a finished unit still held by its factory
+            // would otherwise be selected and ordered, and never leave it.
+            let own = own
+                .into_iter()
+                .filter(|&id| {
+                    sim.entities()
+                        .get(id)
+                        .is_some_and(|entity| !entity.in_limbo())
+                })
+                .collect();
+            (own, target)
         })
         .unwrap_or_default()
 }
