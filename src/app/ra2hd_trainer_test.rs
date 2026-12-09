@@ -14,8 +14,9 @@
 //! (move the pointer onto the bar's n-th trainer button, for its tooltip),
 //! `ClickTrainer:<n>` (the same, then a left click on it),
 //! `Launch:<super weapon>` (fire it at the first capture target's cell),
-//! `Select:<type>` (select the objects of a type the player commands: the
-//! local house's and, in a campaign, those of the houses in its control),
+//! `Select:<type>[/<n>]` (select the objects of a type the player
+//! commands: the local house's and, in a campaign, those of the houses in
+//! its control; with `/<n>` only the n-th of them),
 //! `Click:<type>[/<n>]` (center the view on the n-th live object of a type,
 //! any house's, 0 the first, and left-click it through the match's own mouse
 //! path, so the selection takes the order a player's click gives there),
@@ -49,7 +50,7 @@ enum Step {
     Launch(String),
     Deploy,
     DeployScan,
-    Select(String),
+    Select(String, Option<usize>),
     Click(String, usize, bool),
     ClickCell(u16, u16),
     CommandBar(usize),
@@ -97,7 +98,10 @@ fn parse_step(name: &str) -> Option<Step> {
         return Some(Step::Census(house.to_owned()));
     }
     if let Some(type_id) = name.strip_prefix("Select:") {
-        return Some(Step::Select(type_id.to_owned()));
+        return Some(match type_id.split_once('/') {
+            Some((type_id, nth)) => Step::Select(type_id.to_owned(), Some(nth.parse().ok()?)),
+            None => Step::Select(type_id.to_owned(), None),
+        });
     }
     if let Some(cell) = name.strip_prefix("ClickCell:") {
         let (rx, ry) = cell.split_once('/')?;
@@ -396,9 +400,9 @@ fn run(state: &mut AppState, step: &Step, progress: &mut Progress) -> String {
             );
             format!("pressed command bar button {index}")
         }
-        Step::Select(type_id) => {
+        Step::Select(type_id, nth) => {
             let (own, _) = targets(state);
-            let chosen: Vec<u64> = state
+            let mut chosen: Vec<u64> = state
                 .match_state
                 .sim_runtime
                 .runtime()
@@ -414,6 +418,9 @@ fn run(state: &mut AppState, step: &Step, progress: &mut Progress) -> String {
                         .collect()
                 })
                 .unwrap_or_default();
+            if let Some(nth) = nth {
+                chosen = chosen.into_iter().skip(*nth).take(1).collect();
+            }
             let count = chosen.len();
             let input = &mut state.match_state.input;
             input.selection_order = chosen.clone();
@@ -870,5 +877,18 @@ mod tests {
             attack("BadGuy2 House", Some("NAPOWR"), 2)
         );
         assert_eq!(parse_step("Attack:BadGuy2 House/NAPOWR/x"), None);
+    }
+
+    #[test]
+    fn select_takes_an_optional_index() {
+        assert_eq!(
+            parse_step("Select:ENGINEER"),
+            Some(Step::Select("ENGINEER".into(), None))
+        );
+        assert_eq!(
+            parse_step("Select:ENGINEER/2"),
+            Some(Step::Select("ENGINEER".into(), Some(2)))
+        );
+        assert_eq!(parse_step("Select:ENGINEER/x"), None);
     }
 }

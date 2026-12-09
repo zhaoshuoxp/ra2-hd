@@ -590,7 +590,8 @@ Each topic: what it is for, where it lives, and how to check it still works.
       loads, builds and launches at given frames, each logged with the
       local house's state. For campaign routes (topic 30) it also selects
       by type and clicks an object or a cell through the match's own mouse
-      path (`Select:`, which takes every house the player commands,
+      path (`Select:`, which takes every house the player commands, or
+      with `Select:<type>/<n>` only the n-th of them,
       `Click:`, `ForceClick:` with Ctrl, `ClickCell:`), presses the bottom
       bar's native buttons (`CommandBar:<n>`: 4 deploys or undeploys, 6
       guards), lists a house's live objects (`Census:<house>`), clicks a
