@@ -194,6 +194,8 @@ const CLIENT_LAYERS: &[(&str, Layer)] = &[
     ("app/loading/progress_row.rs", Layer::Pages),
     ("app/loading/pump/render.rs", Layer::Pages),
     ("app/loading/pump/screen.rs", Layer::Entry),
+    // RA2 HD fork: the YR briefing's shape, read by the loading pages (topic 33).
+    ("app/loading/ra2hd_briefing_wrap.rs", Layer::Pages),
     ("app/map_picture/session.rs", Layer::Entry),
     ("app/match_audio.rs", Layer::Match),
     ("app/match_bootstrap.rs", Layer::Match),
@@ -224,6 +226,9 @@ const CLIENT_LAYERS: &[(&str, Layer)] = &[
     ("app/radar_movie.rs", Layer::Presentation),
     ("app/random_map_file.rs", Layer::Entry),
     ("app/shell_campaign.rs", Layer::Pages),
+    // RA2 HD fork: the mission browser's routes, a page as `shell_campaign`
+    // (topic 34).
+    ("app/shell_campaign/ra2hd_mission_browser.rs", Layer::Pages),
     ("app/shell_lan.rs", Layer::Pages),
     ("app/shell_load_saved_game.rs", Layer::Pages),
     ("app/shell_main_menu.rs", Layer::Pages),
@@ -796,6 +801,9 @@ const LAYER_PINS: &[(&str, Layer, usize)] = &[
     ("app/scenario_catalog.rs", Layer::Match, 1),
     ("app/shell_campaign.rs", Layer::Entry, 5),
     ("app/shell_campaign.rs", Layer::Navigation, 1),
+    // RA2 HD fork: the mission browser's routes take the client, as
+    // `shell_campaign`'s handlers (topic 34).
+    ("app/shell_campaign/ra2hd_mission_browser.rs", Layer::Entry, 2),
     ("app/shell_lan.rs", Layer::Entry, 5),
     ("app/shell_lan.rs", Layer::Navigation, 2),
     ("app/shell_load_saved_game.rs", Layer::Entry, 3),

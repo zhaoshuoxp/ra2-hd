@@ -248,8 +248,11 @@ const APP_STATE_TAKERS: &[(&str, usize)] = &[
     // trainer's test switch (topic 30).
     ("app/ra2hd_mission_run.rs", 3),
     // RA2 HD fork: the trainer's test switch, as `spawn_camera_pan` (topic 29).
-    ("app/ra2hd_trainer_test.rs", 9),
+    ("app/ra2hd_trainer_test.rs", 13),
     ("app/shell_campaign.rs", 6),
+    // RA2 HD fork: the mission browser's routes, as `shell_campaign`'s
+    // handlers (topic 34).
+    ("app/shell_campaign/ra2hd_mission_browser.rs", 3),
     ("app/shell_lan.rs", 8),
     ("app/shell_main_menu.rs", 24),
     ("app/shell_menu.rs", 2),
@@ -702,6 +705,9 @@ const KEPT_STATICS: &[(&str, &str, usize, Why)] = &[
     ("render/hd_switch.rs", "OnceLock", 3, PROCESS_INPUT),
     ("render/overlay_assets.rs", "OnceLock", 2, PROCESS_INPUT),
     ("render/overlay_atlas.rs", "OnceLock", 1, PROCESS_INPUT),
+    // RA2 HD fork: PICTURES, the generated slider pieces' 4x copies, the
+    // same pixels for a hash each time they are built (topic 32).
+    ("render/ra2hd_campaign_slider.rs", "Mutex", 1, BUILT_ONCE),
     ("render/text_audit.rs", "LazyLock", 1, LOG_ONCE),
     ("render/text_engine/fonts.rs", "other", 1, BUILT_ONCE),
     ("render/text_engine/web_fonts.rs", "Atomic*", 1, NO_RECEIVER),
