@@ -32,7 +32,8 @@
 //! `/<type>[/<n>]` instead, its n-th of that type; `/@building`, its live
 //! building nearest the first selected object; `/@object`, its live
 //! object of any kind nearest it; `/@unit`, its nearest that is no
-//! building; `/@ground`, its nearest no building out of the air;
+//! building; `/@ground`, its nearest no building out of the air; each
+//! `@` kind with `/<rx>/<ry>` measures from that cell instead;
 //! `ForceAttack:` is the same with Ctrl held, for an ally) and
 //! `Probe` (log only).
 
@@ -114,6 +115,18 @@ fn parse_step(name: &str) -> Option<Step> {
     if let Some((target, force)) = attack {
         let mut parts = target.split('/');
         let house = parts.next()?.to_owned();
+        // RA2 HD fork: `/@<kind>/<rx>/<ry>` measures from that cell
+        // instead of the first selected object.
+        if let Some(kind) = target
+            .split_once('/')
+            .map(|(_, rest)| rest)
+            .filter(|rest| rest.starts_with('@') && rest.matches('/').count() == 2)
+        {
+            let mut anchor = kind.split('/').skip(1);
+            anchor.next()?.parse::<u16>().ok()?;
+            anchor.next()?.parse::<u16>().ok()?;
+            return Some(Step::Attack(house, Some(kind.to_owned()), 0, force));
+        }
         let (type_id, nth) = match (parts.next(), parts.next()) {
             (None, _) => (None, 0),
             (Some(nth), None) if nth.parse::<usize>().is_ok() => (None, nth.parse().ok()?),
@@ -491,10 +504,12 @@ fn run(state: &mut AppState, step: &Step, progress: &mut Progress) -> String {
             }
         }
         Step::Attack(house, type_id, _, force)
-            if matches!(
-                type_id.as_deref(),
-                Some("@building" | "@object" | "@unit" | "@ground")
-            ) =>
+            if type_id.as_deref().is_some_and(|kind| {
+                matches!(
+                    kind.split('/').next(),
+                    Some("@building" | "@object" | "@unit" | "@ground")
+                )
+            }) =>
         {
             // RA2 HD fork: the house's building (or, for `@object`, any
             // object; for `@unit`, any object but a building) nearest the
@@ -502,11 +517,16 @@ fn run(state: &mut AppState, step: &Step, progress: &mut Progress) -> String {
             // house, without listing its types; `@ground` is a `@unit` not
             // in the air (the aircraft tracker holds no flying disc), for a
             // force that cannot fire upwards.
-            let kind = type_id.as_deref().unwrap_or_default();
+            let mut kind_parts = type_id.as_deref().unwrap_or_default().split('/');
+            let kind = kind_parts.next().unwrap_or_default();
+            let cell = kind_parts
+                .next()
+                .zip(kind_parts.next())
+                .and_then(|(rx, ry)| Some((rx.parse::<i32>().ok()?, ry.parse::<i32>().ok()?)));
             let anchor = state.match_state.input.selection_order.first().copied();
             let found = state.match_state.sim_runtime.runtime().and_then(|runtime| {
                 let sim = &runtime.simulation;
-                let (ax, ay) =
+                let (ax, ay) = cell.unwrap_or_else(|| {
                     anchor
                         .and_then(|id| sim.entities().get(id))
                         .map_or((0, 0), |entity| {
@@ -514,7 +534,8 @@ fn run(state: &mut AppState, step: &Step, progress: &mut Progress) -> String {
                                 i32::from(entity.position.rx()),
                                 i32::from(entity.position.ry()),
                             )
-                        });
+                        })
+                });
                 sim.entities()
                     .keys_sorted()
                     .into_iter()
@@ -1113,6 +1134,11 @@ mod tests {
             attack("BadGuy2 House", Some("NAPOWR"), 2)
         );
         assert_eq!(parse_step("Attack:BadGuy2 House/NAPOWR/x"), None);
+        assert_eq!(
+            parse_step("Attack:YuriCountry/@ground/91/114"),
+            attack("YuriCountry", Some("@ground/91/114"), 0)
+        );
+        assert_eq!(parse_step("Attack:YuriCountry/@ground/91/x"), None);
         assert_eq!(
             parse_step("ForceAttack:Special/YURI"),
             Some(Step::Attack("Special".into(), Some("YURI".into()), 0, true))
