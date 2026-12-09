@@ -9,7 +9,8 @@
 //! capture and take the first object it would), `Save` (save the game),
 //! `Load` (load that save again), `LoadFile:<path>` (load a save file), `Build:<type>` (queue one of a type, as a
 //! sidebar click does), `Place:<type>` (place that finished building on the
-//! nearest valid cell to the base), `Deploy` (deploy the local house's
+//! nearest valid cell to the Construction Yard, else to the first
+//! structure), `Deploy` (deploy the local house's
 //! first MCV), `PlaceFar:<type>` (the same, ten cells or more away), `PointTrainer:<n>`
 //! (move the pointer onto the bar's n-th trainer button, for its tooltip),
 //! `ClickTrainer:<n>` (the same, then a left click on it),
@@ -580,15 +581,27 @@ fn place_cell(
     let sim = &runtime.simulation;
     let rules = &runtime.resources.rules;
     let (own, _) = sim.ra2hd_trainer_test_targets(rules);
-    let base = own.iter().find_map(|&id| {
-        let entity = sim.entities().get(id)?;
-        (entity.category() == crate::map::entities::EntityCategory::Structure).then(|| {
-            (
-                i32::from(entity.position.rx()),
-                i32::from(entity.position.ry()),
-            )
+    // RA2 HD fork: anchor on the Construction Yard when there is one; a
+    // map's first player structure can stand far from the base (the
+    // SOV04S lighthouse lamp).
+    let structures: Vec<_> = own
+        .iter()
+        .filter_map(|&id| {
+            let entity = sim.entities().get(id)?;
+            (entity.category() == crate::map::entities::EntityCategory::Structure).then(|| {
+                (
+                    sim.interner().resolve(entity.type_ref()).ends_with("CNST"),
+                    i32::from(entity.position.rx()),
+                    i32::from(entity.position.ry()),
+                )
+            })
         })
-    })?;
+        .collect();
+    let base = structures
+        .iter()
+        .find(|(yard, _, _)| *yard)
+        .or_else(|| structures.first())
+        .map(|&(_, rx, ry)| (rx, ry))?;
     for radius in near..near + 24 {
         for dy in -radius..=radius {
             for dx in -radius..=radius {
