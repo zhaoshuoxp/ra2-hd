@@ -183,8 +183,39 @@ pub(crate) fn fast_unit_frames(seconds: u8) -> u32 {
     u32::from(seconds) * LOGIC_FRAMES_PER_SECOND
 }
 
-/// Whether a positive hit on `target` is dropped: it is one of the trainer
-/// owner's protected objects.
+/// Whether the trainer reaches `house`'s objects: its owner's, and in a
+/// campaign those of every other house the map puts in the player's
+/// control, whose units the player commands as their own (ALL02S: Tanya is
+/// the Germans', the rocketeers the Alliance's).
+pub(crate) fn commands_house(
+    session: &crate::sim::scenario_session::ScenarioSession,
+    debug_tools: &crate::sim::world::gated::DebugTools,
+    houses: &crate::sim::houses::Houses,
+    house: InternedId,
+) -> bool {
+    debug_tools.owner == Some(house)
+        || (debug_tools.owner.is_some() && Simulation::is_human_player(session, houses, house))
+}
+
+/// The trainer's sustained switches as they act on `house`'s objects:
+/// invincibility on what it owns, the damage boost on what it fires.
+pub(crate) fn flags_for_house(
+    session: &crate::sim::scenario_session::ScenarioSession,
+    debug_tools: &crate::sim::world::gated::DebugTools,
+    houses: &crate::sim::houses::Houses,
+    house: InternedId,
+) -> CheatFlags {
+    if super::trainer_available(session, debug_tools, houses)
+        && commands_house(session, debug_tools, houses, house)
+    {
+        debug_tools.flags
+    } else {
+        CheatFlags::default()
+    }
+}
+
+/// Whether a positive hit on `target` is dropped: it is one of the
+/// trainer's protected objects.
 pub(crate) fn protected_target(
     session: &crate::sim::scenario_session::ScenarioSession,
     debug_tools: &crate::sim::world::gated::DebugTools,
@@ -192,8 +223,8 @@ pub(crate) fn protected_target(
     target: &crate::sim::game_entity::GameEntity,
 ) -> bool {
     !debug_tools.ra2hd.protected.is_empty()
-        && debug_tools.owner == Some(target.owner())
         && debug_tools.ra2hd.protected.contains(&target.stable_id())
+        && commands_house(session, debug_tools, houses, target.owner())
         && super::trainer_available(session, debug_tools, houses)
 }
 
@@ -259,8 +290,10 @@ impl Simulation {
         Some(probe)
     }
 
-    /// A test run's targets: the local house's living objects and the first
-    /// object capture would take, structures first, in stable-id order.
+    /// A test run's targets: the living objects the player commands (the
+    /// local house's, and in a campaign those of every house the map puts
+    /// in the player's control) and the first object capture would take,
+    /// structures first, in stable-id order.
     pub fn ra2hd_trainer_test_targets(&self, rules: &RuleSet) -> (Vec<u64>, Option<u64>) {
         let Some(owner) = super::debug_local_owner(&self.session, &self.houses) else {
             return (Vec::new(), None);
@@ -269,7 +302,7 @@ impl Simulation {
         let own = ids
             .iter()
             .copied()
-            .filter(|&id| self.owned_live(owner, id))
+            .filter(|&id| self.commanded_live(owner, id))
             .collect();
         let structure = |id: &u64| {
             self.substrate.entities.get(*id).is_some_and(|entity| {
@@ -405,7 +438,7 @@ impl Simulation {
                     if self.debug_tools.ra2hd.protected.len() >= MAX_PROTECTED {
                         break;
                     }
-                    if self.owned_live(owner, id) {
+                    if self.commanded_live(owner, id) {
                         self.debug_tools.ra2hd.protected.insert(id);
                     }
                 }
@@ -455,7 +488,7 @@ impl Simulation {
                     .protected
                     .iter()
                     .copied()
-                    .filter(|&id| self.owned_live(owner, id))
+                    .filter(|&id| self.commanded_live(owner, id))
                     .take(MAX_PROTECTED)
                     .collect();
                 self.debug_tools.pending |= save.pending_actions & 0b111;
@@ -498,9 +531,12 @@ impl Simulation {
         Ok(())
     }
 
-    fn owned_live(&self, owner: InternedId, id: u64) -> bool {
+    /// A living object of `owner`'s or of another house the player
+    /// commands (see [`commands_house`]).
+    fn commanded_live(&self, owner: InternedId, id: u64) -> bool {
         self.substrate.entities.get(id).is_some_and(|entity| {
-            entity.owner() == owner
+            (entity.owner() == owner
+                || Self::is_human_player(&self.session, &self.houses, entity.owner()))
                 && entity.lifecycle.object_alive()
                 && !entity.death.is_dying()
                 && entity.health.current() > 0
@@ -539,7 +575,7 @@ impl Simulation {
     fn heal_targets(&mut self, owner: InternedId, targets: &[u64], rules: &RuleSet) {
         let mut healed_structure = false;
         for &id in targets.iter().take(MAX_TARGETS) {
-            if !self.owned_live(owner, id) {
+            if !self.commanded_live(owner, id) {
                 continue;
             }
             let Some(entity) = self.substrate.entities.get(id) else {
@@ -585,13 +621,27 @@ impl Simulation {
             self.debug_tools.pending |= 4;
         }
         if !self.debug_tools.ra2hd.protected.is_empty() {
-            let entities = &self.substrate.entities;
-            // Any owner change clears an object's protection.
-            self.debug_tools.ra2hd.protected.retain(|&id| {
-                entities
-                    .get(id)
-                    .is_some_and(|entity| entity.owner() == owner && !entity.death.is_dying())
-            });
+            let (entities, session, debug_tools, houses) = (
+                &self.substrate.entities,
+                &self.session,
+                &self.debug_tools,
+                &self.houses,
+            );
+            // An object that leaves the houses the player commands loses
+            // its protection.
+            let kept: BTreeSet<u64> = debug_tools
+                .ra2hd
+                .protected
+                .iter()
+                .copied()
+                .filter(|&id| {
+                    entities.get(id).is_some_and(|entity| {
+                        commands_house(session, debug_tools, houses, entity.owner())
+                            && !entity.death.is_dying()
+                    })
+                })
+                .collect();
+            self.debug_tools.ra2hd.protected = kept;
         }
         let captures = std::mem::take(&mut self.debug_tools.ra2hd.captures);
         for target in captures {
@@ -729,6 +779,63 @@ mod tests {
         sim.apply_ra2hd_trainer_at_frame(&rules, None, &mut FrameEffects::default());
         assert_eq!(protected_count(&sim.debug_tools), 0);
         let _ = owner;
+    }
+
+    #[test]
+    fn a_house_the_player_commands_takes_the_trainer_too() {
+        let (mut sim, owner, _) = offline();
+        let rules = rules();
+        // ALL02S: Tanya is the Germans', a house the map gives the player.
+        let germans = sim.interner.intern("Germans");
+        let mut house = HouseState::new(germans, 2, None, false, 0, 10);
+        house.set_player_control_for_test(true);
+        sim.houses.register(house);
+        sim.session.set_game_mode(
+            crate::sim::scenario_session::ScenarioGameMode::from_legacy_nonzero(false),
+        );
+        sim.substrate
+            .entities
+            .get_mut(2)
+            .unwrap()
+            .set_owner_for_test(germans);
+        sim.apply_ra2hd_trainer(
+            &TrainerCommand::Heal {
+                targets: vec![2, 3],
+            },
+            &rules,
+        )
+        .unwrap();
+        assert_eq!(sim.entities().get(2).unwrap().health.current(), 100);
+        assert_eq!(sim.entities().get(3).unwrap().health.current(), 10);
+        sim.apply_ra2hd_trainer(
+            &TrainerCommand::Protect {
+                targets: vec![2, 3],
+            },
+            &rules,
+        )
+        .unwrap();
+        assert_eq!(protected_count(&sim.debug_tools), 1);
+        sim.apply_ra2hd_trainer_at_frame(&rules, None, &mut FrameEffects::default());
+        assert_eq!(protected_count(&sim.debug_tools), 1);
+        let target = sim.entities().get(2).unwrap();
+        assert!(protected_target(
+            &sim.session,
+            &sim.debug_tools,
+            &sim.houses,
+            target
+        ));
+        assert!(commands_house(
+            &sim.session,
+            &sim.debug_tools,
+            &sim.houses,
+            germans
+        ));
+        assert!(commands_house(
+            &sim.session,
+            &sim.debug_tools,
+            &sim.houses,
+            owner
+        ));
     }
 
     #[test]

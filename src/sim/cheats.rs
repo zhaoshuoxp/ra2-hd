@@ -314,8 +314,13 @@ impl Simulation {
             let (entities, interner) =
                 entities_mut_and_interner(&mut self.substrate.entities, &self.interner);
             for entity in entities.values_mut() {
-                if entity.owner() != owner
-                    || !entity.lifecycle.object_alive()
+                // RA2 HD fork (topic 29): every house the player commands.
+                if !ra2hd_trainer::commands_house(
+                    &self.session,
+                    &self.debug_tools,
+                    &self.houses,
+                    entity.owner(),
+                ) || !entity.lifecycle.object_alive()
                     || entity.death.is_dying()
                     || entity.health.current() <= 0
                 {
@@ -338,8 +343,13 @@ impl Simulation {
         }
         if pending & 2 != 0 {
             for entity in self.substrate.entities.values_mut() {
-                if entity.owner() == owner
-                    && entity.lifecycle.object_alive()
+                // RA2 HD fork (topic 29): every house the player commands.
+                if ra2hd_trainer::commands_house(
+                    &self.session,
+                    &self.debug_tools,
+                    &self.houses,
+                    entity.owner(),
+                ) && entity.lifecycle.object_alive()
                     && !entity.death.is_dying()
                     && entity.category() != crate::map::entities::EntityCategory::Structure
                 {
@@ -383,8 +393,10 @@ pub(crate) fn debug_damage_event(
     if event.damage <= 0 {
         return Some(event);
     }
+    // RA2 HD fork (tools/ra2hd/README.md, topic 29): invincibility and the
+    // damage boost reach every house the player commands.
     if entities.get(event.target_id).is_some_and(|target| {
-        debug_flags_for(session, debug_tools, houses, target.owner()).invincible
+        ra2hd_trainer::flags_for_house(session, debug_tools, houses, target.owner()).invincible
             // RA2 HD fork: the trainer's per-object protection.
             || ra2hd_trainer::protected_target(session, debug_tools, houses, target)
     }) {
@@ -395,7 +407,7 @@ pub(crate) fn debug_damage_event(
         .or_else(|| entities.get(event.attacker_id).map(|e| e.owner()));
     if let Some(source) = source {
         event.damage = event.damage.saturating_mul(i32::from(
-            debug_flags_for(session, debug_tools, houses, source)
+            ra2hd_trainer::flags_for_house(session, debug_tools, houses, source)
                 .damage_scale
                 .max(1),
         ));

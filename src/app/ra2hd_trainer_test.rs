@@ -14,13 +14,16 @@
 //! (move the pointer onto the bar's n-th trainer button, for its tooltip),
 //! `ClickTrainer:<n>` (the same, then a left click on it),
 //! `Launch:<super weapon>` (fire it at the first capture target's cell),
-//! `Select:<type>` (select the local house's objects of a type),
+//! `Select:<type>` (select the objects of a type the player commands: the
+//! local house's and, in a campaign, those of the houses in its control),
 //! `Click:<type>[/<n>]` (center the view on the n-th live object of a type,
 //! any house's, 0 the first, and left-click it through the match's own mouse
 //! path, so the selection takes the order a player's click gives there),
 //! `ForceClick:<type>[/<n>]` (the same with Ctrl held: a forced attack),
 //! `ClickCell:<rx>/<ry>` (the same on a cell: a move), `DeployScan` (log
-//! the cells near the first MCV where it could deploy) and `Probe` (log only).
+//! the cells near the first MCV where it could deploy), `CommandBar:<n>`
+//! (press the bottom bar's n-th native button, as a click on it does: 4
+//! deploys or undeploys the selection, 6 guards) and `Probe` (log only).
 
 use std::sync::{Mutex, OnceLock};
 
@@ -46,6 +49,7 @@ enum Step {
     Select(String),
     Click(String, usize, bool),
     ClickCell(u16, u16),
+    CommandBar(usize),
     Probe,
 }
 
@@ -61,6 +65,9 @@ fn parse_step(name: &str) -> Option<Step> {
     }
     if let Some(type_id) = name.strip_prefix("PlaceFar:") {
         return Some(Step::PlaceFar(type_id.to_owned()));
+    }
+    if let Some(index) = name.strip_prefix("CommandBar:") {
+        return index.parse().ok().map(Step::CommandBar);
     }
     if let Some(index) = name.strip_prefix("ClickTrainer:") {
         return index.parse().ok().map(Step::ClickTrainer);
@@ -343,6 +350,34 @@ fn run(state: &mut AppState, step: &Step, progress: &mut Progress) -> String {
             }
         }
         Step::DeployScan => deploy_scan(state),
+        Step::CommandBar(index) => {
+            let rules_source = crate::app::shell_rules::RulesSource::of(
+                state.frontend.shell_route,
+                &state.frontend.screen,
+            );
+            crate::app::input::dispatch::dispatch_command_bar(
+                &mut state.platform,
+                &state.config,
+                &mut state.renderer,
+                &state.diag,
+                &mut state.shell_art,
+                &mut state.frontend,
+                &mut state.dialogs,
+                &state.shell_layout,
+                &mut state.maps,
+                &mut state.match_state,
+                rules_source,
+                &state.shell_rules,
+                &state.process_assets,
+                &mut state.strings,
+                &mut state.audio,
+                &state.persistence,
+                &mut state.settings,
+                *index,
+                false,
+            );
+            format!("pressed command bar button {index}")
+        }
         Step::Select(type_id) => {
             let (own, _) = targets(state);
             let chosen: Vec<u64> = state

@@ -691,6 +691,9 @@ fn engine_per_client_reads_have_pinned_callers() {
         (
             "is_human_player",
             &[
+                // RA2 HD fork (topic 29): the trainer, offline only, reaches
+                // the houses a campaign puts in the player's control.
+                ("sim/ra2hd_trainer.rs", 2),
                 ("sim/world/crash.rs", 1),
                 ("sim/world/sim_house_ownership.rs", 1),
                 ("sim/world/world_orders.rs", 2),

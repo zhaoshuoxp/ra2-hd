@@ -516,7 +516,12 @@ Each topic: what it is for, where it lives, and how to check it still works.
     RA2 HD Electron trainer and VERA20K's own debug trainer, with the
     Electron limits (credits at most 10,000,000, unit build time 1-120 s,
     512 targets, 64 pending captures) and its scope (the local human
-    house), for offline skirmish and campaign games only.
+    house, and in a campaign every other house the map puts in the
+    player's control, whose units the player commands as their own:
+    ALL02S's Tanya is the Germans', its rocketeers the Alliance's;
+    `ra2hd_trainer::commands_house`, which heal, protect, invincible, the
+    damage boost, heal all and veteran all go through, 2026-12-09), for
+    offline skirmish and campaign games only.
     - Sim: VERA's `sim/cheats.rs` (the `debug-tools` core feature, which
       the client's default feature `ra2hd-trainer` turns on without the
       dashboard) holds the shared switches and one-shots: keep credits at
@@ -582,11 +587,14 @@ Each topic: what it is for, where it lives, and how to check it still works.
       loads, builds and launches at given frames, each logged with the
       local house's state. For campaign routes (topic 30) it also selects
       by type and clicks an object or a cell through the match's own mouse
-      path (`Select:`, `Click:`, `ForceClick:` with Ctrl, `ClickCell:`),
-      and `DeployScan` logs where the first MCV could deploy (the sim's
+      path (`Select:`, which takes every house the player commands,
+      `Click:`, `ForceClick:` with Ctrl, `ClickCell:`), presses the bottom
+      bar's native buttons (`CommandBar:<n>`: 4 deploys or undeploys, 6
+      guards), and `DeployScan` logs where the first MCV could deploy (the sim's
       `ra2hd_trainer_test_deploy_cells`). The shell capture `options-0xd5-settings-ra2hd-trainer`
       shows the Options page.
     Hooks: `Cargo.toml`, `sim/cheats.rs`, `sim/replay.rs`,
+    `architecture_guards.rs` (the trainer's pinned `is_human_player` reads),
     `sim/power_system.rs`, `sim/world/master_frame.rs`, `sim/production/factory.rs`,
     `sim/production/factory_lifecycle.rs`, `app/frame.rs`, `app/mod.rs`,
     `app/input/{mod,state,dispatch,cursor,tooltips,hotkeys}.rs`,
