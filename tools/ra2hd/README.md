@@ -592,7 +592,10 @@ Each topic: what it is for, where it lives, and how to check it still works.
       by type and clicks an object or a cell through the match's own mouse
       path (`Select:`, which takes every house the player commands, or
       with `Select:<type>/<n>` only the n-th of them,
-      `Click:`, `ForceClick:` with Ctrl, `ClickCell:`), presses the bottom
+      `Click:`, `ForceClick:` with Ctrl, `ClickCell:`; `Click:` and
+      `Attack:` aim at a cell where the match's picker finds the object
+      itself, since its own cell can lie under a wall or a neighbour's
+      art), presses the bottom
       bar's native buttons (`CommandBar:<n>`: 4 deploys or undeploys, 6
       guards), lists a house's live objects (`Census:<house>`), clicks a
       house's first live object out of limbo (`Attack:<house>`, or its

@@ -458,7 +458,7 @@ fn run(state: &mut AppState, step: &Step, progress: &mut Progress) -> String {
                     "{} ({}) at {rx},{ry}: {}",
                     id,
                     describe_in(&state.match_state.sim_runtime, id),
-                    click_cell(state, rx, ry, *force)
+                    click_object(state, id, rx, ry, *force)
                 ),
                 None => format!("no live {type_id} #{nth}"),
             }
@@ -486,7 +486,7 @@ fn run(state: &mut AppState, step: &Step, progress: &mut Progress) -> String {
                     "{} ({}) at {rx},{ry}: {}",
                     id,
                     describe_in(&state.match_state.sim_runtime, id),
-                    click_cell(state, rx, ry, false)
+                    click_object(state, id, rx, ry, false)
                 ),
                 None => format!(
                     "no live {} of {house} #{nth}",
@@ -661,10 +661,97 @@ fn targets(state: &AppState) -> (Vec<u64>, Option<u64>) {
         .unwrap_or_default()
 }
 
+/// Click object `id`, whose cell is `rx`,`ry`: point at the cells of a 4x4
+/// block from that cell until the match's own picker finds `id` under the
+/// pointer, and click there. The object's own cell can lie under a wall or
+/// a taller neighbour's art, where the click becomes a move order.
+fn click_object(state: &mut AppState, id: u64, rx: u16, ry: u16, force: bool) -> String {
+    for (dx, dy) in [
+        (0, 0),
+        (1, 0),
+        (0, 1),
+        (1, 1),
+        (2, 0),
+        (0, 2),
+        (2, 1),
+        (1, 2),
+        (2, 2),
+    ]
+    .into_iter()
+    .chain((0..4).flat_map(|d| [(3, d), (d, 3)]))
+    {
+        let (cx, cy) = (rx.saturating_add(dx), ry.saturating_add(dy));
+        point_at_cell(state, cx, cy);
+        if object_under_pointer(state) == Some(id) {
+            return format!(
+                "{} (target under the pointer)",
+                click_cell(state, cx, cy, force)
+            );
+        }
+    }
+    format!(
+        "{} (target not under the pointer)",
+        click_cell(state, rx, ry, force)
+    )
+}
+
+/// The object the match's picker finds under the pointer.
+fn object_under_pointer(state: &AppState) -> Option<u64> {
+    let rules_source = crate::app::shell_rules::RulesSource::of(
+        state.frontend.shell_route,
+        &state.frontend.screen,
+    );
+    let rules = crate::app::shell_rules::active_rules(
+        rules_source,
+        &state.shell_rules,
+        &state.match_state.sim_runtime,
+    );
+    let sim = &state.match_state.sim_runtime.runtime()?.simulation;
+    let owner = crate::app::input::commands::preferred_local_owner(&state.match_state)?;
+    let input = &state.match_state.input;
+    let world = crate::app::match_runtime::sim_tick::screen_point_to_world(
+        input,
+        input.cursor_x,
+        input.cursor_y,
+    );
+    crate::app::input::entity_pick::hover_target_at_point(
+        crate::app::input::entity_pick::presented(&state.config, &state.match_state, rules, sim),
+        world.0,
+        world.1,
+        &owner,
+        state.match_state.sandbox_full_visibility,
+    )
+    .map(|hover| hover.stable_id)
+}
+
 /// Center the view on cell `rx`,`ry`, move the pointer onto the middle of
 /// the tactical view, where the cell now is, and left-click there through
 /// the match's own mouse handler, with Ctrl held when `force` is set.
 fn click_cell(state: &mut AppState, rx: u16, ry: u16, force: bool) -> String {
+    let (x, y, inside) = point_at_cell(state, rx, ry);
+    let held = state.match_state.input.hotkey_modifiers;
+    if force {
+        state.match_state.input.hotkey_modifiers = winit::keyboard::ModifiersState::CONTROL;
+    }
+    let left = winit::event::MouseButton::Left;
+    crate::app::input::dispatch::handle_mouse_input(
+        state,
+        left,
+        winit::event::ElementState::Pressed,
+    );
+    crate::app::input::dispatch::handle_mouse_input(
+        state,
+        left,
+        winit::event::ElementState::Released,
+    );
+    state.match_state.input.hotkey_modifiers = held;
+    format!("clicked cell {rx},{ry} at {x},{y} (in view {inside})")
+}
+
+/// Center the view on cell `rx`,`ry` and move the pointer onto it, as a
+/// mouse move there does; returns the pointer's view point and whether it
+/// lies inside the tactical view.
+fn point_at_cell(state: &mut AppState, rx: u16, ry: u16) -> (f32, f32, bool) {
     crate::app::input::camera::center_camera_on_cell(
         &state.platform,
         &state.renderer,
@@ -711,23 +798,7 @@ fn click_cell(state: &mut AppState, rx: u16, ry: u16, force: bool) -> String {
         wy,
     );
     crate::app::input::dispatch::handle_cursor_moved_in_game(state);
-    let held = state.match_state.input.hotkey_modifiers;
-    if force {
-        state.match_state.input.hotkey_modifiers = winit::keyboard::ModifiersState::CONTROL;
-    }
-    let left = winit::event::MouseButton::Left;
-    crate::app::input::dispatch::handle_mouse_input(
-        state,
-        left,
-        winit::event::ElementState::Pressed,
-    );
-    crate::app::input::dispatch::handle_mouse_input(
-        state,
-        left,
-        winit::event::ElementState::Released,
-    );
-    state.match_state.input.hotkey_modifiers = held;
-    format!("clicked cell {rx},{ry} at {x},{y} (in view {inside})")
+    (x, y, inside)
 }
 
 /// Move the pointer to the middle of the bar's `index`th trainer cell, as a
