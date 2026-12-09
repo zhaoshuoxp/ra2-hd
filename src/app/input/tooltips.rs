@@ -838,6 +838,17 @@ fn in_game_regions(
     );
     let cursor = match_state.input.cursor_visibility;
     let mut regions: Vec<TipRegion> = Vec::with_capacity(9 + view.items.len());
+    // RA2 HD fork: the trainer's pop-up buttons, over the tactical view, ahead
+    // of its region (topic 29).
+    regions.extend(crate::app::input::ra2hd_trainer::tooltips(
+        platform,
+        renderer,
+        frontend,
+        match_state,
+        rules,
+        settings,
+        true,
+    ));
     // Set_View_Dimensions4A8960 (registration4A8B50) registers the viewport as
     // dynamic region500. CursorCheat537EF0 toggles its coordinate text at
     // 4AE580, before the ordinary object/shroud tooltip lookup.
@@ -974,6 +985,7 @@ fn in_game_regions(
         match_state,
         rules,
         settings,
+        false,
     ));
     // Phobos left superweapon sidebar: `SWButtonClass` shows the same super
     // weapon name/cost tip as the right cameo.

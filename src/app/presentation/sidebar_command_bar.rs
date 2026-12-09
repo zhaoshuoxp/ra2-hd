@@ -72,6 +72,47 @@ fn layout_on_frame(
     )
 }
 
+/// RA2 HD fork (tools/ra2hd/README.md, topic 29): the trainer's pop-up
+/// buttons for the screen-fixed pass, since they stand above the bar's
+/// surface: each cell's tile, then its icon, clipped to the cell, placed in
+/// frame pixels by `to_frame` (the bar's layout space there) with `camera`
+/// added, as the UI camera takes its instances.
+pub(crate) fn trainer_popup(
+    art: &crate::render::sidebar_chrome::CommandBarArt<SidebarChromeEntry>,
+    trainer: &[crate::app::input::ra2hd_trainer::BarCell],
+    to_frame: impl Fn(Rect) -> Rect,
+    camera: [f32; 2],
+) -> Vec<SpriteInstance> {
+    let mut pictures = Vec::new();
+    for cell in trainer.iter().filter(|cell| cell.popup) {
+        let icon = crate::app::input::ra2hd_trainer::icon_entry(art, cell);
+        for (entry, depth) in [(art.background, DEPTH), (icon, DEPTH - 0.00001)] {
+            let Some((_, mut instance)) = entry.and_then(|entry| {
+                clipped(
+                    entry,
+                    [cell.rect.x, cell.rect.y],
+                    entry.pixel_size,
+                    cell.rect,
+                    [0.0; 2],
+                )
+            }) else {
+                continue;
+            };
+            let rect = to_frame(Rect {
+                x: instance.position[0],
+                y: instance.position[1],
+                w: instance.size[0],
+                h: instance.size[1],
+            });
+            instance.position = [rect.x + camera[0], rect.y + camera[1]];
+            instance.size = [rect.w, rect.h];
+            instance.depth = depth;
+            pictures.push(instance);
+        }
+    }
+    pictures
+}
+
 /// The depth the bar's surface draws at.
 const DEPTH: f32 = 0.00048;
 
@@ -131,8 +172,9 @@ pub(crate) fn draw(
     }
     picture(blit(art.right_cap, layout.right_cap.x, layout.right_cap.y));
     // RA2 HD fork: the trainer's buttons on free tiles, with the tiles
-    // (topic 29).
-    for cell in trainer {
+    // (topic 29). Its pop-up buttons stand above the bar, outside this
+    // surface: `trainer_popup` draws them over the frame.
+    for cell in trainer.iter().filter(|cell| !cell.popup) {
         let entry = crate::app::input::ra2hd_trainer::icon_entry(art, cell);
         picture(blit(entry, cell.rect.x, cell.rect.y));
     }

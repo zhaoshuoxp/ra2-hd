@@ -29,14 +29,18 @@ use crate::ui::sidebar::command_bar::CommandBarLayout;
 
 /// The tooltip ids of the bar's trainer buttons.
 const TIP_ID_BASE: u32 = 0x7A00;
-/// Tabs show when this many tiles are free beyond the widest group.
+/// Tabs show when this many tiles are free beside the commands.
 const TABS: usize = GROUPS.len();
+/// The most buttons in a column of the pop-up; more go to further columns.
+const POPUP_ROWS: usize = 5;
 
 /// The trainer's client state in a match.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct TrainerUi {
-    /// The page of the bar's strip that shows.
+    /// The group whose tab was picked last.
     page: usize,
+    /// Its functions show in the pop-up above the tab.
+    open: bool,
     /// Capture waits for a click on an enemy or neutral object.
     capture: bool,
     /// The bar cell a left press went down on.
@@ -76,6 +80,8 @@ pub(crate) struct BarCell {
     /// Drawn with the button's held frame: a switch that is on, the group
     /// that shows, or a press.
     pub(crate) lit: bool,
+    /// In the pop-up above the bar, drawn on a tile of its own.
+    pub(crate) popup: bool,
 }
 
 fn item_icon(item: TrainerItem) -> usize {
@@ -84,28 +90,6 @@ fn item_icon(item: TrainerItem) -> usize {
 
 fn group_icon(group: TrainerGroup) -> usize {
     crate::render::sidebar_chrome::ra2hd_trainer_icon(group.icon()).unwrap_or(0)
-}
-
-/// The bar's pages: with tabs, one per group; else each group cut to what
-/// the free tiles beside the page button hold.
-fn pages(free: usize) -> (bool, Vec<(TrainerGroup, &'static [TrainerItem])>) {
-    let widest = GROUPS
-        .iter()
-        .map(|group| group.items().len())
-        .max()
-        .unwrap_or(0);
-    if free >= TABS + widest {
-        return (
-            true,
-            GROUPS.iter().map(|group| (*group, group.items())).collect(),
-        );
-    }
-    let room = free.saturating_sub(1).max(1);
-    let pages = GROUPS
-        .iter()
-        .flat_map(|group| group.items().chunks(room).map(|chunk| (*group, chunk)))
-        .collect();
-    (false, pages)
 }
 
 /// Whether the strip shows: the master switch is on and the match is one the
@@ -144,11 +128,10 @@ pub(crate) fn bar_cells(
         return Vec::new();
     }
     let ui = &match_state.input.ra2hd_trainer;
-    let (tabs, pages) = pages(free);
-    let page = ui.page % pages.len().max(1);
-    let Some(&(group, items)) = pages.get(page) else {
-        return Vec::new();
-    };
+    // The tabs, or where they do not fit one button for the group picked.
+    let tabs = free >= TABS;
+    let page = ui.page % GROUPS.len();
+    let group = GROUPS[page];
     let settings_now = match_state
         .sim_runtime
         .runtime()
@@ -156,28 +139,55 @@ pub(crate) fn bar_cells(
         .unwrap_or_default();
     let mut cells = Vec::new();
     let mut slot = first;
-    let mut push = |hit, icon, lit| {
+    let mut anchor = None;
+    let mut push = |hit, icon, lit, opens: bool| {
         if let Some(rect) = layout.slot(slot) {
             cells.push(BarCell {
                 hit,
                 rect,
                 icon,
                 lit: lit || ui.pressed == Some(hit),
+                popup: false,
             });
+            if opens {
+                anchor = Some(rect);
+            }
         }
         slot += 1;
     };
     if tabs {
         for (index, tab) in GROUPS.iter().enumerate() {
-            push(BarHit::Tab(index), group_icon(*tab), *tab == group);
+            let shown = ui.open && index == page;
+            push(BarHit::Tab(index), group_icon(*tab), shown, index == page);
         }
     } else {
-        let index = GROUPS.iter().position(|tab| *tab == group).unwrap_or(0);
-        push(BarHit::Page(index), group_icon(group), false);
+        push(BarHit::Page(page), group_icon(group), ui.open, true);
     }
-    for &item in items {
-        let on = toggle_on(item, &settings_now, ui.capture);
-        push(BarHit::Item(item), item_icon(item), on);
+    // The open group's functions rise above its tab in columns of up to
+    // POPUP_ROWS, read top to bottom, each column standing on the bar.
+    if ui.open
+        && let Some(anchor) = anchor
+    {
+        let items = group.items();
+        let rows = items.len().min(POPUP_ROWS);
+        for (column, chunk) in items.chunks(POPUP_ROWS).enumerate() {
+            let skipped = rows - chunk.len();
+            for (row, &item) in chunk.iter().enumerate() {
+                let hit = BarHit::Item(item);
+                let on = toggle_on(item, &settings_now, ui.capture);
+                cells.push(BarCell {
+                    hit,
+                    rect: Rect {
+                        x: anchor.x + column as f32 * anchor.w,
+                        y: anchor.y - (rows - skipped - row) as f32 * anchor.h,
+                        ..anchor
+                    },
+                    icon: item_icon(item),
+                    lit: on || ui.pressed == Some(hit),
+                    popup: true,
+                });
+            }
+        }
     }
     cells
 }
@@ -275,7 +285,10 @@ fn cell_under_pointer(state: &AppState) -> Option<BarHit> {
         .map(|(cell, _)| cell.hit)
 }
 
-/// The bar's trainer tips: each button's name, a switch's state.
+/// The bar's trainer tips: each button's name, a switch's state; only the
+/// pop-up buttons' while `popup` is set, the bar's own otherwise. The
+/// pop-up's stand over the tactical view, so they register ahead of its
+/// region, which registration order would otherwise let win.
 pub(crate) fn tooltips(
     platform: &crate::app::PlatformState,
     renderer: &crate::app::renderer_state::RendererState,
@@ -283,10 +296,12 @@ pub(crate) fn tooltips(
     match_state: &MatchState,
     rules: Option<&crate::rules::ruleset::RuleSet>,
     settings: &RetailOptionsProfile,
+    popup: bool,
 ) -> Vec<crate::ui::tooltips::TipRegion> {
     cells_in_frame_of(platform, renderer, frontend, match_state, rules, settings)
         .into_iter()
         .enumerate()
+        .filter(|(_, (cell, _))| cell.popup == popup)
         .map(
             |(index, (cell, [x, y, w, h]))| crate::ui::tooltips::TipRegion {
                 id: TIP_ID_BASE + index as u32,
@@ -635,10 +650,16 @@ pub(crate) fn mouse_button(
             state.match_state.input.ra2hd_trainer.pressed = None;
             if hit == ui_pressed {
                 match hit {
-                    Some(BarHit::Tab(index)) => state.match_state.input.ra2hd_trainer.page = index,
+                    // A tab opens its group's pop-up; the open one's tab
+                    // closes it.
+                    Some(BarHit::Tab(index)) => {
+                        let ui = &mut state.match_state.input.ra2hd_trainer;
+                        ui.open = !(ui.open && ui.page == index);
+                        ui.page = index;
+                    }
                     Some(BarHit::Page(_)) => {
                         let ui = &mut state.match_state.input.ra2hd_trainer;
-                        ui.page = ui.page.wrapping_add(1);
+                        ui.open = !ui.open;
                     }
                     Some(BarHit::Item(item)) => {
                         activate(state, item);
@@ -648,11 +669,11 @@ pub(crate) fn mouse_button(
             }
             return true;
         }
+        // Where the tabs do not fit: the next group, opened.
         (MouseButton::Right, true, Some(BarHit::Page(_))) => {
-            let (_, pages) = pages(free_tiles(state));
-            let count = pages.len().max(1);
             let ui = &mut state.match_state.input.ra2hd_trainer;
-            ui.page = (ui.page % count + count - 1) % count;
+            ui.page = (ui.page + 1) % GROUPS.len();
+            ui.open = true;
             return true;
         }
         (MouseButton::Right, _, Some(_)) => return true,
@@ -688,33 +709,6 @@ pub(crate) fn capture_now(state: &mut AppState, target: u64) -> String {
         Ok(()) => tr("VERA:RA2HDTrainerCaptured"),
         Err(reason) => tr(reason),
     }
-}
-
-fn free_tiles(state: &AppState) -> usize {
-    let rules_source = crate::app::shell_rules::RulesSource::of(
-        state.frontend.shell_route,
-        &state.frontend.screen,
-    );
-    let rules = crate::app::shell_rules::active_rules(
-        rules_source,
-        &state.shell_rules,
-        &state.match_state.sim_runtime,
-    );
-    crate::app::presentation::sidebar_build::command_bar::layout_and_slots(
-        &state.platform,
-        &state.renderer,
-        &state.frontend,
-        &state.match_state,
-        rules,
-        &state.settings,
-    )
-    .map_or(0, |(layout, slots)| {
-        let used = slots
-            .iter()
-            .rposition(|slot| slot.is_some_and(|command| command < 11))
-            .map_or(0, |last| last + 1);
-        layout.tile_count.saturating_sub(used + 1)
-    })
 }
 
 fn capture_target(state: &AppState) -> Option<u64> {
@@ -774,6 +768,16 @@ pub(crate) fn cursor(
     rules: Option<&crate::rules::ruleset::RuleSet>,
     settings: &RetailOptionsProfile,
 ) -> Option<CursorFeedbackKind> {
+    // Over the pop-up, which stands on the battlefield: the arrow.
+    let (x, y) = match_state.input.cursor_px();
+    if cells_in_frame_of(platform, renderer, frontend, match_state, rules, settings)
+        .iter()
+        .any(|(cell, [cx, cy, w, h])| {
+            cell.popup && x >= *cx && y >= *cy && x < cx + w && y < cy + h
+        })
+    {
+        return Some(CursorFeedbackKind::Default);
+    }
     if !match_state.input.ra2hd_trainer.capture {
         return None;
     }

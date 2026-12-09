@@ -1549,6 +1549,33 @@ pub(super) fn dispatch_draw_passes(
             "sw_sidebar_text",
         );
     }
+    // RA2 HD fork (tools/ra2hd/README.md, topic 29): the trainer's pop-up
+    // buttons above the bar, from the bar's chrome, over the frame since
+    // the bar's surface ends at its strip; the tooltips go over them.
+    {
+        let chrome = crate::app::presentation::sidebar_render::current_sidebar_chrome(
+            match_state,
+            crate::app::shell_rules::active_rules(
+                rules_source,
+                shell_rules,
+                &match_state.sim_runtime,
+            ),
+        );
+        let texture = chrome.and_then(|atlas| {
+            if data.smooth_command_bar {
+                atlas.smooth_texture()
+            } else {
+                Some(&atlas.texture)
+            }
+        });
+        draw_pooled_ui(
+            &mut pass,
+            &renderer.batch_renderer,
+            pool,
+            texture,
+            "ra2hd_trainer_popup",
+        );
+    }
     // The message rows' black boxes: native rows render through the shared
     // text engine with the row's opaque-background style, which fills a black
     // box one pixel out on every side (0x4A5EB0 @ 0x4A5F61) behind each line

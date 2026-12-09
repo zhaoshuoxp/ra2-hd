@@ -553,8 +553,13 @@ Each topic: what it is for, where it lives, and how to check it still works.
       in a game ends the running effects through a recorded Reset.
     - UI: the buttons sit in the bottom command bar right of its own
       buttons (`app/presentation/sidebar_command_bar.rs`), in five groups
-      as tabs when the bar has room, else as pages behind a page button;
-      a toggle that is on and the selected tab draw lit. Icons are
+      as tabs when the bar has room, else behind one group button (right
+      click for the next group). A group's buttons pop up above its tab
+      in columns of five (owner 2026-12-08); clicking the tab again closes
+      them. They stand outside the bar's surface, so the screen-fixed
+      pass draws them from the bar's chrome (`ra2hd_trainer_popup`), and
+      their tips register ahead of the tactical view's. A toggle that is
+      on and the open group's tab draw lit. Icons are
       52x32 two-frame sheets in the mod's `hd_art/ui/trainer/<side>/`,
       with 4x pictures in the sidebar pack by frame hash, made by
       `phase3/tools/make_trainer_icons.py` from the retail button.
@@ -577,6 +582,7 @@ Each topic: what it is for, where it lives, and how to check it still works.
     `app/persistence/{mod,commands,options_profile}.rs`,
     `app/persistence/options/launcher.rs`,
     `app/presentation/{sidebar_build,sidebar_command_bar}.rs`,
+    `app/presentation/render/{mod,build_instances,draw_passes}.rs`,
     `render/{sidebar_chrome,sidebar_chrome_command_bar,sidebar_gpu_tests}.rs`,
     `ui/main_menu_dialogs/options{,/shell}.rs`, `i18n/mod.rs`,
     `app/diagnostics/shell_capture{,/movies}.rs`,

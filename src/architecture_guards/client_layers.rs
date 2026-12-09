@@ -773,7 +773,8 @@ const LAYER_PINS: &[(&str, Layer, usize)] = &[
     ("app/presentation/render/mod.rs", Layer::Entry, 5),
     ("app/presentation/render/planning_lines.rs", Layer::Entry, 2),
     ("app/presentation/selection_brackets.rs", Layer::Entry, 1),
-    ("app/presentation/sidebar_build.rs", Layer::Entry, 2),
+    // RA2 HD fork: the sidebar frame, for the trainer's pop-up buttons (topic 29).
+    ("app/presentation/sidebar_build.rs", Layer::Entry, 3),
     ("app/presentation/sidebar_command_bar.rs", Layer::Entry, 3),
     ("app/presentation/sidebar_gadgets.rs", Layer::Entry, 1),
     ("app/presentation/sidebar_render.rs", Layer::Entry, 4),

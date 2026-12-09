@@ -222,7 +222,7 @@ const APP_STATE_TAKERS: &[(&str, usize)] = &[
     ("app/input/messages.rs", 5),
     ("app/input/multiplayer_setup.rs", 7),
     // RA2 HD fork: the trainer bar and keys run through the same paths as the skirmish cheats (topic 29).
-    ("app/input/ra2hd_trainer.rs", 15),
+    ("app/input/ra2hd_trainer.rs", 14),
     ("app/lan_service.rs", 6),
     ("app/lan_service/cooperative.rs", 3),
     ("app/lan_service/lobby.rs", 3),

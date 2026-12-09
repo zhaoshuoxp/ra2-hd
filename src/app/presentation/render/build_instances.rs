@@ -132,6 +132,10 @@ pub(super) struct SidebarInstances {
     /// of the chrome (`render::sidebar_smoothing`) rather than the atlas.
     pub smooth_chrome: bool,
     pub smooth_command_bar: bool,
+    /// RA2 HD fork: the trainer's pop-up buttons over the bar, in frame
+    /// pixels for the screen-fixed pass, from `command_bar`'s texture
+    /// (topic 29).
+    pub ra2hd_trainer_popup: Vec<SpriteInstance>,
     pub cameo: Vec<SpriteInstance>,
     pub cameo_hover: Vec<SpriteInstance>,
     pub unavailable: Vec<SpriteInstance>,
@@ -1974,19 +1978,21 @@ pub(super) fn build_sidebar_instances(
     };
 
     // The bottom bar draws into a surface of its own.
-    let mut command_bar = if current_sidebar_view(&match_state.match_presentation).is_some() {
-        build_command_bar_instances(
-            platform,
-            renderer,
-            frontend,
-            match_state,
-            rules_source,
-            shell_rules,
-            settings,
-        )
-    } else {
-        Vec::new()
-    };
+    // RA2 HD fork: the trainer's pop-up buttons over it (topic 29).
+    let (mut command_bar, trainer_popup) =
+        if current_sidebar_view(&match_state.match_presentation).is_some() {
+            build_command_bar_instances(
+                platform,
+                renderer,
+                frontend,
+                match_state,
+                rules_source,
+                shell_rules,
+                settings,
+            )
+        } else {
+            (Vec::new(), Vec::new())
+        };
     // The column's chrome, drawn by its nodes on the chrome layer.
     let mut chrome = build_sidebar_chrome_instances(match_state, rules_source, shell_rules);
     // Taken before the frame's view, which borrows the state.
@@ -1997,8 +2003,13 @@ pub(super) fn build_sidebar_instances(
         match_state,
         crate::app::shell_rules::active_rules(rules_source, shell_rules, &match_state.sim_runtime),
     );
+    // RA2 HD fork: the trainer's pop-up buttons move with the bar's pieces,
+    // so both draw from one copy (topic 29).
+    let bar_pieces = command_bar.len();
+    command_bar.extend(trainer_popup);
     let smooth_command_bar =
         chrome_atlas.is_some_and(|atlas| atlas.retarget_to_smooth(&mut command_bar));
+    let ra2hd_trainer_popup = command_bar.split_off(bar_pieces);
 
     // The status strip's labels and Ares hook 6CC2B0's, resolved once per
     // match (`resolve_status_texts`); Ares's only when it plays in the game.
@@ -2211,6 +2222,7 @@ pub(super) fn build_sidebar_instances(
         command_bar,
         smooth_chrome,
         smooth_command_bar,
+        ra2hd_trainer_popup,
         cameo: cameo_layers.cameo,
         cameo_hover: {
             let mut hover = cameo_layers.hover;

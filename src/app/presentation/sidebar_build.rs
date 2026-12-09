@@ -132,14 +132,14 @@ pub(crate) fn build_command_bar_instances(
     rules_source: crate::app::shell_rules::RulesSource,
     shell_rules: &crate::app::shell_rules::ShellRules,
     settings: &RetailOptionsProfile,
-) -> Vec<SpriteInstance> {
+) -> (Vec<SpriteInstance>, Vec<SpriteInstance>) {
     if current_sidebar_chrome(
         match_state,
         crate::app::shell_rules::active_rules(rules_source, shell_rules, &match_state.sim_runtime),
     )
     .is_none()
     {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
     let bar = command_bar::layout_and_slots(
         platform,
@@ -152,12 +152,15 @@ pub(crate) fn build_command_bar_instances(
     let Some(nodes) =
         crate::app::input::chrome_input::paint_nodes(&mut match_state.match_presentation)
     else {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     };
     let slots = bar.as_ref().map_or(&[][..], |(_, slots)| slots.as_slice());
     let (order, drawn) = command_bar::paint_order(&nodes, slots);
     let presentation = &mut match_state.match_presentation;
     let mut hud = std::mem::take(&mut presentation.chrome_paint.bar);
+    // RA2 HD fork: the trainer's pop-up buttons, drawn over the frame
+    // (topic 29).
+    let mut trainer_popup = Vec::new();
     let mut frame = hud.frame(
         presentation.dialog_ui.gui_mut(),
         nodes.tree,
@@ -188,13 +191,26 @@ pub(crate) fn build_command_bar_instances(
             &trainer,
             camera,
         );
+        let sidebar = crate::app::state::sidebar_frame(
+            platform,
+            settings,
+            renderer,
+            &frontend.screen,
+            &match_state.match_presentation.sidebar_layout_spec,
+        );
+        trainer_popup = command_bar::trainer_popup(
+            &atlas.command_bar,
+            &trainer,
+            |rect| sidebar.bar_rect_to_frame(rect),
+            camera,
+        );
     }
     let presentation = &mut match_state.match_presentation;
     let instances = hud
         .finish(presentation.dialog_ui.gui_mut(), &order[..drawn])
         .to_vec();
     presentation.chrome_paint.bar = hud;
-    instances
+    (instances, trainer_popup)
 }
 
 /// The column's chrome into `inst`, in drawing order: each part of the

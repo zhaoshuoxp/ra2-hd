@@ -1790,6 +1790,8 @@ fn upload_to_gpu(
     pool.upload_following("sidebar_label_text", &sidebar.label_text, text_camera);
     pool.upload_following("sidebar_cameo_overlay", &sidebar.cameo_overlay, ui_camera);
     pool.upload_following("sidebar_text", &sidebar.text, text_camera);
+    // RA2 HD fork: the trainer's pop-up buttons (topic 29).
+    pool.upload("ra2hd_trainer_popup", &sidebar.ra2hd_trainer_popup);
     #[cfg(feature = "phobos")]
     {
         pool.upload("sw_sidebar_chrome", &sidebar.sw_sidebar_chrome);
