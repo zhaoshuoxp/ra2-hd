@@ -3082,12 +3082,18 @@ pub(crate) fn ensure_native_loading_atlas(
         } else {
             None
         };
-        let presentation = super::campaign_presentation::CampaignLoadingPresentation::new(
+        // RA2 HD fork, phase 3: `mut` for the HD briefing shape below.
+        let mut presentation = super::campaign_presentation::CampaignLoadingPresentation::new(
             &metadata,
             csf,
             [renderer.gpu.config().width, renderer.gpu.config().height],
             loading_scale(&renderer.gpu),
         );
+        // RA2 HD fork, phase 3: YR briefings wrap around the projection only
+        // with the HD menus.
+        if !renderer.batch_renderer.hd_menus() {
+            presentation.ra2hd_wrap = None;
+        }
         let atlas = crate::render::loading_screen_chrome::build_campaign_loading_screen_atlas(
             &renderer.gpu,
             &renderer.batch_renderer,

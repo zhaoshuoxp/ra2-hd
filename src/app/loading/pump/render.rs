@@ -251,7 +251,18 @@ fn build_native_loading_text_draws(
             };
             draws.push(draw);
         }
-        if let Some(text) = campaign.briefing.as_deref() {
+        // RA2 HD fork, phase 3: a YR briefing around the projection.
+        if let Some((text, shape)) = campaign.briefing.as_deref().zip(campaign.ra2hd_wrap) {
+            draws.extend(ra2hd_shaped_briefing(
+                font,
+                solid_texel,
+                text,
+                &shape,
+                campaign.briefing_origin,
+                text_rgb,
+                scale,
+            ));
+        } else if let Some(text) = campaign.briefing.as_deref() {
             // 553194/5531EA both measure with the original fixed 400px cap.
             // 553214 expands that measured rectangle by4 before the alpha159
             // backing; 5532F4 draws Path A with0xC (vertical center, no reveal).
@@ -422,6 +433,71 @@ fn build_native_loading_text_draw(
         backing,
         text: text_draw,
     }
+}
+
+/// RA2 HD fork, phase 3 (W2.2): a YR briefing broken around the projection
+/// (`app/loading/ra2hd_briefing_wrap.rs`), one draw per line at `origin`
+/// (the scaled briefing origin), each line's backing strip tiling the area
+/// the retail box's backing covers, with its four-pixel padding.
+fn ra2hd_shaped_briefing(
+    font: &BitFont,
+    solid_texel: LoadingScreenEntry,
+    text: &str,
+    shape: &crate::app::loading::ra2hd_briefing_wrap::BriefingShape,
+    origin: [i32; 2],
+    text_rgb: [f32; 3],
+    scale: ShellScale,
+) -> Vec<NativeLoadingTextDraw> {
+    let lines = shape.lines(font, text);
+    let factor = scale.factor();
+    let line_height = font.cell_height();
+    let padding = CampaignLoadingPresentation::BRIEFING_BACKING_PADDING as f32;
+    let last = lines.len().saturating_sub(1);
+    let mut draws = Vec::with_capacity(lines.len());
+    let mut strip = 0.0f32;
+    for (index, (line, width)) in lines.iter().enumerate() {
+        let top = origin[1] as f32 + index as f32 * line_height * factor;
+        let mut draw = build_native_loading_text_draw(
+            font,
+            solid_texel,
+            line,
+            crate::ui::shell::geom::RectPx::new(
+                origin[0],
+                top.round() as i32,
+                (*width as f32 * factor).ceil() as i32 + 1,
+                (line_height * factor).round() as i32,
+            ),
+            text_rgb,
+            ShellAlign::V_CENTER,
+            None,
+            TEXT_DEPTH,
+            factor,
+        );
+        // A blank line between paragraphs keeps the line above's strip.
+        if !line.is_empty() {
+            strip = *width as f32;
+        }
+        {
+            let above = if index == 0 { padding } else { 0.0 };
+            let below = if index == last { padding } else { 0.0 };
+            push_entry_tinted(
+                &mut draw.backing,
+                solid_texel,
+                [origin[0] as f32 - padding * factor, top - above * factor],
+                [
+                    (strip + padding * 2.0) * factor,
+                    (line_height + above + below) * factor,
+                ],
+                TEXT_BACKING_DEPTH,
+                [0.0, 0.0, 0.0],
+            );
+            if let Some(instance) = draw.backing.last_mut() {
+                instance.alpha = TEXT_BACKING_ALPHA;
+            }
+        }
+        draws.push(draw);
+    }
+    draws
 }
 
 /// VERA: whether `scale` fits the authored screen into a window wider than

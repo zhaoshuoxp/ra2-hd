@@ -68,6 +68,10 @@ pub(crate) struct CampaignLoadingPresentation {
     pub briefing: Option<String>,
     pub title_origin: [i32; 2],
     pub briefing_origin: [i32; 2],
+    /// RA2 HD fork, phase 3: a YR briefing's lines around the projection
+    /// (`app/loading/ra2hd_briefing_wrap.rs`); the loader clears it without
+    /// the HD menus.
+    pub ra2hd_wrap: Option<crate::app::loading::ra2hd_briefing_wrap::BriefingShape>,
 }
 
 impl CampaignLoadingPresentation {
@@ -108,6 +112,15 @@ impl CampaignLoadingPresentation {
                 layout.body.x.wrapping_add(brief_location[0]),
                 layout.body.y.wrapping_add(brief_location[1]),
             ]),
+            // RA2 HD fork, phase 3.
+            ra2hd_wrap: crate::app::loading::ra2hd_briefing_wrap::shape(
+                metadata.load_briefing_key(),
+                [
+                    layout.body.x.wrapping_add(brief_location[0]),
+                    layout.body.y.wrapping_add(brief_location[1]),
+                ],
+                width == LoadingScreenWidth::W800,
+            ),
         }
     }
 

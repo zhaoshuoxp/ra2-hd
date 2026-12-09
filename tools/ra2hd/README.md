@@ -708,6 +708,26 @@ Each topic: what it is for, where it lives, and how to check it still works.
     (`push_slider`: the track before the thumb).
     Check: tests `render::ra2hd_campaign_slider`; `--shell-capture
     campaign-0x94-steady` with `VERA20K_HD_ART=1`, RA2 (`-ra2`) and YR.
+33. **YR briefing around the projection** (phase 3, W2.2, 2026-12-09).
+    Retail draws a Yuri's Revenge loading briefing in one box capped at
+    400 pixels, over the projection on the picture's right. With the HD
+    menus on, a YR briefing (CSF key `LoadBrief:<mission>md`, 800-wide
+    page) is broken into lines that follow the projection's left edge as
+    RA2 HD lays it out (`CampaignBriefingLayout.ts`: a 319-pixel box, the
+    beam from x 339 to the frame's left edge and back, a 6-pixel margin;
+    the frame's edge per mission from its `interface-hd.json`). Lines break
+    at spaces or between CJK characters, never before closing punctuation;
+    each draws on its own with a backing strip, the strips tiling the
+    retail backing's area. RA2 briefings and the plain game keep the box.
+    Code: `app/loading/ra2hd_briefing_wrap.rs`. Hooks:
+    `app/loading/campaign_presentation.rs` (`ra2hd_wrap`),
+    `app/loading/pump.rs` (cleared without the HD menus),
+    `app/loading/pump/render.rs` (`ra2hd_shaped_briefing`).
+    Check: tests `app::loading::ra2hd_briefing_wrap`; `--shell-capture
+    campaign-all1-loading-first-frame` at 800x600 with `VERA20K_HD_ART=1`,
+    English and Simplified Chinese. (`campaign-sov1-loading-first-frame`
+    fails with `--mod RA2HD` before this change too: emblem press not
+    admitted.)
 
 ## Syncing with upstream
 
