@@ -598,6 +598,35 @@ Each topic: what it is for, where it lives, and how to check it still works.
     (`VERA20K_SPAWN_SHOT_FRAMES`) of HD art at a fixed 100% zoom show the
     sidebar and bar garbled (they are drawn after the frame the
     screenshot keeps, topic 10), so HD bar captures use 200%.
+30. **Campaign run and test mode** (phase 3, W1, owner 2026-12-08). For
+    testing missions one by one.
+    - Menu: with the trainer's master switch on, the campaign page lists
+      every campaign of the battle file, also the `DebugOnly` ones that
+      start at each mission, through Ares's list (dialog `0x94`,
+      `CampaignListSettings::ra2hd_mission_list`); its Load reads
+      `GUI:PlayMission`, which the game's tables lack, from the trainer's
+      text in three languages. Off, the page is as before.
+    - Hidden runs (`app/ra2hd_mission_run.rs`):
+      `VERA20K_RA2HD_TRIGGER_LOG=1|<path>` records VERA's dev trigger trace
+      from the mission's first frame into `trigger_log.jsonl`: each Trigger
+      spring with its frame, TriggerType ID, Tag, actor, cell and actions
+      (handled or not), and each variable change; a `start` line opens
+      each mission. `VERA20K_RA2HD_EXIT_AT_OUTCOME=1` ends the launch at
+      the local house's win or loss, before the movies and the score page
+      (exit code 10 or 11, `spawn_result.json`). With `-SPAWN`
+      `IsSinglePlayer=Yes`, a fixed `Seed=` and the trainer's script
+      switch (topic 29), a mission plays unattended. The trace only
+      observes: digests with and without the log are the same.
+    - A shell capture takes `--ra2hd-trainer` for the master switch,
+      which a capture cannot read from VERA.INI.
+    Hooks: `app/mod.rs`, `app/frame.rs`, `app/match_runtime/sim_tick.rs`,
+    `app/shell_campaign.rs`, `app/persistence/options_profile.rs`,
+    `app/diagnostics/shell_capture.rs`, `rules/ares_ui_settings.rs`,
+    `sim/trigger_runtime/trace.rs` (`trigger_trace_recording`).
+    Check: ALL01UMD with a trainer win at frame 1700 exits with 10 and
+    logs 76 springs; ALL01UMD's digests over 3000 ticks are equal with and
+    without the log; shell captures `campaign-0x94-steady --ra2hd-trainer`
+    in English and Simplified Chinese show the list.
 
 ## Syncing with upstream
 

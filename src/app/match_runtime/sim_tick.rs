@@ -351,6 +351,13 @@ pub(crate) fn drive_local_player_outcome_exit(state: &mut AppState, wall_ms: u64
             }
         },
     );
+    // RA2 HD fork (tools/ra2hd/README.md, topic 30): a mission run ends here.
+    if crate::app::ra2hd_mission_run::end_at_outcome(
+        state,
+        outcome == crate::sim::house_state::HouseOutcomeKind::Victory,
+    ) {
+        return;
+    }
     //685670/685DC0 clear5BF450 before either outcome fade. With `Custom End
     // Game Movie` on, this route waited for the losing commander's clip, so
     // the verdict below is the first thing said after the loser. With the

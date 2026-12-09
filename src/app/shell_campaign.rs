@@ -61,6 +61,19 @@ impl App {
         Self::destroy_current_shell_dialog(frontend, dialogs);
         process_assets.refresh_empty_campaigns_if_available();
         let menu = Self::campaign_menu(shell_rules.rules(), process_assets);
+        // RA2 HD fork (tools/ra2hd/README.md, topic 30): with the trainer on,
+        // the page lists every mission for testing.
+        let menu = if options_profile.ra2hd_trainer()
+            && process_assets.client_campaigns().is_none()
+            && let Some(campaigns) = process_assets.campaigns()
+        {
+            CampaignMenu::AresList(crate::ui::campaign_shell::ares_list::AresCampaignList::new(
+                crate::rules::ares_ui_settings::CampaignListSettings::ra2hd_mission_list(),
+                Some(campaigns),
+            ))
+        } else {
+            menu
+        };
         frontend.campaign = Some(CampaignShellState::open(options_profile.difficulty(), menu));
         Self::show_shell_page(frontend, dialogs, ShellRoute::Campaign, CAMPAIGN_DIALOG);
     }

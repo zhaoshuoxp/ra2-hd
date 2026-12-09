@@ -377,6 +377,15 @@ impl Simulation {
     }
 }
 
+// RA2 HD fork (tools/ra2hd/README.md, topic 30): whether the trace records,
+// so a mission run's trigger log arms again on a new or loaded mission.
+impl Simulation {
+    #[cfg(any(test, feature = "dev-overlays"))]
+    pub fn trigger_trace_recording(&self) -> bool {
+        self.trigger_runtime.trace.is_some()
+    }
+}
+
 /// The Spring calls and other trace records made since the last take,
 /// each oldest first.
 #[cfg(any(test, feature = "dev-overlays"))]

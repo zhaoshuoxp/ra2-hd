@@ -2077,6 +2077,12 @@ impl RetailOptionsProfile {
         self.skirmish_panel_map = skirmish_panel_map;
     }
 
+    /// RA2 HD fork (tools/ra2hd/README.md, topic 30): a shell capture's
+    /// `--ra2hd-trainer`, the trainer's master switch on.
+    pub(crate) fn apply_capture_ra2hd_trainer(&mut self) {
+        self.ra2hd_trainer = true;
+    }
+
     /// The movies capture's diagnostic override: every movie of `catalog`
     /// unlocked.
     pub(crate) fn unlock_every_movie(&mut self, catalog: MovieCatalog) {

@@ -194,6 +194,17 @@ impl Default for CampaignListSettings {
 }
 
 impl CampaignListSettings {
+    /// RA2 HD fork (tools/ra2hd/README.md, topic 30): the test mission list,
+    /// every campaign including the `DebugOnly` ones that start at each
+    /// mission, with their summaries.
+    pub fn ra2hd_mission_list() -> Self {
+        Self {
+            list: true,
+            show_debug: true,
+            ..Self::default()
+        }
+    }
+
     pub fn from_section(section: &IniSection) -> Self {
         let defaults = Self::default();
         Self {

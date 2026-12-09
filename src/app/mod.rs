@@ -134,6 +134,8 @@ pub(crate) mod radar_movie;
 pub(crate) mod ra2hd_edition_page;
 // RA2 HD fork: the trainer's test switch for hidden -SPAWN runs (topic 29).
 pub(crate) mod ra2hd_trainer_test;
+// RA2 HD fork: the campaign mission run's switches (topic 30).
+pub(crate) mod ra2hd_mission_run;
 pub(crate) mod random_map_file;
 #[cfg(all(test, tests_app))]
 mod random_map_lifecycle_tests;

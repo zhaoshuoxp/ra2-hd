@@ -244,6 +244,9 @@ const APP_STATE_TAKERS: &[(&str, usize)] = &[
     ("app/presentation/instances/model_units.rs", 1),
     ("app/presentation/layout_parts.rs", 2),
     ("app/presentation/render/mod.rs", 2),
+    // RA2 HD fork: the mission run's trigger log and outcome exit, as the
+    // trainer's test switch (topic 30).
+    ("app/ra2hd_mission_run.rs", 3),
     // RA2 HD fork: the trainer's test switch, as `spawn_camera_pan` (topic 29).
     ("app/ra2hd_trainer_test.rs", 7),
     ("app/shell_campaign.rs", 6),
@@ -674,6 +677,9 @@ const KEPT_STATICS: &[(&str, &str, usize, Why)] = &[
     ("app/presentation/instances/overlays.rs", "OnceLock", 1, PROCESS_INPUT),
     ("app/presentation/render/build_instances.rs", "Once", 1, LOG_ONCE),
     ("app/process_stats.rs", "OnceLock", 1, PROCESS_INPUT),
+    // RA2 HD fork: EXIT, the switch read once, and LOG, the trigger log its
+    // switch opens, process-wide as the log is (topic 30).
+    ("app/ra2hd_mission_run.rs", "OnceLock", 2, PROCESS_INPUT),
     // RA2 HD fork: SCRIPT, the test switch read once (topic 29).
     ("app/ra2hd_trainer_test.rs", "OnceLock", 1, PROCESS_INPUT),
     ("app/spawn_camera_pan.rs", "OnceLock", 2, PROCESS_INPUT),

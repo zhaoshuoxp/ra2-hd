@@ -1388,6 +1388,9 @@ pub struct ShellCaptureRequest {
     wide_main_menu: bool,
     /// `--skirmish-panel-map`: `[VERA] SkirmishPanelMap=yes`, likewise.
     skirmish_panel_map: bool,
+    /// RA2 HD fork (topic 30): `--ra2hd-trainer`, `[VERA] RA2HDTrainer=yes`,
+    /// likewise.
+    ra2hd_trainer: bool,
     /// `--player-country`: the player's in a Start Game route, by its index,
     /// instead of the side's.
     player_country: Option<u16>,
@@ -1592,6 +1595,7 @@ where
     let mut language = None;
     let mut wide_main_menu = false;
     let mut skirmish_panel_map = false;
+    let mut ra2hd_trainer = false;
     let mut player_country = None;
     let (mut score_side, mut score_rows) = (None, None);
     let (mut score_hold_tick, mut score_emblem) = (None, None);
@@ -1770,6 +1774,11 @@ where
             "--skirmish-panel-map" => {
                 ensure!(!skirmish_panel_map, "duplicate --skirmish-panel-map");
                 skirmish_panel_map = true;
+            }
+            // RA2 HD fork (topic 30): the trainer's master switch.
+            "--ra2hd-trainer" => {
+                ensure!(!ra2hd_trainer, "duplicate --ra2hd-trainer");
+                ra2hd_trainer = true;
             }
             "--player-country" => {
                 let value = next_utf8(&mut args, "value after --player-country")?;
@@ -2281,6 +2290,7 @@ where
         language,
         wide_main_menu,
         skirmish_panel_map,
+        ra2hd_trainer,
         player_country,
         score_fixture: score::ScoreFixture {
             side: score_side.unwrap_or(0) as i32,
@@ -2792,6 +2802,9 @@ impl ShellCaptureSession {
         settings: &mut RetailOptionsProfile,
     ) {
         settings.apply_capture_layout(self.request.wide_main_menu, self.request.skirmish_panel_map);
+        if self.request.ra2hd_trainer {
+            settings.apply_capture_ra2hd_trainer();
+        }
         match_state.input.cursor_x = self.request.cursor_x as f32;
         match_state.input.cursor_y = self.request.cursor_y as f32;
         shell_layout.use_native_controls(self.request.native_shell_ui());
