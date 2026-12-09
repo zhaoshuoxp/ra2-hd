@@ -600,7 +600,8 @@ Each topic: what it is for, where it lives, and how to check it still works.
       guards), lists a house's live objects (`Census:<house>`), clicks a
       house's first live object out of limbo (`Attack:<house>`, or its
       first of a type: `Attack:<house>/<type>`, or its building nearest
-      the selection: `Attack:<house>/@building`; each click logs the
+      the selection: `Attack:<house>/@building`, or its object of any
+      kind nearest it: `Attack:<house>/@object`; each click logs the
       target's and the selection's mission and attack action), places
       finished buildings near the Construction Yard (`Place:`,
       `PlaceFar:`), and

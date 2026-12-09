@@ -29,7 +29,8 @@
 //! that house's live objects, type, cell and limbo), `Attack:<house>[/<n>]`
 //! (`Click:` on that house's n-th live object out of limbo; with
 //! `/<type>[/<n>]` instead, its n-th of that type; `/@building`, its live
-//! building nearest the first selected object) and `Probe` (log only).
+//! building nearest the first selected object; `/@object`, its live
+//! object of any kind nearest it) and `Probe` (log only).
 
 use std::sync::{Mutex, OnceLock};
 
@@ -465,9 +466,13 @@ fn run(state: &mut AppState, step: &Step, progress: &mut Progress) -> String {
                 None => format!("no live {type_id} #{nth}"),
             }
         }
-        Step::Attack(house, type_id, _) if type_id.as_deref() == Some("@building") => {
-            // RA2 HD fork: the house's building nearest the first selected
-            // object, so a route can clear a base without listing its types.
+        Step::Attack(house, type_id, _)
+            if matches!(type_id.as_deref(), Some("@building" | "@object")) =>
+        {
+            // RA2 HD fork: the house's building (or, for `@object`, any
+            // object) nearest the first selected object, so a route can
+            // clear a base, or a house, without listing its types.
+            let any_object = type_id.as_deref() == Some("@object");
             let anchor = state.match_state.input.selection_order.first().copied();
             let found = state.match_state.sim_runtime.runtime().and_then(|runtime| {
                 let sim = &runtime.simulation;
@@ -487,7 +492,9 @@ fn run(state: &mut AppState, step: &Step, progress: &mut Progress) -> String {
                         let entity = sim.entities().get(id)?;
                         (entity.lifecycle.object_alive()
                             && !entity.in_limbo()
-                            && entity.category() == crate::map::entities::EntityCategory::Structure
+                            && (any_object
+                                || entity.category()
+                                    == crate::map::entities::EntityCategory::Structure)
                             && sim.interner().resolve(entity.owner()) == house.as_str())
                         .then(|| (id, entity.position.rx(), entity.position.ry()))
                     })
@@ -503,7 +510,10 @@ fn run(state: &mut AppState, step: &Step, progress: &mut Progress) -> String {
                     describe_in(&state.match_state.sim_runtime, id),
                     click_object(state, id, rx, ry, false)
                 ),
-                None => format!("no live building of {house}"),
+                None => format!(
+                    "no live {} of {house}",
+                    if any_object { "object" } else { "building" }
+                ),
             }
         }
         Step::Attack(house, type_id, nth) => {
