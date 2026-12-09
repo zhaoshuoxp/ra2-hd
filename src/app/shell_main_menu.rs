@@ -704,6 +704,9 @@ impl App {
         // WM_DESTROY ends 0x103's global VocHandle even when no Continue
         // command did; the stop is idempotent.
         Self::stop_campaign_score_anim_sound(&mut state.audio.sfx_player);
+        // RA2 HD fork, phase 3: a mission won without the trainer counts in
+        // the mission browser (topic 34).
+        Self::ra2hd_note_mission_won(state);
         // A won campaign mission continues in GameExit::Victory instead of
         // returning to the shell; read it before the teardown below.
         let campaign_victory = Self::take_campaign_victory(

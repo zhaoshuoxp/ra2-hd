@@ -40,6 +40,8 @@ pub const PAGE: MenuPageSpec = MenuPageSpec {
 pub struct AresCampaignList {
     settings: CampaignListSettings,
     campaigns: Vec<usize>,
+    /// RA2 HD fork: the list is the mission browser (topic 34).
+    ra2hd: Option<super::ra2hd_missions::MissionBrowser>,
 }
 
 impl AresCampaignList {
@@ -54,7 +56,31 @@ impl AresCampaignList {
         Self {
             settings,
             campaigns,
+            ra2hd: None,
         }
+    }
+
+    /// RA2 HD fork: the mission browser (topic 34), one row per mission
+    /// with its completion; `from_emblems` when the emblem page opened it.
+    pub fn ra2hd_missions(
+        campaigns: Option<&CampaignRegistry>,
+        completed: &std::collections::BTreeMap<String, u8>,
+        from_emblems: bool,
+    ) -> Self {
+        let rows = super::ra2hd_missions::rows(campaigns, completed);
+        Self {
+            settings: CampaignListSettings::ra2hd_mission_list(),
+            campaigns: rows.iter().map(|(index, _)| *index).collect(),
+            ra2hd: Some(super::ra2hd_missions::MissionBrowser {
+                from_emblems,
+                rows: rows.into_iter().map(|(_, row)| row).collect(),
+            }),
+        }
+    }
+
+    /// RA2 HD fork: the mission browser's rows, when the list is it.
+    pub fn ra2hd(&self) -> Option<&super::ra2hd_missions::MissionBrowser> {
+        self.ra2hd.as_ref()
     }
 
     /// The registry index of the campaign in each row.
@@ -127,9 +153,12 @@ impl ListLayout {
             slider: RectPx::new(slider_left, slider_top, SLIDER_WIDTH, 22),
             difficulty_label: label(slider_left),
             difficulty_value: label(WORK_AREA_WIDTH / 2),
-            summary: list
-                .shows_summary()
-                .then(|| RectPx::new(left, slider_top + 65, width, 120)),
+            // RA2 HD fork, phase 3: the mission browser's briefing takes the
+            // page's height below the slider (topic 34).
+            summary: list.shows_summary().then(|| {
+                let height = if list.ra2hd.is_some() { 196 } else { 120 };
+                RectPx::new(left, slider_top + 65, width, height)
+            }),
         }
     }
 

@@ -30,6 +30,9 @@ use crate::ui::shell::menu_page;
 use crate::ui::shell::page::PageEvent;
 use vera20k_gui::Key;
 
+// RA2 HD fork, phase 3: the mission browser's routes (topic 34).
+mod ra2hd_mission_browser;
+
 /// Owner id of the campaign voice handle `0x00A8F300`: a new voice stops the
 /// one before it (`0x00405D40` then `0x00750920`).
 const CAMPAIGN_VOICE_OWNER: u64 = 0xFFFF_FFFF_0000_0094;
@@ -67,14 +70,20 @@ impl App {
             && process_assets.client_campaigns().is_none()
             && let Some(campaigns) = process_assets.campaigns()
         {
-            CampaignMenu::AresList(crate::ui::campaign_shell::ares_list::AresCampaignList::new(
-                crate::rules::ares_ui_settings::CampaignListSettings::ra2hd_mission_list(),
-                Some(campaigns),
-            ))
+            // Phase 3: as the mission browser (topic 34).
+            CampaignMenu::AresList(
+                crate::ui::campaign_shell::ares_list::AresCampaignList::ra2hd_missions(
+                    Some(campaigns),
+                    options_profile.ra2hd_completed(),
+                    false,
+                ),
+            )
         } else {
             menu
         };
         frontend.campaign = Some(CampaignShellState::open(options_profile.difficulty(), menu));
+        // RA2 HD fork, phase 3: the browser's test switch (topic 34).
+        ra2hd_mission_browser::test_select(frontend.campaign.as_mut());
         Self::show_shell_page(frontend, dialogs, ShellRoute::Campaign, CAMPAIGN_DIALOG);
     }
 
@@ -388,6 +397,18 @@ impl App {
         }
         for event in events {
             match event {
+                // RA2 HD fork, phase 3 (topic 34): Select Mission opens the
+                // mission browser; Back on it returns to the emblems.
+                PageEvent::Activated(crate::ui::campaign_shell::ra2hd_missions::MISSIONS_BUTTON)
+                    if state.process_assets.campaigns().is_some() =>
+                {
+                    Self::ra2hd_show_campaign_menu(state, true);
+                    return;
+                }
+                PageEvent::Activated(BACK_BUTTON) if Self::ra2hd_back_to_emblems(state) => {
+                    Self::ra2hd_show_campaign_menu(state, false);
+                    return;
+                }
                 PageEvent::Activated(BACK_BUTTON) => {
                     Self::leave_shell_dialog(state, ShellSlideKind::Campaign, |state| {
                         App::commit_campaign_back(

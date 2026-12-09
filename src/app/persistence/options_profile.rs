@@ -452,6 +452,9 @@ pub(crate) struct RetailOptionsProfile {
     /// switch, and its amounts (topic 29). Off by default.
     ra2hd_trainer: bool,
     ra2hd_trainer_options: crate::ui::main_menu_dialogs::options::ra2hd_trainer::TrainerOptions,
+    /// RA2 HD fork: `[VERA] RA2HDCompleted=`, the campaign missions won
+    /// without the trainer, by map and difficulty (topic 34).
+    ra2hd_completed: std::collections::BTreeMap<String, u8>,
     /// `[VERA] CompactSuperTimers=`: the battlefield's super weapon timer
     /// list shows at most six lines, the player's own first, with an arrow
     /// that opens and scrolls the rest
@@ -586,6 +589,7 @@ impl Default for RetailOptionsProfile {
             original_ai: false,
             ra2hd_trainer: false,
             ra2hd_trainer_options: Default::default(),
+            ra2hd_completed: Default::default(),
             compact_super_timers: false,
             grouped_super_timers: false,
             superweapon_building_timers: false,
@@ -605,8 +609,9 @@ pub(crate) struct FormattedProfileSections {
     pub(crate) audio: [(&'static str, String); 7],
     pub(crate) network: [(&'static str, String); 4],
     /// VERA's own section, written after the native ones.
-    // RA2 HD fork: five more for the trainer (topic 29).
-    pub(crate) vera: [(&'static str, String); 66],
+    // RA2 HD fork: five more for the trainer (topic 29), one for the
+    // missions won (topic 34).
+    pub(crate) vera: [(&'static str, String); 67],
 }
 
 impl RetailOptionsLoad {
@@ -905,6 +910,10 @@ impl RetailOptionsProfile {
                 let value = vera.read_int(amount.ini_key(), self.ra2hd_trainer_options.get(amount));
                 self.ra2hd_trainer_options.set(amount, value);
             }
+            // RA2 HD fork: the missions won (topic 34).
+            self.ra2hd_completed = crate::ui::campaign_shell::ra2hd_missions::parse_completed(
+                &vera.read_string("RA2HDCompleted", "", 4096),
+            );
             self.compact_super_timers =
                 vera.read_bool("CompactSuperTimers", self.compact_super_timers);
             self.grouped_super_timers =
@@ -1226,6 +1235,13 @@ impl RetailOptionsProfile {
                 (
                     TrainerAmount::Damage.ini_key(),
                     self.ra2hd_trainer_options.get(TrainerAmount::Damage).to_string(),
+                ),
+                // RA2 HD fork: the missions won (topic 34).
+                (
+                    "RA2HDCompleted",
+                    crate::ui::campaign_shell::ra2hd_missions::format_completed(
+                        &self.ra2hd_completed,
+                    ),
                 ),
             ],
         }
@@ -1634,6 +1650,22 @@ impl RetailOptionsProfile {
     /// RA2 HD fork: the offline trainer's master switch (topic 29).
     pub(crate) fn ra2hd_trainer(&self) -> bool {
         self.ra2hd_trainer
+    }
+    /// RA2 HD fork: the campaign missions won without the trainer, each
+    /// map's difficulties as bits (topic 34).
+    pub(crate) fn ra2hd_completed(&self) -> &std::collections::BTreeMap<String, u8> {
+        &self.ra2hd_completed
+    }
+    /// RA2 HD fork: `map` was won at `difficulty` without the trainer
+    /// (topic 34). Returns whether that is new.
+    pub(crate) fn note_ra2hd_completed(&mut self, map: &str, difficulty: i32) -> bool {
+        let Ok(bit) = u32::try_from(difficulty).map(|d| 1u8.checked_shl(d).unwrap_or(0)) else {
+            return false;
+        };
+        let mask = self.ra2hd_completed.entry(map.to_ascii_uppercase()).or_insert(0);
+        let new = *mask & bit == 0;
+        *mask |= bit;
+        new && bit != 0
     }
     /// RA2 HD fork: the offline trainer's amounts (topic 29).
     pub(crate) fn ra2hd_trainer_options(

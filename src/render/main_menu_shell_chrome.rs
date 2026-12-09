@@ -267,6 +267,8 @@ pub struct CampaignShellArt {
     /// RA2 HD fork, phase 3: `slider_frame` is the HD slider's track, drawn
     /// under the thumb.
     pub(crate) ra2hd_slider: bool,
+    /// RA2 HD fork, phase 3: the mission browser's panel fill and rim.
+    pub(crate) ra2hd_panel: Option<(MainMenuShellChromeEntry, MainMenuShellChromeEntry)>,
 }
 
 /// SHP names by screen size (`0x0072D9A0`, `[0x008A00A4] == 640`): Allied
@@ -408,6 +410,19 @@ fn finish_campaign_shell_art(
             rgba,
         });
     }
+    // RA2 HD fork, phase 3: the mission browser's panel fill and rim, one
+    // pixel each (topic 34).
+    for (label, rgba) in [
+        ("ra2hd:panel", vec![0x08, 0x06, 0x04, 0xf0]),
+        ("ra2hd:rim", vec![0x86, 0x2b, 0x24, 0xff]),
+    ] {
+        art.push(ChromePiece {
+            label: label.into(),
+            width: 1,
+            height: 1,
+            rgba,
+        });
+    }
     let (texture, labels) = art.pack(gpu, batch, ATLAS_NAME)?;
     Some(CampaignShellArt {
         texture,
@@ -418,6 +433,7 @@ fn finish_campaign_shell_art(
         slider_thumb: labels.get("trakgrip.pcx"),
         slider_frame: labels.get("slider:frame"),
         ra2hd_slider,
+        ra2hd_panel: labels.get("ra2hd:panel").zip(labels.get("ra2hd:rim")),
     })
 }
 

@@ -729,6 +729,35 @@ Each topic: what it is for, where it lives, and how to check it still works.
     fails with `--mod RA2HD` before this change too: emblem press not
     admitted.)
 
+34. **Campaign mission browser** (phase 3, W2.3, 2026-12-09). The
+    campaign page gains a Select Mission button (`GUI:SelectMission`, id
+    `0x7A40`) above Back. It turns the page into a list of every mission
+    of the edition, one row per map (the `DebugOnly` campaigns that start
+    at each mission), sorted training, Allied, Soviet: `<side> NN · <name>`
+    with a check mark when that mission was won at the slider's
+    difficulty. The summary is the selected mission's briefing
+    (`Brief:<map>`, blank lines dropped); Play Mission starts it; Back
+    returns to the emblems. The browser sits on a dark panel with a red
+    rim over the page. A mission counts as won when the game ends in
+    victory on that campaign and the trainer never changed the match;
+    the wins are saved per map as a difficulty mask in `[VERA]
+    RA2HDCompleted=` (`MAP:mask,...`, bit 0 easy, 1 normal, 2 hard).
+    The trainer's test list (topic 30) uses the same rows.
+    Code: `ui/campaign_shell/ra2hd_missions.rs` (rows, labels, the INI
+    value), `app/shell_campaign/ra2hd_mission_browser.rs` (routes, the
+    win note). Hooks: `ui/campaign_shell/mod.rs` (the button),
+    `ui/campaign_shell/ares_list.rs` (`ra2hd` rows, taller summary),
+    `rules/ares_ui_settings.rs` (ten rows), `app/shell_campaign.rs`
+    (button and Back), `app/shell_main_menu.rs` (win note on leaving the
+    score screen), `app/persistence/options_profile.rs` (the key),
+    `app/frontend/campaign_shell_render.rs` (panel, rows, briefing),
+    `render/main_menu_shell_chrome.rs` (panel pieces).
+    Check: tests `ui::campaign_shell`, `app::persistence`; `--shell-capture
+    campaign-0x94-steady` at 1920x1080 (cursor 960,540) with the test
+    switches `VERA20K_RA2HD_BROWSER_ROW=<row>` (open the browser on that
+    row) and `VERA20K_RA2HD_BROWSER_COMPLETED=<MAP:mask,...>` (wins to
+    show), `-ra2` and YR, English and Simplified Chinese.
+
 ## Syncing with upstream
 
 `tools/ra2hd/sync_upstream.sh` does the routine part. The fork takes

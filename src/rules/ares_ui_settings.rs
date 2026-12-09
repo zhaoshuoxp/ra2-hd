@@ -201,6 +201,8 @@ impl CampaignListSettings {
         Self {
             list: true,
             show_debug: true,
+            // Phase 3: ten rows for the mission browser (topic 34).
+            size: 10,
             ..Self::default()
         }
     }

@@ -22,6 +22,8 @@
 //! `CampaignList=yes` Ares lists the campaigns instead ([`ares_list`]).
 
 pub mod ares_list;
+// RA2 HD fork, phase 3: the mission browser (topic 34).
+pub mod ra2hd_missions;
 pub(crate) mod catalog;
 
 use crate::util::time::{Duration, Instant};
@@ -80,7 +82,9 @@ pub const EMBLEM_FRAME_INTERVAL: Duration = Duration::from_millis(100);
 pub const CAMPAIGN_PAGE: MenuPageSpec = MenuPageSpec {
     dialog: CAMPAIGN_DIALOG,
     title_key: "GUI:CampaignMenu",
-    stacked: &[],
+    // RA2 HD fork, phase 3: Select Mission opens the mission browser
+    // (topic 34).
+    stacked: &[ra2hd_missions::MISSIONS_BUTTON_SPEC],
     back: MenuPageButtonSpec::new(BACK_BUTTON, 253, "GUI:Back", "STT:CampaignButtonBack")
         .returning(-1),
 };
@@ -880,9 +884,16 @@ mod tests {
             layout.page.button_rect(BACK_BUTTON),
             Some(RectPx::new(644, 535, 156, 42))
         );
+        // RA2 HD fork, phase 3: Select Mission stands above Back (topic 34).
         assert!(
-            layout.page.buttons.len() == 1,
-            "only Back is on the right panel"
+            layout.page.buttons.len() == 2,
+            "Select Mission and Back are on the right panel"
+        );
+        assert!(
+            layout
+                .page
+                .button_rect(ra2hd_missions::MISSIONS_BUTTON)
+                .is_some_and(|rect| rect.y < 535)
         );
     }
 
