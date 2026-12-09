@@ -748,6 +748,28 @@ mod tests {
     }
 
     #[test]
+    fn full_power_adds_the_electron_supply() {
+        let (mut sim, owner, _) = offline();
+        let mut power = crate::sim::power_system::PowerState::settled_for_test();
+        power.set_total_output_for_test(300);
+        power.set_total_drain_for_test(200);
+        sim.power_states.map_mut_for_test().insert(owner, power);
+        let flags = |on| CheatFlags {
+            infinite_power: on,
+            ..CheatFlags::default()
+        };
+        sim.set_cheat_flags(flags(true)).unwrap();
+        assert_eq!(
+            sim.power_states[&owner].effective_totals(),
+            (300 + crate::sim::power_system::TRAINER_POWER_SUPPLY, 200)
+        );
+        // The retained native totals stay as assessed.
+        assert_eq!(sim.power_states[&owner].total_output(), 300);
+        sim.set_cheat_flags(flags(false)).unwrap();
+        assert_eq!(sim.power_states[&owner].effective_totals(), (300, 200));
+    }
+
+    #[test]
     fn capture_refuses_an_empty_map_garrison() {
         let (mut sim, _, enemy) = offline();
         let rules = RuleSet::from_ini(&crate::rules::ini_parser::IniFile::from_str(

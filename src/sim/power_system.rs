@@ -58,6 +58,11 @@ impl PowerHealthSample {
     }
 }
 
+/// RA2 HD fork (tools/ra2hd/README.md, topic 29): the output full power
+/// adds, the Electron trainer's power limit.
+#[cfg(feature = "debug-tools")]
+pub(crate) const TRAINER_POWER_SUPPLY: i32 = 100_000;
+
 /// Per-House power totals retained until native House+5778 is invalidated.
 /// Original gamemd.exe exposes these same retained
 /// values through its IHouse interface, rather than reassessing on a query.
@@ -418,7 +423,14 @@ impl PowerState {
     pub fn effective_totals(&self) -> (i32, i32) {
         #[cfg(feature = "debug-tools")]
         if self.debug_full_power {
-            return (self.total_output.max(self.total_drain), self.total_drain);
+            // RA2 HD fork (tools/ra2hd/README.md, topic 29): full power adds
+            // the RA2 HD Electron trainer's 100,000 to the output, so the
+            // power bar and every surplus reading see it, rather than only
+            // lifting the output to the drain.
+            return (
+                self.total_output.saturating_add(TRAINER_POWER_SUPPLY),
+                self.total_drain,
+            );
         }
         (self.total_output, self.total_drain)
     }

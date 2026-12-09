@@ -520,7 +520,9 @@ Each topic: what it is for, where it lives, and how to check it still works.
     - Sim: VERA's `sim/cheats.rs` (the `debug-tools` core feature, which
       the client's default feature `ra2hd-trainer` turns on without the
       dashboard) holds the shared switches and one-shots: keep credits at
-      a target, full power, invincible, damage scale, heal all, veteran
+      a target, full power (as in the Electron trainer, +100,000 output
+      in `PowerState::effective_totals`, which the power bar reads),
+      invincible, damage scale, heal all, veteran
       all, instant build (buildings and defenses only), all technology,
       tech boost, build anywhere, superweapons ready. The fork file
       `sim/ra2hd_trainer.rs` (a child of `cheats`) adds what only the
@@ -568,7 +570,7 @@ Each topic: what it is for, where it lives, and how to check it still works.
       local house's state. The shell capture `options-0xd5-settings-ra2hd-trainer`
       shows the Options page.
     Hooks: `Cargo.toml`, `sim/cheats.rs`, `sim/replay.rs`,
-    `sim/world/master_frame.rs`, `sim/production/factory.rs`,
+    `sim/power_system.rs`, `sim/world/master_frame.rs`, `sim/production/factory.rs`,
     `sim/production/factory_lifecycle.rs`, `app/frame.rs`, `app/mod.rs`,
     `app/input/{mod,state,dispatch,cursor,tooltips,hotkeys}.rs`,
     `app/input/dispatch/hotkey_dispatch.rs`, `app/input/hotkeys/catalog.rs`,
