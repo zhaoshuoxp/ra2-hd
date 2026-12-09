@@ -28,7 +28,8 @@
 //! deploys or undeploys the selection, 6 guards), `Census:<house>` (log
 //! that house's live objects, type, cell and limbo), `Attack:<house>[/<n>]`
 //! (`Click:` on that house's n-th live object out of limbo; with
-//! `/<type>[/<n>]` instead, its n-th of that type) and `Probe` (log only).
+//! `/<type>[/<n>]` instead, its n-th of that type; `/@building`, its live
+//! building nearest the first selected object) and `Probe` (log only).
 
 use std::sync::{Mutex, OnceLock};
 
@@ -462,6 +463,47 @@ fn run(state: &mut AppState, step: &Step, progress: &mut Progress) -> String {
                     click_object(state, id, rx, ry, *force)
                 ),
                 None => format!("no live {type_id} #{nth}"),
+            }
+        }
+        Step::Attack(house, type_id, _) if type_id.as_deref() == Some("@building") => {
+            // RA2 HD fork: the house's building nearest the first selected
+            // object, so a route can clear a base without listing its types.
+            let anchor = state.match_state.input.selection_order.first().copied();
+            let found = state.match_state.sim_runtime.runtime().and_then(|runtime| {
+                let sim = &runtime.simulation;
+                let (ax, ay) =
+                    anchor
+                        .and_then(|id| sim.entities().get(id))
+                        .map_or((0, 0), |entity| {
+                            (
+                                i32::from(entity.position.rx()),
+                                i32::from(entity.position.ry()),
+                            )
+                        });
+                sim.entities()
+                    .keys_sorted()
+                    .into_iter()
+                    .filter_map(|id| {
+                        let entity = sim.entities().get(id)?;
+                        (entity.lifecycle.object_alive()
+                            && !entity.in_limbo()
+                            && entity.category() == crate::map::entities::EntityCategory::Structure
+                            && sim.interner().resolve(entity.owner()) == house.as_str())
+                        .then(|| (id, entity.position.rx(), entity.position.ry()))
+                    })
+                    .min_by_key(|&(_, rx, ry)| {
+                        let (dx, dy) = (i32::from(rx) - ax, i32::from(ry) - ay);
+                        dx * dx + dy * dy
+                    })
+            });
+            match found {
+                Some((id, rx, ry)) => format!(
+                    "{} ({}) at {rx},{ry}: {}",
+                    id,
+                    describe_in(&state.match_state.sim_runtime, id),
+                    click_object(state, id, rx, ry, false)
+                ),
+                None => format!("no live building of {house}"),
             }
         }
         Step::Attack(house, type_id, nth) => {
