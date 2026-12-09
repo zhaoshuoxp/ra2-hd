@@ -11,7 +11,8 @@
 //! sidebar click does), `Place:<type>` (place that finished building on the
 //! nearest valid cell to the Construction Yard, else to the first
 //! structure), `Deploy` (deploy the local house's
-//! first MCV), `PlaceFar:<type>` (the same, ten cells or more away), `PointTrainer:<n>`
+//! first MCV), `PlaceFar:<type>` (the same, ten cells or more away),
+//! `PlaceAt:<type>/<rx>/<ry>` (the same, nearest that cell), `PointTrainer:<n>`
 //! (move the pointer onto the bar's n-th trainer button, for its tooltip),
 //! `ClickTrainer:<n>` (the same, then a left click on it),
 //! `Launch:<super weapon>` (fire it at the first capture target's cell),
@@ -48,6 +49,9 @@ enum Step {
     Build(String),
     Place(String),
     PlaceFar(String),
+    // RA2 HD fork: place near a named cell (with Build Anywhere, a defence
+    // where the route needs it).
+    PlaceAt(String, u16, u16),
     PointTrainer(usize),
     ClickTrainer(usize),
     Launch(String),
@@ -74,6 +78,13 @@ fn parse_step(name: &str) -> Option<Step> {
     }
     if let Some(type_id) = name.strip_prefix("PlaceFar:") {
         return Some(Step::PlaceFar(type_id.to_owned()));
+    }
+    if let Some(target) = name.strip_prefix("PlaceAt:") {
+        let mut parts = target.split('/');
+        let type_id = parts.next()?.to_owned();
+        let rx = parts.next()?.parse().ok()?;
+        let ry = parts.next()?.parse().ok()?;
+        return Some(Step::PlaceAt(type_id, rx, ry));
     }
     if let Some(index) = name.strip_prefix("CommandBar:") {
         return index.parse().ok().map(Step::CommandBar);
@@ -297,13 +308,13 @@ fn run(state: &mut AppState, step: &Step, progress: &mut Progress) -> String {
             );
             format!("queued {type_id}")
         }
-        Step::Place(type_id) | Step::PlaceFar(type_id) => {
-            let near = if matches!(step, Step::Place(_)) {
-                2
-            } else {
-                10
+        Step::Place(type_id) | Step::PlaceFar(type_id) | Step::PlaceAt(type_id, _, _) => {
+            let (near, anchor) = match step {
+                Step::Place(_) => (2, None),
+                Step::PlaceAt(_, rx, ry) => (0, Some((i32::from(*rx), i32::from(*ry)))),
+                _ => (10, None),
             };
-            match place_cell(state, type_id, near) {
+            match place_cell(state, type_id, near, anchor) {
                 Some((owner, type_ref, rx, ry)) => {
                     schedule(
                         state,
@@ -626,6 +637,7 @@ fn place_cell(
     state: &AppState,
     type_id: &str,
     near: i32,
+    anchor: Option<(i32, i32)>,
 ) -> Option<(String, crate::sim::intern::InternedId, u16, u16)> {
     let owner =
         crate::app::input::commands::preferred_command_owner(&state.match_state.sim_runtime)?;
@@ -649,11 +661,13 @@ fn place_cell(
             })
         })
         .collect();
-    let base = structures
-        .iter()
-        .find(|(yard, _, _)| *yard)
-        .or_else(|| structures.first())
-        .map(|&(_, rx, ry)| (rx, ry))?;
+    let base = anchor.or_else(|| {
+        structures
+            .iter()
+            .find(|(yard, _, _)| *yard)
+            .or_else(|| structures.first())
+            .map(|&(_, rx, ry)| (rx, ry))
+    })?;
     for radius in near..near + 24 {
         for dy in -radius..=radius {
             for dx in -radius..=radius {
