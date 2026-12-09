@@ -360,14 +360,24 @@ impl App {
         let surface = match crate::render::bink_movie::BinkMovieSurface::from_bytes(
             &state.renderer.gpu,
             &state.renderer.batch_renderer,
-            bytes,
+            Arc::clone(&bytes),
             source,
             false,
             // Fitted windows scale the frame (fullscreen_movie::movie_rect);
             // at the native 1:1 size linear sampling returns exact texels.
             wgpu::FilterMode::Linear,
         ) {
-            Ok(surface) => surface,
+            // RA2 HD fork (topic 35): the HD movie pack's picture, if any.
+            Ok(mut surface) => {
+                crate::render::ra2hd_movies::set_enabled(state.settings.ra2hd_movies());
+                surface.set_ra2hd(crate::render::ra2hd_movies::HdMovie::open(
+                    &state.renderer.gpu,
+                    &state.renderer.batch_renderer,
+                    stem,
+                    &bytes,
+                ));
+                surface
+            }
             Err(err) => {
                 log::warn!("Bink Error: {file_name}: {err:#}");
                 Self::return_from_fullscreen_movie(state, return_to);

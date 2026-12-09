@@ -27,6 +27,9 @@ pub struct BinkMovieSurface {
     backdrop: Option<MovieBackdrop>,
     looping: bool,
     source_archive: String,
+    /// RA2 HD fork (topic 35): the HD movie pack's picture, shown in place
+    /// of the Bink frame while the Bink file keeps the clock and the sound.
+    ra2hd: Option<crate::render::ra2hd_movies::HdMovie>,
 }
 
 impl BinkMovieSurface {
@@ -63,11 +66,28 @@ impl BinkMovieSurface {
             backdrop: None,
             looping,
             source_archive,
+            ra2hd: None,
         })
     }
 
     pub fn batch_texture(&self) -> &BatchTexture {
+        // RA2 HD fork (topic 35): the HD picture when the pack has the movie
+        // and it replaces the frame (not a radar clip, drawn over it).
+        if let Some(hd) = self.ra2hd.as_ref().filter(|hd| !hd.overlay) {
+            return hd.batch_texture();
+        }
         &self.batch_texture
+    }
+
+    /// RA2 HD fork (topic 35): show the HD movie pack's picture from now on.
+    pub(crate) fn set_ra2hd(&mut self, hd: Option<crate::render::ra2hd_movies::HdMovie>) {
+        self.ra2hd = hd;
+    }
+
+    /// RA2 HD fork (topic 35): the HD picture drawn over the frame's place.
+    pub(crate) fn ra2hd_overlay(&self) -> Option<&BatchTexture> {
+        let hd = self.ra2hd.as_ref().filter(|hd| hd.overlay)?;
+        Some(hd.batch_texture())
     }
 
     /// Keep a blurred copy of each frame from now on, or drop it.
@@ -142,7 +162,27 @@ impl BinkMovieSurface {
             self.file.header.fps_den,
             sound,
         );
-        self.advance_frames(gpu, due)
+        let step = self.advance_frames(gpu, due);
+        // RA2 HD fork (topic 35): the HD picture due at the clock's time.
+        let running =
+            self.clock.baseline_frame as f64 / self.fps() + self.clock.elapsed.as_secs_f64();
+        self.ra2hd_show(gpu, running, false);
+        step
+    }
+
+    /// RA2 HD fork (topic 35): show the HD picture due at `running`
+    /// seconds, kept inside the shown Bink frame's period; `wait` waits for
+    /// the decoder (a shell capture pinning a frame).
+    pub(crate) fn ra2hd_show(&mut self, gpu: &GpuContext, running: f64, wait: bool) {
+        let fps = self.fps();
+        let shown = self.current_frame.saturating_sub(1);
+        if let Some(hd) = &mut self.ra2hd {
+            hd.show(
+                gpu,
+                crate::render::ra2hd_movies::clock_seconds(shown, running, fps),
+                wait,
+            );
+        }
     }
 
     /// Decode in order and upload the last of the requested frames.

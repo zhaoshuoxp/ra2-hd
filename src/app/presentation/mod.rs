@@ -41,6 +41,8 @@ pub(crate) mod placement_geometry;
 pub(crate) mod placement_preview;
 pub(crate) mod radial_indicators;
 pub(crate) mod radiation_beams;
+// RA2 HD fork: radar transmissions' HD pictures (topic 35).
+pub(crate) mod ra2hd_radar_movie;
 pub(crate) mod render;
 pub(crate) mod render_pose;
 pub(crate) mod screen_shake;

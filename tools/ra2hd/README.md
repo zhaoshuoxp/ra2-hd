@@ -758,6 +758,52 @@ Each topic: what it is for, where it lives, and how to check it still works.
     row) and `VERA20K_RA2HD_BROWSER_COMPLETED=<MAP:mask,...>` (wins to
     show), `-ra2` and YR, English and Simplified Chinese.
 
+35. **HD movies** (phase 3, W3, 2026-12-09). The RA2 HD Electron build's
+    HD movie pack (`hd-movie-pack-v1`: `manifest.json` and one H.264 MP4
+    per movie, 136 movies, 5.2 GB) plays over the retail Bink movies. The
+    pack is a folder named `RA2HD-Movies` next to the game program (any of
+    its first five parent folders, so beside the macOS app bundle) or at
+    `VERA20K_RA2HD_MOVIES`. A movie uses it when an entry's
+    `original.member` stem is the Bink stem and its `original.sha256` is
+    the SHA-256 of the Bink file read from the game's archives (149 ms for
+    the 238-second RA2 intro); anything else keeps the Bink picture. Only
+    entries whose timeline maps media time 1:1 are used (all 136 do).
+    The Bink file still plays underneath: its sound, clock, subtitles,
+    end, skip and pause are retail's; only the picture changes. A thread
+    decodes the MP4 (`mac.rs`: AVFoundation's asset reader, hardware
+    H.264; `win.rs`: a Media Foundation source reader with its video
+    processor) into a two-picture queue, and each step uploads the picture
+    due at the Bink clock's time, kept inside the shown Bink frame's period,
+    so a 60 fps film shows its in-between pictures. Full-screen movies draw
+    the HD texture in the Bink frame's place (same layout, linear
+    filtering). A radar transmission's clip is still painted into the
+    housing from Bink; the sidebar draws its HD picture over the housing at
+    the clip's place, at the sidebar surface's pixels (the window's in a
+    zoomed match). `[VERA] RA2HDMovies=` (Options: Display, and the main
+    menu's Experimental page; default on) switches it off for movies that
+    start next. The log names each movie the pack plays, its first ten
+    seconds' and its whole count of pictures shown and skipped as late.
+    Code: `render/ra2hd_movies/{mod,mac,win}.rs`,
+    `app/presentation/ra2hd_radar_movie.rs`. Hooks: `render/bink_movie.rs`
+    (`ra2hd`, `batch_texture`, `ra2hd_show`), `app/movie_playback.rs` (a
+    capture's pinned frame waits for its picture),
+    `app/shell_movies_credits.rs` and `app/radar_movie.rs` (opening),
+    `app/presentation/render/{build_instances,mod,draw_passes}.rs` and
+    `app/presentation/sidebar_surface.rs` (the radar picture's stream),
+    `app/persistence/options_profile.rs`, `ui/main_menu_dialogs/options.rs`,
+    `ui/main_menu_dialogs/options/shell/launcher_pages.rs`,
+    `i18n/ra2hd_trainer.*.ini`, `Cargo.toml` (objc2 AVFoundation, Core
+    Media and Core Video on macOS; `Win32_Media_MediaFoundation` on
+    Windows), `architecture_guards/client_owners.rs` (the two statics).
+    Check: tests `render::ra2hd_movies`, `architecture_guards`;
+    `--shell-capture sneak-peek-frame-200` at 800x600 with and without
+    `VERA20K_RA2HD_MOVIES` (YR's `RENEGADE` from the pack); the RA2 intro
+    and `ALL01T` played in a visible `-SPAWN` run (`run_mission.sh` with
+    `VERA20K_SPAWN_SKIP_MOVIES=0 VERA20K_SPAWN_HIDDEN_WINDOW=0`): about 95%
+    of the 60 fps pictures shown, the `A01_P03E` transmission in HD. The
+    Windows decoder is compile-checked on its own against `windows` 0.62
+    (`x86_64-pc-windows-msvc`); its first run is the owner's.
+
 ## Syncing with upstream
 
 `tools/ra2hd/sync_upstream.sh` does the routine part. The fork takes

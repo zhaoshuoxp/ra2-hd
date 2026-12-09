@@ -452,6 +452,9 @@ pub(crate) struct RetailOptionsProfile {
     /// switch, and its amounts (topic 29). Off by default.
     ra2hd_trainer: bool,
     ra2hd_trainer_options: crate::ui::main_menu_dialogs::options::ra2hd_trainer::TrainerOptions,
+    /// RA2 HD fork: `[VERA] RA2HDMovies=`, the HD movie pack's pictures over
+    /// the Bink movies (topic 35). On by default.
+    ra2hd_movies: bool,
     /// RA2 HD fork: `[VERA] RA2HDCompleted=`, the campaign missions won
     /// without the trainer, by map and difficulty (topic 34).
     ra2hd_completed: std::collections::BTreeMap<String, u8>,
@@ -589,6 +592,7 @@ impl Default for RetailOptionsProfile {
             original_ai: false,
             ra2hd_trainer: false,
             ra2hd_trainer_options: Default::default(),
+            ra2hd_movies: true,
             ra2hd_completed: Default::default(),
             compact_super_timers: false,
             grouped_super_timers: false,
@@ -610,8 +614,8 @@ pub(crate) struct FormattedProfileSections {
     pub(crate) network: [(&'static str, String); 4],
     /// VERA's own section, written after the native ones.
     // RA2 HD fork: five more for the trainer (topic 29), one for the
-    // missions won (topic 34).
-    pub(crate) vera: [(&'static str, String); 67],
+    // missions won (topic 34), one for the HD movies (topic 35).
+    pub(crate) vera: [(&'static str, String); 68],
 }
 
 impl RetailOptionsLoad {
@@ -910,6 +914,8 @@ impl RetailOptionsProfile {
                 let value = vera.read_int(amount.ini_key(), self.ra2hd_trainer_options.get(amount));
                 self.ra2hd_trainer_options.set(amount, value);
             }
+            // RA2 HD fork: the HD movies' switch (topic 35).
+            self.ra2hd_movies = vera.read_bool("RA2HDMovies", self.ra2hd_movies);
             // RA2 HD fork: the missions won (topic 34).
             self.ra2hd_completed = crate::ui::campaign_shell::ra2hd_missions::parse_completed(
                 &vera.read_string("RA2HDCompleted", "", 4096),
@@ -1179,6 +1185,8 @@ impl RetailOptionsProfile {
                 ("OriginalAI", format_bool(self.original_ai).to_string()),
                 // RA2 HD fork: the trainer's switch (topic 29).
                 ("RA2HDTrainer", format_bool(self.ra2hd_trainer).to_string()),
+                // RA2 HD fork: the HD movies' switch (topic 35).
+                ("RA2HDMovies", format_bool(self.ra2hd_movies).to_string()),
                 (
                     "CompactSuperTimers",
                     format_bool(self.compact_super_timers).to_string(),
@@ -1651,6 +1659,11 @@ impl RetailOptionsProfile {
     pub(crate) fn ra2hd_trainer(&self) -> bool {
         self.ra2hd_trainer
     }
+    /// RA2 HD fork: the HD movie pack's pictures over the Bink movies
+    /// (topic 35).
+    pub(crate) fn ra2hd_movies(&self) -> bool {
+        self.ra2hd_movies
+    }
     /// RA2 HD fork: the campaign missions won without the trainer, each
     /// map's difficulties as bits (topic 34).
     pub(crate) fn ra2hd_completed(&self) -> &std::collections::BTreeMap<String, u8> {
@@ -1793,6 +1806,8 @@ macro_rules! stored_box {
             C::OriginalAi => $($borrow)+ $profile.original_ai,
             // RA2 HD fork: the trainer's master switch (topic 29).
             C::Ra2hdTrainer => $($borrow)+ $profile.ra2hd_trainer,
+            // RA2 HD fork: the HD movies' switch (topic 35).
+            C::Ra2hdMovies => $($borrow)+ $profile.ra2hd_movies,
             C::CompactSuperTimers => $($borrow)+ $profile.compact_super_timers,
             C::GroupedSuperTimers => $($borrow)+ $profile.grouped_super_timers,
         })

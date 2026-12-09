@@ -186,6 +186,8 @@ fn draw_sidebar_surface(
             chrome.and_then(|atlas| atlas.gclock_texture.as_ref()),
             Some(renderer.bit_font.atlas()),
             radar_anim.map(|ra| ra.texture()),
+            // RA2 HD fork: a radar transmission's HD picture (topic 35).
+            crate::app::presentation::ra2hd_radar_movie::texture(presentation),
             minimap.map(|m| m.map_texture()),
             minimap.map(|m| m.white_texture()),
         ]
@@ -333,6 +335,12 @@ fn draw_sidebar_surface(
         draw(text_camera, Some(renderer.bit_font.atlas()), "sidebar_text");
     }
     draw(camera, radar_anim.map(|ra| ra.texture()), "radar_anim");
+    // RA2 HD fork: a radar transmission's HD picture over the housing (topic 35).
+    draw(
+        camera,
+        crate::app::presentation::ra2hd_radar_movie::texture(presentation),
+        "ra2hd_radar_movie",
+    );
     draw(camera, minimap.map(|m| m.map_texture()), "minimap");
     draw(camera, minimap.map(|m| m.white_texture()), "viewport_rect");
     draw(

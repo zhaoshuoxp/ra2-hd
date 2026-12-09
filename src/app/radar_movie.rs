@@ -129,6 +129,11 @@ pub(crate) struct RadarMovies {
     scenario_hold: bool,
 }
 impl RadarMovies {
+    /// RA2 HD fork (topic 35): the clip playing, for its HD picture.
+    pub(crate) fn ra2hd_surface(&self) -> Option<&BinkMovieSurface> {
+        self.playing.as_ref().map(MoviePlayback::surface)
+    }
+
     pub(crate) const fn scenario_hold(&self) -> bool {
         self.scenario_hold
     }
@@ -190,6 +195,8 @@ pub(crate) fn enqueue(
         crate::ui::movies_credits_shell::MovieCatalog::for_launch(),
         stem,
     );
+    // RA2 HD fork: the HD movies' switch (topic 35).
+    crate::render::ra2hd_movies::set_enabled(settings.ra2hd_movies());
     enqueue_file(
         &mut match_state.match_presentation,
         process_assets,
@@ -226,12 +233,26 @@ pub(crate) fn enqueue_file(
     match BinkMovieSurface::from_bytes(
         &renderer.gpu,
         &renderer.batch_renderer,
-        bytes,
+        Arc::clone(&bytes),
         source,
         false,
         wgpu::FilterMode::Nearest,
     ) {
-        Ok(surface) => {
+        Ok(mut surface) => {
+            // RA2 HD fork (topic 35): the HD movie pack's picture, drawn over
+            // the housing by the sidebar (`presentation::ra2hd_radar_movie`).
+            surface.set_ra2hd(
+                crate::render::ra2hd_movies::HdMovie::open(
+                    &renderer.gpu,
+                    &renderer.batch_renderer,
+                    stem,
+                    &bytes,
+                )
+                .map(|mut hd| {
+                    hd.overlay = true;
+                    hd
+                }),
+            );
             // BinkMovie_Open 0x00432750 resolves cues when the clip is admitted.
             let header = &surface.file().header;
             let subtitles = movie_subtitles::cues_for_movie(process_assets.manager(), stem)

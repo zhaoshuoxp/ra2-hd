@@ -708,6 +708,9 @@ const KEPT_STATICS: &[(&str, &str, usize, Why)] = &[
     // RA2 HD fork: PICTURES, the generated slider pieces' 4x copies, the
     // same pixels for a hash each time they are built (topic 32).
     ("render/ra2hd_campaign_slider.rs", "Mutex", 1, BUILT_ONCE),
+    // RA2 HD fork: PACK, the HD movie pack's manifest, read once from the
+    // folder found at start (topic 35).
+    ("render/ra2hd_movies/mod.rs", "OnceLock", 1, PROCESS_INPUT),
     ("render/text_audit.rs", "LazyLock", 1, LOG_ONCE),
     ("render/text_engine/fonts.rs", "other", 1, BUILT_ONCE),
     ("render/text_engine/web_fonts.rs", "Atomic*", 1, NO_RECEIVER),
@@ -735,6 +738,9 @@ const STATICS_TO_REMOVE: &[(&str, &str, usize, Why)] = &[
     ("i18n/mod.rs", "Atomic*", 3, PLAY_STATE), // `Strings`
     ("i18n/mod.rs", "LazyLock", 1, PLAY_STATE), // `Strings`
     ("render/hd_art.rs", "Atomic*", 2, OWNER_COPY), // PACK_AVAILABLE: `ProcessAssets` (the mod folder); SWITCH_ON: `app::state::hd_art_on`
+    // RA2 HD fork: ENABLED, `[VERA] RA2HDMovies=` for the radar clips'
+    // callers that do not hold the profile (topic 35).
+    ("render/ra2hd_movies/mod.rs", "Atomic*", 1, OWNER_COPY), // owner: RetailOptionsProfile
 ];
 
 // Reasons to keep a static.

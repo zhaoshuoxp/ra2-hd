@@ -61,6 +61,7 @@ pub(crate) mod hd_menu_scene;
 pub(crate) mod ra2hd_campaign_slider;
 pub(crate) mod ra2hd_cameo_names;
 pub(crate) mod ra2hd_loading_bezel;
+pub(crate) mod ra2hd_movies;
 pub(crate) mod ra2hd_result_banner;
 pub(crate) mod ra2hd_shell_art;
 pub(crate) mod hd_voxel;

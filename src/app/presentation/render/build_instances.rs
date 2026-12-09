@@ -163,6 +163,8 @@ pub(super) struct SidebarInstances {
     pub viewport_rect: Vec<SpriteInstance>,
     pub content_boundary: Vec<SpriteInstance>,
     pub radar_anim: Vec<SpriteInstance>,
+    /// RA2 HD fork: a radar transmission's HD picture (topic 35).
+    pub ra2hd_radar_movie: Vec<SpriteInstance>,
     /// The revision of the retained sidebar view these instances drew,
     /// `None` when none drew.
     pub view_revision: Option<u64>,
@@ -2216,6 +2218,11 @@ pub(super) fn build_sidebar_instances(
     }
     let radar_anim =
         build_radar_anim_instance(platform, renderer, &frontend.screen, match_state, settings);
+    // RA2 HD fork: a radar transmission's HD picture over the housing (topic 35).
+    let ra2hd_radar_movie = crate::app::presentation::ra2hd_radar_movie::instances(
+        &match_state.match_presentation,
+        &radar_anim,
+    );
 
     SidebarInstances {
         chrome,
@@ -2254,6 +2261,7 @@ pub(super) fn build_sidebar_instances(
         viewport_rect,
         content_boundary,
         radar_anim,
+        ra2hd_radar_movie,
         view_revision,
     }
 }

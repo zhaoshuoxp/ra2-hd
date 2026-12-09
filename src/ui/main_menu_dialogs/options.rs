@@ -1111,10 +1111,13 @@ pub(crate) enum LauncherCheckboxId {
     /// RA2 HD fork: the offline trainer's master switch, on its own page
     /// (topic 29).
     Ra2hdTrainer,
+    /// RA2 HD fork: the HD movie pack's pictures over the Bink movies
+    /// (topic 35).
+    Ra2hdMovies,
 }
 
 impl LauncherCheckboxId {
-    pub(crate) const COUNT: usize = Self::Ra2hdTrainer as usize + 1;
+    pub(crate) const COUNT: usize = Self::Ra2hdMovies as usize + 1;
 
     /// Whether a toggle publishes: retail's three apply with the accepted
     /// pack (`0x0055FAA0`); VERA's publish each change.
@@ -1221,6 +1224,13 @@ pub(crate) const ROWS: &[Row] = {
         ),
         row!(Display, Checkbox(OriginalShape), "OriginalShape"),
         row!(Display, Checkbox(PerformanceStats), "PerformanceStats"),
+        // RA2 HD fork: the HD movies' switch (topic 35).
+        row!(
+            Display,
+            Checkbox(Ra2hdMovies),
+            "VERA:RA2HDMovies",
+            "VERA:RA2HDMoviesHelp"
+        ),
         row!(
             Gameplay,
             Slider(Difficulty),
@@ -1584,6 +1594,8 @@ impl Default for LauncherOptionsValues {
             C::RenderInterpolation,
             C::HdMapPreviews,
             C::CommanderFeedback,
+            // RA2 HD fork: the HD movies start on (topic 35).
+            C::Ra2hdMovies,
             #[cfg(target_os = "android")]
             C::TouchControls,
         ] {

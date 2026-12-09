@@ -66,7 +66,8 @@ pub(crate) struct SidebarSurface {
 }
 
 /// Every instance stream the sidebar's surfaces draw (`draw_passes`).
-pub(crate) const SIDEBAR_STREAMS: [&str; 16] = [
+// RA2 HD fork: one more for a radar transmission's HD picture (topic 35).
+pub(crate) const SIDEBAR_STREAMS: [&str; 17] = [
     "sidebar_chrome",
     "sidebar_cameo",
     "sidebar_cameo_hover",
@@ -80,6 +81,7 @@ pub(crate) const SIDEBAR_STREAMS: [&str; 16] = [
     "sidebar_cameo_overlay",
     "sidebar_text",
     "radar_anim",
+    "ra2hd_radar_movie",
     "minimap",
     "radar_content_boundary",
     "command_bar",

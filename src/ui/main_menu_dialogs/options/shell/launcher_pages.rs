@@ -174,6 +174,9 @@ pub(super) fn controls(
                     RectPx::new(right, top + 105, 140, 24),
                 );
             }
+            // RA2 HD fork: the HD movies' switch, under the right column
+            // (topic 35).
+            check(&mut row, Check::Ra2hdMovies, right, top + 144);
         }
         Category::Extensions => {
             let upper = 50;

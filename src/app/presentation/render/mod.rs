@@ -1779,6 +1779,8 @@ fn upload_to_gpu(
     pool.upload_following("sidebar_chrome", &sidebar.chrome, ui_camera);
     pool.upload_following("command_bar", &sidebar.command_bar, ui_camera);
     pool.upload_following("radar_anim", &sidebar.radar_anim, ui_camera);
+    // RA2 HD fork: a radar transmission's HD picture (topic 35).
+    pool.upload_following("ra2hd_radar_movie", &sidebar.ra2hd_radar_movie, ui_camera);
     pool.upload_following("sidebar_cameo", &sidebar.cameo, ui_camera);
     pool.upload_following("sidebar_cameo_hover", &sidebar.cameo_hover, ui_camera);
     pool.upload_following("sidebar_unavailable", &sidebar.unavailable, ui_camera);

@@ -303,6 +303,8 @@ impl MoviePlayback {
         let end = target.saturating_add(1).min(self.surface.frame_count());
         self.surface
             .advance_frames(gpu, end.saturating_sub(first))?;
+        // RA2 HD fork (topic 35): the HD picture of the pinned frame.
+        self.surface.ra2hd_show(gpu, 0.0, true);
         self.advance_subtitles(first);
         self.capture_hold = true;
         Ok(())
