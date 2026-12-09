@@ -696,8 +696,9 @@ fn click_object(state: &mut AppState, id: u64, rx: u16, ry: u16, force: bool) ->
         let (cx, cy) = (rx.saturating_add(dx), ry.saturating_add(dy));
         point_at_cell(state, cx, cy);
         if object_under_pointer(state) == Some(id) {
+            let actions = selected_actions(state, id, force);
             return format!(
-                "{} (target under the pointer)",
+                "{} (target under the pointer; {actions})",
                 click_cell(state, cx, cy, force)
             );
         }
@@ -706,6 +707,51 @@ fn click_object(state: &mut AppState, id: u64, rx: u16, ry: u16, force: bool) ->
         "{} (target not under the pointer)",
         click_cell(state, rx, ry, force)
     )
+}
+
+/// The attack action each selected object would take on `target`, for the
+/// log: a click that leaves a unit idle shows which rung refused it.
+fn selected_actions(state: &AppState, target: u64, force: bool) -> String {
+    let rules_source = crate::app::shell_rules::RulesSource::of(
+        state.frontend.shell_route,
+        &state.frontend.screen,
+    );
+    let rules = crate::app::shell_rules::active_rules(
+        rules_source,
+        &state.shell_rules,
+        &state.match_state.sim_runtime,
+    );
+    let (Some(sim), Some(rules)) = (
+        state
+            .match_state
+            .sim_runtime
+            .runtime()
+            .map(|runtime| &runtime.simulation),
+        rules,
+    ) else {
+        return String::new();
+    };
+    let target_kind = crate::sim::combat::TargetKind::Entity(target);
+    state
+        .match_state
+        .input
+        .selection_order
+        .iter()
+        .take(4)
+        .filter_map(|&actor| {
+            let entity = sim.entities().get(actor)?;
+            let action = crate::app::input::context_order::attack_action(
+                sim,
+                rules,
+                actor,
+                &target_kind,
+                force,
+                Some(rules.overlay_registry()),
+            );
+            Some(format!("{action:?} by {}", describe(sim, actor)))
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// The object the match's picker finds under the pointer.
@@ -864,10 +910,13 @@ fn describe(sim: &crate::sim::world::Simulation, id: u64) -> String {
         || "gone".to_string(),
         |entity| {
             format!(
-                "{} of {} alive {}",
+                "{} of {} alive {} mission {:?} target {:?} building up {}",
                 sim.interner().resolve(entity.type_ref()),
                 sim.interner().resolve(entity.owner()),
-                entity.lifecycle.object_alive()
+                entity.lifecycle.object_alive(),
+                entity.mission.effective().known(),
+                entity.attack_target.target(),
+                entity.building_up()
             )
         },
     )
