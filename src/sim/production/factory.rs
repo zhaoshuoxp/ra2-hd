@@ -25,6 +25,8 @@ pub use state::ProductionState;
 // RA2 HD fork: the trainer's fast unit production (topic 29).
 #[cfg(feature = "debug-tools")]
 mod ra2hd_fast_units;
+#[cfg(feature = "debug-tools")]
+pub(in crate::sim::production) use ra2hd_fast_units::ra2hd_waits_for_exit;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::hash::{Hash, Hasher};

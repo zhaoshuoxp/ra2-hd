@@ -531,7 +531,11 @@ Each topic: what it is for, where it lives, and how to check it still works.
       at the frame boundary through `change_owner_with_rules`; an empty
       map garrison is refused, since CheckAutoSellOrCivilian gives it back
       to the civilians the next frame), fast unit
-      production (`production/factory/ra2hd_fast_units.rs`), fast
+      production (`production/factory/ra2hd_fast_units.rs`; a finished
+      unit whose barracks or factory is still letting the last one out,
+      the exit's TryLater, stays held and asks again next frame, hooked in
+      `production_placement.rs` where retail would abandon and refund it,
+      2026-12-08), fast
       recharge, reveal (VERA's Spy Satellite reveal), and the instant win
       (`dev_trigger_current_house_outcome`, the TAction 67 path, so a
       campaign continues to its win movie, score and next mission as
@@ -550,7 +554,10 @@ Each topic: what it is for, where it lives, and how to check it still works.
       campaign or skirmish gets the `Offline` context, a LAN or online one
       `Network`, replay playback none; the bar and the keys refuse
       outside an offline game and say why. Turning the master switch off
-      in a game ends the running effects through a recorded Reset.
+      in a game ends the running effects through a recorded Reset. A
+      running switch takes a changed amount (fast units' seconds, the
+      minimum credits, the damage multiplier) at once, not only when next
+      turned on.
     - UI: the buttons sit in the bottom command bar right of its own
       buttons (`app/presentation/sidebar_command_bar.rs`), in five groups
       as tabs when the bar has room, else behind one group button (right

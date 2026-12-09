@@ -4,10 +4,16 @@
 //! `min(native, seconds x 15)` frames. Each step is still paid through
 //! [`Factory::advance_one_step`], so a short wallet holds the build as a
 //! normal step would.
+//!
+//! A finished unit whose producer is still busy letting the last one out
+//! (the exit's TryLater) stays held and asks to exit again next frame,
+//! where retail abandons and refunds it: retail builds never finish that
+//! close together, fast ones do every few frames.
 
-use super::{FactoryEdit, PRODUCTION_STEPS, StepOutcome, factory_kind_bit};
+use super::{FactoryEdit, FactoryHolder, PRODUCTION_STEPS, StepOutcome, factory_kind_bit};
 use crate::sim::cheats::ra2hd_trainer::{UNIT_FACTORY_KINDS, fast_unit_frames};
 use crate::sim::intern::InternedId;
+use crate::sim::production::production_types::ProductionCategory;
 
 impl FactoryEdit<'_> {
     /// After the FactoryAI sweep: cap the owner's running unit builds at
@@ -70,4 +76,48 @@ impl FactoryEdit<'_> {
             }
         }
     }
+
+    /// Keep `owner`'s finished `category` unit held for another exit try:
+    /// marked changed, so the sidebar's PLACE comes again next frame. False
+    /// without a finished unit.
+    pub(in crate::sim::production) fn ra2hd_hold_for_exit(
+        &mut self,
+        owner: InternedId,
+        category: ProductionCategory,
+    ) -> bool {
+        let Some(factory) = self
+            .registry
+            .factories
+            .get_mut(&FactoryHolder::House(owner, category))
+        else {
+            return false;
+        };
+        if factory.object.is_none() || factory.progress < PRODUCTION_STEPS {
+            return false;
+        }
+        factory.changed = true;
+        true
+    }
+}
+
+/// Whether the trainer's fast production keeps a unit the exit put off
+/// (TryLater) instead of the refund that follows.
+pub(in crate::sim::production) fn ra2hd_waits_for_exit(
+    session: &crate::sim::scenario_session::ScenarioSession,
+    debug_tools: &crate::sim::world::gated::DebugTools,
+    houses: &crate::sim::houses::Houses,
+    production: &mut super::ProductionState,
+    owner: InternedId,
+    category: ProductionCategory,
+    try_later: bool,
+) -> bool {
+    if !try_later
+        || crate::sim::cheats::ra2hd_trainer::fast_units_for(session, debug_tools, houses, owner)
+            == 0
+    {
+        return false;
+    }
+    production
+        .edit_factories()
+        .ra2hd_hold_for_exit(owner, category)
 }

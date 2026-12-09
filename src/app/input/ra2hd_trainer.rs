@@ -439,6 +439,33 @@ pub(crate) fn service(state: &mut AppState) {
     {
         state.match_state.input.ra2hd_trainer.capture = false;
     }
+    // A running switch takes an amount changed on the Options page at once,
+    // not only when it is next turned on.
+    let Some(current) = state
+        .match_state
+        .sim_runtime
+        .runtime()
+        .map(|runtime| runtime.simulation.ra2hd_trainer_settings())
+    else {
+        return;
+    };
+    let options = state.settings.ra2hd_trainer_options();
+    let mut wanted = current;
+    if wanted.fast_units_seconds != 0 {
+        wanted.fast_units_seconds = options.get(TrainerAmount::FastUnits) as u8;
+    }
+    if wanted.flags.infinite_money {
+        wanted.flags.money_target = options.get(TrainerAmount::Credits);
+    }
+    if wanted.flags.damage_scale > 1 {
+        wanted.flags.damage_scale = options.get(TrainerAmount::Damage) as u16;
+    }
+    if state.settings.ra2hd_trainer()
+        && wanted != current
+        && refusal(&state.match_state, &state.settings).is_none()
+    {
+        let _ = send(state, TrainerCommand::Settings(wanted));
+    }
 }
 
 /// [`refusal`] without the master switch, for the switch's own reset.

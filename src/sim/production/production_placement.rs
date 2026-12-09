@@ -541,6 +541,22 @@ pub(crate) fn place_production_with_overlays<'k>(
             // only refused mobile products enter the refund tail.
             return Err(CommandRefusal::CannotPlace);
         } else {
+            // RA2 HD fork (tools/ra2hd/README.md, topic 29): the trainer's
+            // fast units wait at a busy exit instead of the refund below.
+            #[cfg(feature = "debug-tools")]
+            {
+                if super::factory::ra2hd_waits_for_exit(
+                    &sim.session,
+                    &sim.debug_tools,
+                    &sim.houses,
+                    &mut sim.production,
+                    owner_id,
+                    category,
+                    exit == BuildingExit::TryLater,
+                ) {
+                    return Err(CommandRefusal::CannotPlace);
+                }
+            }
             // Exit0 or Exit1 with producer+524zero: the original selector
             // decides whether Abandon refunds/disposes the held object.
             // HousePlace4FB663 forwards it after terminal mobile failure; a
