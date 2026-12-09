@@ -911,6 +911,13 @@ fn object_under_pointer(state: &AppState) -> Option<u64> {
 /// the match's own mouse handler, with Ctrl held when `force` is set.
 fn click_cell(state: &mut AppState, rx: u16, ry: u16, force: bool) -> String {
     let (x, y, inside) = point_at_cell(state, rx, ry);
+    // RA2 HD fork: a cell the view cannot be scrolled onto (past the
+    // map's local bounds) puts the pointer outside the tactical view, where
+    // a press hits the bars or nothing, and differently at each view size:
+    // a player cannot click there, so neither does the route.
+    if !inside {
+        return format!("skipped cell {rx},{ry} at {x},{y} (in view false)");
+    }
     let held = state.match_state.input.hotkey_modifiers;
     if force {
         state.match_state.input.hotkey_modifiers = winit::keyboard::ModifiersState::CONTROL;
