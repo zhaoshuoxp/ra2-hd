@@ -32,7 +32,8 @@
 //! `/<type>[/<n>]` instead, its n-th of that type; `/@building`, its live
 //! building nearest the first selected object; `/@object`, its live
 //! object of any kind nearest it; `/@unit`, its nearest that is no
-//! building; `ForceAttack:` is the same with Ctrl held, for an ally) and
+//! building; `/@ground`, its nearest no building out of the air;
+//! `ForceAttack:` is the same with Ctrl held, for an ally) and
 //! `Probe` (log only).
 
 use std::sync::{Mutex, OnceLock};
@@ -490,12 +491,17 @@ fn run(state: &mut AppState, step: &Step, progress: &mut Progress) -> String {
             }
         }
         Step::Attack(house, type_id, _, force)
-            if matches!(type_id.as_deref(), Some("@building" | "@object" | "@unit")) =>
+            if matches!(
+                type_id.as_deref(),
+                Some("@building" | "@object" | "@unit" | "@ground")
+            ) =>
         {
             // RA2 HD fork: the house's building (or, for `@object`, any
             // object; for `@unit`, any object but a building) nearest the
             // first selected object, so a route can clear a base, or a
-            // house, without listing its types.
+            // house, without listing its types; `@ground` is a `@unit` not
+            // in the air (the aircraft tracker holds no flying disc), for a
+            // force that cannot fire upwards.
             let kind = type_id.as_deref().unwrap_or_default();
             let anchor = state.match_state.input.selection_order.first().copied();
             let found = state.match_state.sim_runtime.runtime().and_then(|runtime| {
@@ -523,6 +529,9 @@ fn run(state: &mut AppState, step: &Step, progress: &mut Progress) -> String {
                             ) {
                                 ("@object", _) => true,
                                 ("@unit", structure) => !structure,
+                                ("@ground", structure) => {
+                                    !structure && entity.air_spatial_bucket().is_none()
+                                }
                                 (_, structure) => structure,
                             }
                             && sim.interner().resolve(entity.owner()) == house.as_str())
