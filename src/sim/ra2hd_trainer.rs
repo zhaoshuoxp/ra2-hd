@@ -228,6 +228,19 @@ pub(crate) fn protected_target(
         && super::trainer_available(session, debug_tools, houses)
 }
 
+/// Whether a crush of `victim` is skipped: crushing kills outright, outside
+/// the damage filter, so invincibility and per-object protection are checked
+/// here too.
+pub(crate) fn spared_from_crush(
+    session: &crate::sim::scenario_session::ScenarioSession,
+    debug_tools: &crate::sim::world::gated::DebugTools,
+    houses: &crate::sim::houses::Houses,
+    victim: &crate::sim::game_entity::GameEntity,
+) -> bool {
+    flags_for_house(session, debug_tools, houses, victim.owner()).invincible
+        || protected_target(session, debug_tools, houses, victim)
+}
+
 impl Simulation {
     /// The trainer's admission context.
     pub fn ra2hd_trainer_context(&self) -> DebugSessionContext {
@@ -779,6 +792,28 @@ mod tests {
         sim.apply_ra2hd_trainer_at_frame(&rules, None, &mut FrameEffects::default());
         assert_eq!(protected_count(&sim.debug_tools), 0);
         let _ = owner;
+    }
+
+    #[test]
+    fn crushing_spares_only_protected_or_invincible_objects() {
+        let (mut sim, _, _) = offline();
+        let rules = rules();
+        sim.apply_ra2hd_trainer(&TrainerCommand::Protect { targets: vec![1] }, &rules)
+            .unwrap();
+        let spared = |sim: &Simulation, id| {
+            spared_from_crush(
+                &sim.session,
+                &sim.debug_tools,
+                &sim.houses,
+                sim.entities().get(id).unwrap(),
+            )
+        };
+        assert!(spared(&sim, 1));
+        assert!(!spared(&sim, 2));
+        assert!(!spared(&sim, 3));
+        sim.debug_tools.flags.invincible = true;
+        assert!(spared(&sim, 2));
+        assert!(!spared(&sim, 3));
     }
 
     #[test]

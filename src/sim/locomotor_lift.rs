@@ -1123,6 +1123,19 @@ impl Simulation {
                 self.map.resolved_terrain.as_ref(),
                 member,
             );
+            // RA2 HD fork (tools/ra2hd/README.md, topic 29): the trainer's
+            // protection also spares a crushed victim.
+            #[cfg(feature = "debug-tools")]
+            if self.substrate.entities.get(victim).is_some_and(|v| {
+                crate::sim::cheats::ra2hd_trainer::spared_from_crush(
+                    &self.session,
+                    &self.debug_tools,
+                    &self.houses,
+                    v,
+                )
+            }) {
+                continue;
+            }
             let Some(owner) = self.substrate.entities.get(id) else {
                 return;
             };

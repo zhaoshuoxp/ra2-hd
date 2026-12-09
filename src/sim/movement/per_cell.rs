@@ -784,6 +784,20 @@ impl Simulation {
             ) {
                 continue;
             }
+            // RA2 HD fork (tools/ra2hd/README.md, topic 29): a crush kills
+            // outside the damage filter, so the trainer's protection is
+            // checked here too.
+            #[cfg(feature = "debug-tools")]
+            if self.substrate.entities.get(victim).is_some_and(|v| {
+                crate::sim::cheats::ra2hd_trainer::spared_from_crush(
+                    &self.session,
+                    &self.debug_tools,
+                    &self.houses,
+                    v,
+                )
+            }) {
+                continue;
+            }
             // Wasm module `CrushAllowed` (veto): a refused victim stays, as
             // one `crushes` refuses does (`ext_modules::control`).
             if crate::sim::ext_modules::crush_allowed_ask(&self.trigger_runtime, id, victim)

@@ -532,7 +532,10 @@ Each topic: what it is for, where it lives, and how to check it still works.
       tech boost, build anywhere, superweapons ready. The fork file
       `sim/ra2hd_trainer.rs` (a child of `cheats`) adds what only the
       Electron trainer had: add or set credits, heal and protect the
-      selected objects, capture (with passengers and occupants, applied
+      selected objects (a crush kills outside the damage filter, so the
+      ground crush in `sim/movement/per_cell.rs` and the jumpjet crash
+      crush in `sim/locomotor_lift.rs` skip a protected or invincible
+      victim, `ra2hd_trainer::spared_from_crush`, 2026-12-09), capture (with passengers and occupants, applied
       at the frame boundary through `change_owner_with_rules`; an empty
       map garrison is refused, since CheckAutoSellOrCivilian gives it back
       to the civilians the next frame), fast unit
@@ -599,6 +602,7 @@ Each topic: what it is for, where it lives, and how to check it still works.
     Hooks: `Cargo.toml`, `sim/cheats.rs`, `sim/replay.rs`,
     `architecture_guards.rs` (the trainer's pinned `is_human_player` reads),
     `sim/power_system.rs`, `sim/world/master_frame.rs`, `sim/production/factory.rs`,
+    `sim/movement/per_cell.rs`, `sim/locomotor_lift.rs`,
     `sim/production/factory_lifecycle.rs`, `app/frame.rs`, `app/mod.rs`,
     `app/input/{mod,state,dispatch,cursor,tooltips,hotkeys}.rs`,
     `app/input/dispatch/hotkey_dispatch.rs`, `app/input/hotkeys/catalog.rs`,
