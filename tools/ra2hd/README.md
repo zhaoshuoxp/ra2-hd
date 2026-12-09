@@ -602,7 +602,8 @@ Each topic: what it is for, where it lives, and how to check it still works.
       first of a type: `Attack:<house>/<type>`, or its building nearest
       the selection: `Attack:<house>/@building`, or its object of any
       kind nearest it: `Attack:<house>/@object`, or its nearest that is
-      no building: `Attack:<house>/@unit`; each click logs the
+      no building: `Attack:<house>/@unit`; `ForceAttack:` is the same
+      with Ctrl held, for an ally; each click logs the
       target's and the selection's mission and attack action), places
       finished buildings near the Construction Yard (`Place:`,
       `PlaceFar:`) or near a cell (`PlaceAt:<type>/<rx>/<ry>`), and

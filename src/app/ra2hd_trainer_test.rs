@@ -32,7 +32,8 @@
 //! `/<type>[/<n>]` instead, its n-th of that type; `/@building`, its live
 //! building nearest the first selected object; `/@object`, its live
 //! object of any kind nearest it; `/@unit`, its nearest that is no
-//! building) and `Probe` (log only).
+//! building; `ForceAttack:` is the same with Ctrl held, for an ally) and
+//! `Probe` (log only).
 
 use std::sync::{Mutex, OnceLock};
 
@@ -63,7 +64,9 @@ enum Step {
     ClickCell(u16, u16),
     CommandBar(usize),
     Census(String),
-    Attack(String, Option<String>, usize),
+    // RA2 HD fork: the last field is Ctrl held (`ForceAttack:`), for an
+    // ally the scenario turns against the player.
+    Attack(String, Option<String>, usize, bool),
     Probe,
 }
 
@@ -99,7 +102,15 @@ fn parse_step(name: &str) -> Option<Step> {
     if let Some(type_id) = name.strip_prefix("Launch:") {
         return Some(Step::Launch(type_id.to_owned()));
     }
-    if let Some(target) = name.strip_prefix("Attack:") {
+    // RA2 HD fork: `ForceAttack:` is `Attack:` with Ctrl held.
+    let attack = name
+        .strip_prefix("Attack:")
+        .map(|target| (target, false))
+        .or_else(|| {
+            name.strip_prefix("ForceAttack:")
+                .map(|target| (target, true))
+        });
+    if let Some((target, force)) = attack {
         let mut parts = target.split('/');
         let house = parts.next()?.to_owned();
         let (type_id, nth) = match (parts.next(), parts.next()) {
@@ -107,7 +118,7 @@ fn parse_step(name: &str) -> Option<Step> {
             (Some(nth), None) if nth.parse::<usize>().is_ok() => (None, nth.parse().ok()?),
             (Some(type_id), nth) => (Some(type_id.to_owned()), nth.unwrap_or("0").parse().ok()?),
         };
-        return Some(Step::Attack(house, type_id, nth));
+        return Some(Step::Attack(house, type_id, nth, force));
     }
     if let Some(house) = name.strip_prefix("Census:") {
         return Some(Step::Census(house.to_owned()));
@@ -478,7 +489,7 @@ fn run(state: &mut AppState, step: &Step, progress: &mut Progress) -> String {
                 None => format!("no live {type_id} #{nth}"),
             }
         }
-        Step::Attack(house, type_id, _)
+        Step::Attack(house, type_id, _, force)
             if matches!(type_id.as_deref(), Some("@building" | "@object" | "@unit")) =>
         {
             // RA2 HD fork: the house's building (or, for `@object`, any
@@ -527,12 +538,12 @@ fn run(state: &mut AppState, step: &Step, progress: &mut Progress) -> String {
                     "{} ({}) at {rx},{ry}: {}",
                     id,
                     describe_in(&state.match_state.sim_runtime, id),
-                    click_object(state, id, rx, ry, false)
+                    click_object(state, id, rx, ry, *force)
                 ),
                 None => format!("no live {} of {house}", &kind[1..]),
             }
         }
-        Step::Attack(house, type_id, nth) => {
+        Step::Attack(house, type_id, nth, force) => {
             let found = state.match_state.sim_runtime.runtime().and_then(|runtime| {
                 let sim = &runtime.simulation;
                 sim.entities()
@@ -555,7 +566,7 @@ fn run(state: &mut AppState, step: &Step, progress: &mut Progress) -> String {
                     "{} ({}) at {rx},{ry}: {}",
                     id,
                     describe_in(&state.match_state.sim_runtime, id),
-                    click_object(state, id, rx, ry, false)
+                    click_object(state, id, rx, ry, *force)
                 ),
                 None => format!(
                     "no live {} of {house} #{nth}",
@@ -1062,6 +1073,7 @@ mod tests {
                 house.to_owned(),
                 type_id.map(str::to_owned),
                 nth,
+                false,
             ))
         };
         assert_eq!(
@@ -1081,6 +1093,10 @@ mod tests {
             attack("BadGuy2 House", Some("NAPOWR"), 2)
         );
         assert_eq!(parse_step("Attack:BadGuy2 House/NAPOWR/x"), None);
+        assert_eq!(
+            parse_step("ForceAttack:Special/YURI"),
+            Some(Step::Attack("Special".into(), Some("YURI".into()), 0, true))
+        );
     }
 
     #[test]
