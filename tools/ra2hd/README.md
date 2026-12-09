@@ -639,6 +639,23 @@ Each topic: what it is for, where it lives, and how to check it still works.
     in English and Simplified Chinese show the list. TRN01T's and TRN02T's
     routes end won (exit 10) and lost (exit 11), each with one outcome
     line, and their trigger logs are byte-identical with and without HD art.
+31. **Retail RA2 cameo flashes** (phase 3, W4, 2026-12-08). Retail Red
+    Alert 2 maps give FlashCameo (TAction 115) its type as a number: the
+    type's slot in the global TechnoType array (the listed buildings,
+    vehicles, aircraft and infantry in that order, then the types only
+    referenced; RA2's `[BuildingTypes]` has 300, so TRN02T's 364 is E1).
+    Yuri's Revenge, which VERA follows, names the type, so the number found
+    nothing, the action failed and no cameo flashed (22 actions in 12 RA2
+    maps: TRN02T's training hints, ALL01T, ALL07T, ALL12S and eight Soviet
+    missions). A number no type is
+    called now takes that slot; the game logs `FlashCameo: retail type <n>
+    is <id>`. The Electron version does the same
+    (`retailCampaignTechno`).
+    Hooks: `rules/ruleset/lookup.rs` (`ra2hd_retail_techno_by_index`),
+    `sim/trigger_runtime/actions.rs` (115), `rules/native_tech_level_tests.rs`.
+    Check: test `ra2hd_retail_flash_cameo_number_is_a_global_slot` (core);
+    TRN02T's route logs GAPOWR, GAREFN, GAPILE and E1, with no unhandled
+    action, and a capture at frame 1772 shows the power plant cameo lit.
 
 ## Syncing with upstream
 

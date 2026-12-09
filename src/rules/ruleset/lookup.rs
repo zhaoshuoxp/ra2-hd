@@ -105,6 +105,23 @@ impl RuleSet {
             .map(|handle| self.object_by_handle(handle))
     }
 
+    /// RA2 HD fork (tools/ra2hd/README.md, topic 31): a retail Red Alert 2
+    /// map's FlashCameo names its type by number, its slot in the TechnoType
+    /// array this scan reads (retail rules allocate the listed buildings,
+    /// vehicles, aircraft and infantry there in that order, then the types
+    /// only referenced). Yuri's Revenge names the type; this answers only a
+    /// number no type is called.
+    pub(crate) fn ra2hd_retail_techno_by_index(&self, name: &str) -> Option<&ObjectType> {
+        if name.is_empty() || !name.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        let index: usize = name.parse().ok()?;
+        self.native_techno_type_order
+            .get(index)
+            .and_then(|(_, _, handle)| *handle)
+            .map(|handle| self.object_by_handle(handle))
+    }
+
     /// Ares 3.0 TechnoTypeClass::Find (Ares.dll 10007EA0): unless the name is
     /// `none` or `<none>` (CCINIClass::IsBlank 10003950), the first type of
     /// the same TechnoType array whose ID matches ignoring ASCII case

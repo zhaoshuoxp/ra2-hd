@@ -419,3 +419,36 @@ fn process_owner_accepts_retired_values_before_its_existing_full_init_reset() {
         );
     }
 }
+
+// RA2 HD fork (tools/ra2hd/README.md, topic 31): a retail RA2 map's
+// FlashCameo number is the type's slot in the global allocation order,
+// buildings, vehicles, aircraft and infantry as listed, then the types only
+// referenced.
+#[test]
+fn ra2hd_retail_flash_cameo_number_is_a_global_slot() {
+    let processed = RulesLayerStack::new(IniFile::from_str(
+        "[InfantryTypes]\n0=E1\n[VehicleTypes]\n0=MTNK\n[BuildingTypes]\n0=GAPOWR\n1=GAPILE\n\
+         [E1]\nName=GI\n[MTNK]\nDeploysInto=GACNST\n[GAPOWR]\nName=Power\n[GAPILE]\nName=Barracks\n\
+         [GACNST]\nName=Yard\n",
+    ))
+    .process()
+    .unwrap();
+    let rules = RuleSet::from_processed_rules(&processed).unwrap();
+    let id = |name: &str| {
+        rules
+            .ra2hd_retail_techno_by_index(name)
+            .map(|object| object.id.as_str())
+    };
+    assert_eq!(id("0"), Some("GAPOWR"));
+    assert_eq!(id("1"), Some("GAPILE"));
+    assert_eq!(id("2"), Some("MTNK"));
+    assert_eq!(id("3"), Some("E1"));
+    assert_eq!(
+        id("4"),
+        Some("GACNST"),
+        "a referenced type follows the lists"
+    );
+    assert_eq!(id("5"), None);
+    assert_eq!(id("E1"), None, "a name is not a number");
+    assert_eq!(id(""), None);
+}

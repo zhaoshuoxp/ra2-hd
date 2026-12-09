@@ -1617,7 +1617,17 @@ impl Simulation {
                 // exact-name search of the global constructor chronology.
                 // Sidebar6AC5F0 consumes that selected type's class/index;
                 // retain those facts instead of resolving its name again.
-                let Some(object) = rules.native_techno_type_exact(action.inline_type_name()) else {
+                // RA2 HD fork (tools/ra2hd/README.md, topic 31): or a
+                // retail RA2 map's type number.
+                let Some(object) = rules
+                    .native_techno_type_exact(action.inline_type_name())
+                    .or_else(|| {
+                        let name = action.inline_type_name();
+                        let object = rules.ra2hd_retail_techno_by_index(name)?;
+                        log::info!("FlashCameo: retail type {name} is {}", object.id);
+                        Some(object)
+                    })
+                else {
                     return false;
                 };
                 let Some(type_index) = rules.type_array_index(object.category, &object.id) else {
