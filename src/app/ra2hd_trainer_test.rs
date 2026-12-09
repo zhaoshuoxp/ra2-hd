@@ -13,8 +13,14 @@
 //! first MCV), `PlaceFar:<type>` (the same, ten cells or more away), `PointTrainer:<n>`
 //! (move the pointer onto the bar's n-th trainer button, for its tooltip),
 //! `ClickTrainer:<n>` (the same, then a left click on it),
-//! `Launch:<super weapon>` (fire it at the first capture target's cell) and
-//! `Probe` (log only).
+//! `Launch:<super weapon>` (fire it at the first capture target's cell),
+//! `Select:<type>` (select the local house's objects of a type),
+//! `Click:<type>[/<n>]` (center the view on the n-th live object of a type,
+//! any house's, 0 the first, and left-click it through the match's own mouse
+//! path, so the selection takes the order a player's click gives there),
+//! `ForceClick:<type>[/<n>]` (the same with Ctrl held: a forced attack),
+//! `ClickCell:<rx>/<ry>` (the same on a cell: a move), `DeployScan` (log
+//! the cells near the first MCV where it could deploy) and `Probe` (log only).
 
 use std::sync::{Mutex, OnceLock};
 
@@ -36,6 +42,10 @@ enum Step {
     ClickTrainer(usize),
     Launch(String),
     Deploy,
+    DeployScan,
+    Select(String),
+    Click(String, usize, bool),
+    ClickCell(u16, u16),
     Probe,
 }
 
@@ -61,6 +71,19 @@ fn parse_step(name: &str) -> Option<Step> {
     if let Some(type_id) = name.strip_prefix("Launch:") {
         return Some(Step::Launch(type_id.to_owned()));
     }
+    if let Some(type_id) = name.strip_prefix("Select:") {
+        return Some(Step::Select(type_id.to_owned()));
+    }
+    if let Some(cell) = name.strip_prefix("ClickCell:") {
+        let (rx, ry) = cell.split_once('/')?;
+        return Some(Step::ClickCell(rx.parse().ok()?, ry.parse().ok()?));
+    }
+    for (prefix, force) in [("Click:", false), ("ForceClick:", true)] {
+        if let Some(target) = name.strip_prefix(prefix) {
+            let (type_id, nth) = target.split_once('/').unwrap_or((target, "0"));
+            return Some(Step::Click(type_id.to_owned(), nth.parse().ok()?, force));
+        }
+    }
     Some(match name {
         "SelectAll" => Step::SelectAll,
         "CaptureFirst" => Step::CaptureFirst,
@@ -68,6 +91,7 @@ fn parse_step(name: &str) -> Option<Step> {
         "Load" => Step::Load,
         "Probe" => Step::Probe,
         "Deploy" => Step::Deploy,
+        "DeployScan" => Step::DeployScan,
         _ => Step::Item(
             ITEMS
                 .iter()
@@ -318,6 +342,68 @@ fn run(state: &mut AppState, step: &Step, progress: &mut Progress) -> String {
                 _ => "no MCV".to_string(),
             }
         }
+        Step::DeployScan => deploy_scan(state),
+        Step::Select(type_id) => {
+            let (own, _) = targets(state);
+            let chosen: Vec<u64> = state
+                .match_state
+                .sim_runtime
+                .runtime()
+                .map(|runtime| {
+                    let sim = &runtime.simulation;
+                    own.iter()
+                        .copied()
+                        .filter(|&id| {
+                            sim.entities().get(id).is_some_and(|entity| {
+                                sim.interner().resolve(entity.type_ref()) == type_id.as_str()
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let count = chosen.len();
+            let input = &mut state.match_state.input;
+            input.selection_order = chosen.clone();
+            input.selection_order_pending = true;
+            if let Some(owner) =
+                crate::app::input::commands::preferred_command_owner(&state.match_state.sim_runtime)
+            {
+                schedule(
+                    state,
+                    &owner,
+                    crate::sim::command::Command::Select {
+                        entity_ids: chosen,
+                        additive: false,
+                    },
+                );
+            }
+            format!("selected {count} {type_id}")
+        }
+        Step::Click(type_id, nth, force) => {
+            let found = state.match_state.sim_runtime.runtime().and_then(|runtime| {
+                let sim = &runtime.simulation;
+                sim.entities()
+                    .keys_sorted()
+                    .into_iter()
+                    .filter_map(|id| {
+                        let entity = sim.entities().get(id)?;
+                        (entity.lifecycle.object_alive()
+                            && sim.interner().resolve(entity.type_ref()) == type_id.as_str())
+                        .then(|| (id, entity.position.rx(), entity.position.ry()))
+                    })
+                    .nth(*nth)
+            });
+            match found {
+                Some((id, rx, ry)) => format!(
+                    "{} ({}) at {rx},{ry}: {}",
+                    id,
+                    describe_in(&state.match_state.sim_runtime, id),
+                    click_cell(state, rx, ry, *force)
+                ),
+                None => format!("no live {type_id} #{nth}"),
+            }
+        }
+        Step::ClickCell(rx, ry) => click_cell(state, *rx, *ry, false),
         Step::PointTrainer(index) => point_trainer(state, *index),
         Step::ClickTrainer(index) => {
             // A left press and release over the cell, through the bar's
@@ -413,6 +499,36 @@ fn place_cell(
     None
 }
 
+/// The MCV-centred cells within eight of the first MCV where its
+/// `DeploysInto=` building fits, as the deploy itself tests them.
+fn deploy_scan(state: &AppState) -> String {
+    let (own, _) = targets(state);
+    let Some(runtime) = state.match_state.sim_runtime.runtime() else {
+        return "no match".to_string();
+    };
+    let sim = &runtime.simulation;
+    let Some((id, entity)) = own.iter().find_map(|&id| {
+        let entity = sim.entities().get(id)?;
+        sim.interner()
+            .resolve(entity.type_ref())
+            .ends_with("MCV")
+            .then_some((id, entity))
+    }) else {
+        return "no MCV".to_string();
+    };
+    let cells: Vec<String> = sim
+        .ra2hd_trainer_test_deploy_cells(&runtime.resources.rules, id, 8)
+        .into_iter()
+        .map(|(x, y)| format!("{x}/{y}"))
+        .collect();
+    format!(
+        "MCV at {},{} deploys at {}",
+        entity.position.rx(),
+        entity.position.ry(),
+        cells.join(" ")
+    )
+}
+
 fn targets(state: &AppState) -> (Vec<u64>, Option<u64>) {
     state
         .match_state
@@ -424,6 +540,75 @@ fn targets(state: &AppState) -> (Vec<u64>, Option<u64>) {
                 .ra2hd_trainer_test_targets(&runtime.resources.rules)
         })
         .unwrap_or_default()
+}
+
+/// Center the view on cell `rx`,`ry`, move the pointer onto the middle of
+/// the tactical view, where the cell now is, and left-click there through
+/// the match's own mouse handler, with Ctrl held when `force` is set.
+fn click_cell(state: &mut AppState, rx: u16, ry: u16, force: bool) -> String {
+    crate::app::input::camera::center_camera_on_cell(
+        &state.platform,
+        &state.renderer,
+        &state.frontend.screen,
+        &mut state.match_state,
+        &state.settings,
+        rx,
+        ry,
+    );
+    let (x, y, w, h) = crate::app::input::camera::tactical_viewport_px(
+        &state.platform,
+        &state.renderer,
+        &state.frontend.screen,
+        &state.match_state.match_presentation,
+        &state.settings,
+    );
+    // Where the cell is once the view is clamped to the map: the cell's
+    // world point less the camera, at the view's zoom.
+    let z = state
+        .match_state
+        .resolved_terrain()
+        .and_then(|terrain| terrain.cell(rx, ry))
+        .map_or(0, |cell| cell.level);
+    let world = crate::app::input::camera::cell_centre_world_point(rx, ry, z);
+    let input = &state.match_state.input;
+    let zoom = input.zoom_level;
+    let (left, top) = (x as f32, y as f32);
+    let (x, y) = (
+        left + (world.0 - input.camera_x) * zoom,
+        top + (world.1 - input.camera_y) * zoom,
+    );
+    let inside = (left..left + w as f32).contains(&x) && (top..top + h as f32).contains(&y);
+    let (wx, wy) = state
+        .renderer
+        .tactical_zoom(&state.frontend.screen)
+        .map_or((x, y), |zoom| zoom.source_to_window(x, y));
+    state.platform.pointer.enter_client();
+    crate::app::state::set_cursor_from_window(
+        &state.platform,
+        &state.renderer,
+        &state.frontend.screen,
+        &mut state.match_state.input,
+        wx,
+        wy,
+    );
+    crate::app::input::dispatch::handle_cursor_moved_in_game(state);
+    let held = state.match_state.input.hotkey_modifiers;
+    if force {
+        state.match_state.input.hotkey_modifiers = winit::keyboard::ModifiersState::CONTROL;
+    }
+    let left = winit::event::MouseButton::Left;
+    crate::app::input::dispatch::handle_mouse_input(
+        state,
+        left,
+        winit::event::ElementState::Pressed,
+    );
+    crate::app::input::dispatch::handle_mouse_input(
+        state,
+        left,
+        winit::event::ElementState::Released,
+    );
+    state.match_state.input.hotkey_modifiers = held;
+    format!("clicked cell {rx},{ry} at {x},{y} (in view {inside})")
 }
 
 /// Move the pointer to the middle of the bar's `index`th trainer cell, as a

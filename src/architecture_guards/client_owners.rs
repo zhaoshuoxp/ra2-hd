@@ -248,7 +248,7 @@ const APP_STATE_TAKERS: &[(&str, usize)] = &[
     // trainer's test switch (topic 30).
     ("app/ra2hd_mission_run.rs", 3),
     // RA2 HD fork: the trainer's test switch, as `spawn_camera_pan` (topic 29).
-    ("app/ra2hd_trainer_test.rs", 7),
+    ("app/ra2hd_trainer_test.rs", 9),
     ("app/shell_campaign.rs", 6),
     ("app/shell_lan.rs", 8),
     ("app/shell_main_menu.rs", 24),

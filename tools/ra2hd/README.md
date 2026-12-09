@@ -573,7 +573,11 @@ Each topic: what it is for, where it lives, and how to check it still works.
       runs (`app/ra2hd_trainer_test.rs`, run by `phase3/tools/run_trainer.sh`):
       trainer functions, bar clicks and pointer rests on its buttons, saves,
       loads, builds and launches at given frames, each logged with the
-      local house's state. The shell capture `options-0xd5-settings-ra2hd-trainer`
+      local house's state. For campaign routes (topic 30) it also selects
+      by type and clicks an object or a cell through the match's own mouse
+      path (`Select:`, `Click:`, `ForceClick:` with Ctrl, `ClickCell:`),
+      and `DeployScan` logs where the first MCV could deploy (the sim's
+      `ra2hd_trainer_test_deploy_cells`). The shell capture `options-0xd5-settings-ra2hd-trainer`
       shows the Options page.
     Hooks: `Cargo.toml`, `sim/cheats.rs`, `sim/replay.rs`,
     `sim/power_system.rs`, `sim/world/master_frame.rs`, `sim/production/factory.rs`,

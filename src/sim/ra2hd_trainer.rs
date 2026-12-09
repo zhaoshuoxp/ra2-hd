@@ -287,6 +287,66 @@ impl Simulation {
             .or_else(|| capturable.first().copied());
         (own, target)
     }
+
+    /// A test run's deploy scan: the cells within `radius` of the unit `id`
+    /// where it could deploy, centred as its own deploy centres them (the
+    /// origin one up and left), tested as the deploy tests them.
+    pub fn ra2hd_trainer_test_deploy_cells(
+        &self,
+        rules: &RuleSet,
+        id: u64,
+        radius: i32,
+    ) -> Vec<(i32, i32)> {
+        let Some(entity) = self.substrate.entities.get(id) else {
+            return Vec::new();
+        };
+        let Some(yard) = rules
+            .object(self.interner.resolve(entity.type_ref()))
+            .and_then(|unit| rules.object(unit.deploys_into.as_deref()?))
+        else {
+            return Vec::new();
+        };
+        let at = (
+            i32::from(entity.position.rx()),
+            i32::from(entity.position.ry()),
+        );
+        let lifted = crate::sim::build_site::LiftedUnit::read(
+            &self.substrate,
+            self.map.path_grid.as_deref(),
+            self.map.resolved_terrain.as_ref(),
+            id,
+        );
+        let mut cells = Vec::new();
+        for dy in -radius..=radius {
+            for dx in -radius..=radius {
+                let (x, y) = (at.0 + dx, at.1 + dy);
+                if crate::sim::build_site::can_place_building_at(
+                    self.playfield_bounds(),
+                    self.object_placement_scope_depth(),
+                    &self.substrate.occupancy,
+                    &self.substrate.raw_cell_occupation,
+                    &self.substrate.entities,
+                    &self.interner,
+                    &self.terrain_objects,
+                    &self.session,
+                    &self.debug_tools,
+                    &self.houses,
+                    self.map.resolved_terrain.as_ref(),
+                    self.map.overlay_grid.as_ref(),
+                    rules,
+                    Some(rules.overlay_registry()),
+                    yard,
+                    ((x - 1) as i16, (y - 1) as i16),
+                    None,
+                    None,
+                    Some(&lifted),
+                ) {
+                    cells.push((x, y));
+                }
+            }
+        }
+        cells
+    }
 }
 
 /// [`Simulation::ra2hd_trainer_probe`]: the local house's state.
