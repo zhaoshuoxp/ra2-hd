@@ -2,6 +2,10 @@
 
 use super::*;
 
+// RA2 HD fork: the offline trainer's bar buttons (topic 29).
+#[path = "sidebar_chrome_ra2hd_trainer.rs"]
+pub mod ra2hd_trainer;
+
 pub struct CommandBarArt<T> {
     pub spacer: Option<T>,
     pub left_cap: [Option<T>; 3],
@@ -9,6 +13,8 @@ pub struct CommandBarArt<T> {
     pub background: Option<T>,
     pub buttons: [[Option<T>; 2]; 11],
     pub slots: [Vec<Option<usize>>; 2],
+    /// RA2 HD fork: the trainer's buttons, by [`ra2hd_trainer::ICONS`].
+    pub ra2hd_trainer: Vec<[Option<T>; 2]>,
 }
 
 impl<T> CommandBarArt<T> {
@@ -19,6 +25,7 @@ impl<T> CommandBarArt<T> {
             .chain(self.right_cap.iter())
             .chain(self.background.iter())
             .chain(self.buttons.iter().flatten().flatten())
+            .chain(self.ra2hd_trainer.iter().flatten().flatten())
     }
     pub fn map<U>(&self, mut f: impl FnMut(&T) -> U) -> CommandBarArt<U> {
         CommandBarArt {
@@ -34,6 +41,11 @@ impl<T> CommandBarArt<T> {
                 .each_ref()
                 .map(|frames| frames.each_ref().map(|entry| entry.as_ref().map(&mut f))),
             slots: self.slots.clone(),
+            ra2hd_trainer: self
+                .ra2hd_trainer
+                .iter()
+                .map(|frames| frames.each_ref().map(|entry| entry.as_ref().map(&mut f)))
+                .collect(),
         }
     }
 }
@@ -70,5 +82,6 @@ pub(super) fn load(
             std::array::from_fn(|frame| render(&format!("Button{id:02}.SHP"), frame))
         }),
         slots,
+        ra2hd_trainer: ra2hd_trainer::load(route, theme),
     }
 }

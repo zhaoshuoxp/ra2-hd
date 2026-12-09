@@ -217,6 +217,8 @@ const CLIENT_LAYERS: &[(&str, Layer)] = &[
     ("app/persistence/resource_load.rs", Layer::Entry),
     ("app/presentation/", Layer::Presentation),
     ("app/ra2hd_edition_page.rs", Layer::Pages),
+    // RA2 HD fork: the trainer's test switch, run by the frame (topic 29).
+    ("app/ra2hd_trainer_test.rs", Layer::Entry),
     ("app/radar_movie.rs", Layer::Presentation),
     ("app/random_map_file.rs", Layer::Entry),
     ("app/shell_campaign.rs", Layer::Pages),
@@ -660,6 +662,10 @@ const LAYER_PINS: &[(&str, Layer, usize)] = &[
     ("app/input/power_mode.rs", Layer::Entry, 2),
     ("app/input/power_mode.rs", Layer::Presentation, 1),
     ("app/input/primary_rotation.rs", Layer::Entry, 2),
+    // RA2 HD fork: the trainer takes the client as the skirmish cheats do (topic 29).
+    ("app/input/ra2hd_trainer.rs", Layer::Entry, 6),
+    // RA2 HD fork: the command bar's layout, for the strip's free tiles (topic 29).
+    ("app/input/ra2hd_trainer.rs", Layer::Presentation, 1),
     ("app/input/radar.rs", Layer::Entry, 2),
     ("app/input/radar.rs", Layer::Presentation, 6),
     ("app/input/restate.rs", Layer::Entry, 4),

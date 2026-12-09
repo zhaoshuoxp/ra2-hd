@@ -240,6 +240,11 @@ fn handle_hotkey_pressed_inner(
     {
         return;
     }
+    // RA2 HD fork: a trainer function's key (topic 29).
+    if let HotkeyResolution::Command(HotkeyCommand::Ra2hdTrainer(item)) = resolution {
+        crate::app::input::ra2hd_trainer::activate(state, item);
+        return;
+    }
     match resolution {
         HotkeyResolution::Command(command) => {
             let rules_source = crate::app::shell_rules::RulesSource::of(
@@ -1067,6 +1072,8 @@ fn dispatch_retail_hotkey(
                 );
             }
         }
+        // RA2 HD fork: taken before this dispatch (topic 29).
+        HotkeyCommand::Ra2hdTrainer(_) => {}
         HotkeyCommand::AutoLoad => crate::app::input::smart_command::hotkey_pressed(
             platform,
             renderer,

@@ -22,6 +22,9 @@
 
 mod state;
 pub use state::ProductionState;
+// RA2 HD fork: the trainer's fast unit production (topic 29).
+#[cfg(feature = "debug-tools")]
+mod ra2hd_fast_units;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::hash::{Hash, Hasher};

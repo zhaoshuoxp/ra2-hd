@@ -966,6 +966,15 @@ fn in_game_regions(
             &|| strings.text(label),
         ));
     }
+    // RA2 HD fork: the trainer's bar buttons (topic 29).
+    regions.extend(crate::app::input::ra2hd_trainer::tooltips(
+        platform,
+        renderer,
+        frontend,
+        match_state,
+        rules,
+        settings,
+    ));
     // Phobos left superweapon sidebar: `SWButtonClass` shows the same super
     // weapon name/cost tip as the right cameo.
     #[cfg(feature = "phobos")]

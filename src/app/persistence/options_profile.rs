@@ -6,6 +6,8 @@
 //! one-write preservation-safe commit. Runtime consumers remain in their
 //! existing app, presentation, and audio owners.
 
+// RA2 HD fork: the trainer's amounts (topic 29).
+use crate::ui::main_menu_dialogs::options::ra2hd_trainer::TrainerAmount;
 use std::io;
 use std::path::Path;
 
@@ -446,6 +448,10 @@ pub(crate) struct RetailOptionsProfile {
     /// VeraAI=no`; network rooms and a launcher's network matches play VERA
     /// AI. Off by default, so computers play VERA AI.
     original_ai: bool,
+    /// RA2 HD fork: `[VERA] RA2HDTrainer=`, the offline trainer's master
+    /// switch, and its amounts (topic 29). Off by default.
+    ra2hd_trainer: bool,
+    ra2hd_trainer_options: crate::ui::main_menu_dialogs::options::ra2hd_trainer::TrainerOptions,
     /// `[VERA] CompactSuperTimers=`: the battlefield's super weapon timer
     /// list shows at most six lines, the player's own first, with an arrow
     /// that opens and scrolls the rest
@@ -578,6 +584,8 @@ impl Default for RetailOptionsProfile {
             convenience_help: false,
             building_production_queue: false,
             original_ai: false,
+            ra2hd_trainer: false,
+            ra2hd_trainer_options: Default::default(),
             compact_super_timers: false,
             grouped_super_timers: false,
             superweapon_building_timers: false,
@@ -597,7 +605,8 @@ pub(crate) struct FormattedProfileSections {
     pub(crate) audio: [(&'static str, String); 7],
     pub(crate) network: [(&'static str, String); 4],
     /// VERA's own section, written after the native ones.
-    pub(crate) vera: [(&'static str, String); 61],
+    // RA2 HD fork: five more for the trainer (topic 29).
+    pub(crate) vera: [(&'static str, String); 66],
 }
 
 impl RetailOptionsLoad {
@@ -890,6 +899,12 @@ impl RetailOptionsProfile {
             self.building_production_queue =
                 vera.read_bool("BuildingProductionQueue", self.building_production_queue);
             self.original_ai = vera.read_bool("OriginalAI", self.original_ai);
+            // RA2 HD fork: the trainer's switch and amounts (topic 29).
+            self.ra2hd_trainer = vera.read_bool("RA2HDTrainer", self.ra2hd_trainer);
+            for amount in crate::ui::main_menu_dialogs::options::ra2hd_trainer::AMOUNTS {
+                let value = vera.read_int(amount.ini_key(), self.ra2hd_trainer_options.get(amount));
+                self.ra2hd_trainer_options.set(amount, value);
+            }
             self.compact_super_timers =
                 vera.read_bool("CompactSuperTimers", self.compact_super_timers);
             self.grouped_super_timers =
@@ -1153,6 +1168,8 @@ impl RetailOptionsProfile {
                     format_bool(self.building_production_queue).to_string(),
                 ),
                 ("OriginalAI", format_bool(self.original_ai).to_string()),
+                // RA2 HD fork: the trainer's switch (topic 29).
+                ("RA2HDTrainer", format_bool(self.ra2hd_trainer).to_string()),
                 (
                     "CompactSuperTimers",
                     format_bool(self.compact_super_timers).to_string(),
@@ -1193,6 +1210,23 @@ impl RetailOptionsProfile {
                 ("HdArt", format_bool(self.hd_art_on).to_string()),
                 ("HdArtDensity", self.hd_art_density.to_string()),
                 ("WholeZoom", format_bool(self.whole_zoom).to_string()),
+                // RA2 HD fork: the trainer's amounts (topic 29).
+                (
+                    TrainerAmount::AddCredits.ini_key(),
+                    self.ra2hd_trainer_options.get(TrainerAmount::AddCredits).to_string(),
+                ),
+                (
+                    TrainerAmount::Credits.ini_key(),
+                    self.ra2hd_trainer_options.get(TrainerAmount::Credits).to_string(),
+                ),
+                (
+                    TrainerAmount::FastUnits.ini_key(),
+                    self.ra2hd_trainer_options.get(TrainerAmount::FastUnits).to_string(),
+                ),
+                (
+                    TrainerAmount::Damage.ini_key(),
+                    self.ra2hd_trainer_options.get(TrainerAmount::Damage).to_string(),
+                ),
             ],
         }
     }
@@ -1597,6 +1631,24 @@ impl RetailOptionsProfile {
     pub(crate) fn original_ai(&self) -> bool {
         self.original_ai
     }
+    /// RA2 HD fork: the offline trainer's master switch (topic 29).
+    pub(crate) fn ra2hd_trainer(&self) -> bool {
+        self.ra2hd_trainer
+    }
+    /// RA2 HD fork: the offline trainer's amounts (topic 29).
+    pub(crate) fn ra2hd_trainer_options(
+        &self,
+    ) -> crate::ui::main_menu_dialogs::options::ra2hd_trainer::TrainerOptions {
+        self.ra2hd_trainer_options
+    }
+    /// RA2 HD fork: an amount chosen on the trainer page (topic 29).
+    pub(crate) fn choose_ra2hd_trainer_amount(
+        &mut self,
+        amount: crate::ui::main_menu_dialogs::options::ra2hd_trainer::TrainerAmount,
+        value: i32,
+    ) {
+        self.ra2hd_trainer_options.set(amount, value);
+    }
     pub(crate) fn compact_super_timers(&self) -> bool {
         self.compact_super_timers
     }
@@ -1707,6 +1759,8 @@ macro_rules! stored_box {
             C::ConvenienceHelp => $($borrow)+ $profile.convenience_help,
             C::BuildingProductionQueue => $($borrow)+ $profile.building_production_queue,
             C::OriginalAi => $($borrow)+ $profile.original_ai,
+            // RA2 HD fork: the trainer's master switch (topic 29).
+            C::Ra2hdTrainer => $($borrow)+ $profile.ra2hd_trainer,
             C::CompactSuperTimers => $($borrow)+ $profile.compact_super_timers,
             C::GroupedSuperTimers => $($borrow)+ $profile.grouped_super_timers,
         })

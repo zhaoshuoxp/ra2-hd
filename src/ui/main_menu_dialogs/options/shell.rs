@@ -376,6 +376,10 @@ fn page_button(
     let id = match category {
         Category::General if HAS_CHECK_FOR_UPDATES => LauncherButton::CheckForUpdates,
         Category::Interface => LauncherButton::EditLayout,
+        // RA2 HD fork: Game Options opens the trainer's page, which returns
+        // there (topic 29).
+        Category::Gameplay => LauncherButton::Category(Category::Ra2hdTrainer),
+        Category::Ra2hdTrainer => LauncherButton::Category(Category::Gameplay),
         _ => return None,
     };
     Some((Control::Button(id), px(dlu_rect(ROW_X, end + 6, 83, 15))))
@@ -1102,6 +1106,13 @@ impl OptionsDialogState {
                 &v.phobos,
                 |s| super::phobos_label(*s),
                 E::PhobosSelected,
+            ),
+            // RA2 HD fork: a trainer amount (topic 29).
+            LauncherComboId::Ra2hdTrainer(amount) => LauncherList::new(
+                amount.steps().iter().map(|&step| (amount, step)).collect(),
+                &(amount, v.ra2hd_trainer.get(amount)),
+                |(amount, step)| amount.label(*step),
+                E::Ra2hdTrainerAmountSelected,
             ),
             LauncherComboId::GraphicsApi => LauncherList::new(
                 super::GraphicsApi::choices(),

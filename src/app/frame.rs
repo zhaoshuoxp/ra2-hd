@@ -518,6 +518,9 @@ impl App {
         );
         #[cfg(feature = "debug-tools")]
         crate::app::debug_tools::service(state);
+        // RA2 HD fork: the offline trainer's admission (topic 29).
+        crate::app::input::ra2hd_trainer::service(state);
+        crate::app::ra2hd_trainer_test::apply(state);
         // HouseClass keeps simulating for SavourDelay, then blocks on the
         // current outcome Vox before it raises the victory/defeat exit global.
         // Drive that gate before deciding whether another sim frame is legal.

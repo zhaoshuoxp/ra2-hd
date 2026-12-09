@@ -132,6 +132,8 @@ pub(crate) mod process_stats;
 pub(crate) mod radar_movie;
 // RA2 HD fork, phase 2 (Q3): the RA2HD app's startup edition page.
 pub(crate) mod ra2hd_edition_page;
+// RA2 HD fork: the trainer's test switch for hidden -SPAWN runs (topic 29).
+pub(crate) mod ra2hd_trainer_test;
 pub(crate) mod random_map_file;
 #[cfg(all(test, tests_app))]
 mod random_map_lifecycle_tests;

@@ -175,6 +175,8 @@ impl PreparedSavedLocalView {
         sidebar.command_bar_closed = modes.command_bar_closed;
         input.targeting_mode = self.targeting;
         input.skirmish_spawn = None;
+        // RA2 HD fork: the trainer's cursor mode belongs to the outgoing world.
+        input.ra2hd_trainer.reset();
         // The preview is derived from the cursor; the next tactical frame
         // recomputes it. RESIDUAL: the BandBoxLeftUp retry copy (+1190..+1198)
         // loads raw and MouseLoad 0x005BDF70 never swizzles it, so natively it
@@ -344,6 +346,8 @@ pub(crate) struct MatchInputState {
     /// An unconfirmed offline chat order temporarily owns the mouse without
     /// disturbing selected units or a ready sidebar product.
     pub(crate) skirmish_spawn: Option<super::chat::SpawnOrder>,
+    /// RA2 HD fork: the offline trainer's bar page and capture mode (topic 29).
+    pub(crate) ra2hd_trainer: super::ra2hd_trainer::TrainerUi,
     /// Current placement preview for the armed building, if any.
     pub(crate) building_placement_preview: Option<crate::sim::production::BuildingPlacementPreview>,
     pub(crate) foundation_latch: FoundationLatch,
@@ -707,6 +711,7 @@ impl MatchInputState {
             follow_target: None,
             targeting_mode: None,
             skirmish_spawn: None,
+            ra2hd_trainer: Default::default(),
             building_placement_preview: None,
             foundation_latch: FoundationLatch::default(),
             saved_building_placement: None,
@@ -981,6 +986,8 @@ impl MatchInputState {
         self.guard_zone = Default::default();
         self.build_repeat = Default::default();
         self.skirmish_spawn = None;
+        // RA2 HD fork: the trainer's cursor mode belongs to this match.
+        self.ra2hd_trainer.reset();
         // The double-click chain belongs to the outgoing tactical view.
         self.last_selection_click = None;
         self.targeting_mode = None;

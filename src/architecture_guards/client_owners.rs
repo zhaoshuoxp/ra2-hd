@@ -221,6 +221,8 @@ const APP_STATE_TAKERS: &[(&str, usize)] = &[
     ("app/input/keyboard.rs", 11),
     ("app/input/messages.rs", 5),
     ("app/input/multiplayer_setup.rs", 7),
+    // RA2 HD fork: the trainer bar and keys run through the same paths as the skirmish cheats (topic 29).
+    ("app/input/ra2hd_trainer.rs", 15),
     ("app/lan_service.rs", 6),
     ("app/lan_service/cooperative.rs", 3),
     ("app/lan_service/lobby.rs", 3),
@@ -242,6 +244,8 @@ const APP_STATE_TAKERS: &[(&str, usize)] = &[
     ("app/presentation/instances/model_units.rs", 1),
     ("app/presentation/layout_parts.rs", 2),
     ("app/presentation/render/mod.rs", 2),
+    // RA2 HD fork: the trainer's test switch, as `spawn_camera_pan` (topic 29).
+    ("app/ra2hd_trainer_test.rs", 7),
     ("app/shell_campaign.rs", 6),
     ("app/shell_lan.rs", 8),
     ("app/shell_main_menu.rs", 24),
@@ -670,6 +674,8 @@ const KEPT_STATICS: &[(&str, &str, usize, Why)] = &[
     ("app/presentation/instances/overlays.rs", "OnceLock", 1, PROCESS_INPUT),
     ("app/presentation/render/build_instances.rs", "Once", 1, LOG_ONCE),
     ("app/process_stats.rs", "OnceLock", 1, PROCESS_INPUT),
+    // RA2 HD fork: SCRIPT, the test switch read once (topic 29).
+    ("app/ra2hd_trainer_test.rs", "OnceLock", 1, PROCESS_INPUT),
     ("app/spawn_camera_pan.rs", "OnceLock", 2, PROCESS_INPUT),
     ("app/system_dialog.rs", "Atomic*", 2, PANIC_HOOK),
     ("app/system_dialog.rs", "Mutex", 1, PANIC_HOOK),
@@ -709,6 +715,8 @@ const KEPT_STATICS: &[(&str, &str, usize, Why)] = &[
 /// owner in a comment: a later chain gives each to it, until none is left.
 #[rustfmt::skip]
 const STATICS_TO_REMOVE: &[(&str, &str, usize, Why)] = &[
+    // RA2 HD fork: PROGRESS, as `spawn_camera_pan` NEXT_SHOT (topic 29).
+    ("app/ra2hd_trainer_test.rs", "Mutex", 1, PLAY_STATE), // PROGRESS: the spawn test switches' state
     ("app/spawn_camera_pan.rs", "Atomic*", 1, PLAY_STATE), // NEXT_SHOT: the spawn test switches' state
     ("i18n/mod.rs", "Atomic*", 3, PLAY_STATE), // `Strings`
     ("i18n/mod.rs", "LazyLock", 1, PLAY_STATE), // `Strings`

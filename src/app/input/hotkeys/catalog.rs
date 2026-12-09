@@ -43,6 +43,8 @@ pub(crate) fn registered_commands() -> &'static [CommandMetadata] {
         all.extend_from_slice(&CAMERA_COMMANDS);
         all.extend_from_slice(&SHORTCUT_COMMANDS);
         all.extend_from_slice(&VERA_COMMANDS);
+        // RA2 HD fork: the offline trainer's commands (topic 29).
+        all.extend(super::ra2hd_trainer::commands());
         #[cfg(feature = "phobos")]
         all.extend_from_slice(&PHOBOS_COMMANDS);
         all

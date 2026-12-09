@@ -23,7 +23,10 @@ and in `docs/`.
   conflicts rarely and is quick to re-apply.
 - **Never change the simulation.** The fork is presentation, assets and
   benchmark switches only. The fidelity check below proves it after each
-  sync.
+  sync. The one exception is the offline trainer (topic 29): its sim
+  side is VERA's own debug-tools trainer plus fork files, every effect of
+  it waits for a recorded trainer command, and with the trainer unused
+  the digests stay those of the build without it.
 - **No formatting churn.** Run `rustfmt --edition 2024` only on lines you
   wrote. Reformatting an upstream file made three of the first sync's
   conflicts and changes nothing.
@@ -508,6 +511,85 @@ Each topic: what it is for, where it lives, and how to check it still works.
     Check: run `RA2HD.app/Contents/MacOS/RA2HD --map-picture <map> --sha256
     <hash> --output <png>` while polling `lsappinfo list` for its PID: it
     never appears; the PNG matches the previous build's.
+
+29. **Offline trainer** (phase 3, W0, owner 2026-12-08). The union of the
+    RA2 HD Electron trainer and VERA20K's own debug trainer, with the
+    Electron limits (credits at most 10,000,000, unit build time 1-120 s,
+    512 targets, 64 pending captures) and its scope (the local human
+    house), for offline skirmish and campaign games only.
+    - Sim: VERA's `sim/cheats.rs` (the `debug-tools` core feature, which
+      the client's default feature `ra2hd-trainer` turns on without the
+      dashboard) holds the shared switches and one-shots: keep credits at
+      a target, full power, invincible, damage scale, heal all, veteran
+      all, instant build (buildings and defenses only), all technology,
+      tech boost, build anywhere, superweapons ready. The fork file
+      `sim/ra2hd_trainer.rs` (a child of `cheats`) adds what only the
+      Electron trainer had: add or set credits, heal and protect the
+      selected objects, capture (with passengers and occupants, applied
+      at the frame boundary through `change_owner_with_rules`; an empty
+      map garrison is refused, since CheckAutoSellOrCivilian gives it back
+      to the civilians the next frame), fast unit
+      production (`production/factory/ra2hd_fast_units.rs`), fast
+      recharge, reveal (VERA's Spy Satellite reveal), and the instant win
+      (`dev_trigger_current_house_outcome`, the TAction 67 path, so a
+      campaign continues to its win movie, score and next mission as
+      usual). Every change is one `TrainerCommand` applied between frames
+      (`Simulation::apply_ra2hd_trainer`), admitted only with VERA's
+      `Offline` debug context or while a replay plays recorded trainer
+      input.
+    - Recording: the app sends each command through the replay log
+      (`ReplayLog::apply_ra2hd_trainer`, `RecordedServiceInput::Trainer`),
+      as VERA's skirmish cheats do, so a replay plays the game back the
+      same; a save carries the sustained state in a trailer after the
+      snapshot (`persistence/ra2hd_trainer_save.rs`), put back through the
+      same recorded path after the load. A save of a game the trainer
+      changed gets the `[Trainer]` mark in its name.
+    - Admission (`app/input/ra2hd_trainer.rs` `service`): an offline
+      campaign or skirmish gets the `Offline` context, a LAN or online one
+      `Network`, replay playback none; the bar and the keys refuse
+      outside an offline game and say why. Turning the master switch off
+      in a game ends the running effects through a recorded Reset.
+    - UI: the buttons sit in the bottom command bar right of its own
+      buttons (`app/presentation/sidebar_command_bar.rs`), in five groups
+      as tabs when the bar has room, else as pages behind a page button;
+      a toggle that is on and the selected tab draw lit. Icons are
+      52x32 two-frame sheets in the mod's `hd_art/ui/trainer/<side>/`,
+      with 4x pictures in the sidebar pack by frame hash, made by
+      `phase3/tools/make_trainer_icons.py` from the retail button.
+      Capture is a cursor mode (Enter over a target, left click takes,
+      right click cancels). The master switch and the amounts are on an
+      Options page behind Gameplay; Ctrl+Shift+1..0 are the default keys
+      of ten functions, all 23 are configurable. Texts in
+      `i18n/ra2hd_trainer.<lang>.ini`.
+    - Test switch: `VERA20K_RA2HD_TRAINER_SCRIPT` in hidden `-SPAWN`
+      runs (`app/ra2hd_trainer_test.rs`, run by `phase3/tools/run_trainer.sh`):
+      trainer functions, bar clicks and pointer rests on its buttons, saves,
+      loads, builds and launches at given frames, each logged with the
+      local house's state. The shell capture `options-0xd5-settings-ra2hd-trainer`
+      shows the Options page.
+    Hooks: `Cargo.toml`, `sim/cheats.rs`, `sim/replay.rs`,
+    `sim/world/master_frame.rs`, `sim/production/factory.rs`,
+    `sim/production/factory_lifecycle.rs`, `app/frame.rs`, `app/mod.rs`,
+    `app/input/{mod,state,dispatch,cursor,tooltips,hotkeys}.rs`,
+    `app/input/dispatch/hotkey_dispatch.rs`, `app/input/hotkeys/catalog.rs`,
+    `app/persistence/{mod,commands,options_profile}.rs`,
+    `app/persistence/options/launcher.rs`,
+    `app/presentation/{sidebar_build,sidebar_command_bar}.rs`,
+    `render/{sidebar_chrome,sidebar_chrome_command_bar,sidebar_gpu_tests}.rs`,
+    `ui/main_menu_dialogs/options{,/shell}.rs`, `i18n/mod.rs`,
+    `app/diagnostics/shell_capture{,/movies}.rs`,
+    `architecture_guards/{client_layers,client_owners}.rs`.
+    Check: tests `ra2hd_trainer` (core with `debug-tools,dev-overlays`,
+    and the client); a scripted run of every function in a skirmish and a
+    campaign mission (ALL01UMD, and ALL02UMD for building, which ALL01UMD
+    has no yard for); the trainer win there goes on to the next mission's
+    initial save; `--replay-verify` of a trainer game's replay; a direct
+    LAN pair (`tools/spawn/spawn-e2e.mjs direct`) logs every command
+    refused with context `Network`; the parity digests with the master
+    switch off equal the build without the trainer. Retail screenshots
+    (`VERA20K_SPAWN_SHOT_FRAMES`) of HD art at a fixed 100% zoom show the
+    sidebar and bar garbled (they are drawn after the frame the
+    screenshot keeps, topic 10), so HD bar captures use 200%.
 
 ## Syncing with upstream
 

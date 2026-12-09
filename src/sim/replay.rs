@@ -767,6 +767,11 @@ impl From<ScenarioPauseInput> for ScenarioServiceInput {
 pub enum RecordedServiceInput {
     Scenario(ScenarioServiceInput),
     Cheat { skirmish_cheat: SkirmishCheat },
+    // RA2 HD fork: an admitted offline trainer command (topic 29).
+    #[cfg(feature = "debug-tools")]
+    Trainer {
+        ra2hd_trainer: crate::sim::cheats::ra2hd_trainer::TrainerCommand,
+    },
 }
 
 impl RecordedServiceInput {
@@ -782,6 +787,13 @@ impl RecordedServiceInput {
                     .map_err(|reason| {
                         anyhow::anyhow!("recorded skirmish cheat rejected: {reason}")
                     })?;
+                Ok(Vec::new())
+            }
+            // RA2 HD fork: play the trainer command back at its boundary.
+            #[cfg(feature = "debug-tools")]
+            Self::Trainer { ra2hd_trainer } => {
+                sim.replay_ra2hd_trainer(ra2hd_trainer, rules)
+                    .map_err(|reason| anyhow::anyhow!("recorded trainer command rejected: {reason}"))?;
                 Ok(Vec::new())
             }
         }
@@ -1181,6 +1193,22 @@ impl ReplayLog {
             skirmish_cheat: command,
         });
         Ok(effect)
+    }
+
+    /// RA2 HD fork: apply and record a trainer command at one boundary, as
+    /// [`Self::apply_skirmish_cheat`] does (topic 29).
+    #[cfg(feature = "debug-tools")]
+    pub fn apply_ra2hd_trainer(
+        &mut self,
+        sim: &mut Simulation,
+        rules: &RuleSet,
+        command: crate::sim::cheats::ra2hd_trainer::TrainerCommand,
+    ) -> Result<(), crate::sim::cheats::DebugToolsError> {
+        sim.apply_ra2hd_trainer(&command, rules)?;
+        self.record_service(RecordedServiceInput::Trainer {
+            ra2hd_trainer: command,
+        });
+        Ok(())
     }
 
     fn record_service(&mut self, input: RecordedServiceInput) {

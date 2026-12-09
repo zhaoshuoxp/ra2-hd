@@ -16,6 +16,11 @@ use crate::sim::world::Simulation;
 use crate::sim::world::entities_mut_and_interner;
 use crate::sim::world::gated::DebugTools;
 
+// RA2 HD fork: the offline trainer's commands, recording and extra effects
+// (tools/ra2hd/README.md, topic 29). A child module so it reaches this state.
+#[path = "ra2hd_trainer.rs"]
+pub mod ra2hd_trainer;
+
 pub const MAX_MONEY_TARGET: i32 = 1_000_000_000;
 pub const MAX_DAMAGE_SCALE: u16 = 100;
 
@@ -81,6 +86,9 @@ pub enum DebugToolsError {
     Unavailable,
     #[error("trainer requires the current living local human house")]
     NoLocalHouse,
+    // RA2 HD fork: a trainer command whose target or amount is out of bounds.
+    #[error("trainer command refused")]
+    Refused,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -93,6 +101,8 @@ pub(crate) struct DebugToolsState {
     modified: bool,
     replay_locked: bool,
     logged_entities: Vec<u64>,
+    // RA2 HD fork: the fork trainer's own state.
+    ra2hd: ra2hd_trainer::TrainerExtra,
 }
 
 impl Simulation {
@@ -119,9 +129,12 @@ impl Simulation {
         let modified = self.debug_tools.modified;
         let replay_locked = self.debug_tools.replay_locked;
         let logged = std::mem::take(&mut self.debug_tools.logged_entities);
+        // RA2 HD fork: a replay that played back trainer input stays admitted.
+        let ra2hd = self.debug_tools.ra2hd.cleared();
         *self.debug_tools = DebugToolsState {
             modified,
             replay_locked,
+            ra2hd,
             context: if replay_locked {
                 DebugSessionContext::Replay
             } else {
@@ -164,7 +177,8 @@ fn trainer_write_owner(
     debug_tools: &DebugTools,
     houses: &Houses,
 ) -> Result<InternedId, DebugToolsError> {
-    if debug_tools.context != DebugSessionContext::Offline {
+    // RA2 HD fork: recorded trainer input also writes during its playback.
+    if !ra2hd_trainer::admitted(debug_tools.context, &debug_tools.ra2hd) {
         return Err(DebugToolsError::Unavailable);
     }
     debug_local_owner(session, houses).ok_or(DebugToolsError::NoLocalHouse)
@@ -371,6 +385,8 @@ pub(crate) fn debug_damage_event(
     }
     if entities.get(event.target_id).is_some_and(|target| {
         debug_flags_for(session, debug_tools, houses, target.owner()).invincible
+            // RA2 HD fork: the trainer's per-object protection.
+            || ra2hd_trainer::protected_target(session, debug_tools, houses, target)
     }) {
         return None;
     }

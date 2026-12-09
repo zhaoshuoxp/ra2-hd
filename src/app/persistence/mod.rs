@@ -17,6 +17,8 @@ pub(crate) mod options_profile;
 #[cfg(feature = "phobos")]
 pub(crate) mod phobos_settings;
 pub(crate) mod profile_file;
+// RA2 HD fork: the offline trainer's save trailer (topic 29).
+pub(crate) mod ra2hd_trainer_save;
 mod resource_load;
 pub(crate) mod rules_profile;
 mod save_migration;
@@ -457,9 +459,13 @@ impl SaveRepository {
     /// compressed body when present. Plain and older saves pass through.
     pub(crate) fn read(&self, path: &Path) -> std::io::Result<Vec<u8>> {
         let bytes = crate::util::file_system::read(path)?;
-        save_storage::decode(&bytes).map_err(|error| {
+        let mut decoded = save_storage::decode(&bytes).map_err(|error| {
             std::io::Error::new(std::io::ErrorKind::InvalidData, error)
-        })
+        })?;
+        // RA2 HD fork: the snapshot without the trainer's trailer (topic 29).
+        let snapshot = ra2hd_trainer_save::split(&decoded).0.len();
+        decoded.truncate(snapshot);
+        Ok(decoded)
     }
 
     /// Encode bytes for the configured storage form before they reach disk.

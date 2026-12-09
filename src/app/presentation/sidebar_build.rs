@@ -176,12 +176,16 @@ pub(crate) fn build_command_bar_instances(
         ),
     ) {
         let camera = [match_state.input.camera_x, match_state.input.camera_y];
+        // RA2 HD fork: the trainer's buttons (topic 29).
+        let trainer =
+            crate::app::input::ra2hd_trainer::bar_cells(match_state, settings, *layout, slots);
         command_bar::draw(
             &mut frame,
             &atlas.command_bar,
             *layout,
             slots,
             &match_state.match_presentation.sidebar_gadget_state,
+            &trainer,
             camera,
         );
     }

@@ -11,6 +11,8 @@ use winit::keyboard::{Key, KeyCode, KeyLocation, ModifiersState, NamedKey};
 use crate::rules::ini_parser::IniFile;
 
 pub(crate) mod catalog;
+// RA2 HD fork: the offline trainer's keyboard commands (topic 29).
+pub(crate) mod ra2hd_trainer;
 
 const SHIFT_BIT: u16 = 0x100;
 const CTRL_BIT: u16 = 0x200;
@@ -59,7 +61,10 @@ const FOLLOW_MOVED_KEY: u16 = 0x56;
 const HD_2D_KEY: u16 = 0x21;
 
 fn vera_default_keys() -> impl Iterator<Item = (HotkeyCommand, u16)> {
-    VERA_DEFAULT_KEYS.into_iter()
+    // RA2 HD fork: the trainer's Ctrl+Shift+digit defaults (topic 29).
+    VERA_DEFAULT_KEYS
+        .into_iter()
+        .chain(ra2hd_trainer::default_keys())
 }
 
 fn has_vera_default(command: HotkeyCommand) -> bool {
@@ -177,6 +182,8 @@ pub(crate) enum HotkeyCommand {
     /// Ares 3.0 `TogglePower`: arms power mode (`app::input::power_mode`)
     /// when `[General] TogglePowerAllowed=` is set. Listed while Ares plays.
     TogglePower,
+    /// RA2 HD fork: one of the offline trainer's functions (topic 29).
+    Ra2hdTrainer(ra2hd_trainer::TrainerItem),
     /// Phobos: `FireTacticalSW1..10`, positional on the first left-sidebar column.
     #[cfg(feature = "phobos")]
     FireTacticalSw(usize),

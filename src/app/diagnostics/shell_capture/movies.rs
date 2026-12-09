@@ -910,6 +910,14 @@ impl MoviesCapture {
                         {
                             dialog.select_category(category);
                         }
+                        // RA2 HD fork: the trainer's page opens from
+                        // Gameplay's Game Options button (topic 29): start on
+                        // Gameplay, and the page button below presses it.
+                        if category == Category::Ra2hdTrainer
+                            && let Some(dialog) = state.frontend.options_dialog.as_mut()
+                        {
+                            dialog.select_category(Category::Gameplay);
+                        }
                         self.phase = Phase::Options;
                         return Ok(());
                     }
@@ -1238,8 +1246,10 @@ impl MoviesCapture {
                     App::handle_launcher_options_mouse(state, None);
                     App::handle_launcher_options_mouse(state, Some(true));
                     App::handle_launcher_options_mouse(state, Some(false));
+                    // RA2 HD fork: Game Options turns to the trainer's page
+                    // in place, without the column's slide (topic 29).
                     ensure!(
-                        state.frontend.shell_exit.is_some(),
+                        state.frontend.shell_exit.is_some() || category == Category::Ra2hdTrainer,
                         "the settings page button did not start its slide"
                     );
                     self.route.push(json!({"dialog": 0xd5, "frame": frame,

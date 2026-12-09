@@ -86,6 +86,7 @@ pub(crate) fn draw(
     layout: CommandBarLayout,
     slots: &[Option<usize>],
     gadgets: &crate::ui::sidebar::gadget_flash::SidebarGadgetState,
+    trainer: &[crate::app::input::ra2hd_trainer::BarCell],
     camera: [f32; 2],
 ) {
     pieces.part(0);
@@ -129,6 +130,12 @@ pub(crate) fn draw(
         picture(blit(tile, rect.x, rect.y));
     }
     picture(blit(art.right_cap, layout.right_cap.x, layout.right_cap.y));
+    // RA2 HD fork: the trainer's buttons on free tiles, with the tiles
+    // (topic 29).
+    for cell in trainer {
+        let entry = crate::app::input::ra2hd_trainer::icon_entry(art, cell);
+        picture(blit(entry, cell.rect.x, cell.rect.y));
+    }
     for (slot, command) in slots.iter().copied().enumerate() {
         let Some(command) = command.filter(|&command| command < 11) else {
             continue;
@@ -221,6 +228,7 @@ mod tests {
             background: Some(piece(52.0)),
             buttons: [[None; 2]; 11],
             slots: [Vec::new(), Vec::new()],
+            ra2hd_trainer: Vec::new(),
         }
     }
 
@@ -242,7 +250,7 @@ mod tests {
         assert_eq!(layout.right_cap.x, 1724.0);
         let gadgets = SidebarGadgetState::default();
         let mut out: Vec<SpriteInstance> = Vec::new();
-        draw(&mut out, &art, layout, &[], &gadgets, [0.0; 2]);
+        draw(&mut out, &art, layout, &[], &gadgets, &[], [0.0; 2]);
         let mut spans: Vec<_> = out
             .iter()
             .filter(|sprite| sprite.size[0] != 856.0)
@@ -277,7 +285,7 @@ mod tests {
                     .unwrap();
             let gadgets = SidebarGadgetState::default();
             let mut out: Vec<SpriteInstance> = Vec::new();
-            draw(&mut out, &art, layout, &[], &gadgets, [0.0; 2]);
+            draw(&mut out, &art, layout, &[], &gadgets, &[], [0.0; 2]);
             out
         };
         let wide = closed_bar(1121, 741);
@@ -337,11 +345,11 @@ mod tests {
                     .unwrap();
             let camera = [3.5, -2.0];
             let mut expected: Vec<SpriteInstance> = Vec::new();
-            draw(&mut expected, art, layout, &slots, gadgets, camera);
+            draw(&mut expected, art, layout, &slots, gadgets, &[], camera);
             {
                 let mut pieces =
                     hud.frame(gui, chrome.tree, &chrome.bar_parts, &chrome.bar_buttons);
-                draw(&mut pieces, art, layout, &slots, gadgets, camera);
+                draw(&mut pieces, art, layout, &slots, gadgets, &[], camera);
             }
             let drawn = hud.finish(gui, &order[..count]).to_vec();
             assert_eq!(

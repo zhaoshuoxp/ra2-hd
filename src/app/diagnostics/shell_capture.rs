@@ -138,7 +138,7 @@ const CHECKPOINT_LOAD_SAVED_GAME_0XB7_BOX: &str = "load-saved-game-0xb7-box";
 const CHECKPOINT_LOAD_SAVED_GAME_0XB7_ENTRY_PREFIX: &str = "load-saved-game-0xb7-entry-tick-";
 const CHECKPOINT_OPTIONS_0XD5_STEADY: &str = "options-0xd5-steady";
 /// A page's column button pressed on the settled `0xD5`: that page showing.
-const OPTIONS_SETTINGS_CHECKPOINTS: [(&str, Category); 10] = [
+const OPTIONS_SETTINGS_CHECKPOINTS: [(&str, Category); 11] = [
     ("options-0xd5-settings-main", Category::LauncherMain),
     ("options-0xd5-settings-enhancements", Category::Enhancements),
     ("options-0xd5-settings-experimental", Category::Experimental),
@@ -149,6 +149,8 @@ const OPTIONS_SETTINGS_CHECKPOINTS: [(&str, Category); 10] = [
     ("options-0xd5-settings-audio", Category::Audio),
     ("options-0xd5-settings-controls", Category::Controls),
     ("options-0xd5-settings-general", Category::General),
+    // RA2 HD fork: the trainer's page, through Gameplay (topic 29).
+    ("options-0xd5-settings-ra2hd-trainer", Category::Ra2hdTrainer),
 ];
 const CHECKPOINT_MAIN_MENU_0XE2_NETWORK_BOUNCE: &str = "main-menu-0xe2-network-bounce";
 const CHECKPOINT_WOL_0X10E_STEADY: &str = "wol-0x10e-steady";

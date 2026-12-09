@@ -41,6 +41,7 @@ pub(crate) fn launcher_values_from_profile(
         sidebar: profile.sidebar(),
         sidebar_columns: profile.sidebar_columns(),
         health_bars: profile.health_bars(),
+        ra2hd_trainer: profile.ra2hd_trainer_options(),
         ares: profile.ares(),
         kratos: profile.kratos(),
         npatch: profile.npatch(),
@@ -143,6 +144,10 @@ pub(crate) fn dispatch_launcher_preview_event(
         E::AresSelected(setting) => settings.choose_ares(setting),
         E::KratosSelected(setting) => settings.choose_kratos(setting),
         E::PhobosSelected(setting) => settings.choose_phobos(setting),
+        // RA2 HD fork: a trainer amount (topic 29).
+        E::Ra2hdTrainerAmountSelected((amount, value)) => {
+            settings.choose_ra2hd_trainer_amount(amount, value)
+        }
         E::NpatchSelected(setting) => settings.choose_npatch(setting),
         // Read at the next start (`startup_backend`): this launch keeps the
         // API it draws through.

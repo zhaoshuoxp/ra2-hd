@@ -383,7 +383,11 @@ fn prepare_save<'a>(
     Ok(PreparedSave {
         map_hash,
         rules_hash: runtime.resources.rules.simulation_config_hash(),
-        description: name.unwrap_or(sim.session().map_name()).to_owned(),
+        // RA2 HD fork: a game the trainer changed says so (topic 29).
+        description: crate::app::input::ra2hd_trainer::marked_description(
+            sim,
+            name.unwrap_or(sim.session().map_name()),
+        ),
         sanitized,
         timestamp: now,
         sinking_waterlines,
@@ -445,6 +449,11 @@ impl PreparedSave<'_> {
             Some(&self.local_view),
             Some(&self.resources),
         );
+        // RA2 HD fork: the trainer's state after the snapshot (topic 29).
+        let bytes = bytes.map(|bytes| match crate::app::input::ra2hd_trainer::save_state(sim) {
+            Some(save) => super::ra2hd_trainer_save::append(bytes, &save),
+            None => bytes,
+        });
         let result = bytes.map_err(SaveCommandError::Encode).and_then(|bytes| {
             match destination {
                 SaveDestination::Player(overwrite) => repository.write_player_slot(
@@ -732,6 +741,8 @@ fn restore_save_file(
     state.process_assets.return_from_loading(assets);
     let prepared = prepared?;
     crate::app::match_runtime::restore::commit_prepared_load(state, path, prepared, from_menu);
+    // RA2 HD fork: the trainer's state from the save's trailer (topic 29).
+    crate::app::input::ra2hd_trainer::restore_after_load(state, path);
     if from_menu {
         let runtime = state
             .match_state

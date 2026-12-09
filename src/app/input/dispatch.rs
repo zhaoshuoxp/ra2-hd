@@ -374,6 +374,10 @@ fn handle_mouse_input_inner(state: &mut AppState, button: MouseButton, btn_state
     if button == MouseButton::Right {
         crate::app::input::chat::right_button(state);
     }
+    // RA2 HD fork: the trainer's bar buttons and capture mode (topic 29).
+    if super::ra2hd_trainer::mouse_button(state, button, pressed) {
+        return;
+    }
     if super::chat::skirmish_spawn_mouse(state, button, pressed) {
         return;
     }

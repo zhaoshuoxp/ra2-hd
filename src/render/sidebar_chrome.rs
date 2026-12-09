@@ -29,6 +29,8 @@ type Pieces =
 #[path = "sidebar_chrome_command_bar.rs"]
 mod command_bar;
 pub use command_bar::CommandBarArt;
+// RA2 HD fork: the trainer's bar icons (topic 29).
+pub use command_bar::ra2hd_trainer::icon_index as ra2hd_trainer_icon;
 
 #[path = "sidebar_chrome_in_game_shell.rs"]
 mod in_game_shell;

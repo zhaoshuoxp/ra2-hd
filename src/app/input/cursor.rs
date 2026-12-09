@@ -284,6 +284,18 @@ fn find_cursor_feedback_kind(
     {
         return Some(CursorFeedbackKind::Default);
     }
+    // RA2 HD fork: the trainer's capture mode (topic 29).
+    if let Some(kind) = super::ra2hd_trainer::cursor(
+        platform,
+        config,
+        renderer,
+        frontend,
+        match_state,
+        rules,
+        settings,
+    ) {
+        return Some(kind);
+    }
     if match_state.input.skirmish_spawn.is_some()
         && super::camera::spawn_pointer_world_point(
             platform,

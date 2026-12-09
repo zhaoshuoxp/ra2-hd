@@ -1827,8 +1827,21 @@ pub(in crate::sim) fn step_factories(
             &mut *houses,
             frame,
             owner,
-            super::factory::ALL_FACTORY_KINDS,
+            // RA2 HD fork: instant build covers buildings and defenses; the
+            // trainer's fast production covers units (topic 29).
+            crate::sim::cheats::ra2hd_trainer::INSTANT_BUILD_KINDS,
         );
+    }
+    // RA2 HD fork: the trainer's fast unit production.
+    #[cfg(feature = "debug-tools")]
+    if let Some(owner) = trainer_owner(debug_tools) {
+        let seconds =
+            crate::sim::cheats::ra2hd_trainer::fast_units_for(session, debug_tools, &*houses, owner);
+        if seconds != 0 {
+            production
+                .edit_factories()
+                .ra2hd_fast_units(&mut *houses, frame, owner, seconds);
+        }
     }
     for (index, kinds) in ext_modules.instant_production() {
         let Some(owner) = houses.order().get(index).copied() else {

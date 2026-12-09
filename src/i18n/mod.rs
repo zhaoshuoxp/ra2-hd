@@ -86,6 +86,8 @@ use crate::assets::csf_file::CsfFile;
 pub(crate) mod cameo_labels;
 // RA2 HD fork, phase 2: the mod's game text per language and edition.
 mod ra2hd_text;
+// RA2 HD fork: the offline trainer's text (topic 29).
+mod ra2hd_trainer_text;
 
 use cameo_labels::CameoLabel;
 
@@ -181,11 +183,13 @@ struct Language {
 impl Language {
     fn from_file(tag: &str, text: &str) -> Self {
         let contents = parse(text);
-        let strings: HashMap<String, String> = contents
+        let mut strings: HashMap<String, String> = contents
             .entries
             .into_iter()
             .map(|entry| (entry.key(), entry.text))
             .collect();
+        // RA2 HD fork: the trainer's labels (topic 29).
+        ra2hd_trainer_text::merge(tag, &mut strings);
         Self {
             tag: tag.to_owned(),
             name: contents.name.unwrap_or_else(|| tag.to_owned()),

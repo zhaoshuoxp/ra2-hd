@@ -8,6 +8,8 @@
 //! audio device, window or child-dialog callback.
 
 pub(crate) mod shell;
+// RA2 HD fork: the offline trainer's page values (topic 29).
+pub(crate) mod ra2hd_trainer;
 
 use crate::ui::shell::page::PageCue;
 use std::ops::{Index, IndexMut};
@@ -882,6 +884,8 @@ pub(crate) enum LauncherComboId {
     /// The Phobos extension setting, from the next start
     /// (`util::phobos_launch::PhobosSetting`).
     Phobos,
+    /// RA2 HD fork: one of the offline trainer's amounts (topic 29).
+    Ra2hdTrainer(ra2hd_trainer::TrainerAmount),
     /// The `[VERA] GraphicsAPI=` list: the renderer, from the next start;
     /// on the page where it chooses anything ([`HAS_GRAPHICS_API`]).
     GraphicsApi,
@@ -1104,10 +1108,13 @@ pub(crate) enum LauncherCheckboxId {
     /// place of VERA AI, a rule switch the next offline scenario reads
     /// (`rules::personal_rules`, docs/en/vera-ai.md).
     OriginalAi,
+    /// RA2 HD fork: the offline trainer's master switch, on its own page
+    /// (topic 29).
+    Ra2hdTrainer,
 }
 
 impl LauncherCheckboxId {
-    pub(crate) const COUNT: usize = Self::OriginalAi as usize + 1;
+    pub(crate) const COUNT: usize = Self::Ra2hdTrainer as usize + 1;
 
     /// Whether a toggle publishes: retail's three apply with the accepted
     /// pack (`0x0055FAA0`); VERA's publish each change.
@@ -1242,6 +1249,18 @@ pub(crate) const ROWS: &[Row] = {
         row!(Gameplay, Checkbox(CustomEndGameScore), "CustomEndGameScore"),
         row!(Gameplay, Checkbox(CustomEndGameMovie), "CustomEndGameMovie"),
         row!(Gameplay, Checkbox(CommanderFeedback), "CommanderFeedback"),
+        // RA2 HD fork: the offline trainer's page, which Game Options' page
+        // button opens (topic 29).
+        row!(
+            Ra2hdTrainer,
+            Checkbox(Ra2hdTrainer),
+            "VERA:RA2HDTrainerEnable",
+            "VERA:RA2HDTrainerEnableHelp"
+        ),
+        ra2hd_trainer_row(ra2hd_trainer::TrainerAmount::AddCredits),
+        ra2hd_trainer_row(ra2hd_trainer::TrainerAmount::Credits),
+        ra2hd_trainer_row(ra2hd_trainer::TrainerAmount::FastUnits),
+        ra2hd_trainer_row(ra2hd_trainer::TrainerAmount::Damage),
         row!(Interface, List(Sidebar), "Sidebar"),
         row!(Interface, List(SidebarColumns), "SidebarColumns"),
         row!(Interface, Checkbox(HdRadar), "HdRadar"),
@@ -1334,6 +1353,17 @@ pub(crate) const ROWS: &[Row] = {
     ]
 };
 
+/// RA2 HD fork: a trainer amount's row (topic 29).
+const fn ra2hd_trainer_row(amount: ra2hd_trainer::TrainerAmount) -> Row {
+    let (caption, help) = amount.text();
+    Row {
+        setting: Setting::List(LauncherComboId::Ra2hdTrainer(amount)),
+        page: Category::Ra2hdTrainer,
+        caption,
+        help,
+    }
+}
+
 /// The in-game menu's Game Controls page: gamemd's `0xBBB` settings and the
 /// three volumes of its Sound child, each also on its own page.
 const GAME_CONTROLS: [Setting; 8] = {
@@ -1367,6 +1397,9 @@ pub enum Category {
     /// VERA's Experimental page, beside Enhancements under the main menu's Options.
     Experimental,
     Extensions,
+    /// RA2 HD fork: the offline trainer's page, under Game Options' rows
+    /// (topic 29). No column button.
+    Ra2hdTrainer,
     /// The in-game menu's first page, which its own Game Controls button
     /// shows ([`GAME_CONTROLS`]). No column button.
     GameControls,
@@ -1412,6 +1445,7 @@ impl Category {
             Self::Enhancements => "VERA:Enhancements",
             Self::Experimental => "VERA:Experimental",
             Self::Extensions => "VERA:ExtensionsOptions",
+            Self::Ra2hdTrainer => "VERA:RA2HDTrainer",
             Self::GameControls => "GUI:GameControls",
         }
     }
@@ -1429,6 +1463,7 @@ impl Category {
             Self::Enhancements => Some("VERA:EnhancementsHelp"),
             Self::Experimental => Some("VERA:ExperimentalHelp"),
             Self::Extensions => Some("VERA:ExtensionsOptionsHelp"),
+            Self::Ra2hdTrainer => Some("VERA:RA2HDTrainerHelp"),
             Self::LauncherMain | Self::GameControls => None,
         }
     }
@@ -1462,6 +1497,8 @@ pub(crate) enum LauncherOptionsEvent {
     AudioOutputSelected(String),
     /// A language tag.
     LanguageSelected(String),
+    /// RA2 HD fork: a trainer amount's pick (topic 29).
+    Ra2hdTrainerAmountSelected((ra2hd_trainer::TrainerAmount, i32)),
     /// A VERA box's new state ([`LauncherCheckboxId::publishes`]).
     Toggled(LauncherCheckboxId, bool),
     /// The Esc menu's Set Window Size button, applied to the window at once.
@@ -1521,6 +1558,8 @@ pub(crate) struct LauncherOptionsValues {
     pub(crate) kratos: crate::util::kratos_launch::KratosSetting,
     pub(crate) npatch: crate::util::npatch_launch::NpatchSetting,
     pub(crate) phobos: crate::util::phobos_launch::PhobosSetting,
+    /// RA2 HD fork: the trainer's amounts (topic 29).
+    pub(crate) ra2hd_trainer: ra2hd_trainer::TrainerOptions,
     /// The Graphics API list's choice; it applies from the next start.
     pub(crate) graphics_api: GraphicsApi,
     pub(crate) color_vision: ColorVisionMode,
@@ -1560,6 +1599,7 @@ impl Default for LauncherOptionsValues {
             kratos: Default::default(),
             npatch: Default::default(),
             phobos: Default::default(),
+            ra2hd_trainer: Default::default(),
             graphics_api: GraphicsApi::default(),
             color_vision: ColorVisionMode::default(),
             hd_look: HdLook::default(),
@@ -2004,6 +2044,7 @@ impl OptionsDialogState {
             E::KratosSelected(setting) => v.kratos = *setting,
             E::NpatchSelected(setting) => v.npatch = *setting,
             E::PhobosSelected(setting) => v.phobos = *setting,
+            E::Ra2hdTrainerAmountSelected((amount, value)) => v.ra2hd_trainer.set(*amount, *value),
             E::GraphicsApiSelected(api) => v.graphics_api = *api,
             E::ColorVisionModeSelected(mode) => v.color_vision = *mode,
             E::HdLookSelected(look) => v.hd_look = *look,

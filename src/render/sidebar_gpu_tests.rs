@@ -333,6 +333,7 @@ fn retail_command_bar_atlas_and_production_append_match_native_capture() {
         layout,
         &art.slots[0],
         &SidebarGadgetState::default(),
+        &[],
         camera,
     );
     let layers: Vec<_> = instances

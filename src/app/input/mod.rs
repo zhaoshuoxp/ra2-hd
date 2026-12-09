@@ -13,6 +13,8 @@ pub(crate) mod smart_command;
 pub(crate) mod build_repeat;
 pub(crate) mod camera;
 pub(crate) mod chat;
+// RA2 HD fork: the offline trainer's client side (topic 29).
+pub(crate) mod ra2hd_trainer;
 pub(crate) mod commands;
 pub(crate) mod coop_score;
 pub(crate) mod context_order;
