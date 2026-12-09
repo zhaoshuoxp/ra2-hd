@@ -595,7 +595,9 @@ Each topic: what it is for, where it lives, and how to check it still works.
       `Click:`, `ForceClick:` with Ctrl, `ClickCell:`; `Click:` and
       `Attack:` aim at a cell where the match's picker finds the object
       itself, since its own cell can lie under a wall or a neighbour's
-      art), presses the bottom
+      art; a cell the view cannot be scrolled onto, past the map's local
+      bounds, is not clicked but logged as skipped, as a press there
+      would land outside the tactical view), presses the bottom
       bar's native buttons (`CommandBar:<n>`: 4 deploys or undeploys, 6
       guards), lists a house's live objects (`Census:<house>`), clicks a
       house's first live object out of limbo (`Attack:<house>`, or its
