@@ -4,7 +4,8 @@
 //! The pack is a folder named `RA2HD-Movies` with a `manifest.json`
 //! (`hd-movie-pack-v1`) and one H.264 MP4 per movie, found next to the game
 //! program (any of its first five parent folders, so beside a macOS app
-//! bundle too) or at `VERA20K_RA2HD_MOVIES`. A retail movie plays from
+//! bundle too, also where a link to the program leads) or at
+//! `VERA20K_RA2HD_MOVIES`. A retail movie plays from
 //! the pack when an entry has its Bink stem as `id` and the SHA-256 of the
 //! Bink file read from the game's archives as `original.sha256`; anything
 //! else keeps the Bink picture.
@@ -95,13 +96,21 @@ fn pack_folder() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("VERA20K_RA2HD_MOVIES") {
         return Some(PathBuf::from(path));
     }
+    // The program as launched and, through any link to it (an app on the
+    // desktop linked to its folder), where it really is.
     let executable = std::env::current_exe().ok()?;
-    executable
-        .ancestors()
-        .skip(1)
-        .take(5)
-        .map(|dir| dir.join(PACK_FOLDER))
-        .find(|dir| dir.join("manifest.json").is_file())
+    let real = std::fs::canonicalize(&executable).ok();
+    [Some(executable), real]
+        .into_iter()
+        .flatten()
+        .find_map(|program| {
+            program
+                .ancestors()
+                .skip(1)
+                .take(5)
+                .map(|dir| dir.join(PACK_FOLDER))
+                .find(|dir| dir.join("manifest.json").is_file())
+        })
 }
 
 fn pack() -> &'static [PackEntry] {
