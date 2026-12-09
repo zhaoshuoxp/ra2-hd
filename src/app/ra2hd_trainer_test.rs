@@ -805,7 +805,7 @@ fn selected_actions(state: &AppState, target: u64, force: bool) -> String {
         .iter()
         .take(4)
         .filter_map(|&actor| {
-            let entity = sim.entities().get(actor)?;
+            sim.entities().get(actor)?;
             let action = crate::app::input::context_order::attack_action(
                 sim,
                 rules,
