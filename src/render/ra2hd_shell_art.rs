@@ -46,6 +46,20 @@ pub(crate) fn hd_pieces<'a>(
             continue;
         }
         let hash = crate::render::hd_art::frame_hash(width, height, rgba);
+        // Phase 3: the pieces the fork draws itself have their dense copy
+        // in memory (`render/ra2hd_campaign_slider.rs`).
+        if let Some((width, height, rgba)) = crate::render::ra2hd_campaign_slider::hd_picture(hash)
+        {
+            found.push(
+                Some(HdPiece {
+                    width,
+                    height,
+                    rgba,
+                })
+                .filter(|_| hd_menus),
+            );
+            continue;
+        }
         let picture = folder.as_ref().and_then(|folder| {
             read_picture(&folder.join(format!("{hash:016x}.png")), width, height)
         });

@@ -57,6 +57,8 @@ pub(crate) mod hd_terrain;
 pub(crate) mod hd_ui;
 // RA2 HD fork, phase 2: the main menu's HD radar scene.
 pub(crate) mod hd_menu_scene;
+// RA2 HD fork, phase 3: the campaign page's HD difficulty slider.
+pub(crate) mod ra2hd_campaign_slider;
 pub(crate) mod ra2hd_cameo_names;
 pub(crate) mod ra2hd_loading_bezel;
 pub(crate) mod ra2hd_result_banner;

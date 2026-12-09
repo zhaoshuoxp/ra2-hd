@@ -264,6 +264,9 @@ pub struct CampaignShellArt {
     /// The trackbar's two bevel boxes (`0x006208F0`) on a canvas two pixels
     /// larger on every side than the control.
     pub slider_frame: Option<MainMenuShellChromeEntry>,
+    /// RA2 HD fork, phase 3: `slider_frame` is the HD slider's track, drawn
+    /// under the thumb.
+    pub(crate) ra2hd_slider: bool,
 }
 
 /// SHP names by screen size (`0x0072D9A0`, `[0x008A00A4] == 640`): Allied
@@ -387,15 +390,24 @@ fn finish_campaign_shell_art(
         art.push(blended_black(&piece, "background:dark".into(), 0));
         art.push(piece);
     }
-    art.pcx(["TRAKGRIP.PCX"], false, Need::Silent);
-    let (width, height, rgba) =
-        crate::render::skirmish_shell_chrome::trackbar_frame_rgba(slider.0, slider.1, 0);
-    art.push(ChromePiece {
-        label: "slider:frame".into(),
-        width,
-        height,
-        rgba,
-    });
+    // RA2 HD fork, phase 3 (W2.1): with the HD menus, RA2 HD's red slider
+    // in place of TRAKGRIP and the grey bevel (`render/ra2hd_campaign_slider.rs`).
+    let ra2hd_slider = batch.hd_menus();
+    if ra2hd_slider {
+        for piece in crate::render::ra2hd_campaign_slider::pieces(slider) {
+            art.push(piece);
+        }
+    } else {
+        art.pcx(["TRAKGRIP.PCX"], false, Need::Silent);
+        let (width, height, rgba) =
+            crate::render::skirmish_shell_chrome::trackbar_frame_rgba(slider.0, slider.1, 0);
+        art.push(ChromePiece {
+            label: "slider:frame".into(),
+            width,
+            height,
+            rgba,
+        });
+    }
     let (texture, labels) = art.pack(gpu, batch, ATLAS_NAME)?;
     Some(CampaignShellArt {
         texture,
@@ -405,6 +417,7 @@ fn finish_campaign_shell_art(
         background_dark: labels.get("background:dark"),
         slider_thumb: labels.get("trakgrip.pcx"),
         slider_frame: labels.get("slider:frame"),
+        ra2hd_slider,
     })
 }
 

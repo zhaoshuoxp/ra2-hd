@@ -693,6 +693,21 @@ Each topic: what it is for, where it lives, and how to check it still works.
     Check: test `ra2hd_retail_flash_cameo_number_is_a_global_slot` (core);
     TRN02T's route logs GAPOWR, GAREFN, GAPILE and E1, with no unhandled
     action, and a capture at frame 1772 shows the power plant cameo lit.
+32. **Campaign page HD slider** (phase 3, W2.1, 2026-12-09). With the HD
+    menus on, the campaign selection page draws RA2 HD's red slider: a
+    dark red track (`#160000`) with a one-pixel `#e00000` rim, under a
+    12x22 grip with a red glow, a `#ff2626` rim and two grooves (the
+    Electron app's `campaignHdSlider()` art on VERA's thumb size and slider
+    rectangle), in place of TRAKGRIP and the grey bevel. The pieces are
+    drawn in code at 1x and 4x (`render/ra2hd_campaign_slider.rs`); the 1x
+    piece goes into the page's atlas and `render/ra2hd_shell_art.rs` hands
+    the pack the 4x copy for its hash. Skirmish and Options trackbars keep
+    the retail art; layout and hit test are unchanged.
+    Hooks: `render/main_menu_shell_chrome.rs` (`finish_campaign_shell_art`,
+    `CampaignShellArt::ra2hd_slider`), `app/frontend/campaign_shell_render.rs`
+    (`push_slider`: the track before the thumb).
+    Check: tests `render::ra2hd_campaign_slider`; `--shell-capture
+    campaign-0x94-steady` with `VERA20K_HD_ART=1`, RA2 (`-ra2`) and YR.
 
 ## Syncing with upstream
 

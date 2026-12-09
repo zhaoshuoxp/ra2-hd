@@ -102,13 +102,26 @@ fn push_slider(
             PARENT_BACKGROUND_DEPTH - 0.00001,
         );
     }
+    // RA2 HD fork, phase 3: the HD slider's track lies under its thumb.
+    let track = art.slider_frame.filter(|_| art.ra2hd_slider);
+    if let Some(frame) = track {
+        push_entry_scaled(
+            out,
+            frame,
+            slider.x - 2,
+            slider.y - 2,
+            scale,
+            STATIC_IMAGE_DEPTH - 0.000005,
+        );
+    }
     if let Some(thumb) = art.slider_thumb {
         let range = TrackbarRange::new(0, DIFFICULTY_MAX, 1).with_plaque(false);
         let x = slider.x + range.thumb_left(position, slider.w);
         let y = slider.y + (slider.h - 22) / 2;
         push_entry_scaled(out, thumb, x, y, scale, STATIC_IMAGE_DEPTH - 0.00001);
     }
-    if let Some(frame) = art.slider_frame {
+    // RA2 HD fork, phase 3: the bevel only without the HD track.
+    if let Some(frame) = art.slider_frame.filter(|_| track.is_none()) {
         push_entry_scaled(
             out,
             frame,
