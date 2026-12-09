@@ -621,7 +621,12 @@ Each topic: what it is for, where it lives, and how to check it still works.
       (exit code 10 or 11, `spawn_result.json`). With `-SPAWN`
       `IsSinglePlayer=Yes`, a fixed `Seed=` and the trainer's script
       switch (topic 29), a mission plays unattended. The trace only
-      observes: digests with and without the log are the same.
+      observes: digests with and without the log are the same. The
+      launch ends once: the sim goes on under the quit cascade and
+      reports the outcome again, which is ignored.
+    - Routes: `phase3/work/w4/routes/<MISSION>.{win,lose}` are scripts for
+      `phase3/tools/run_mission.sh` that play a mission to its win or loss
+      with mouse orders only (no trainer function).
     - A shell capture takes `--ra2hd-trainer` for the master switch,
       which a capture cannot read from VERA.INI.
     Hooks: `app/mod.rs`, `app/frame.rs`, `app/match_runtime/sim_tick.rs`,
@@ -631,7 +636,9 @@ Each topic: what it is for, where it lives, and how to check it still works.
     Check: ALL01UMD with a trainer win at frame 1700 exits with 10 and
     logs 76 springs; ALL01UMD's digests over 3000 ticks are equal with and
     without the log; shell captures `campaign-0x94-steady --ra2hd-trainer`
-    in English and Simplified Chinese show the list.
+    in English and Simplified Chinese show the list. TRN01T's and TRN02T's
+    routes end won (exit 10) and lost (exit 11), each with one outcome
+    line, and their trigger logs are byte-identical with and without HD art.
 
 ## Syncing with upstream
 

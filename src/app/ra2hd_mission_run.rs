@@ -17,6 +17,7 @@
 //! plays the same as one without.
 
 use std::io::Write;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use crate::app::AppState;
@@ -143,7 +144,10 @@ pub(crate) fn end_at_outcome(state: &mut AppState, victory: bool) -> bool {
     if !exit_at_outcome() || !state.external_launch.is_external() {
         return false;
     }
-    if state.frontend.quit_cascade.is_some() {
+    // The sim keeps ticking under the quit cascade and reports the outcome
+    // again once the cascade has cleared, so the launch ends only once.
+    static ENDED: AtomicBool = AtomicBool::new(false);
+    if ENDED.swap(true, Ordering::Relaxed) {
         return true;
     }
     let frame = state

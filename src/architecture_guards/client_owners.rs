@@ -677,8 +677,10 @@ const KEPT_STATICS: &[(&str, &str, usize, Why)] = &[
     ("app/presentation/instances/overlays.rs", "OnceLock", 1, PROCESS_INPUT),
     ("app/presentation/render/build_instances.rs", "Once", 1, LOG_ONCE),
     ("app/process_stats.rs", "OnceLock", 1, PROCESS_INPUT),
-    // RA2 HD fork: EXIT, the switch read once, and LOG, the trigger log its
-    // switch opens, process-wide as the log is (topic 30).
+    // RA2 HD fork: ENDED, the outcome logged and acted on once; EXIT, the
+    // switch read once, and LOG, the trigger log its switch opens,
+    // process-wide as the log is (topic 30).
+    ("app/ra2hd_mission_run.rs", "Atomic*", 1, LOG_ONCE),
     ("app/ra2hd_mission_run.rs", "OnceLock", 2, PROCESS_INPUT),
     // RA2 HD fork: SCRIPT, the test switch read once (topic 29).
     ("app/ra2hd_trainer_test.rs", "OnceLock", 1, PROCESS_INPUT),
