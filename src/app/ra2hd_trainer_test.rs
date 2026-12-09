@@ -25,8 +25,8 @@
 //! (press the bottom bar's n-th native button, as a click on it does: 4
 //! deploys or undeploys the selection, 6 guards), `Census:<house>` (log
 //! that house's live objects, type, cell and limbo), `Attack:<house>[/<n>]`
-//! (`Click:` on that house's n-th live object out of limbo) and `Probe`
-//! (log only).
+//! (`Click:` on that house's n-th live object out of limbo; with
+//! `/<type>[/<n>]` instead, its n-th of that type) and `Probe` (log only).
 
 use std::sync::{Mutex, OnceLock};
 
@@ -54,7 +54,7 @@ enum Step {
     ClickCell(u16, u16),
     CommandBar(usize),
     Census(String),
-    Attack(String, usize),
+    Attack(String, Option<String>, usize),
     Probe,
 }
 
@@ -84,8 +84,14 @@ fn parse_step(name: &str) -> Option<Step> {
         return Some(Step::Launch(type_id.to_owned()));
     }
     if let Some(target) = name.strip_prefix("Attack:") {
-        let (house, nth) = target.split_once('/').unwrap_or((target, "0"));
-        return Some(Step::Attack(house.to_owned(), nth.parse().ok()?));
+        let mut parts = target.split('/');
+        let house = parts.next()?.to_owned();
+        let (type_id, nth) = match (parts.next(), parts.next()) {
+            (None, _) => (None, 0),
+            (Some(nth), None) if nth.parse::<usize>().is_ok() => (None, nth.parse().ok()?),
+            (Some(type_id), nth) => (Some(type_id.to_owned()), nth.unwrap_or("0").parse().ok()?),
+        };
+        return Some(Step::Attack(house, type_id, nth));
     }
     if let Some(house) = name.strip_prefix("Census:") {
         return Some(Step::Census(house.to_owned()));
@@ -450,7 +456,7 @@ fn run(state: &mut AppState, step: &Step, progress: &mut Progress) -> String {
                 None => format!("no live {type_id} #{nth}"),
             }
         }
-        Step::Attack(house, nth) => {
+        Step::Attack(house, type_id, nth) => {
             let found = state.match_state.sim_runtime.runtime().and_then(|runtime| {
                 let sim = &runtime.simulation;
                 sim.entities()
@@ -460,7 +466,10 @@ fn run(state: &mut AppState, step: &Step, progress: &mut Progress) -> String {
                         let entity = sim.entities().get(id)?;
                         (entity.lifecycle.object_alive()
                             && !entity.in_limbo()
-                            && sim.interner().resolve(entity.owner()) == house.as_str())
+                            && sim.interner().resolve(entity.owner()) == house.as_str()
+                            && type_id.as_deref().is_none_or(|type_id| {
+                                sim.interner().resolve(entity.type_ref()) == type_id
+                            }))
                         .then(|| (id, entity.position.rx(), entity.position.ry()))
                     })
                     .nth(*nth)
@@ -472,7 +481,10 @@ fn run(state: &mut AppState, step: &Step, progress: &mut Progress) -> String {
                     describe_in(&state.match_state.sim_runtime, id),
                     click_cell(state, rx, ry, false)
                 ),
-                None => format!("no live object of {house} #{nth}"),
+                None => format!(
+                    "no live {} of {house} #{nth}",
+                    type_id.as_deref().unwrap_or("object")
+                ),
             }
         }
         Step::ClickCell(rx, ry) => click_cell(state, *rx, *ry, false),
@@ -826,4 +838,37 @@ fn log_probe(state: &AppState, frame: u64, step: &Step, note: &str) {
         state.match_state.input.ra2hd_trainer.capture(),
         state.match_state.scenario_outcome,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Step, parse_step};
+
+    #[test]
+    fn attack_takes_an_index_or_a_type() {
+        let attack = |house: &str, type_id: Option<&str>, nth| {
+            Some(Step::Attack(
+                house.to_owned(),
+                type_id.map(str::to_owned),
+                nth,
+            ))
+        };
+        assert_eq!(
+            parse_step("Attack:BadGuy2 House"),
+            attack("BadGuy2 House", None, 0)
+        );
+        assert_eq!(
+            parse_step("Attack:BadGuy2 House/3"),
+            attack("BadGuy2 House", None, 3)
+        );
+        assert_eq!(
+            parse_step("Attack:BadGuy2 House/NAWEAP"),
+            attack("BadGuy2 House", Some("NAWEAP"), 0)
+        );
+        assert_eq!(
+            parse_step("Attack:BadGuy2 House/NAPOWR/2"),
+            attack("BadGuy2 House", Some("NAPOWR"), 2)
+        );
+        assert_eq!(parse_step("Attack:BadGuy2 House/NAPOWR/x"), None);
+    }
 }
