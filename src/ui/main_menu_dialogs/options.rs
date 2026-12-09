@@ -2323,9 +2323,12 @@ mod tests {
             .flat_map(|page| page.settings())
             .collect();
         let count = |kind: fn(&Setting) -> bool| placed.iter().filter(|s| kind(s)).count();
+        // RA2 HD fork: the trainer's switch is on its own page behind
+        // Gameplay, which the column leaves out (topic 29).
         let boxes = LauncherCheckboxId::COUNT
             - 2 * usize::from(!HAS_VSYNC)
-            - usize::from(!HAS_HD_MAP_PREVIEWS);
+            - usize::from(!HAS_HD_MAP_PREVIEWS)
+            - 1;
         assert_eq!(count(|s| matches!(s, Setting::Checkbox(_))), boxes);
         // Every slider but Game Speed and Sidebar Columns, whose slider only
         // the launcher's Enhancements page shows (`shell::launcher_pages`);

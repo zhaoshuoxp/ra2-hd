@@ -565,7 +565,8 @@ Each topic: what it is for, where it lives, and how to check it still works.
       `phase3/tools/make_trainer_icons.py` from the retail button.
       Capture is a cursor mode (Enter over a target, left click takes,
       right click cancels). The master switch and the amounts are on an
-      Options page behind Gameplay; Ctrl+Shift+1..0 are the default keys
+      Options page behind Gameplay; the switch is also on the main menu's
+      Options > Experimental page (owner 2026-12-08); Ctrl+Shift+1..0 are the default keys
       of ten functions, all 23 are configurable. Texts in
       `i18n/ra2hd_trainer.<lang>.ini`.
     - Test switch: `VERA20K_RA2HD_TRAINER_SCRIPT` in hidden `-SPAWN`
@@ -584,7 +585,7 @@ Each topic: what it is for, where it lives, and how to check it still works.
     `app/presentation/{sidebar_build,sidebar_command_bar}.rs`,
     `app/presentation/render/{mod,build_instances,draw_passes}.rs`,
     `render/{sidebar_chrome,sidebar_chrome_command_bar,sidebar_gpu_tests}.rs`,
-    `ui/main_menu_dialogs/options{,/shell}.rs`, `i18n/mod.rs`,
+    `ui/main_menu_dialogs/options{,/shell,/shell/launcher_pages}.rs`, `i18n/mod.rs`,
     `app/diagnostics/shell_capture{,/movies}.rs`,
     `architecture_guards/{client_layers,client_owners}.rs`.
     Check: tests `ra2hd_trainer` (core with `debug-tools,dev-overlays`,

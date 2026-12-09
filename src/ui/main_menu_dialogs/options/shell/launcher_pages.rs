@@ -144,6 +144,10 @@ pub(super) fn controls(
                 #[cfg(target_os = "android")]
                 Check::Ra2Mode,
                 Check::WideMainMenu,
+                // RA2 HD fork: the offline trainer's master switch, also here
+                // so it is found from the main menu (owner 2026-12-08,
+                // topic 29).
+                Check::Ra2hdTrainer,
             ]
             .into_iter()
             .enumerate()
