@@ -32,6 +32,7 @@ use vera20k_gui::Key;
 
 // RA2 HD fork, phase 3: the mission browser's routes (topic 34).
 mod ra2hd_mission_browser;
+use ra2hd_mission_browser::Ra2hdCampaignPage;
 
 /// Owner id of the campaign voice handle `0x00A8F300`: a new voice stops the
 /// one before it (`0x00405D40` then `0x00750920`).
@@ -64,26 +65,10 @@ impl App {
         Self::destroy_current_shell_dialog(frontend, dialogs);
         process_assets.refresh_empty_campaigns_if_available();
         let menu = Self::campaign_menu(shell_rules.rules(), process_assets);
-        // RA2 HD fork (tools/ra2hd/README.md, topic 30): with the trainer on,
-        // the page lists every mission for testing.
-        let menu = if options_profile.ra2hd_trainer()
-            && process_assets.client_campaigns().is_none()
-            && let Some(campaigns) = process_assets.campaigns()
-        {
-            // Phase 3: as the mission browser (topic 34).
-            CampaignMenu::AresList(
-                crate::ui::campaign_shell::ares_list::AresCampaignList::ra2hd_missions(
-                    Some(campaigns),
-                    options_profile.ra2hd_completed(),
-                    false,
-                ),
-            )
-        } else {
-            menu
-        };
+        // RA2 HD fork, phase 3: the mission browser's capture switch (topic 34).
+        let menu = ra2hd_mission_browser::test_open(process_assets, options_profile, menu);
         frontend.campaign = Some(CampaignShellState::open(options_profile.difficulty(), menu));
-        // RA2 HD fork, phase 3: the browser's test switch (topic 34).
-        ra2hd_mission_browser::test_select(frontend.campaign.as_mut());
+        ra2hd_mission_browser::select_first(frontend.campaign.as_mut());
         Self::show_shell_page(frontend, dialogs, ShellRoute::Campaign, CAMPAIGN_DIALOG);
     }
 
@@ -399,14 +384,21 @@ impl App {
             match event {
                 // RA2 HD fork, phase 3 (topic 34): Select Mission opens the
                 // mission browser; Back on it returns to the emblems.
-                PageEvent::Activated(crate::ui::campaign_shell::ra2hd_missions::MISSIONS_BUTTON)
-                    if state.process_assets.campaigns().is_some() =>
+                PageEvent::Activated(
+                    crate::ui::campaign_shell::ra2hd_missions::MISSIONS_BUTTON,
+                ) if state.process_assets.campaigns().is_some() => {
+                    Self::ra2hd_reopen(state, Ra2hdCampaignPage::Browser(None));
+                    return;
+                }
+                PageEvent::Activated(id)
+                    if let Some(side) =
+                        crate::ui::campaign_shell::ra2hd_missions::MissionSide::from_tab(id) =>
                 {
-                    Self::ra2hd_show_campaign_menu(state, true);
+                    Self::ra2hd_reopen(state, Ra2hdCampaignPage::Browser(Some(side)));
                     return;
                 }
                 PageEvent::Activated(BACK_BUTTON) if Self::ra2hd_back_to_emblems(state) => {
-                    Self::ra2hd_show_campaign_menu(state, false);
+                    Self::ra2hd_reopen(state, Ra2hdCampaignPage::Emblems);
                     return;
                 }
                 PageEvent::Activated(BACK_BUTTON) => {

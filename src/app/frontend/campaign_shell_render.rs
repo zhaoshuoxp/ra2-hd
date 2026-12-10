@@ -42,6 +42,9 @@ use crate::ui::shell::geom::ShellAlign;
 use crate::ui::shell::geom::{RectPx, ShellScale, centred_in_window};
 use vera20k_gui::shell::trackbar::TrackbarRange;
 
+// RA2 HD fork, phase 3: the mission browser's paint (topic 34).
+mod ra2hd_browser;
+
 /// Frame counts of the emblems by slot; 0 where no emblem shows.
 pub(crate) fn emblem_frame_counts(campaign_art: &Option<CampaignShellArt>) -> [usize; 4] {
     campaign_art
@@ -133,50 +136,6 @@ fn push_slider(
     }
 }
 
-/// RA2 HD fork, phase 3 (topic 34): on the mission browser, RA2 HD's panel
-/// (fill `#080604` at alpha 0xf0, a one-pixel `#862b24` rim) around the
-/// caption, list, slider and summary, 18 authored pixels out. Whether it
-/// drew.
-fn ra2hd_browser_panel(
-    out: &mut Vec<SpriteInstance>,
-    art: &CampaignShellArt,
-    layout: &CampaignLayout,
-    menu: &CampaignMenu,
-) -> bool {
-    let Some(((fill, rim), list)) = art
-        .ra2hd_panel
-        .zip(menu.list().filter(|list| list.ra2hd().is_some()))
-    else {
-        return false;
-    };
-    let list = layout.list(list);
-    let parts = [list.caption, list.list, list.slider, list.difficulty_label]
-        .into_iter()
-        .chain(list.summary);
-    let Some(around) = RectPx::around(parts) else {
-        return false;
-    };
-    let pad = (18.0 * layout.scale.factor()).round() as i32;
-    let edge = layout.scale.factor().round().max(1.0) as i32;
-    let panel = RectPx::new(
-        around.x - pad,
-        around.y - pad,
-        around.w + 2 * pad,
-        around.h + 2 * pad,
-    );
-    let depth = PARENT_BACKGROUND_DEPTH - 0.000005;
-    crate::render::shell_paint::push_entry(out, fill, panel, depth);
-    for line in [
-        RectPx::new(panel.x, panel.y, panel.w, edge),
-        RectPx::new(panel.x, panel.y + panel.h - edge, panel.w, edge),
-        RectPx::new(panel.x, panel.y, edge, panel.h),
-        RectPx::new(panel.x + panel.w - edge, panel.y, edge, panel.h),
-    ] {
-        crate::render::shell_paint::push_entry(out, rim, line, depth);
-    }
-    true
-}
-
 /// The dialog's own paint and the children it shows: on Ares's list, the
 /// list's backing in its `window`, with its scrollbar's when it shows one.
 fn campaign_sprites(
@@ -216,7 +175,7 @@ fn campaign_sprites(
     // RA2 HD fork, phase 3 (topic 34): the mission browser lies on RA2 HD's
     // dark panel, which hides the page's background (in RA2 mode its
     // emblems) and stands in for the list's and slider's backings.
-    let panel = ra2hd_browser_panel(&mut out, art, layout, campaign.menu());
+    let panel = ra2hd_browser::panel(&mut out, art, layout, campaign.menu());
     push_slider(
         &mut out,
         art,
@@ -274,34 +233,6 @@ fn campaign_labels<'a>(
             .filter(|summary| !summary.is_empty())
             .zip(list.summary)
             .map(|(key, rect)| label(key, rect, ShellAlign::NONE));
-        // RA2 HD fork, phase 3 (topic 34): the mission browser's summary is
-        // the selected mission's briefing.
-        let browser = menu.list().and_then(|list| list.ra2hd());
-        let summary = match browser {
-            Some(browser) => (campaign.listed())
-                .and_then(|index| {
-                    let row = menu.list()?.campaigns().iter().position(|&i| i == index)?;
-                    browser.rows.get(row)
-                })
-                .zip(list.summary)
-                .map(|(row, rect)| PaintLabel {
-                    text: crate::ui::campaign_shell::ra2hd_missions::briefing_text(
-                        &strings.text(&row.briefing_key()),
-                    )
-                    .into(),
-                    rect,
-                    align: ShellAlign::NONE,
-                    rgb: SHELL_TEXT_RGB_ENABLED,
-                    path_a_reveal: None,
-                }),
-            None => summary,
-        };
-        let caption_key = if browser.is_some() {
-            "GUI:SelectMission"
-        } else {
-            "GUI:SelectCampaign"
-        };
-        let caption = label(caption_key, list.caption, ShellAlign::H_CENTER);
         let difficulty = [
             label("GUI:Difficulty", list.difficulty_label, ShellAlign::NONE),
             label(
@@ -310,6 +241,11 @@ fn campaign_labels<'a>(
                 ShellAlign::H_RIGHT,
             ),
         ];
+        // RA2 HD fork, phase 3: the mission browser's own labels (topic 34).
+        if menu.list().is_some_and(|list| list.ra2hd().is_some()) {
+            return ra2hd_browser::labels(campaign, strings, &list, difficulty);
+        }
+        let caption = label("GUI:SelectCampaign", list.caption, ShellAlign::H_CENTER);
         return std::iter::once(caption)
             .chain(difficulty)
             .chain(summary)
@@ -436,6 +372,12 @@ pub(crate) fn render_campaign_page<R>(
     );
     // The teardown slide's repaint leaves every child blank.
     let children = !panel.leaving;
+    // RA2 HD fork, phase 3: the mission browser's picture (topic 34).
+    ra2hd_browser::prepare_preview(
+        renderer,
+        frontend.campaign.as_ref(),
+        frontend.campaign_art.as_mut(),
+    );
     let art = frontend
         .campaign_art
         .as_ref()
@@ -505,6 +447,12 @@ pub(crate) fn render_campaign_page<R>(
             list_box,
         ),
     });
+    // RA2 HD fork, phase 3: the mission browser's picture (topic 34).
+    if children {
+        frame
+            .under
+            .extend(ra2hd_browser::preview(art, &layout, menu));
+    }
     if let Some((list, gui, root, node)) = list
         && let (Some(geometry), Some(view)) = (gui.list_geometry(node), gui.list_view(node))
     {

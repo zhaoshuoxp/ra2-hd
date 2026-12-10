@@ -269,6 +269,10 @@ pub struct CampaignShellArt {
     pub(crate) ra2hd_slider: bool,
     /// RA2 HD fork, phase 3: the mission browser's panel fill and rim.
     pub(crate) ra2hd_panel: Option<(MainMenuShellChromeEntry, MainMenuShellChromeEntry)>,
+    /// RA2 HD fork, phase 3: the browser's button fill and selected rim.
+    pub(crate) ra2hd_tab: Option<(MainMenuShellChromeEntry, MainMenuShellChromeEntry)>,
+    /// RA2 HD fork, phase 3: the selected mission's picture.
+    pub(crate) ra2hd_preview: Option<crate::render::ra2hd_mission_preview::MissionPreview>,
 }
 
 /// SHP names by screen size (`0x0072D9A0`, `[0x008A00A4] == 640`): Allied
@@ -415,6 +419,8 @@ fn finish_campaign_shell_art(
     for (label, rgba) in [
         ("ra2hd:panel", vec![0x08, 0x06, 0x04, 0xf0]),
         ("ra2hd:rim", vec![0x86, 0x2b, 0x24, 0xff]),
+        ("ra2hd:button", vec![0x17, 0x0b, 0x09, 0xe8]),
+        ("ra2hd:gold", vec![0xff, 0xb1, 0x37, 0xff]),
     ] {
         art.push(ChromePiece {
             label: label.into(),
@@ -434,6 +440,8 @@ fn finish_campaign_shell_art(
         slider_frame: labels.get("slider:frame"),
         ra2hd_slider,
         ra2hd_panel: labels.get("ra2hd:panel").zip(labels.get("ra2hd:rim")),
+        ra2hd_tab: labels.get("ra2hd:button").zip(labels.get("ra2hd:gold")),
+        ra2hd_preview: None,
     })
 }
 

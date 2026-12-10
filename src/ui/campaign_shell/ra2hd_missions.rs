@@ -1,12 +1,15 @@
 //! RA2 HD fork, phase 3 (W2.3): the campaign mission browser.
 //!
 //! RA2 HD's campaign page has a Select Mission button that opens a list of
-//! every mission (the Electron app's `CampaignMissionList.tsx`): each row the
-//! side, the mission's number and its CSF name (`Name:All01`, `Name:All01md`
+//! every mission (the Electron app's `CampaignMissionList.tsx`): one side's
+//! missions at a time, picked by the side tabs in the panel's header; each
+//! row the mission's number and its CSF name (`Name:All01`, `Name:All01md`
 //! in Yuri's Revenge), marked when it was won at the selected difficulty;
-//! the selected mission's briefing (`Brief:...`) shows under the slider, and
-//! Play Mission starts it there. Missions stay open whether or not the ones
-//! before them were won, as in RA2 HD.
+//! beside the list the selected mission's picture (its loading page, from
+//! the HD pack's `missions/<map>.png`), its name and its briefing
+//! (`Brief:...`), and Play Mission starts it there. Missions stay open
+//! whether or not the ones before them were won, as in RA2 HD. New
+//! Campaign itself keeps the emblems and starts a side's first mission.
 //!
 //! VERA's page for this is Ares's campaign list ([`super::ares_list`]),
 //! filled with one row per mission: the campaign registry's campaign whose
@@ -18,8 +21,11 @@
 
 use std::collections::BTreeMap;
 
+use super::ares_list::ListLayout;
 use crate::rules::campaigns::CampaignRegistry;
+use crate::ui::shell::geom::RectPx;
 use crate::ui::shell::menu_page::MenuPageButtonSpec;
+use vera20k_gui::{NodeKind, NodeSpec};
 
 /// The stock page's Select Mission button.
 pub const MISSIONS_BUTTON: u16 = 0x7A40;
@@ -41,7 +47,25 @@ pub enum MissionSide {
 }
 
 impl MissionSide {
-    fn key(self) -> &'static str {
+    /// The header's tabs, in their order.
+    pub const TABS: [Self; 3] = [Self::Allied, Self::Soviet, Self::Training];
+
+    /// The side's tab button.
+    pub fn tab(self) -> u16 {
+        match self {
+            Self::Allied => 0x7A42,
+            Self::Soviet => 0x7A43,
+            Self::Training => 0x7A44,
+        }
+    }
+
+    /// The side whose tab is button `id`.
+    pub fn from_tab(id: u16) -> Option<Self> {
+        Self::TABS.into_iter().find(|side| side.tab() == id)
+    }
+
+    /// The side's name, its tab's caption.
+    pub fn key(self) -> &'static str {
         match self {
             Self::Training => "GUI:TutorialCampaign",
             Self::Allied => "GUI:Allies",
@@ -109,17 +133,17 @@ impl MissionRow {
         format!("Brief:{}", self.csf_stem())
     }
 
-    /// The row's text: side, number, name, and a check mark when it was won
-    /// at `difficulty`.
+    /// The row's text: number, name, and a check mark when it was won at
+    /// `difficulty` (the tab names the side).
     pub fn label(&self, difficulty: i32, text: impl Fn(&str) -> String) -> String {
         let won = self.won_at(difficulty);
         let mark = if won { "  \u{2713}" } else { "" };
-        format!(
-            "{} {:02} \u{b7} {}{mark}",
-            text(self.side.key()),
-            self.number,
-            text(&self.name_key()),
-        )
+        format!("{:02} \u{b7} {}{mark}", self.number, text(&self.name_key()))
+    }
+
+    /// The preview picture's name in the HD pack's `missions` folder.
+    pub fn preview_name(&self) -> String {
+        format!("{}.png", self.map.to_ascii_lowercase())
     }
 
     pub fn won_at(&self, difficulty: i32) -> bool {
@@ -127,13 +151,125 @@ impl MissionRow {
     }
 }
 
-/// The browser's state on Ares's list: the rows and where Back goes.
+/// The browser's state on Ares's list: the side shown, its rows and where
+/// Back goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MissionBrowser {
     /// Opened from the emblem page's Select Mission: Back returns there.
     pub from_emblems: bool,
+    /// The side whose missions the list shows.
+    pub side: MissionSide,
+    /// The sides with missions, each with its tab.
+    pub sides: Vec<MissionSide>,
     /// Each row's mission, in the list's row order.
     pub rows: Vec<MissionRow>,
+    /// The row selected as the page opens: the side's first mission not won
+    /// at the slider's difficulty, else its first.
+    pub first: Option<usize>,
+}
+
+impl MissionBrowser {
+    /// `side`'s rows of `all` (Allied's, or the first side's, when it has
+    /// none) and their registry indices. Test switches, for captures:
+    /// `VERA20K_RA2HD_BROWSER_SIDE=allied|soviet|training` picks the side,
+    /// `VERA20K_RA2HD_BROWSER_ROW=<row>` the row selected.
+    pub fn new(
+        all: Vec<(usize, MissionRow)>,
+        side: Option<MissionSide>,
+        from_emblems: bool,
+        difficulty: i32,
+    ) -> (Vec<usize>, Self) {
+        let sides: Vec<MissionSide> = MissionSide::TABS
+            .into_iter()
+            .filter(|side| all.iter().any(|(_, row)| row.side == *side))
+            .collect();
+        let test = std::env::var("VERA20K_RA2HD_BROWSER_SIDE")
+            .ok()
+            .and_then(|name| {
+                let name = name.trim().to_ascii_lowercase();
+                [
+                    ("all", MissionSide::Allied),
+                    ("sov", MissionSide::Soviet),
+                    ("tr", MissionSide::Training),
+                ]
+                .into_iter()
+                .find_map(|(prefix, side)| name.starts_with(prefix).then_some(side))
+            });
+        let wanted = side.or(test).unwrap_or(MissionSide::Allied);
+        let side = (sides.iter().copied())
+            .find(|side| *side == wanted)
+            .or_else(|| sides.first().copied())
+            .unwrap_or(wanted);
+        let (indices, rows): (Vec<usize>, Vec<MissionRow>) =
+            all.into_iter().filter(|(_, row)| row.side == side).unzip();
+        let test_row = std::env::var("VERA20K_RA2HD_BROWSER_ROW").ok();
+        let test_row = test_row.and_then(|row| row.trim().parse::<usize>().ok());
+        let first = (test_row.filter(|row| *row < rows.len()))
+            .or_else(|| rows.iter().position(|row| !row.won_at(difficulty)))
+            .or_else(|| (!rows.is_empty()).then_some(0));
+        let browser = Self {
+            from_emblems,
+            side,
+            sides,
+            rows,
+            first,
+        };
+        (indices, browser)
+    }
+
+    /// The side tabs' buttons.
+    pub fn tab_nodes(&self) -> impl Iterator<Item = NodeSpec> + '_ {
+        (self.sides.iter()).map(|side| NodeSpec::new(NodeKind::Button).id(side.tab().into()))
+    }
+
+    /// The page as RA2 HD lays it out, in the dialog's pixels: the panel
+    /// (24..608, 24..550) with 18 pixels of padding, the heading and the
+    /// side tabs on its first row, the list, the difficulty and the slider
+    /// on the left, the picture, the name and the briefing on the right.
+    /// `rows` is the list's height in rows, `visible` the rows it holds.
+    pub fn layout(&self, rows: i32, visible: i32) -> ListLayout {
+        const LEFT: i32 = 42;
+        const TOP: i32 = 42;
+        const RIGHT_EDGE: i32 = 590;
+        const COLUMN: i32 = 248;
+        const GAP: i32 = 18;
+        const TAB: [i32; 2] = [88, 24];
+        const TAB_GAP: i32 = 8;
+        let scrollbar = if visible <= rows { 2 } else { 12 };
+        let list_top = TOP + TAB[1] + 12;
+        let list_height = 2 + 19 * rows;
+        let difficulty_top = list_top + list_height + 12;
+        let slider_top = difficulty_top + 24;
+        let half = COLUMN / 2;
+        let tabs = i32::try_from(self.sides.len()).unwrap_or(0);
+        let tabs_left = RIGHT_EDGE - tabs * TAB[0] - (tabs - 1).max(0) * TAB_GAP;
+        let right = LEFT + COLUMN + GAP;
+        let right_width = RIGHT_EDGE - right;
+        let preview_height = right_width * 520 / 800;
+        let title_top = list_top + preview_height + 8;
+        let briefing_top = title_top + 28;
+        ListLayout {
+            caption: RectPx::new(LEFT, TOP, tabs_left - LEFT - GAP, TAB[1]),
+            list: RectPx::new(LEFT, list_top, COLUMN - scrollbar, list_height),
+            slider: RectPx::new(LEFT, slider_top, COLUMN, 22),
+            difficulty_label: RectPx::new(LEFT, difficulty_top, half, 20),
+            difficulty_value: RectPx::new(LEFT + half, difficulty_top, half, 20),
+            summary: Some(RectPx::new(
+                right,
+                briefing_top,
+                right_width,
+                550 - 18 - briefing_top,
+            )),
+            ra2hd_tabs: (self.sides.iter().zip(0..))
+                .map(|(side, place)| {
+                    let x = tabs_left + place * (TAB[0] + TAB_GAP);
+                    (side.tab(), RectPx::new(x, TOP, TAB[0], TAB[1]))
+                })
+                .collect(),
+            ra2hd_preview: Some(RectPx::new(right, list_top, right_width, preview_height)),
+            ra2hd_title: Some(RectPx::new(right, title_top, right_width, 22)),
+        }
+    }
 }
 
 /// The registry index and mission of each row: one per map, in side and
@@ -168,13 +304,14 @@ pub fn rows(
 }
 
 /// A briefing as the browser shows it: literal `\n` sequences are line
-/// breaks, and blank lines between paragraphs are dropped so the whole text
-/// fits under the slider.
+/// breaks, each line loses its leading and trailing blanks, and blank lines
+/// between paragraphs are dropped so the whole text fits beside the list.
 pub fn briefing_text(text: &str) -> String {
     let text = text.replace("\\n", "\n").replace('\r', "");
     let lines: Vec<&str> = text
         .lines()
-        .filter(|line| !line.trim().is_empty())
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
         .collect();
     lines.join("\n")
 }
@@ -234,13 +371,71 @@ mod tests {
         let text = |key: &str| key.to_owned();
         assert!(row.label(1, text).ends_with("\u{2713}"));
         assert!(!row.label(2, text).ends_with("\u{2713}"));
-        assert_eq!(row.label(0, text), "GUI:Allies 02 \u{b7} Name:All02md");
+        assert_eq!(row.label(0, text), "02 \u{b7} Name:All02md");
+    }
+
+    fn missions(maps: &[&str]) -> Vec<(usize, MissionRow)> {
+        maps.iter()
+            .enumerate()
+            .map(|(index, map)| (index, MissionRow::parse(map).unwrap()))
+            .collect()
+    }
+
+    #[test]
+    fn the_browser_shows_one_side_from_its_first_mission_not_won() {
+        let mut all = missions(&["ALL01T", "ALL02S", "SOV01T", "TRN01T"]);
+        all[0].1.completed = 0b010;
+        let (indices, browser) = MissionBrowser::new(all.clone(), None, true, 1);
+        assert_eq!(indices, [0, 1]);
+        assert_eq!(browser.side, MissionSide::Allied);
+        assert_eq!(
+            browser.sides,
+            [
+                MissionSide::Allied,
+                MissionSide::Soviet,
+                MissionSide::Training
+            ]
+        );
+        assert_eq!(browser.first, Some(1));
+        let (indices, soviet) = MissionBrowser::new(all, Some(MissionSide::Soviet), true, 1);
+        assert_eq!((indices, soviet.first), (vec![2], Some(0)));
+        // Yuri's Revenge has no training tab, and a missing side falls back.
+        let yr = missions(&["SOV01UMD"]);
+        let (_, yr) = MissionBrowser::new(yr, Some(MissionSide::Training), true, 1);
+        assert_eq!((yr.side, yr.sides.len()), (MissionSide::Soviet, 1));
+        assert_eq!(
+            MissionSide::from_tab(MissionSide::Soviet.tab()),
+            Some(MissionSide::Soviet)
+        );
+    }
+
+    #[test]
+    fn the_browser_fits_the_ra2hd_panel() {
+        let (_, browser) = MissionBrowser::new(missions(&["ALL01T", "SOV01T"]), None, true, 1);
+        let layout = browser.layout(16, 2);
+        let parts = [
+            layout.caption,
+            layout.list,
+            layout.slider,
+            layout.difficulty_value,
+        ]
+        .into_iter()
+        .chain(layout.summary)
+        .chain(layout.ra2hd_preview)
+        .chain(layout.ra2hd_title)
+        .chain(layout.ra2hd_tabs.iter().map(|(_, rect)| *rect));
+        let around = RectPx::around(parts).unwrap();
+        assert_eq!(around.outset(18), RectPx::new(24, 24, 584, 526));
+        assert_eq!(layout.ra2hd_tabs.len(), 2);
+        let preview = layout.ra2hd_preview.unwrap();
+        assert!(preview.x > layout.list.x + layout.list.w);
+        assert_eq!(preview.w * 520 / 800, preview.h);
     }
 
     #[test]
     fn briefings_drop_blank_lines_and_expand_literal_breaks() {
         assert_eq!(
-            briefing_text("One.\n\nGoal 1\\nGoal 2\r\n"),
+            briefing_text("One.\n\n Goal 1\\nGoal 2\r\n"),
             "One.\nGoal 1\nGoal 2"
         );
     }

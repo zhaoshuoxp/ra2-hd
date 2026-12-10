@@ -63,6 +63,8 @@ pub(crate) mod ra2hd_cameo_names;
 pub(crate) mod ra2hd_loading_bezel;
 // RA2 HD fork, phase 3: a mission loading page across a wide window.
 pub(crate) mod ra2hd_loading_wide;
+// RA2 HD fork, phase 3: the mission browser's picture (topic 34).
+pub(crate) mod ra2hd_mission_preview;
 pub(crate) mod ra2hd_movies;
 pub(crate) mod ra2hd_result_banner;
 pub(crate) mod ra2hd_shell_art;

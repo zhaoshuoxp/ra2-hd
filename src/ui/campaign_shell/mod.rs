@@ -102,7 +102,13 @@ pub fn nodes(menu: &CampaignMenu) -> NodeSpec {
         .with(Prop::Max, Value::Int(DIFFICULTY_MAX))
         .with(Prop::ShowValue, Value::Bool(false));
     if let Some(list) = menu.list() {
-        return ares_list::PAGE.nodes().child(list.node()).child(slider);
+        let page = ares_list::PAGE.nodes().child(list.node()).child(slider);
+        // RA2 HD fork, phase 3: the mission browser's side tabs (topic 34).
+        let tabs = list
+            .ra2hd()
+            .into_iter()
+            .flat_map(ra2hd_missions::MissionBrowser::tab_nodes);
+        return page.children(tabs);
     }
     // Every emblem static is built; `CampaignLayout::control_rect` gives a
     // window only to the slots `menu` shows. An Ares emblem with an empty

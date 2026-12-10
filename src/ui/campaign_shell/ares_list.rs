@@ -60,21 +60,23 @@ impl AresCampaignList {
         }
     }
 
-    /// RA2 HD fork: the mission browser (topic 34), one row per mission
-    /// with its completion; `from_emblems` when the emblem page opened it.
+    /// RA2 HD fork: the mission browser (topic 34), one row per mission of
+    /// `side` with its completion; `from_emblems` when the emblem page
+    /// opened it, `difficulty` the slider's.
     pub fn ra2hd_missions(
         campaigns: Option<&CampaignRegistry>,
         completed: &std::collections::BTreeMap<String, u8>,
+        side: Option<super::ra2hd_missions::MissionSide>,
         from_emblems: bool,
+        difficulty: i32,
     ) -> Self {
         let rows = super::ra2hd_missions::rows(campaigns, completed);
+        let (campaigns, browser) =
+            super::ra2hd_missions::MissionBrowser::new(rows, side, from_emblems, difficulty);
         Self {
             settings: CampaignListSettings::ra2hd_mission_list(),
-            campaigns: rows.iter().map(|(index, _)| *index).collect(),
-            ra2hd: Some(super::ra2hd_missions::MissionBrowser {
-                from_emblems,
-                rows: rows.into_iter().map(|(_, row)| row).collect(),
-            }),
+            campaigns,
+            ra2hd: Some(browser),
         }
     }
 
@@ -102,10 +104,15 @@ impl AresCampaignList {
     /// status help (0x00604120).
     pub fn node(&self) -> NodeSpec {
         let rows = i32::try_from(self.campaigns.len()).unwrap_or(i32::MAX);
-        NodeSpec::new(NodeKind::List)
+        let node = NodeSpec::new(NodeKind::List)
             .id(CAMPAIGN_LIST.into())
             .tooltip("STT:CampaignList")
-            .with(Prop::RowCount, Value::Int(rows))
+            .with(Prop::RowCount, Value::Int(rows));
+        // RA2 HD fork, phase 3: the browser opens with a mission selected.
+        match self.ra2hd.as_ref().and_then(|browser| browser.first) {
+            Some(row) => node.with(Prop::Selected, Value::Int(row as i32)),
+            None => node,
+        }
     }
 }
 
@@ -132,6 +139,11 @@ pub struct ListLayout {
     /// The Soviet caption `0x7A8`, seven lines of summary; hidden with
     /// `ShowSummary=no`.
     pub summary: Option<RectPx>,
+    /// RA2 HD fork, phase 3: the mission browser's side tabs, its picture
+    /// and its mission name (topic 34); none on Ares's list.
+    pub ra2hd_tabs: Vec<(u16, RectPx)>,
+    pub ra2hd_preview: Option<RectPx>,
+    pub ra2hd_title: Option<RectPx>,
 }
 
 impl ListLayout {
@@ -140,6 +152,10 @@ impl ListLayout {
     pub fn new(list: &AresCampaignList) -> Self {
         let rows = list.settings.rows();
         let visible = i32::try_from(list.campaigns.len()).unwrap_or(i32::MAX);
+        // RA2 HD fork, phase 3: the mission browser's own page (topic 34).
+        if let Some(browser) = &list.ra2hd {
+            return browser.layout(rows, visible);
+        }
         let scrollbar = if visible <= rows { 2 } else { 12 };
         let width = 60 * WORK_AREA_WIDTH / 100;
         let left = (WORK_AREA_WIDTH - width) / 2;
@@ -153,12 +169,10 @@ impl ListLayout {
             slider: RectPx::new(slider_left, slider_top, SLIDER_WIDTH, 22),
             difficulty_label: label(slider_left),
             difficulty_value: label(WORK_AREA_WIDTH / 2),
-            // RA2 HD fork, phase 3: the mission browser's briefing takes the
-            // page's height below the slider (topic 34).
-            summary: list.shows_summary().then(|| {
-                let height = if list.ra2hd.is_some() { 196 } else { 120 };
-                RectPx::new(left, slider_top + 65, width, height)
-            }),
+            summary: (list.shows_summary()).then(|| RectPx::new(left, slider_top + 65, width, 120)),
+            ra2hd_tabs: Vec::new(),
+            ra2hd_preview: None,
+            ra2hd_title: None,
         }
     }
 
@@ -172,7 +186,10 @@ impl ListLayout {
             &mut self.difficulty_label,
             &mut self.difficulty_value,
         ];
-        for window in windows.into_iter().chain(&mut self.summary) {
+        let ra2hd = (self.ra2hd_tabs.iter_mut().map(|(_, rect)| rect))
+            .chain(&mut self.ra2hd_preview)
+            .chain(&mut self.ra2hd_title);
+        for window in windows.into_iter().chain(&mut self.summary).chain(ra2hd) {
             window.x -= by;
         }
     }
@@ -182,7 +199,8 @@ impl ListLayout {
         match id {
             CAMPAIGN_LIST => Some(list_box_rect(self.list)),
             DIFFICULTY_SLIDER => Some(self.slider),
-            _ => None,
+            // RA2 HD fork, phase 3: the browser's side tabs.
+            _ => (self.ra2hd_tabs.iter()).find_map(|(tab, rect)| (*tab == id).then_some(*rect)),
         }
     }
 }
@@ -193,5 +211,8 @@ vera20k_gui::scaled_rects!(ListLayout {
     slider,
     difficulty_label,
     difficulty_value,
-    summary
+    summary,
+    ra2hd_tabs,
+    ra2hd_preview,
+    ra2hd_title
 });
