@@ -343,6 +343,40 @@ impl Faces {
     }
 }
 
+/// RA2 HD fork (tools/ra2hd/README.md, topic 37): the object types whose own
+/// cameo does not load, so the sidebar shows the stock placeholder for them
+/// (`sidebar_cameo_atlas::render_cameo`'s order: a declared cameo picture,
+/// Ares's PCX cameo, then `<Cameo>.SHP`). Civilian buildings and a few
+/// unbuildable side types (the construction yards, `NAPSYB`, whose
+/// `PSYBICON` no mix holds); the trainer's All Technology leaves them off
+/// the strip.
+pub(crate) fn iconless_types(
+    rules: &crate::rules::ruleset::RuleSet,
+    assets: &crate::assets::asset_manager::AssetManager,
+) -> std::collections::HashSet<String> {
+    rules
+        .building_ids
+        .iter()
+        .chain(&rules.infantry_ids)
+        .chain(&rules.vehicle_ids)
+        .chain(&rules.aircraft_ids)
+        .filter(|type_id| {
+            let image = rules
+                .object(type_id)
+                .map_or_else(|| type_id.to_string(), |object| object.image.clone());
+            let art = rules.art();
+            let own = art.resolve_declared_cameo_pictures(type_id, &image)[0].is_some()
+                || rules.ares() && art.resolve_declared_pcx_cameos(type_id, &image)[0].is_some()
+                || art
+                    .resolve_declared_cameo_id(type_id, &image)
+                    .filter(|cameo| !cameo.eq_ignore_ascii_case("XXICON"))
+                    .is_some_and(|cameo| assets.get_ref(&format!("{cameo}.SHP")).is_some());
+            !own
+        })
+        .cloned()
+        .collect()
+}
+
 #[cfg(test)]
 mod ra2hd_cameo_names_tests {
     use super::*;

@@ -731,6 +731,11 @@ pub(crate) fn finish_presentation_assets(
     let mut sidebar_cameo_atlas = build_sidebar_cameo_atlas(gpu, batch, asset_manager, Some(rules));
     // RA2 HD fork (Q6): cameo names lettered live over the HD cameos.
     if let Some(atlas) = sidebar_cameo_atlas.as_mut() {
+        // RA2 HD fork (topic 37): the types without a cameo of their own.
+        atlas.ra2hd_set_iconless(crate::render::ra2hd_cameo_names::iconless_types(
+            rules,
+            asset_manager,
+        ));
         atlas.name_cameos(|type_id, superweapon| {
             use crate::rules::object_type::ObjectCategory;
             // A shared cameo goes by its buildable type (TechLevel 0-10), a

@@ -48,6 +48,9 @@ pub struct SidebarCameoAtlas {
     smooth_source: SmoothSource,
     /// Their copy at the sidebar's draw scale while it is on.
     smooth: Option<SmoothCopy>,
+    /// RA2 HD fork (tools/ra2hd/README.md, topic 37): the types whose own
+    /// cameo did not load, so they show the placeholder.
+    ra2hd_iconless: std::collections::HashSet<String>,
 }
 
 impl SidebarCameoAtlas {
@@ -68,6 +71,17 @@ impl SidebarCameoAtlas {
             gpu,
             batch,
         );
+    }
+
+    /// RA2 HD fork (topic 37): note the types that have no cameo of their
+    /// own ([`Self::ra2hd_iconless`]).
+    pub(crate) fn ra2hd_set_iconless(&mut self, types: std::collections::HashSet<String>) {
+        self.ra2hd_iconless = types;
+    }
+
+    /// RA2 HD fork (topic 37): whether `type_id` shows the placeholder.
+    pub(crate) fn ra2hd_iconless(&self, type_id: &str) -> bool {
+        self.ra2hd_iconless.contains(type_id)
     }
 
     /// RA2 HD fork: letter each cameo's name, `name` its type's text, over
@@ -1138,6 +1152,7 @@ fn pack_cameos(
         smooth_source: SmoothSource::new(rgba, [atlas_width, atlas_height], pieces)
             .with_sharp_pixels(sharp),
         smooth: None,
+        ra2hd_iconless: Default::default(),
     })
 }
 

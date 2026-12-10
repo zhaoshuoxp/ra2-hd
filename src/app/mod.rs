@@ -136,6 +136,8 @@ pub(crate) mod ra2hd_edition_page;
 pub(crate) mod ra2hd_trainer_test;
 // RA2 HD fork: the campaign mission run's switches (topic 30).
 pub(crate) mod ra2hd_mission_run;
+// RA2 HD fork: All Technology's strip leaves out iconless types (topic 37).
+pub(crate) mod ra2hd_trainer_strip;
 pub(crate) mod random_map_file;
 #[cfg(all(test, tests_app))]
 mod random_map_lifecycle_tests;

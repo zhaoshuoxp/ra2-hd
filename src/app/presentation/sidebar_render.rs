@@ -587,6 +587,13 @@ fn refresh_projection(
             &right_sw_views,
             reuse_sim_inputs,
         );
+    // RA2 HD fork (tools/ra2hd/README.md, topic 37): the trainer's All
+    // Technology leaves types without a cameo of their own off the strip.
+    let cameos = crate::app::ra2hd_trainer_strip::without_iconless(
+        cameos,
+        sim,
+        match_state.match_presentation.sidebar_cameo_atlas.as_ref(),
+    );
     match_state
         .match_presentation
         .sidebar_projection

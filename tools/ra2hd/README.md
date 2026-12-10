@@ -874,15 +874,24 @@ Each topic: what it is for, where it lives, and how to check it still works.
     with the hundreds of them before Yuri's buildings, last in the type
     list, could enter, and the strip later dropped the civilian ones,
     leaving the building tab without Yuri's (owner, 2026-12-09 night).
+    While the switch is on the sidebar also leaves out the types without a
+    cameo of their own, which would show the stock placeholder (the
+    construction yards, `NAPSYB`, civilian types; owner, 2026-12-10):
+    `render/ra2hd_cameo_names.rs` (`iconless_types`, noted on the atlas at
+    load) and `app/ra2hd_trainer_strip.rs` (`without_iconless`); they stay
+    buildable by command.
     Code: `sim/ra2hd_trainer.rs` (`tech_all_factory_mask`,
     `tech_all_reaches`). Hooks: `sim/production/can_build.rs` (the factory
     scan's owner test, CanBuild's All Technology branch),
+    `render/sidebar_cameo_atlas.rs` (`ra2hd_set_iconless`,
+    `ra2hd_iconless`), `app/loading/init_helpers.rs` (the atlas's load),
+    `app/presentation/sidebar_render.rs` (the strip's candidates),
     `app/ra2hd_trainer_test.rs` (the test switch's Deploy also finds
     Yuri's MCV, `PCV`; the `Strip` step logs each tab's cameos, through
     `app/sidebar_projection.rs` `cameos_unseeded`). Check: an Allied
     skirmish with All Technology builds and places YAPOWR, YABRCK, YAGRND,
-    YAPPET and trains INIT; its `Strip` lists 39 buildings, Yuri's among
-    them (23 before).
+    YAPPET and trains INIT; its `Strip` lists 32 buildings, Yuri's among
+    them (23 before), and no type whose cameo is the placeholder.
 
 38. **Campaign page list scale from the first frame** (phase 3,
     2026-12-09, owner). The campaign page's dialog took its scale only on
