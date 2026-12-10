@@ -17,7 +17,8 @@
 //! gold gradient, a thin dark stroke and a soft shadow down and right. The
 //! faces are the owner's HD text faces: Noto Sans (bundled) for Latin and
 //! Hiragino Sans GB W6, read from macOS's fonts and never bundled, for
-//! Chinese (the bundled Noto Sans CJK where it is missing). A country's
+//! Chinese (where it is missing, phase 4: the fork's bundled Noto Sans CJK
+//! SC Medium, `render::ra2hd_cjk_face`). A country's
 //! `[EndGameScreens]` card and a mod without the pictures keep upstream's
 //! banner. Presentation only.
 
@@ -35,12 +36,6 @@ const DENSITY: f32 = 2.0;
 
 /// The pack folder of the two pictures.
 const FOLDER: &str = "result";
-
-/// Hiragino Sans GB in macOS's own fonts (as `text_engine::hd_text`).
-const HIRAGINO_SANS_GB: &str = "/System/Library/Fonts/Hiragino Sans GB.ttc";
-
-/// The bundled CJK face, where the system has no Hiragino.
-const NOTO_SANS_CJK: &str = "NotoSansCJKsc-Regular.otf";
 
 /// RA2 HD's skirmish gold, top to bottom (`ResultBannerLettering.tsx`).
 const GOLD: [[u8; 3]; 5] = [
@@ -162,31 +157,15 @@ pub(crate) fn face_for(text: &str) -> Option<(std::borrow::Cow<'static, [u8]>, u
             0,
         ));
     }
-    if let Ok(data) = std::fs::read(HIRAGINO_SANS_GB) {
-        let count = swash::FontDataRef::new(&data).map_or(0, |fonts| fonts.len());
-        let name = |index: usize| {
-            swash::FontRef::from_index(&data, index)
-                .and_then(|font| {
-                    font.localized_strings()
-                        .find(|s| s.id() == swash::StringId::Full)
-                        .map(|s| s.to_string())
-                })
-                .unwrap_or_default()
-        };
-        let visible = (0..count).filter(|&index| !name(index).starts_with('.'));
-        let index = visible
-            .clone()
-            .find(|&index| name(index).contains("W6"))
-            .or_else(|| visible.clone().next());
-        if let Some(index) = index {
-            return Some((Cow::Owned(data), index));
-        }
+    // RA2 HD fork, phase 4 (topic 40): the system's Hiragino W6, else the
+    // fork's bundled Noto Sans CJK SC Medium.
+    use crate::render::ra2hd_cjk_face;
+    if let Some(data) = ra2hd_cjk_face::system()
+        && let Some(index) = ra2hd_cjk_face::face_index(&data)
+    {
+        return Some((Cow::Owned(data), index));
     }
-    crate::render::text_engine::fonts::bundled()
-        .into_iter()
-        .find(|font| font.file == NOTO_SANS_CJK)
-        .and_then(|font| font.data)
-        .map(|data| (Cow::Borrowed(data), 0))
+    ra2hd_cjk_face::bundled().map(|data| (Cow::Borrowed(data), 0))
 }
 
 /// The lettering's coverage on a `w` x `h` canvas: `text` at `size` px,

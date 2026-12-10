@@ -15,7 +15,7 @@
 //! otherwise keeps sharp stay off it. Latin names take a condensed face as
 //! RA2 HD's Fira Sans Condensed: the system's Arial Narrow where there is one,
 //! else Noto Sans; Chinese ones the HD text's (Hiragino Sans GB W6 or the
-//! bundled Noto Sans CJK, as `render::ra2hd_result_banner`). Cameos the
+//! fork's bundled Noto Sans CJK SC Medium, `render::ra2hd_cjk_face`). Cameos the
 //! pack has no picture for, and the sidebar with HD art off, are as before.
 //! Names drop their side word to save room ([`short_name`], owner
 //! decision), and one too long for a line at a readable size goes on two.

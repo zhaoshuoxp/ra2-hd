@@ -60,6 +60,8 @@ pub(crate) mod hd_menu_scene;
 // RA2 HD fork, phase 3: the campaign page's HD difficulty slider.
 pub(crate) mod ra2hd_campaign_slider;
 pub(crate) mod ra2hd_cameo_names;
+// RA2 HD fork, phase 4: the CJK face of HD text (topic 40).
+pub(crate) mod ra2hd_cjk_face;
 pub(crate) mod ra2hd_loading_bezel;
 // RA2 HD fork, phase 3: a mission loading page across a wide window.
 pub(crate) mod ra2hd_loading_wide;

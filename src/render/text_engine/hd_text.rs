@@ -11,9 +11,10 @@
 //!   boxes still hold the text. Layout and measuring stay in native pixels.
 //!   The owner chose the faces (2026-12-04): Noto Sans (bundled) for Latin,
 //!   Greek and Cyrillic, and Hiragino Sans GB W6 for Chinese, Japanese and
-//!   Korean ([`system_cjk`]). Hiragino is Apple's and ships with macOS: it
+//!   Korean ([`hd_cjk`]). Hiragino is Apple's and ships with macOS: it
 //!   is read from the system, never bundled. Where it is missing (Windows,
-//!   Linux) the bundled Noto Sans CJK draws, as in upstream.
+//!   Linux) the fork's bundled Noto Sans CJK SC Medium draws (phase 4, the
+//!   owner's pick, `render::ra2hd_cjk_face`).
 //! - Each glyph keeps its exact pen and is rasterised by swash at the size
 //!   it draws in window pixels, with coverage anti-aliasing ([`render`]).
 //!   The glyph atlas already keys glyphs by that size; the HD ones also
@@ -28,27 +29,30 @@ use swash::zeno::{Format, Vector};
 use super::RasterGlyph;
 use super::atlas::{GlyphKey, SIZE_STEPS, SUBPIXEL_STEPS};
 
-/// Hiragino Sans GB in macOS's own fonts.
-const HIRAGINO_SANS_GB: &str = "/System/Library/Fonts/Hiragino Sans GB.ttc";
+/// The HD CJK face's baseline shift (`fonts::BundledFont::baseline_shift`).
+pub(super) const CJK_BASELINE_SHIFT: f32 = crate::render::ra2hd_cjk_face::BASELINE_SHIFT;
 
-/// Hiragino's baseline shift (`fonts::BundledFont::baseline_shift`):
-/// GAME.FNT's hanzi centre 4.5 px above its baseline; Hiragino's ideographs
-/// span -0.12..0.88 em, at 15 px centred 5.7 px up.
-pub(super) const CJK_BASELINE_SHIFT: f32 = 1.2;
-
-/// The weight HD CJK text asks for: Hiragino Sans GB W6's.
+/// The weight HD CJK text asks for: Hiragino Sans GB W6's. The bundled Noto
+/// Sans CJK SC Medium (500) is the nearest face its family has.
 pub(super) const CJK_WEIGHT: f32 = 600.0;
 
-/// The owner's CJK face for HD text, Hiragino Sans GB, from the system's
-/// fonts; `None` where the system has none.
-pub(super) fn system_cjk() -> Option<Vec<u8>> {
-    let data = std::fs::read(HIRAGINO_SANS_GB).ok()?;
-    log::info!("HD text: Hiragino Sans GB from {HIRAGINO_SANS_GB}");
-    Some(data)
+/// The owner's CJK face for HD text: Hiragino Sans GB from the system's
+/// fonts, else the fork's bundled Noto Sans CJK SC Medium; `None` in a build
+/// that bundles neither.
+pub(super) fn hd_cjk() -> Option<parley::fontique::Blob<u8>> {
+    use crate::render::ra2hd_cjk_face;
+    use std::sync::Arc;
+    if let Some(data) = ra2hd_cjk_face::system() {
+        log::info!("HD text: Hiragino Sans GB from {}", ra2hd_cjk_face::HIRAGINO_SANS_GB);
+        return Some(parley::fontique::Blob::new(Arc::new(data)));
+    }
+    let data = ra2hd_cjk_face::bundled()?;
+    log::info!("HD text: bundled Noto Sans CJK SC Medium");
+    Some(parley::fontique::Blob::new(Arc::new(data)))
 }
 
 /// The order HD CJK text tries `families`, the faces registered from
-/// [`system_cjk`]: W6 first, the system's hidden interface faces (names
+/// [`hd_cjk`]: W6 first, the system's hidden interface faces (names
 /// starting with a dot) left out.
 pub(super) fn cjk_families(mut families: Vec<String>) -> Vec<String> {
     families.retain(|family| !family.starts_with('.'));

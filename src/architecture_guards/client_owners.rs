@@ -708,6 +708,9 @@ const KEPT_STATICS: &[(&str, &str, usize, Why)] = &[
     // RA2 HD fork: PICTURES, the generated slider pieces' 4x copies, the
     // same pixels for a hash each time they are built (topic 32).
     ("render/ra2hd_campaign_slider.rs", "Mutex", 1, BUILT_ONCE),
+    // RA2 HD fork: DATA, the bundled CJK face's bytes, embedded as
+    // text_engine/fonts.rs embeds upstream's (topic 40).
+    ("render/ra2hd_cjk_face.rs", "other", 1, BUILT_ONCE),
     // RA2 HD fork: PACK, the HD movie pack's manifest, read once from the
     // folder found at start (topic 35).
     ("render/ra2hd_movies/mod.rs", "OnceLock", 1, PROCESS_INPUT),

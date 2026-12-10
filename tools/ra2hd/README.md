@@ -162,9 +162,9 @@ Each topic: what it is for, where it lives, and how to check it still works.
     rasterised anti-aliased at its window size
     (`render/text_engine/hd_text.rs`). Faces, the owner's choice: Noto Sans
     for Latin, Greek and Cyrillic; Hiragino Sans GB W6 for CJK, read from
-    macOS's own fonts and never bundled (elsewhere the bundled Noto Sans CJK
-    draws). Hooks: `render/text_engine/mod.rs` (the font stack, the pen,
-    the raster), `render/bit_font.rs` (`set_hd_text`, the native paths),
+    macOS's own fonts and never bundled (elsewhere the fork's bundled Noto
+    Sans CJK SC Medium draws, topic 40). Hooks:
+    `render/text_engine/mod.rs` (the font stack, the pen, the raster), `render/bit_font.rs` (`set_hd_text`, the native paths),
     `app/frame.rs`, and swash's `render` feature in `Cargo.toml`. Check:
     tests `hd_text`; the HD menu capture above shows smooth text.
 
@@ -268,8 +268,8 @@ Each topic: what it is for, where it lives, and how to check it still works.
     copied by `convert_ui.py result`) with the game's own `TXT_VICTORIOUS`
     or `TXT_LOST` lettered over it in RA2 HD's gold, stroke and shadow, in
     the owner's HD faces (Noto Sans; Hiragino Sans GB W6 read from macOS,
-    bundled Noto Sans CJK elsewhere). The banner is lettered when it first
-    shows and again when the text changes, and sampled linearly. Phase 3
+    the bundled Noto Sans CJK SC Medium elsewhere, topic 40). The banner
+    is lettered when it first shows and again when the text changes, and sampled linearly. Phase 3
     (2026-12-09): campaign missions take it too, lettered with
     `TXT_SCENARIO_WON` / `TXT_SCENARIO_LOST`: the retail `GRFXTXT`
     picture is in the game files' language (the owner saw a Traditional
@@ -909,6 +909,36 @@ Each topic: what it is for, where it lives, and how to check it still works.
     (`campaign_options`). Hook: `app/shell_campaign.rs`
     (`commit_campaign_start`). Check: test
     `a_campaign_starts_one_notch_below_ninety`.
+
+40. **Chinese HD text on Windows** (phase 4, P1, owner 2026-12-10). Where
+    the system has no Hiragino Sans GB (Windows, Linux), HD text drew its
+    Chinese in upstream's bundled Noto Sans CJK SC Regular, a monoline
+    weight fitted to GAME.FNT's 1-pixel hanzi and much lighter than the W6
+    the Mac draws. From a comparison at the game's sizes at 2560x1600
+    (sidebar names, tooltips, dialogs, score page, result banner; Hiragino
+    W6, Microsoft YaHei Bold, Noto Sans CJK SC Medium and Bold, Regular;
+    `phase4/work/p1-cjk-face-sheet.png` and `p1_font_sheet.py` in the
+    RA2HD workspace) the owner picked Noto Sans CJK SC Medium. The fork
+    bundles it (`render/fonts/ra2hd/NotoSansCJKsc-Medium.otf`, unmodified
+    from github.com/notofonts/noto-cjk, SIL OFL 1.1, provenance and hash in
+    that folder's README) and `render/ra2hd_cjk_face.rs` picks the face
+    for HD text, the result banner, the edition page and the cameo names:
+    the system's Hiragino W6, else the bundled Medium. HD text asks for
+    weight 600, so Medium (500) is the nearest face its family holds; with
+    HD text off, upstream's text still asks for 400 and draws Regular. The
+    Medium's ink centres within 0.002 em of Hiragino's over the game's
+    strings, so it takes Hiragino's baseline shift (1.2 native px). The
+    same file draws zh-TW text (the language-specific OTF holds the
+    Traditional glyphs; the text's locale picks its `locl` forms; a
+    zh-TW skirmish capture with the switch shows it). Windows does not
+    read Microsoft YaHei (owner's pick). Test
+    switch: `VERA20K_RA2HD_BUNDLED_CJK=1` skips Hiragino, so a Mac draws
+    what Windows draws. Hooks: `render/mod.rs` (the module),
+    `render/text_engine/mod.rs` (registering `hd_text::hd_cjk`). Code:
+    `render/ra2hd_cjk_face.rs`, `render/text_engine/hd_text.rs`,
+    `render/ra2hd_result_banner.rs` (`face_for`). Check: tests
+    `ra2hd_cjk_face` and `hd_text`; an HD menu capture in zh-CN with the
+    switch logs "HD text: bundled Noto Sans CJK SC Medium".
 
 ## Syncing with upstream
 

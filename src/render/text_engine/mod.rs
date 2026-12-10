@@ -249,10 +249,11 @@ impl TextEngine {
             }
         }
         engine.add_fetched_fonts();
-        // RA2 HD fork, phase 2: HD text's CJK face, where the system has it.
-        if let Some(data) = hd_text::system_cjk() {
+        // RA2 HD fork, phase 2: HD text's CJK face (phase 4: the system's, else
+        // the fork's bundled one).
+        if let Some(blob) = hd_text::hd_cjk() {
             let shift = hd_text::CJK_BASELINE_SHIFT;
-            let families = engine.register(Blob::new(Arc::new(data)), shift, false);
+            let families = engine.register(blob, shift, false);
             engine.hd_cjk_families = hd_text::cjk_families(families);
         }
         engine
@@ -563,7 +564,8 @@ impl TextEngine {
                         class: TextClass| {
             let weight = match class {
                 TextClass::Latin => return,
-                // RA2 HD fork, phase 2: HD CJK in Hiragino Sans GB W6.
+                // RA2 HD fork, phase 2: HD CJK in Hiragino Sans GB W6 (phase 4:
+                // or the bundled Noto Sans CJK SC Medium).
                 TextClass::Cjk if hd_cjk_weight => hd_text::CJK_WEIGHT,
                 TextClass::Cjk => CJK_WEIGHT,
                 TextClass::Other(_) => OTHER_WEIGHT,
