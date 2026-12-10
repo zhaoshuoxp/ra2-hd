@@ -1010,9 +1010,10 @@ a skirmish spawn until upstream fixes it.
    `upstream/main` (stopping if the fork already has it), lists the upstream
    PRs that touch fork files, and merges that tag into a new branch
    `ra2hd/sync-<date>` cut from the current branch (`RA2HD_FORK` to pick
-   another); the merge message names the tag. The fork's `README.md` and
-   `README.zh-CN.md` are kept as they are and upstream's other translated
-   READMEs stay deleted, whatever upstream changed in them (owner,
+   another); the merge message names the tag. The fork's `README.md`
+   (Simplified Chinese, the front page) and `README.en.md` (English) are
+   kept as they are and upstream's translated READMEs, `README.zh-CN.md`
+   among them, stay deleted, whatever upstream changed in them (owner,
    2026-12-10). We merge rather than rebase: one resolution per sync
    instead of one per fork commit per sync, and the fork's commits keep
    their hashes.

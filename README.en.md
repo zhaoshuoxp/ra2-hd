@@ -1,0 +1,133 @@
+# Red Alert 2 HD
+
+<p align="center"><a href="README.md" lang="zh-CN">简体中文</a> · <strong>English</strong></p>
+
+Command & Conquer: Red Alert 2 and Yuri's Revenge with HD art, on macOS and Windows.
+The game runs in a changed version of the [VERA20K](https://github.com/YuriPlanet/vera20k)
+engine, a Rust reimplementation of Yuri's Revenge. Its HD art comes from the
+[Electron RA2 HD](electron/) project (release `0.5`). You need your own copy of the games.
+
+This is a changed version of VERA20K. It is not VERA20K, and the VERA20K developers do not
+support it. It is not affiliated with or endorsed by Electronic Arts.
+
+[![Red Alert 2 HD: HD art, a battle, the widescreen main menu, the campaign missions, a loading screen and the HD sidebar](ra2hd/docs/images/ra2hd-showcase.jpg)](ra2hd/docs/images/ra2hd-showcase.jpg)
+
+## What you get
+
+- **HD art at 2x or 4x**: units, buildings, terrain, trees, ore, bridges, cameos and building
+  pips, picked in **Options → HD Art** (Off, 2x, 4x; Page Up toggles it). Sharp at 178% and 200% zoom.
+- **Both games**: Red Alert 2 and Yuri's Revenge, picked when the app starts. Each has its own
+  splash, intro, menus and campaigns.
+- **Campaigns**: every Allied and Soviet mission of both games, with a mission browser, the three
+  difficulties, save and load.
+- **Skirmish** against the original AI, on wide screens down to 16:10.
+- **HD screens**: main menu, campaign pages, briefings, loading screens, score screens and the
+  victory and defeat banners are redrawn in HD.
+- **HD movies**: KingsZNHONE's HD cutscenes and radar transmissions, with the originals as
+  fallback.
+- **Offline trainer**: credits, build time, heal, invincible, All Technology and more, for
+  offline games only.
+- **Languages**: the game's text in English, Simplified Chinese or Traditional Chinese, with
+  HD Chinese lettering on every screen.
+
+Online and LAN play come from VERA20K and have not been tested with the HD art.
+
+## What you need
+
+- **The games**: your own installed copy of Red Alert 2 and Yuri's Revenge. The EA App, the
+  Steam *Command & Conquer: The Ultimate Collection* and retail CD installs all work. This
+  project ships no EA game files.
+- **macOS**: a Mac with Apple Silicon (M1 or later). Intel Macs are not supported.
+- **Windows**: Windows 10 or 11, 64-bit.
+- **Disk**: about 8 GB for the program and the HD art, and 5.5 GB more for the HD movies.
+
+## Install
+
+Until the v1.0.0 release is published, build from source (see below).
+
+1. Download from the [releases page](https://github.com/zhaoshuoxp/ra2-hd/releases):
+   - the program for your system (`RA2HD-macOS` or `RA2HD-Windows`);
+   - the HD art volumes (`RA2HD-Mod.7z.001`, `.002`, ...), the same for both systems;
+   - optionally the HD movie volumes (`RA2HD-Movies.7z.001`, ...);
+   - `SHA256SUMS.txt`.
+2. Check the downloads against `SHA256SUMS.txt`, then unpack. Open the first volume
+   (`.7z.001`) with 7-Zip on Windows or `7zz x` on macOS; the other volumes are read from the
+   same folder.
+3. Put the unpacked folders where the release notes say, next to the program.
+4. Start the game. On first run it asks for your Red Alert 2 / Yuri's Revenge folder and checks
+   the files it needs.
+
+**macOS**: the app is not notarised, so macOS blocks it the first time. Right-click
+`RA2HD.app`, choose **Open**, then **Open** again. If macOS still refuses, open
+**System Settings → Privacy & Security** and click **Open Anyway**.
+
+**Windows**: SmartScreen may warn about an unknown publisher. Click **More info**, then
+**Run anyway**.
+
+## Build from source
+
+You need [Rust](https://rustup.rs/) 1.97 or later and Git; on macOS also
+`xcode-select --install`, on Windows the Visual Studio C++ build tools. You also need the HD
+art (the unpacked mod volumes from a release).
+
+```sh
+git clone https://github.com/zhaoshuoxp/ra2-hd.git
+cd ra2-hd
+cp config.toml.example config.toml
+# Edit config.toml: set ra2_dir to your game folder.
+cargo build --release --bin vera20k
+```
+
+To build the macOS app and the Windows package from the mod, copy `ra2hd/config.example.toml`
+to `ra2hd/config.toml`, set `mod` to the unpacked mod folder, and run:
+
+```sh
+ra2hd/packaging/build_packages.sh ~/RA2HD-packages --no-build
+```
+
+See [ra2hd/README.md](ra2hd/README.md) for the packaging scripts and the development tools,
+and [tools/ra2hd/README.md](tools/ra2hd/README.md) for every change this project makes to
+VERA20K.
+
+## Repository layout
+
+| Path | What it is |
+| --- | --- |
+| `/` | The VERA20K engine with this project's changes (Rust). |
+| `tools/ra2hd/` | The list of changes to VERA20K, the app builder and the upstream sync script. |
+| `ra2hd/` | Packaging scripts, the tools that made the HD mod, and the project's plans and records. |
+| `electron/` | The earlier Electron RA2 HD project (release `0.5`, tag `electron-v0.5`), kept as it was. |
+
+## Known limits
+
+- macOS builds are Apple Silicon only and ad-hoc signed, not notarised.
+- Online and LAN play are untested with the HD art.
+- The engine is VERA20K's: where VERA20K differs from the original game, this project does too.
+
+## Credits
+
+- **[VERA20K](https://github.com/YuriPlanet/vera20k)** by Halvor Nikolai Rusten and the VERA20K
+  contributors: the engine this project builds on.
+- **Electron RA2 HD** ([`electron/`](electron/)): the source of the HD art. It builds on
+  [huangkaoya/ts-redalert2](https://github.com/huangkaoya/ts-redalert2); see
+  [electron/README.md](electron/README.md).
+- **KingsZNHONE**: the HD movie pack, which its author shared publicly.
+- Through VERA20K: software developed by the [Ares Contributors](LICENSES/Ares.txt), the
+  [Phobos Developers](docs/en/phobos.md#original-project-and-authors) and the
+  [Kratos Authors](docs/en/kratos.md#original-project-and-authors).
+
+## Licence and legal
+
+- **Engine code** (everything outside `electron/`): GPL-3.0 ([LICENSE-GPL](LICENSE-GPL)), with
+  the additional terms and notices in VERA20K's [LEGAL.md](LEGAL.md), which apply to this
+  project as a changed version of VERA20K. Third-party components keep their own licences
+  ([LICENSES/](LICENSES/)).
+- **`electron/`**: under its own [LICENSE](electron/LICENSE). It contains code reconstructed from
+  the Chrono Divide client, which is not licensed under GPL-3.0 or any other open-source licence.
+- **HD art and HD movies**: derived from Electronic Arts' original art and films. They are for
+  personal, non-commercial use by people who own the games. They grant no rights to the
+  original art, and GPL-3.0 does not apply to them.
+- **Game files**: players supply their own Red Alert 2 and Yuri's Revenge files. Command &
+  Conquer and Red Alert are trademarks of Electronic Arts Inc. The game files remain the
+  property of Electronic Arts, and the screenshots show game art owned by Electronic Arts.
+  This project is not affiliated with or endorsed by Electronic Arts.

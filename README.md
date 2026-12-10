@@ -1,133 +1,118 @@
-# Red Alert 2 HD
+# Red Alert 2 HD · 红色警戒 2 高清版
 
-<p align="center"><strong>English</strong> · <a href="README.zh-CN.md" lang="zh-CN">简体中文</a></p>
+<p align="center"><strong>简体中文</strong> · <a href="README.en.md" lang="en">English</a></p>
 
-Command & Conquer: Red Alert 2 and Yuri's Revenge with HD art, on macOS and Windows.
-The game runs in a changed version of the [VERA20K](https://github.com/YuriPlanet/vera20k)
-engine, a Rust reimplementation of Yuri's Revenge. Its HD art comes from the
-[Electron RA2 HD](electron/) project (release `0.5`). You need your own copy of the games.
+在 macOS 和 Windows 上以高清美术游玩《命令与征服：红色警戒 2》和《尤里的复仇》。
+游戏运行在 [VERA20K](https://github.com/YuriPlanet/vera20k) 引擎的修改版上；VERA20K 是用 Rust
+重新实现的《尤里的复仇》引擎。高清美术来自 [Electron RA2 HD](electron/) 项目（release `0.5`）。
+你需要自己拥有这两款游戏。
 
-This is a changed version of VERA20K. It is not VERA20K, and the VERA20K developers do not
-support it. It is not affiliated with or endorsed by Electronic Arts.
+本项目是 VERA20K 的修改版，不是 VERA20K，VERA20K 的开发者不为它提供支持。本项目与
+Electronic Arts 无关，也未获其认可。
 
-[![Red Alert 2 HD: HD art, a battle, the widescreen main menu, the campaign missions, a loading screen and the HD sidebar](ra2hd/docs/images/ra2hd-showcase.jpg)](ra2hd/docs/images/ra2hd-showcase.jpg)
+[![Red Alert 2 HD：高清美术、实机对战、宽屏主菜单、战役选关、载入画面和高清侧边栏](ra2hd/docs/images/ra2hd-showcase.jpg)](ra2hd/docs/images/ra2hd-showcase.jpg)
 
-## What you get
+## 功能
 
-- **HD art at 2x or 4x**: units, buildings, terrain, trees, ore, bridges, cameos and building
-  pips, picked in **Options → HD Art** (Off, 2x, 4x; Page Up toggles it). Sharp at 178% and 200% zoom.
-- **Both games**: Red Alert 2 and Yuri's Revenge, picked when the app starts. Each has its own
-  splash, intro, menus and campaigns.
-- **Campaigns**: every Allied and Soviet mission of both games, with a mission browser, the three
-  difficulties, save and load.
-- **Skirmish** against the original AI, on wide screens down to 16:10.
-- **HD screens**: main menu, campaign pages, briefings, loading screens, score screens and the
-  victory and defeat banners are redrawn in HD.
-- **HD movies**: KingsZNHONE's HD cutscenes and radar transmissions, with the originals as
-  fallback.
-- **Offline trainer**: credits, build time, heal, invincible, All Technology and more, for
-  offline games only.
-- **Languages**: the game's text in English, Simplified Chinese or Traditional Chinese, with
-  HD Chinese lettering on every screen.
+- **2x 或 4x 高清美术**：单位、建筑、地形、树木、矿石、桥梁、建造图标和建筑血格，在
+  **选项 → 高清画面**里选择（关、2x、4x；按 Page Up 切换）。178% 和 200% 缩放下依然清晰。
+- **两款游戏**：启动时选择红色警戒 2 或尤里的复仇，各自有自己的启动画面、片头、菜单和战役。
+- **战役**：两款游戏的盟军和苏军全部任务，带选关、三种难度和存档读档。
+- **遭遇战**：对战原版 AI，支持宽屏，最窄到 16:10。
+- **高清界面**：主菜单、战役页、任务简报、载入画面、结算页以及胜利和失败横幅都重新以高清绘制。
+- **高清过场动画**：KingsZNHONE 的高清过场和雷达通讯影片，缺失时回退到原版影片。
+- **离线修改器**：资金、建造时间、治疗、无敌、全科技等，仅限离线游戏。
+- **语言**：游戏文字可选英文、简体中文或繁体中文，每个界面都有高清中文字体。
 
-Online and LAN play come from VERA20K and have not been tested with the HD art.
+联机和局域网对战来自 VERA20K，尚未在高清美术下测试。
 
-## What you need
+## 需要准备
 
-- **The games**: your own installed copy of Red Alert 2 and Yuri's Revenge. The EA App, the
-  Steam *Command & Conquer: The Ultimate Collection* and retail CD installs all work. This
-  project ships no EA game files.
-- **macOS**: a Mac with Apple Silicon (M1 or later). Intel Macs are not supported.
-- **Windows**: Windows 10 or 11, 64-bit.
-- **Disk**: about 8 GB for the program and the HD art, and 5.5 GB more for the HD movies.
+- **游戏**：你自己安装的红色警戒 2 和尤里的复仇。EA App、Steam 上的
+  《Command & Conquer: The Ultimate Collection》和零售光盘安装都可以。本项目不附带任何 EA 游戏文件。
+- **macOS**：Apple 芯片（M1 及以后）的 Mac。不支持 Intel Mac。
+- **Windows**：64 位 Windows 10 或 11。
+- **磁盘**：程序和高清美术约 8 GB，高清过场动画另需约 5.5 GB。
 
-## Install
+## 安装
 
-Until the v1.0.0 release is published, build from source (see below).
+在 v1.0.0 正式发布之前，请从源码编译（见下文）。
 
-1. Download from the [releases page](https://github.com/zhaoshuoxp/ra2-hd/releases):
-   - the program for your system (`RA2HD-macOS` or `RA2HD-Windows`);
-   - the HD art volumes (`RA2HD-Mod.7z.001`, `.002`, ...), the same for both systems;
-   - optionally the HD movie volumes (`RA2HD-Movies.7z.001`, ...);
-   - `SHA256SUMS.txt`.
-2. Check the downloads against `SHA256SUMS.txt`, then unpack. Open the first volume
-   (`.7z.001`) with 7-Zip on Windows or `7zz x` on macOS; the other volumes are read from the
-   same folder.
-3. Put the unpacked folders where the release notes say, next to the program.
-4. Start the game. On first run it asks for your Red Alert 2 / Yuri's Revenge folder and checks
-   the files it needs.
+1. 从 [releases 页面](https://github.com/zhaoshuoxp/ra2-hd/releases)下载：
+   - 你的系统对应的程序（`RA2HD-macOS` 或 `RA2HD-Windows`）；
+   - 高清美术分卷（`RA2HD-Mod.7z.001`、`.002` ……），两个系统共用；
+   - 可选的高清过场动画分卷（`RA2HD-Movies.7z.001` ……）；
+   - `SHA256SUMS.txt`。
+2. 用 `SHA256SUMS.txt` 校验下载的文件，然后解压。在 Windows 上用 7-Zip 打开第一个分卷
+   （`.7z.001`），在 macOS 上用 `7zz x`；其余分卷会从同一文件夹自动读取。
+3. 按 release 说明把解压出的文件夹放到程序旁边。
+4. 启动游戏。第一次运行时，它会让你选择红色警戒 2 / 尤里的复仇的安装文件夹，并检查所需的文件。
 
-**macOS**: the app is not notarised, so macOS blocks it the first time. Right-click
-`RA2HD.app`, choose **Open**, then **Open** again. If macOS still refuses, open
-**System Settings → Privacy & Security** and click **Open Anyway**.
+**macOS**：程序没有经过公证，所以第一次打开会被 macOS 拦下。右键点击 `RA2HD.app`，选择
+**打开**，再点一次**打开**。如果仍被拒绝，打开**系统设置 → 隐私与安全性**，点击**仍要打开**。
 
-**Windows**: SmartScreen may warn about an unknown publisher. Click **More info**, then
-**Run anyway**.
+**Windows**：SmartScreen 可能会提示未知发布者。点击**更多信息**，再点击**仍要运行**。
 
-## Build from source
+## 从源码编译
 
-You need [Rust](https://rustup.rs/) 1.97 or later and Git; on macOS also
-`xcode-select --install`, on Windows the Visual Studio C++ build tools. You also need the HD
-art (the unpacked mod volumes from a release).
+需要 [Rust](https://rustup.rs/) 1.97 或更高版本和 Git；macOS 上还要运行
+`xcode-select --install`，Windows 上需要 Visual Studio C++ 生成工具。另外需要高清美术（从
+release 下载并解压的 mod 分卷）。
 
 ```sh
 git clone https://github.com/zhaoshuoxp/ra2-hd.git
 cd ra2-hd
 cp config.toml.example config.toml
-# Edit config.toml: set ra2_dir to your game folder.
+# 编辑 config.toml，把 ra2_dir 设为你的游戏文件夹。
 cargo build --release --bin vera20k
 ```
 
-To build the macOS app and the Windows package from the mod, copy `ra2hd/config.example.toml`
-to `ra2hd/config.toml`, set `mod` to the unpacked mod folder, and run:
+要用 mod 打出 macOS app 和 Windows 包，把 `ra2hd/config.example.toml` 复制为
+`ra2hd/config.toml`，把 `mod` 设为解压后的 mod 文件夹，然后运行：
 
 ```sh
 ra2hd/packaging/build_packages.sh ~/RA2HD-packages --no-build
 ```
 
-See [ra2hd/README.md](ra2hd/README.md) for the packaging scripts and the development tools,
-and [tools/ra2hd/README.md](tools/ra2hd/README.md) for every change this project makes to
-VERA20K.
+打包脚本和开发工具见 [ra2hd/README.md](ra2hd/README.md)，本项目对 VERA20K 的每一项改动见
+[tools/ra2hd/README.md](tools/ra2hd/README.md)（英文）。
 
-## Repository layout
+## 仓库结构
 
-| Path | What it is |
+| 路径 | 内容 |
 | --- | --- |
-| `/` | The VERA20K engine with this project's changes (Rust). |
-| `tools/ra2hd/` | The list of changes to VERA20K, the app builder and the upstream sync script. |
-| `ra2hd/` | Packaging scripts, the tools that made the HD mod, and the project's plans and records. |
-| `electron/` | The earlier Electron RA2 HD project (release `0.5`, tag `electron-v0.5`), kept as it was. |
+| `/` | 加上本项目改动的 VERA20K 引擎（Rust）。 |
+| `tools/ra2hd/` | 对 VERA20K 的改动清单、app 打包脚本和上游同步脚本。 |
+| `ra2hd/` | 打包脚本、制作高清 mod 的工具，以及本项目的计划和记录。 |
+| `electron/` | 之前的 Electron RA2 HD 项目（release `0.5`，标签 `electron-v0.5`），原样保留。 |
 
-## Known limits
+## 已知限制
 
-- macOS builds are Apple Silicon only and ad-hoc signed, not notarised.
-- Online and LAN play are untested with the HD art.
-- The engine is VERA20K's: where VERA20K differs from the original game, this project does too.
+- macOS 版只支持 Apple 芯片，只做了临时签名，没有公证。
+- 联机和局域网对战没有在高清美术下测试。
+- 引擎是 VERA20K 的：VERA20K 与原版游戏不同的地方，本项目也一样。
 
-## Credits
+## 致谢
 
-- **[VERA20K](https://github.com/YuriPlanet/vera20k)** by Halvor Nikolai Rusten and the VERA20K
-  contributors: the engine this project builds on.
-- **Electron RA2 HD** ([`electron/`](electron/)): the source of the HD art. It builds on
-  [huangkaoya/ts-redalert2](https://github.com/huangkaoya/ts-redalert2); see
-  [electron/README.md](electron/README.md).
-- **KingsZNHONE**: the HD movie pack, which its author shared publicly.
-- Through VERA20K: software developed by the [Ares Contributors](LICENSES/Ares.txt), the
-  [Phobos Developers](docs/en/phobos.md#original-project-and-authors) and the
-  [Kratos Authors](docs/en/kratos.md#original-project-and-authors).
+- **[VERA20K](https://github.com/YuriPlanet/vera20k)**，作者 Halvor Nikolai Rusten 和 VERA20K
+  贡献者：本项目所基于的引擎。
+- **Electron RA2 HD**（[`electron/`](electron/)）：高清美术的来源。它基于
+  [huangkaoya/ts-redalert2](https://github.com/huangkaoya/ts-redalert2)，详见
+  [electron/README.md](electron/README.md)。
+- **KingsZNHONE**：高清过场动画包，由作者公开分享。
+- 通过 VERA20K 包含：[Ares Contributors](LICENSES/Ares.txt)、
+  [Phobos Developers](docs/en/phobos.md#original-project-and-authors) 和
+  [Kratos Authors](docs/en/kratos.md#original-project-and-authors) 开发的软件。
 
-## Licence and legal
+## 许可与法律声明
 
-- **Engine code** (everything outside `electron/`): GPL-3.0 ([LICENSE-GPL](LICENSE-GPL)), with
-  the additional terms and notices in VERA20K's [LEGAL.md](LEGAL.md), which apply to this
-  project as a changed version of VERA20K. Third-party components keep their own licences
-  ([LICENSES/](LICENSES/)).
-- **`electron/`**: under its own [LICENSE](electron/LICENSE). It contains code reconstructed from
-  the Chrono Divide client, which is not licensed under GPL-3.0 or any other open-source licence.
-- **HD art and HD movies**: derived from Electronic Arts' original art and films. They are for
-  personal, non-commercial use by people who own the games. They grant no rights to the
-  original art, and GPL-3.0 does not apply to them.
-- **Game files**: players supply their own Red Alert 2 and Yuri's Revenge files. Command &
-  Conquer and Red Alert are trademarks of Electronic Arts Inc. The game files remain the
-  property of Electronic Arts, and the screenshots show game art owned by Electronic Arts.
-  This project is not affiliated with or endorsed by Electronic Arts.
+- **引擎代码**（`electron/` 以外的全部内容）：GPL-3.0（[LICENSE-GPL](LICENSE-GPL)），并适用
+  VERA20K 的 [LEGAL.md](LEGAL.md) 中的附加条款和声明，因为本项目是 VERA20K 的修改版。第三方组件
+  保留各自的许可证（[LICENSES/](LICENSES/)）。
+- **`electron/`**：适用其自己的 [LICENSE](electron/LICENSE)。其中包含从 Chrono Divide 客户端重建的
+  代码，这部分不以 GPL-3.0 或任何其他开源许可证授权。
+- **高清美术和高清过场动画**：由 Electronic Arts 的原版美术和影片衍生而来，仅供拥有正版游戏的
+  玩家个人、非商业使用。它们不授予对原版美术的任何权利，也不适用 GPL-3.0。
+- **游戏文件**：玩家自行提供红色警戒 2 和尤里的复仇的文件。Command & Conquer 和 Red Alert 是
+  Electronic Arts Inc. 的商标。游戏文件仍归 Electronic Arts 所有，截图中的游戏美术归
+  Electronic Arts 所有。本项目与 Electronic Arts 无关，也未获其认可。

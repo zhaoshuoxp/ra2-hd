@@ -17,10 +17,11 @@ repo="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$repo"
 # The branch to sync: the current one (main on the owner's repository).
 fork="${RA2HD_FORK:-$(git rev-parse --abbrev-ref HEAD)}"
-# Upstream's READMEs: the fork keeps its own English and Chinese ones and
-# drops the other translations (owner, 2026-12-10).
-own_readmes="README.md README.zh-CN.md"
-dropped_readmes="README.ar.md README.de.md README.es.md README.ko.md README.ru.md README.sv.md
+# Upstream's READMEs: the fork keeps its own, README.md in Simplified
+# Chinese (the repository's front page) and README.en.md in English, and
+# drops upstream's translations (owner, 2026-12-10).
+own_readmes="README.md README.en.md"
+dropped_readmes="README.zh-CN.md README.ar.md README.de.md README.es.md README.ko.md README.ru.md README.sv.md
   README.th.md README.tr.md README.vi.md README.zh-TW.md"
 bench="${RA2HD_BENCH:-$HOME/RA2HD-Phase2-Bench}"
 runs="${RA2HD_RUNS:-$HOME/RA2HD/phase1/work/runs.noindex/sync}"

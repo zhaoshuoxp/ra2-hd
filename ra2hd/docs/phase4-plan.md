@@ -170,10 +170,18 @@ Done 2026-12-10 by the owner-approved list, `docs/phase4-cleanup-inventory.md`
   would try to publish a dev release); P6 turns on what it needs.
   `main` is replaced after the P5 READMEs are on the branch.
 
+- Closed 2026-12-10 on the owner's OK: the repository's Actions turned
+  off (Settings, `actions/permissions` enabled=false), then `main`
+  replaced by `ra2hd/rehome` at `d8a744d07` (a fast-forward: the old
+  `main`, `0c859426e`, is in the new history). Tags and release `0.5`
+  untouched; the `ra2hd/rehome` branch kept on GitHub.
+
 ### P5. README (English and Chinese)
 
 - `README.md` (English) and `README.zh-CN.md` (Simplified Chinese),
-  linked to each other at the top.
+  linked to each other at the top. Done 2026-12-10; the owner then made
+  Simplified Chinese the front page: `README.md` is Chinese and the
+  English one is `README.en.md`.
 - Contents: what it is (Red Alert 2 and Yuri's Revenge in the VERA20K
   engine with HD art); credit to VERA20K (link, licence, the fork's
   changes in `tools/ra2hd/README.md`); the HD art comes from the owner's
