@@ -72,7 +72,7 @@ impl SidebarCameoAtlas {
 
     /// RA2 HD fork: letter each cameo's name, `name` its type's text, over
     /// its HD picture in the HD sidebar copy (`render::ra2hd_cameo_names`).
-    pub(crate) fn name_cameos(&mut self, name: impl Fn(&str, bool) -> Option<String>) {
+    pub(crate) fn name_cameos(&mut self, name: impl Fn(&str, bool) -> Option<(u8, String)>) {
         let size = [self.texture.width, self.texture.height];
         let entry = |superweapon: bool| {
             move |(type_id, entry): (&String, &SidebarCameoEntry)| {

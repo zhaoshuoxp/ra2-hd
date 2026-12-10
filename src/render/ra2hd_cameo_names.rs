@@ -45,19 +45,32 @@ const OUTLINE: f32 = 0.75;
 
 /// Each atlas piece's name, from the cameos' entries: `pieces` are the
 /// atlas's piece rectangles, `entries` each named cameo's `(type, uv origin,
-/// canvas size, crop origin)` with the atlas's size, `name` a type's text.
+/// canvas size, crop origin)` with the atlas's size, `name` a type's rank and
+/// text. Retail shares one cameo between types (the Aircraft Carrier's with
+/// the campaign-only Vladimir's Dreadnought, the Demolition Truck's with the
+/// civilian truck), so a piece takes the name of its lowest-ranked claimants
+/// (the buildable ones), whatever order the atlas's maps give; when those
+/// disagree (the placeholder cameo every unpictured type shows), it takes
+/// none.
 pub(crate) fn piece_names(
     pieces: &[[u32; 4]],
     atlas_size: [u32; 2],
     entries: impl Iterator<Item = (String, [f32; 2], [f32; 2], [f32; 2])>,
-    name: impl Fn(&str) -> Option<String>,
+    name: impl Fn(&str) -> Option<(u8, String)>,
 ) -> Vec<Option<CameoName>> {
+    struct Held {
+        rank: u8,
+        type_id: String,
+        name: CameoName,
+        disputed: bool,
+    }
     let index: HashMap<[u32; 2], usize> = pieces
         .iter()
         .enumerate()
         .map(|(i, piece)| ([piece[0], piece[1]], i))
         .collect();
-    let mut names = vec![None; pieces.len()];
+    let mut held: Vec<Option<Held>> = Vec::new();
+    held.resize_with(pieces.len(), || None);
     for (type_id, uv_origin, canvas_size, crop_origin) in entries {
         let at = [
             (uv_origin[0] * atlas_size[0] as f32).round() as u32,
@@ -66,22 +79,41 @@ pub(crate) fn piece_names(
         let Some(&piece) = index.get(&at) else {
             continue;
         };
-        if names[piece].is_some() {
-            continue;
-        }
-        let Some(text) = name(&type_id).map(|text| text.trim().to_owned()) else {
+        let Some((rank, text)) = name(&type_id).map(|(rank, text)| (rank, text.trim().to_owned()))
+        else {
             continue;
         };
         if text.is_empty() {
             continue;
         }
-        names[piece] = Some(CameoName {
+        let mut disputed = false;
+        if let Some(other) = &mut held[piece] {
+            if other.rank < rank {
+                continue;
+            }
+            if other.rank == rank {
+                disputed = other.disputed || other.name.text != text;
+                if other.type_id <= type_id {
+                    other.disputed = disputed;
+                    continue;
+                }
+            }
+        }
+        let name = CameoName {
             text,
             canvas_origin: [-crop_origin[0], -crop_origin[1]],
             canvas_size,
+        };
+        held[piece] = Some(Held {
+            rank,
+            type_id,
+            name,
+            disputed,
         });
     }
-    names
+    held.into_iter()
+        .map(|held| held.filter(|held| !held.disputed).map(|held| held.name))
+        .collect()
 }
 
 /// The side words a cameo name starts with that the cameo leaves out to
@@ -345,10 +377,38 @@ mod ra2hd_cameo_names_tests {
             ("NONE".to_owned(), [0.25, 0.0], [60.0, 48.0], [0.0, 0.0]),
         ];
         let names = piece_names(&pieces, [120, 48], entries.into_iter(), |id| {
-            Some(format!(" {id} name "))
+            Some((0, format!(" {id} name ")))
         });
         assert_eq!(names[0].as_ref().unwrap().text, "MTNK name");
         assert_eq!(names[1].as_ref().unwrap().canvas_origin, [0.0, -2.0]);
+    }
+
+    #[test]
+    fn a_shared_cameo_takes_its_buildable_types_name() {
+        let pieces = [[0, 0, 60, 48]];
+        let entry = |id: &str| (id.to_owned(), [0.0, 0.0], [60.0, 48.0], [0.0, 0.0]);
+        let rank = |id: &str| match id {
+            "CARRIER" | "DTRUCK" => 0,
+            _ => 1,
+        };
+        for order in [["VLAD", "CARRIER"], ["CARRIER", "VLAD"]] {
+            let names = piece_names(&pieces, [60, 48], order.map(entry).into_iter(), |id| {
+                Some((rank(id), id.to_owned()))
+            });
+            assert_eq!(names[0].as_ref().unwrap().text, "CARRIER");
+        }
+        for order in [["DOG", "YDOG"], ["YDOG", "DOG"]] {
+            let names = piece_names(&pieces, [60, 48], order.map(entry).into_iter(), |_| {
+                Some((0, "Attack Dog".to_owned()))
+            });
+            assert_eq!(names[0].as_ref().unwrap().text, "Attack Dog");
+        }
+        for order in [["TRUCKB", "TRUCKA", "BUS"], ["BUS", "TRUCKA", "TRUCKB"]] {
+            let names = piece_names(&pieces, [60, 48], order.map(entry).into_iter(), |id| {
+                Some((rank(id), id.to_owned()))
+            });
+            assert!(names[0].is_none());
+        }
     }
 
     #[test]

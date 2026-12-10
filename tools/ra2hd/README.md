@@ -364,7 +364,14 @@ Each topic: what it is for, where it lives, and how to check it still works.
     `app/loading/init_helpers.rs` (the names from the rules and the
     string table; superweapons are looked up case-blind, as the atlas
     keys them in upper case), `render/ra2hd_result_banner.rs` (the shared lettering
-    helpers). Check: tests `ra2hd_cameo_names` and `sidebar_smoothing`; a
+    helpers). Retail shares one cameo between types (the Aircraft
+    Carrier's with Vladimir's Dreadnought, the Demolition Truck's with the
+    civilian truck): a piece takes the name of the claimants with TechLevel
+    0-10 (a superweapon with its own picture), never the first the atlas's
+    maps give, and no name when they disagree (the placeholder cameo every
+    unpictured type shows; a label the string table lacks names nothing)
+    (owner, 2026-12-09). Check: tests `ra2hd_cameo_names` and
+    `sidebar_smoothing`; a
     hidden single-player run of `phase2/tools/make_base_map.py`'s map in
     English and Chinese shows the names on the build icons; the same map
     without the Construction Yard, Barracks and War Factory and with a

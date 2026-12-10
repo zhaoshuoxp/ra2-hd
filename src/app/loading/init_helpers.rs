@@ -733,16 +733,28 @@ pub(crate) fn finish_presentation_assets(
     if let Some(atlas) = sidebar_cameo_atlas.as_mut() {
         atlas.name_cameos(|type_id, superweapon| {
             use crate::rules::object_type::ObjectCategory;
-            let (ui_name, person) = if superweapon {
-                (rules.super_weapon(type_id)?.ui_name.as_deref(), false)
+            // A shared cameo goes by its buildable type (TechLevel 0-10), a
+            // superweapon by its own picture, not the placeholder.
+            let (ui_name, person, rank) = if superweapon {
+                let weapon = rules.super_weapon(type_id)?;
+                let placeholder = weapon
+                    .sidebar_image
+                    .as_deref()
+                    .is_none_or(|image| image.eq_ignore_ascii_case("XXXXICON"));
+                (weapon.ui_name.as_deref(), false, u8::from(placeholder))
             } else {
                 let object = rules.object(type_id)?;
                 let person = object.category == ObjectCategory::Infantry;
-                (object.ui_name.as_deref(), person)
+                let rank = u8::from(!(0..=10).contains(&object.tech_level));
+                (object.ui_name.as_deref(), person, rank)
             };
             let text = crate::assets::csf_file::type_ui_name(ui_name?.into(), csf.as_ref());
+            // A label the string table lacks names nothing.
+            if text.starts_with("MISSING:") {
+                return None;
+            }
             let short = crate::render::ra2hd_cameo_names::short_name(text.trim(), person);
-            Some(short.to_owned())
+            Some((rank, short.to_owned()))
         });
     }
     let match_layout_ini = read_match_layouts(asset_manager);
