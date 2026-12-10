@@ -1,0 +1,10 @@
+# SOV04S probe: untouched to see whether the Allied invasion destroys
+# every Player object, the lighthouse lamp included.
+1000:Probe
+6000:Census:Player House
+12000:Census:Player House
+18000:Census:Player House
+24000:Census:Player House
+30000:Census:Player House
+36000:Census:Player House
+42000:Census:Player House

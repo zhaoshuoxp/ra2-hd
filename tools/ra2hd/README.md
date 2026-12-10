@@ -917,8 +917,8 @@ Each topic: what it is for, where it lives, and how to check it still works.
     the Mac draws. From a comparison at the game's sizes at 2560x1600
     (sidebar names, tooltips, dialogs, score page, result banner; Hiragino
     W6, Microsoft YaHei Bold, Noto Sans CJK SC Medium and Bold, Regular;
-    `phase4/work/p1-cjk-face-sheet.png` and `p1_font_sheet.py` in the
-    RA2HD workspace) the owner picked Noto Sans CJK SC Medium. The fork
+    `ra2hd/tools/phase4/p1_font_sheet.py`; the sheet itself stays in the
+    owner's work tree) the owner picked Noto Sans CJK SC Medium. The fork
     bundles it (`render/fonts/ra2hd/NotoSansCJKsc-Medium.otf`, unmodified
     from github.com/notofonts/noto-cjk, SIL OFL 1.1, provenance and hash in
     that folder's README) and `render/ra2hd_cjk_face.rs` picks the face
@@ -939,6 +939,23 @@ Each topic: what it is for, where it lives, and how to check it still works.
     `render/ra2hd_result_banner.rs` (`face_for`). Check: tests
     `ra2hd_cjk_face` and `hd_text`; an HD menu capture in zh-CN with the
     switch logs "HD text: bundled Noto Sans CJK SC Medium".
+41. **One repository: `ra2hd/`** (phase 4, P3, 2026-12-10). The tools,
+    records and packaging scripts of phases 0-4, which lived beside the
+    fork in the owner's work tree, are in the fork's own top-level folder
+    `ra2hd/` (`ra2hd/README.md`): `tools/phase0`-`phase4` (the converters,
+    art fixes, capture and mission scripts, as they were, with their
+    machine paths replaced), `docs/` (the phase plans and records; its
+    README maps the paths they name), and `packaging/`. Paths come from
+    `ra2hd/tools/ra2hd_paths.py`: environment `RA2HD_<KEY>`, else
+    `ra2hd/config.toml` (gitignored, from `config.example.toml`), else
+    defaults inside the gitignored `ra2hd/work`. The tools are a record,
+    not a build step (owner, 2026-12-10): the repository holds the code,
+    the mod ships as release volumes, and `packaging/build_packages.sh`
+    writes `RA2HD.app` and the Windows package from this source and that
+    mod; `check_repo.py` refuses files over 50 MB and retail file
+    names among the fork's files (`git diff --name-only v0.4.7`). Nothing
+    under `ra2hd/` is engine code; `build_app.sh` now takes its default
+    mod from the config.
 
 ## Syncing with upstream
 

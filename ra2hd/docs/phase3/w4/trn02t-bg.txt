@@ -1,0 +1,2 @@
+TRN02T result=won frames=24122 springs=211 triggers=29 variables=0 dir=/Users/Aone/RA2HD/phase3/work/runs.noindex/mission-TRN02T-normal-20261208-215004
+TRN02T result=lost frames=13626 springs=31 triggers=25 variables=1 dir=/Users/Aone/RA2HD/phase3/work/runs.noindex/mission-TRN02T-normal-20261208-215643

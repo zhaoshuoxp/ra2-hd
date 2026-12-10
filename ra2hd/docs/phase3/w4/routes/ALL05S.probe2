@@ -1,0 +1,16 @@
+500:Reveal
+510:Select:TANY
+511:Protect
+515:Select:SPY
+516:Protect
+600:Select:TANY
+601:ClickCell:104/106
+1400:Select:TANY
+1401:ClickCell:102/98
+1800:Select:SPY
+1801:ClickCell:100/94
+2400:Census:Spies House
+2400:Census:Tanya House
+3000:Census:Spies House
+3000:Census:Tanya House
+3600:Probe

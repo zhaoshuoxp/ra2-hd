@@ -1,0 +1,18 @@
+# ALL10S probe: untouched, census of the three Soviet houses.
+900:Reveal
+3000:Census:BadGuy1 House
+3000:Census:BadGuy2 House
+3000:Census:BadGuy3 House
+3000:Census:Player House
+8000:Census:BadGuy1 House
+8000:Census:BadGuy2 House
+8000:Census:BadGuy3 House
+8000:Census:Player House
+14000:Census:BadGuy1 House
+14000:Census:BadGuy2 House
+14000:Census:BadGuy3 House
+14000:Census:Player House
+20000:Census:BadGuy1 House
+20000:Census:BadGuy2 House
+20000:Census:BadGuy3 House
+20000:Census:Player House

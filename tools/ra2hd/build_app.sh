@@ -11,8 +11,8 @@
 # the languages and VERA's terrain inside the program, so nothing else is
 # needed. The mod is cloned (APFS copy-on-write), which costs no space.
 #
-# Environment: RA2HD_MOD, the mod folder to ship (default
-# ~/RA2HD/phase1/mod/RA2HD).
+# Environment: RA2HD_MOD, the mod folder to ship (default: the `mod` path of
+# ra2hd/config.toml, see ra2hd/tools/ra2hd_paths.py).
 #
 # Never run this while the owner runs a benchmark or a test on this Mac.
 set -euo pipefail
@@ -23,7 +23,7 @@ if [ "${1:-}" = --no-build ]; then
   shift
 fi
 out="${1:-$HOME/RA2HD-Phase2}"
-mod="${RA2HD_MOD:-$HOME/RA2HD/phase1/mod/RA2HD}"
+mod="${RA2HD_MOD:-$(python3 "$repo/ra2hd/tools/ra2hd_paths.py" mod)}"
 [ -f "$mod/artmd.ini" ] || { echo "no mod at $mod" >&2; exit 1; }
 
 cd "$repo"

@@ -1,0 +1,8 @@
+# SOV09U probe: who owns what after the opening.
+1100:Census:Africans
+1101:Census:French
+1102:Census:Confederation
+1103:Census:Russians
+1500:Reveal
+2000:Census:French
+2001:Census:Africans

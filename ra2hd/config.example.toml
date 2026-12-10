@@ -1,0 +1,17 @@
+# RA2 HD paths. Copy to ra2hd/config.toml (gitignored) and adjust.
+# Each key can also be set by an environment variable RA2HD_<KEY>.
+# See ra2hd/tools/ra2hd_paths.py for what each one is.
+
+[paths]
+# Packaging (packaging/build_packages.sh): the HD mod folder (the release's
+# mod volumes, joined and unpacked) and, if you have it, the HD movie pack.
+mod = "~/RA2HD/mod/RA2HD"
+# movies = "~/RA2HD/RA2HD-Movies"
+
+# Only for the development tools in ra2hd/tools (records of how the mod
+# was made): the Electron RA2 HD checkout and a retail game folder.
+# electron = "~/src/ra2-hd"
+# resources = "~/src/ra2-hd/.local"   # default <electron>/.local
+# game = "~/Games/RA2"
+# work = "ra2hd/work"                 # default, inside this repository
+# bench = "<work>/bench"

@@ -1,0 +1,26 @@
+# SOV09U loss: `Pres is Dead` (the President destroyed) is a loss. The
+# Africans' IFV force-fires the President PRES 63/60.
+# Trainer (logged): Reveal; Protect on the IFV.
+1100:Reveal
+1101:Select:FV
+1102:Protect
+1200:Select:FV
+1201:ForceClick:PRES/0
+1500:Select:FV
+1501:ForceClick:PRES/0
+1800:Select:FV
+1801:ForceClick:PRES/0
+2100:Select:FV
+2101:ForceClick:PRES/0
+2400:Select:FV
+2401:ForceClick:PRES/0
+2700:Select:FV
+2701:ForceClick:PRES/0
+3000:Select:FV
+3001:ForceClick:PRES/0
+3300:Select:FV
+3301:ForceClick:PRES/0
+3600:Select:FV
+3601:ForceClick:PRES/0
+3900:Select:FV
+3901:ForceClick:PRES/0

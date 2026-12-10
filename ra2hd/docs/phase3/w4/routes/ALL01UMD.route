@@ -1,0 +1,148 @@
+# ALL01UMD (New York: the Time Machine). Input unlocks at 1470
+# (`Return_Control`). The IFV FV unloads its engineer and five more are
+# built; they capture the power plants CAPOWR03/04 (119-121/146) and then
+# CAPOWR07/08 (125/81-83): `Power_Online` (locals 49 and 58) starts the
+# timer, the time machine jumps (`Really_Play_Movie`, movie 4) and Yuri's
+# side rebuilds the Psychic Dominator YAPPPT 46/69 on Alcatraz. Every unit
+# attacks the Soviet2House armour (`Send_Armor`), six IFVs drive under the
+# Kirov at 81/106 (an Attack click lands on the ground cell below an
+# aircraft), and `Apocs_Gone` brings Tanya in (`Enter_Tanya`). She swims
+# to Alcatraz (77/102, 63/96, 54/63, 50/63), plants C4 on the reactor
+# NANRCT 55/72 and then on YAPPPT: `Check_New_Dom` (event 61: no YAPPPT),
+# `WeWin`.
+# A click on YAPPPT while the reactor and its conscripts stand leaves her
+# on Guard (the Sabotage order is accepted, then dropped); once the
+# reactor is gone it goes through.
+# Trainer (logged): Reveal, Invincible, Add Credits x2, Instant Build,
+# Fast Units at 1500-1505; Protect on the engineers and Tanya.
+1500:Reveal
+1501:Invincible
+1502:AddCredits
+1503:AddCredits
+1504:InstantBuild
+1505:FastUnits
+1520:Select:FV
+1521:CommandBar:4
+1510:Build:ENGINEER
+1513:Build:ENGINEER
+1516:Build:ENGINEER
+1519:Build:ENGINEER
+1522:Build:ENGINEER
+1525:Build:ENGINEER
+1700:Select:ENGINEER/0
+1700:Protect
+1701:Attack:PowerHouse/CAPOWR03
+1702:Select:ENGINEER/1
+1702:Protect
+1703:Attack:PowerHouse/CAPOWR04
+2100:Select:ENGINEER/0
+2100:Protect
+2101:Attack:PowerHouse/CAPOWR03
+2102:Select:ENGINEER/1
+2102:Protect
+2103:Attack:PowerHouse/CAPOWR04
+2500:Select:ENGINEER/0
+2500:Protect
+2501:Attack:PowerHouse/CAPOWR03
+2502:Select:ENGINEER/1
+2502:Protect
+2503:Attack:PowerHouse/CAPOWR04
+3800:Select:ENGINEER/0
+3800:Protect
+3801:Attack:PowerHouse/CAPOWR07
+3802:Select:ENGINEER/1
+3802:Protect
+3803:Attack:PowerHouse/CAPOWR08
+4200:Select:ENGINEER/0
+4200:Protect
+4201:Attack:PowerHouse/CAPOWR07
+4202:Select:ENGINEER/1
+4202:Protect
+4203:Attack:PowerHouse/CAPOWR08
+4600:Select:ENGINEER/0
+4600:Protect
+4601:Attack:PowerHouse/CAPOWR07
+4602:Select:ENGINEER/1
+4602:Protect
+4603:Attack:PowerHouse/CAPOWR08
+5200:Build:FV
+5205:Build:FV
+5210:Build:FV
+5215:Build:FV
+5220:Build:FV
+5225:Build:FV
+7200:SelectAll
+7201:Attack:Soviet2House
+7600:SelectAll
+7601:Attack:Soviet2House
+8000:SelectAll
+8001:Attack:Soviet2House
+8500:Select:FV
+8501:ClickCell:83/107
+8900:Select:FV
+8901:ClickCell:83/107
+9300:Select:FV
+9301:ClickCell:83/107
+9700:Select:FV
+9701:ClickCell:83/107
+9600:Select:TANY
+9600:Protect
+9601:ClickCell:77/102
+10400:Select:TANY
+10401:ClickCell:63/96
+11400:Select:TANY
+11401:ClickCell:54/63
+12400:Select:TANY
+12401:ClickCell:50/63
+13000:Select:TANY
+13000:Protect
+13001:Attack:Confederation/NANRCT
+13800:Select:TANY
+13801:Attack:Confederation/NANRCT
+14600:Select:TANY
+14600:Protect
+14601:Attack:Confederation/YAPPPT
+15000:Select:TANY
+15000:Protect
+15001:Attack:Confederation/YAPPPT
+15400:Select:TANY
+15400:Protect
+15401:Attack:Confederation/YAPPPT
+15800:Select:TANY
+15800:Protect
+15801:Attack:Confederation/YAPPPT
+16200:Select:TANY
+16200:Protect
+16201:Attack:Confederation/YAPPPT
+16600:Select:TANY
+16600:Protect
+16601:Attack:Confederation/YAPPPT
+17000:Select:TANY
+17000:Protect
+17001:Attack:Confederation/YAPPPT
+17400:Select:TANY
+17400:Protect
+17401:Attack:Confederation/YAPPPT
+17800:Select:TANY
+17800:Protect
+17801:Attack:Confederation/YAPPPT
+18200:Select:TANY
+18200:Protect
+18201:Attack:Confederation/YAPPPT
+18600:Select:TANY
+18600:Protect
+18601:Attack:Confederation/YAPPPT
+19000:Select:TANY
+19000:Protect
+19001:Attack:Confederation/YAPPPT
+19400:Select:TANY
+19400:Protect
+19401:Attack:Confederation/YAPPPT
+19800:Select:TANY
+19800:Protect
+19801:Attack:Confederation/YAPPPT
+6000:Census:Confederation
+9000:Census:Confederation
+13000:Census:Confederation
+15000:Census:Confederation
+17000:Census:Confederation

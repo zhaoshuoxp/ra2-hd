@@ -1,0 +1,1199 @@
+# ALL05UMD: `It's Over Part 1/2` (event 11: every BadGuy1 / BadGuy2
+# object destroyed, units too) set locals 12 and 13; `Player Wins`
+# waits for both. The base builds a War Factory and Grizzly tanks MTNK;
+# every 300 frames the tanks attack the nearest BadGuy1 object, else the
+# nearest BadGuy2 object (`Attack:<house>/@object`; the last click that
+# finds an object wins), and the destroyers and dolphins hunt BadGuy2's
+# boomer submarine BSUB and its shipyards. Trainer (logged): Reveal,
+# Invincible, Add Credits x3, Instant Build, Fast Units, Full Power,
+# Damage Boost from 1500 (the opening
+# input lock ends near 1455).
+1500:Reveal
+1501:Invincible
+1502:AddCredits
+1503:AddCredits
+1504:AddCredits
+1505:InstantBuild
+1506:FastUnits
+1507:FullPower
+1508:DamageBoost
+1520:Build:GAWEAP
+1550:Place:GAWEAP
+2100:Build:GAWEAP
+2130:Place:GAWEAP
+1500:Build:GAWEAP
+1530:Place:GAWEAP
+2100:Build:GAWEAP
+2130:Place:GAWEAP
+1600:Build:MTNK
+1608:Build:MTNK
+1616:Build:MTNK
+1624:Build:MTNK
+1632:Build:MTNK
+2200:Build:MTNK
+2208:Build:MTNK
+2216:Build:MTNK
+2224:Build:MTNK
+2232:Build:MTNK
+2240:Build:MTNK
+3000:Build:MTNK
+3008:Build:MTNK
+3016:Build:MTNK
+3024:Build:MTNK
+3032:Build:MTNK
+3040:Build:MTNK
+5000:Build:MTNK
+5008:Build:MTNK
+5016:Build:MTNK
+5024:Build:MTNK
+5032:Build:MTNK
+5040:Build:MTNK
+7000:Build:MTNK
+7008:Build:MTNK
+7016:Build:MTNK
+7024:Build:MTNK
+7032:Build:MTNK
+7040:Build:MTNK
+9000:Build:MTNK
+9008:Build:MTNK
+9016:Build:MTNK
+9024:Build:MTNK
+9032:Build:MTNK
+9040:Build:MTNK
+11000:Build:MTNK
+11008:Build:MTNK
+11016:Build:MTNK
+11024:Build:MTNK
+11032:Build:MTNK
+11040:Build:MTNK
+13000:Build:MTNK
+13008:Build:MTNK
+13016:Build:MTNK
+13024:Build:MTNK
+13032:Build:MTNK
+13040:Build:MTNK
+15000:Build:MTNK
+15008:Build:MTNK
+15016:Build:MTNK
+15024:Build:MTNK
+15032:Build:MTNK
+15040:Build:MTNK
+17000:Build:MTNK
+17008:Build:MTNK
+17016:Build:MTNK
+17024:Build:MTNK
+17032:Build:MTNK
+17040:Build:MTNK
+19000:Build:MTNK
+19008:Build:MTNK
+19016:Build:MTNK
+19024:Build:MTNK
+19032:Build:MTNK
+19040:Build:MTNK
+21000:Build:MTNK
+21008:Build:MTNK
+21016:Build:MTNK
+21024:Build:MTNK
+21032:Build:MTNK
+21040:Build:MTNK
+23000:Build:MTNK
+23008:Build:MTNK
+23016:Build:MTNK
+23024:Build:MTNK
+23032:Build:MTNK
+23040:Build:MTNK
+25000:Build:MTNK
+25008:Build:MTNK
+25016:Build:MTNK
+25024:Build:MTNK
+25032:Build:MTNK
+25040:Build:MTNK
+27000:Build:MTNK
+27008:Build:MTNK
+27016:Build:MTNK
+27024:Build:MTNK
+27032:Build:MTNK
+27040:Build:MTNK
+29000:Build:MTNK
+29008:Build:MTNK
+29016:Build:MTNK
+29024:Build:MTNK
+29032:Build:MTNK
+29040:Build:MTNK
+31000:Build:MTNK
+31008:Build:MTNK
+31016:Build:MTNK
+31024:Build:MTNK
+31032:Build:MTNK
+31040:Build:MTNK
+33000:Build:MTNK
+33008:Build:MTNK
+33016:Build:MTNK
+33024:Build:MTNK
+33032:Build:MTNK
+33040:Build:MTNK
+35000:Build:MTNK
+35008:Build:MTNK
+35016:Build:MTNK
+35024:Build:MTNK
+35032:Build:MTNK
+35040:Build:MTNK
+37000:Build:MTNK
+37008:Build:MTNK
+37016:Build:MTNK
+37024:Build:MTNK
+37032:Build:MTNK
+37040:Build:MTNK
+39000:Build:MTNK
+39008:Build:MTNK
+39016:Build:MTNK
+39024:Build:MTNK
+39032:Build:MTNK
+39040:Build:MTNK
+1500:Select:MTNK
+1501:Attack:BadGuy2 House/@object
+1502:Attack:BadGuy1 House/@object
+1503:Select:DEST
+1504:Attack:BadGuy2 House/@building
+1505:Attack:BadGuy2 House/BSUB
+1506:Select:DLPH
+1507:Attack:BadGuy2 House/BSUB
+1800:Select:MTNK
+1801:Attack:BadGuy2 House/@object
+1802:Attack:BadGuy1 House/@object
+1803:Select:DEST
+1804:Attack:BadGuy2 House/@building
+1805:Attack:BadGuy2 House/BSUB
+1806:Select:DLPH
+1807:Attack:BadGuy2 House/BSUB
+2100:Select:MTNK
+2101:Attack:BadGuy2 House/@object
+2102:Attack:BadGuy1 House/@object
+2103:Select:DEST
+2104:Attack:BadGuy2 House/@building
+2105:Attack:BadGuy2 House/BSUB
+2106:Select:DLPH
+2107:Attack:BadGuy2 House/BSUB
+2400:Select:MTNK
+2401:Attack:BadGuy2 House/@object
+2402:Attack:BadGuy1 House/@object
+2403:Select:DEST
+2404:Attack:BadGuy2 House/@building
+2405:Attack:BadGuy2 House/BSUB
+2406:Select:DLPH
+2407:Attack:BadGuy2 House/BSUB
+2700:Select:MTNK
+2701:Attack:BadGuy2 House/@object
+2702:Attack:BadGuy1 House/@object
+2703:Select:DEST
+2704:Attack:BadGuy2 House/@building
+2705:Attack:BadGuy2 House/BSUB
+2706:Select:DLPH
+2707:Attack:BadGuy2 House/BSUB
+3000:Select:MTNK
+3001:Attack:BadGuy2 House/@object
+3002:Attack:BadGuy1 House/@object
+3003:Select:DEST
+3004:Attack:BadGuy2 House/@building
+3005:Attack:BadGuy2 House/BSUB
+3006:Select:DLPH
+3007:Attack:BadGuy2 House/BSUB
+3300:Select:MTNK
+3301:Attack:BadGuy2 House/@object
+3302:Attack:BadGuy1 House/@object
+3303:Select:DEST
+3304:Attack:BadGuy2 House/@building
+3305:Attack:BadGuy2 House/BSUB
+3306:Select:DLPH
+3307:Attack:BadGuy2 House/BSUB
+3600:Select:MTNK
+3601:Attack:BadGuy2 House/@object
+3602:Attack:BadGuy1 House/@object
+3603:Select:DEST
+3604:Attack:BadGuy2 House/@building
+3605:Attack:BadGuy2 House/BSUB
+3606:Select:DLPH
+3607:Attack:BadGuy2 House/BSUB
+3900:Select:MTNK
+3901:Attack:BadGuy2 House/@object
+3902:Attack:BadGuy1 House/@object
+3903:Select:DEST
+3904:Attack:BadGuy2 House/@building
+3905:Attack:BadGuy2 House/BSUB
+3906:Select:DLPH
+3907:Attack:BadGuy2 House/BSUB
+4200:Select:MTNK
+4201:Attack:BadGuy2 House/@object
+4202:Attack:BadGuy1 House/@object
+4203:Select:DEST
+4204:Attack:BadGuy2 House/@building
+4205:Attack:BadGuy2 House/BSUB
+4206:Select:DLPH
+4207:Attack:BadGuy2 House/BSUB
+4500:Select:MTNK
+4501:Attack:BadGuy2 House/@object
+4502:Attack:BadGuy1 House/@object
+4503:Select:DEST
+4504:Attack:BadGuy2 House/@building
+4505:Attack:BadGuy2 House/BSUB
+4506:Select:DLPH
+4507:Attack:BadGuy2 House/BSUB
+4800:Select:MTNK
+4801:Attack:BadGuy2 House/@object
+4802:Attack:BadGuy1 House/@object
+4803:Select:DEST
+4804:Attack:BadGuy2 House/@building
+4805:Attack:BadGuy2 House/BSUB
+4806:Select:DLPH
+4807:Attack:BadGuy2 House/BSUB
+5100:Select:MTNK
+5101:Attack:BadGuy2 House/@object
+5102:Attack:BadGuy1 House/@object
+5103:Select:DEST
+5104:Attack:BadGuy2 House/@building
+5105:Attack:BadGuy2 House/BSUB
+5106:Select:DLPH
+5107:Attack:BadGuy2 House/BSUB
+5400:Select:MTNK
+5401:Attack:BadGuy2 House/@object
+5402:Attack:BadGuy1 House/@object
+5403:Select:DEST
+5404:Attack:BadGuy2 House/@building
+5405:Attack:BadGuy2 House/BSUB
+5406:Select:DLPH
+5407:Attack:BadGuy2 House/BSUB
+5700:Select:MTNK
+5701:Attack:BadGuy2 House/@object
+5702:Attack:BadGuy1 House/@object
+5703:Select:DEST
+5704:Attack:BadGuy2 House/@building
+5705:Attack:BadGuy2 House/BSUB
+5706:Select:DLPH
+5707:Attack:BadGuy2 House/BSUB
+6000:Select:MTNK
+6001:Attack:BadGuy2 House/@object
+6002:Attack:BadGuy1 House/@object
+6003:Select:DEST
+6004:Attack:BadGuy2 House/@building
+6005:Attack:BadGuy2 House/BSUB
+6006:Select:DLPH
+6007:Attack:BadGuy2 House/BSUB
+6300:Select:MTNK
+6301:Attack:BadGuy2 House/@object
+6302:Attack:BadGuy1 House/@object
+6303:Select:DEST
+6304:Attack:BadGuy2 House/@building
+6305:Attack:BadGuy2 House/BSUB
+6306:Select:DLPH
+6307:Attack:BadGuy2 House/BSUB
+6600:Select:MTNK
+6601:Attack:BadGuy2 House/@object
+6602:Attack:BadGuy1 House/@object
+6603:Select:DEST
+6604:Attack:BadGuy2 House/@building
+6605:Attack:BadGuy2 House/BSUB
+6606:Select:DLPH
+6607:Attack:BadGuy2 House/BSUB
+6900:Select:MTNK
+6901:Attack:BadGuy2 House/@object
+6902:Attack:BadGuy1 House/@object
+6903:Select:DEST
+6904:Attack:BadGuy2 House/@building
+6905:Attack:BadGuy2 House/BSUB
+6906:Select:DLPH
+6907:Attack:BadGuy2 House/BSUB
+7200:Select:MTNK
+7201:Attack:BadGuy2 House/@object
+7202:Attack:BadGuy1 House/@object
+7203:Select:DEST
+7204:Attack:BadGuy2 House/@building
+7205:Attack:BadGuy2 House/BSUB
+7206:Select:DLPH
+7207:Attack:BadGuy2 House/BSUB
+7500:Select:MTNK
+7501:Attack:BadGuy2 House/@object
+7502:Attack:BadGuy1 House/@object
+7503:Select:DEST
+7504:Attack:BadGuy2 House/@building
+7505:Attack:BadGuy2 House/BSUB
+7506:Select:DLPH
+7507:Attack:BadGuy2 House/BSUB
+7800:Select:MTNK
+7801:Attack:BadGuy2 House/@object
+7802:Attack:BadGuy1 House/@object
+7803:Select:DEST
+7804:Attack:BadGuy2 House/@building
+7805:Attack:BadGuy2 House/BSUB
+7806:Select:DLPH
+7807:Attack:BadGuy2 House/BSUB
+8100:Select:MTNK
+8101:Attack:BadGuy2 House/@object
+8102:Attack:BadGuy1 House/@object
+8103:Select:DEST
+8104:Attack:BadGuy2 House/@building
+8105:Attack:BadGuy2 House/BSUB
+8106:Select:DLPH
+8107:Attack:BadGuy2 House/BSUB
+8400:Select:MTNK
+8401:Attack:BadGuy2 House/@object
+8402:Attack:BadGuy1 House/@object
+8403:Select:DEST
+8404:Attack:BadGuy2 House/@building
+8405:Attack:BadGuy2 House/BSUB
+8406:Select:DLPH
+8407:Attack:BadGuy2 House/BSUB
+8700:Select:MTNK
+8701:Attack:BadGuy2 House/@object
+8702:Attack:BadGuy1 House/@object
+8703:Select:DEST
+8704:Attack:BadGuy2 House/@building
+8705:Attack:BadGuy2 House/BSUB
+8706:Select:DLPH
+8707:Attack:BadGuy2 House/BSUB
+9000:Select:MTNK
+9001:Attack:BadGuy2 House/@object
+9002:Attack:BadGuy1 House/@object
+9003:Select:DEST
+9004:Attack:BadGuy2 House/@building
+9005:Attack:BadGuy2 House/BSUB
+9006:Select:DLPH
+9007:Attack:BadGuy2 House/BSUB
+9300:Select:MTNK
+9301:Attack:BadGuy2 House/@object
+9302:Attack:BadGuy1 House/@object
+9303:Select:DEST
+9304:Attack:BadGuy2 House/@building
+9305:Attack:BadGuy2 House/BSUB
+9306:Select:DLPH
+9307:Attack:BadGuy2 House/BSUB
+9600:Select:MTNK
+9601:Attack:BadGuy2 House/@object
+9602:Attack:BadGuy1 House/@object
+9603:Select:DEST
+9604:Attack:BadGuy2 House/@building
+9605:Attack:BadGuy2 House/BSUB
+9606:Select:DLPH
+9607:Attack:BadGuy2 House/BSUB
+9900:Select:MTNK
+9901:Attack:BadGuy2 House/@object
+9902:Attack:BadGuy1 House/@object
+9903:Select:DEST
+9904:Attack:BadGuy2 House/@building
+9905:Attack:BadGuy2 House/BSUB
+9906:Select:DLPH
+9907:Attack:BadGuy2 House/BSUB
+10200:Select:MTNK
+10201:Attack:BadGuy2 House/@object
+10202:Attack:BadGuy1 House/@object
+10203:Select:DEST
+10204:Attack:BadGuy2 House/@building
+10205:Attack:BadGuy2 House/BSUB
+10206:Select:DLPH
+10207:Attack:BadGuy2 House/BSUB
+10500:Select:MTNK
+10501:Attack:BadGuy2 House/@object
+10502:Attack:BadGuy1 House/@object
+10503:Select:DEST
+10504:Attack:BadGuy2 House/@building
+10505:Attack:BadGuy2 House/BSUB
+10506:Select:DLPH
+10507:Attack:BadGuy2 House/BSUB
+10800:Select:MTNK
+10801:Attack:BadGuy2 House/@object
+10802:Attack:BadGuy1 House/@object
+10803:Select:DEST
+10804:Attack:BadGuy2 House/@building
+10805:Attack:BadGuy2 House/BSUB
+10806:Select:DLPH
+10807:Attack:BadGuy2 House/BSUB
+11100:Select:MTNK
+11101:Attack:BadGuy2 House/@object
+11102:Attack:BadGuy1 House/@object
+11103:Select:DEST
+11104:Attack:BadGuy2 House/@building
+11105:Attack:BadGuy2 House/BSUB
+11106:Select:DLPH
+11107:Attack:BadGuy2 House/BSUB
+11400:Select:MTNK
+11401:Attack:BadGuy2 House/@object
+11402:Attack:BadGuy1 House/@object
+11403:Select:DEST
+11404:Attack:BadGuy2 House/@building
+11405:Attack:BadGuy2 House/BSUB
+11406:Select:DLPH
+11407:Attack:BadGuy2 House/BSUB
+11700:Select:MTNK
+11701:Attack:BadGuy2 House/@object
+11702:Attack:BadGuy1 House/@object
+11703:Select:DEST
+11704:Attack:BadGuy2 House/@building
+11705:Attack:BadGuy2 House/BSUB
+11706:Select:DLPH
+11707:Attack:BadGuy2 House/BSUB
+12000:Select:MTNK
+12001:Attack:BadGuy2 House/@object
+12002:Attack:BadGuy1 House/@object
+12003:Select:DEST
+12004:Attack:BadGuy2 House/@building
+12005:Attack:BadGuy2 House/BSUB
+12006:Select:DLPH
+12007:Attack:BadGuy2 House/BSUB
+12300:Select:MTNK
+12301:Attack:BadGuy2 House/@object
+12302:Attack:BadGuy1 House/@object
+12303:Select:DEST
+12304:Attack:BadGuy2 House/@building
+12305:Attack:BadGuy2 House/BSUB
+12306:Select:DLPH
+12307:Attack:BadGuy2 House/BSUB
+12600:Select:MTNK
+12601:Attack:BadGuy2 House/@object
+12602:Attack:BadGuy1 House/@object
+12603:Select:DEST
+12604:Attack:BadGuy2 House/@building
+12605:Attack:BadGuy2 House/BSUB
+12606:Select:DLPH
+12607:Attack:BadGuy2 House/BSUB
+12900:Select:MTNK
+12901:Attack:BadGuy2 House/@object
+12902:Attack:BadGuy1 House/@object
+12903:Select:DEST
+12904:Attack:BadGuy2 House/@building
+12905:Attack:BadGuy2 House/BSUB
+12906:Select:DLPH
+12907:Attack:BadGuy2 House/BSUB
+13200:Select:MTNK
+13201:Attack:BadGuy2 House/@object
+13202:Attack:BadGuy1 House/@object
+13203:Select:DEST
+13204:Attack:BadGuy2 House/@building
+13205:Attack:BadGuy2 House/BSUB
+13206:Select:DLPH
+13207:Attack:BadGuy2 House/BSUB
+13500:Select:MTNK
+13501:Attack:BadGuy2 House/@object
+13502:Attack:BadGuy1 House/@object
+13503:Select:DEST
+13504:Attack:BadGuy2 House/@building
+13505:Attack:BadGuy2 House/BSUB
+13506:Select:DLPH
+13507:Attack:BadGuy2 House/BSUB
+13800:Select:MTNK
+13801:Attack:BadGuy2 House/@object
+13802:Attack:BadGuy1 House/@object
+13803:Select:DEST
+13804:Attack:BadGuy2 House/@building
+13805:Attack:BadGuy2 House/BSUB
+13806:Select:DLPH
+13807:Attack:BadGuy2 House/BSUB
+14100:Select:MTNK
+14101:Attack:BadGuy2 House/@object
+14102:Attack:BadGuy1 House/@object
+14103:Select:DEST
+14104:Attack:BadGuy2 House/@building
+14105:Attack:BadGuy2 House/BSUB
+14106:Select:DLPH
+14107:Attack:BadGuy2 House/BSUB
+14400:Select:MTNK
+14401:Attack:BadGuy2 House/@object
+14402:Attack:BadGuy1 House/@object
+14403:Select:DEST
+14404:Attack:BadGuy2 House/@building
+14405:Attack:BadGuy2 House/BSUB
+14406:Select:DLPH
+14407:Attack:BadGuy2 House/BSUB
+14700:Select:MTNK
+14701:Attack:BadGuy2 House/@object
+14702:Attack:BadGuy1 House/@object
+14703:Select:DEST
+14704:Attack:BadGuy2 House/@building
+14705:Attack:BadGuy2 House/BSUB
+14706:Select:DLPH
+14707:Attack:BadGuy2 House/BSUB
+15000:Select:MTNK
+15001:Attack:BadGuy2 House/@object
+15002:Attack:BadGuy1 House/@object
+15003:Select:DEST
+15004:Attack:BadGuy2 House/@building
+15005:Attack:BadGuy2 House/BSUB
+15006:Select:DLPH
+15007:Attack:BadGuy2 House/BSUB
+15300:Select:MTNK
+15301:Attack:BadGuy2 House/@object
+15302:Attack:BadGuy1 House/@object
+15303:Select:DEST
+15304:Attack:BadGuy2 House/@building
+15305:Attack:BadGuy2 House/BSUB
+15306:Select:DLPH
+15307:Attack:BadGuy2 House/BSUB
+15600:Select:MTNK
+15601:Attack:BadGuy2 House/@object
+15602:Attack:BadGuy1 House/@object
+15603:Select:DEST
+15604:Attack:BadGuy2 House/@building
+15605:Attack:BadGuy2 House/BSUB
+15606:Select:DLPH
+15607:Attack:BadGuy2 House/BSUB
+15900:Select:MTNK
+15901:Attack:BadGuy2 House/@object
+15902:Attack:BadGuy1 House/@object
+15903:Select:DEST
+15904:Attack:BadGuy2 House/@building
+15905:Attack:BadGuy2 House/BSUB
+15906:Select:DLPH
+15907:Attack:BadGuy2 House/BSUB
+16200:Select:MTNK
+16201:Attack:BadGuy2 House/@object
+16202:Attack:BadGuy1 House/@object
+16203:Select:DEST
+16204:Attack:BadGuy2 House/@building
+16205:Attack:BadGuy2 House/BSUB
+16206:Select:DLPH
+16207:Attack:BadGuy2 House/BSUB
+16500:Select:MTNK
+16501:Attack:BadGuy2 House/@object
+16502:Attack:BadGuy1 House/@object
+16503:Select:DEST
+16504:Attack:BadGuy2 House/@building
+16505:Attack:BadGuy2 House/BSUB
+16506:Select:DLPH
+16507:Attack:BadGuy2 House/BSUB
+16800:Select:MTNK
+16801:Attack:BadGuy2 House/@object
+16802:Attack:BadGuy1 House/@object
+16803:Select:DEST
+16804:Attack:BadGuy2 House/@building
+16805:Attack:BadGuy2 House/BSUB
+16806:Select:DLPH
+16807:Attack:BadGuy2 House/BSUB
+17100:Select:MTNK
+17101:Attack:BadGuy2 House/@object
+17102:Attack:BadGuy1 House/@object
+17103:Select:DEST
+17104:Attack:BadGuy2 House/@building
+17105:Attack:BadGuy2 House/BSUB
+17106:Select:DLPH
+17107:Attack:BadGuy2 House/BSUB
+17400:Select:MTNK
+17401:Attack:BadGuy2 House/@object
+17402:Attack:BadGuy1 House/@object
+17403:Select:DEST
+17404:Attack:BadGuy2 House/@building
+17405:Attack:BadGuy2 House/BSUB
+17406:Select:DLPH
+17407:Attack:BadGuy2 House/BSUB
+17700:Select:MTNK
+17701:Attack:BadGuy2 House/@object
+17702:Attack:BadGuy1 House/@object
+17703:Select:DEST
+17704:Attack:BadGuy2 House/@building
+17705:Attack:BadGuy2 House/BSUB
+17706:Select:DLPH
+17707:Attack:BadGuy2 House/BSUB
+18000:Select:MTNK
+18001:Attack:BadGuy2 House/@object
+18002:Attack:BadGuy1 House/@object
+18003:Select:DEST
+18004:Attack:BadGuy2 House/@building
+18005:Attack:BadGuy2 House/BSUB
+18006:Select:DLPH
+18007:Attack:BadGuy2 House/BSUB
+18300:Select:MTNK
+18301:Attack:BadGuy2 House/@object
+18302:Attack:BadGuy1 House/@object
+18303:Select:DEST
+18304:Attack:BadGuy2 House/@building
+18305:Attack:BadGuy2 House/BSUB
+18306:Select:DLPH
+18307:Attack:BadGuy2 House/BSUB
+18600:Select:MTNK
+18601:Attack:BadGuy2 House/@object
+18602:Attack:BadGuy1 House/@object
+18603:Select:DEST
+18604:Attack:BadGuy2 House/@building
+18605:Attack:BadGuy2 House/BSUB
+18606:Select:DLPH
+18607:Attack:BadGuy2 House/BSUB
+18900:Select:MTNK
+18901:Attack:BadGuy2 House/@object
+18902:Attack:BadGuy1 House/@object
+18903:Select:DEST
+18904:Attack:BadGuy2 House/@building
+18905:Attack:BadGuy2 House/BSUB
+18906:Select:DLPH
+18907:Attack:BadGuy2 House/BSUB
+19200:Select:MTNK
+19201:Attack:BadGuy2 House/@object
+19202:Attack:BadGuy1 House/@object
+19203:Select:DEST
+19204:Attack:BadGuy2 House/@building
+19205:Attack:BadGuy2 House/BSUB
+19206:Select:DLPH
+19207:Attack:BadGuy2 House/BSUB
+19500:Select:MTNK
+19501:Attack:BadGuy2 House/@object
+19502:Attack:BadGuy1 House/@object
+19503:Select:DEST
+19504:Attack:BadGuy2 House/@building
+19505:Attack:BadGuy2 House/BSUB
+19506:Select:DLPH
+19507:Attack:BadGuy2 House/BSUB
+19800:Select:MTNK
+19801:Attack:BadGuy2 House/@object
+19802:Attack:BadGuy1 House/@object
+19803:Select:DEST
+19804:Attack:BadGuy2 House/@building
+19805:Attack:BadGuy2 House/BSUB
+19806:Select:DLPH
+19807:Attack:BadGuy2 House/BSUB
+20100:Select:MTNK
+20101:Attack:BadGuy2 House/@object
+20102:Attack:BadGuy1 House/@object
+20103:Select:DEST
+20104:Attack:BadGuy2 House/@building
+20105:Attack:BadGuy2 House/BSUB
+20106:Select:DLPH
+20107:Attack:BadGuy2 House/BSUB
+20400:Select:MTNK
+20401:Attack:BadGuy2 House/@object
+20402:Attack:BadGuy1 House/@object
+20403:Select:DEST
+20404:Attack:BadGuy2 House/@building
+20405:Attack:BadGuy2 House/BSUB
+20406:Select:DLPH
+20407:Attack:BadGuy2 House/BSUB
+20700:Select:MTNK
+20701:Attack:BadGuy2 House/@object
+20702:Attack:BadGuy1 House/@object
+20703:Select:DEST
+20704:Attack:BadGuy2 House/@building
+20705:Attack:BadGuy2 House/BSUB
+20706:Select:DLPH
+20707:Attack:BadGuy2 House/BSUB
+21000:Select:MTNK
+21001:Attack:BadGuy2 House/@object
+21002:Attack:BadGuy1 House/@object
+21003:Select:DEST
+21004:Attack:BadGuy2 House/@building
+21005:Attack:BadGuy2 House/BSUB
+21006:Select:DLPH
+21007:Attack:BadGuy2 House/BSUB
+21300:Select:MTNK
+21301:Attack:BadGuy2 House/@object
+21302:Attack:BadGuy1 House/@object
+21303:Select:DEST
+21304:Attack:BadGuy2 House/@building
+21305:Attack:BadGuy2 House/BSUB
+21306:Select:DLPH
+21307:Attack:BadGuy2 House/BSUB
+21600:Select:MTNK
+21601:Attack:BadGuy2 House/@object
+21602:Attack:BadGuy1 House/@object
+21603:Select:DEST
+21604:Attack:BadGuy2 House/@building
+21605:Attack:BadGuy2 House/BSUB
+21606:Select:DLPH
+21607:Attack:BadGuy2 House/BSUB
+21900:Select:MTNK
+21901:Attack:BadGuy2 House/@object
+21902:Attack:BadGuy1 House/@object
+21903:Select:DEST
+21904:Attack:BadGuy2 House/@building
+21905:Attack:BadGuy2 House/BSUB
+21906:Select:DLPH
+21907:Attack:BadGuy2 House/BSUB
+22200:Select:MTNK
+22201:Attack:BadGuy2 House/@object
+22202:Attack:BadGuy1 House/@object
+22203:Select:DEST
+22204:Attack:BadGuy2 House/@building
+22205:Attack:BadGuy2 House/BSUB
+22206:Select:DLPH
+22207:Attack:BadGuy2 House/BSUB
+22500:Select:MTNK
+22501:Attack:BadGuy2 House/@object
+22502:Attack:BadGuy1 House/@object
+22503:Select:DEST
+22504:Attack:BadGuy2 House/@building
+22505:Attack:BadGuy2 House/BSUB
+22506:Select:DLPH
+22507:Attack:BadGuy2 House/BSUB
+22800:Select:MTNK
+22801:Attack:BadGuy2 House/@object
+22802:Attack:BadGuy1 House/@object
+22803:Select:DEST
+22804:Attack:BadGuy2 House/@building
+22805:Attack:BadGuy2 House/BSUB
+22806:Select:DLPH
+22807:Attack:BadGuy2 House/BSUB
+23100:Select:MTNK
+23101:Attack:BadGuy2 House/@object
+23102:Attack:BadGuy1 House/@object
+23103:Select:DEST
+23104:Attack:BadGuy2 House/@building
+23105:Attack:BadGuy2 House/BSUB
+23106:Select:DLPH
+23107:Attack:BadGuy2 House/BSUB
+23400:Select:MTNK
+23401:Attack:BadGuy2 House/@object
+23402:Attack:BadGuy1 House/@object
+23403:Select:DEST
+23404:Attack:BadGuy2 House/@building
+23405:Attack:BadGuy2 House/BSUB
+23406:Select:DLPH
+23407:Attack:BadGuy2 House/BSUB
+23700:Select:MTNK
+23701:Attack:BadGuy2 House/@object
+23702:Attack:BadGuy1 House/@object
+23703:Select:DEST
+23704:Attack:BadGuy2 House/@building
+23705:Attack:BadGuy2 House/BSUB
+23706:Select:DLPH
+23707:Attack:BadGuy2 House/BSUB
+24000:Select:MTNK
+24001:Attack:BadGuy2 House/@object
+24002:Attack:BadGuy1 House/@object
+24003:Select:DEST
+24004:Attack:BadGuy2 House/@building
+24005:Attack:BadGuy2 House/BSUB
+24006:Select:DLPH
+24007:Attack:BadGuy2 House/BSUB
+24300:Select:MTNK
+24301:Attack:BadGuy2 House/@object
+24302:Attack:BadGuy1 House/@object
+24303:Select:DEST
+24304:Attack:BadGuy2 House/@building
+24305:Attack:BadGuy2 House/BSUB
+24306:Select:DLPH
+24307:Attack:BadGuy2 House/BSUB
+24600:Select:MTNK
+24601:Attack:BadGuy2 House/@object
+24602:Attack:BadGuy1 House/@object
+24603:Select:DEST
+24604:Attack:BadGuy2 House/@building
+24605:Attack:BadGuy2 House/BSUB
+24606:Select:DLPH
+24607:Attack:BadGuy2 House/BSUB
+24900:Select:MTNK
+24901:Attack:BadGuy2 House/@object
+24902:Attack:BadGuy1 House/@object
+24903:Select:DEST
+24904:Attack:BadGuy2 House/@building
+24905:Attack:BadGuy2 House/BSUB
+24906:Select:DLPH
+24907:Attack:BadGuy2 House/BSUB
+25200:Select:MTNK
+25201:Attack:BadGuy2 House/@object
+25202:Attack:BadGuy1 House/@object
+25203:Select:DEST
+25204:Attack:BadGuy2 House/@building
+25205:Attack:BadGuy2 House/BSUB
+25206:Select:DLPH
+25207:Attack:BadGuy2 House/BSUB
+25500:Select:MTNK
+25501:Attack:BadGuy2 House/@object
+25502:Attack:BadGuy1 House/@object
+25503:Select:DEST
+25504:Attack:BadGuy2 House/@building
+25505:Attack:BadGuy2 House/BSUB
+25506:Select:DLPH
+25507:Attack:BadGuy2 House/BSUB
+25800:Select:MTNK
+25801:Attack:BadGuy2 House/@object
+25802:Attack:BadGuy1 House/@object
+25803:Select:DEST
+25804:Attack:BadGuy2 House/@building
+25805:Attack:BadGuy2 House/BSUB
+25806:Select:DLPH
+25807:Attack:BadGuy2 House/BSUB
+26100:Select:MTNK
+26101:Attack:BadGuy2 House/@object
+26102:Attack:BadGuy1 House/@object
+26103:Select:DEST
+26104:Attack:BadGuy2 House/@building
+26105:Attack:BadGuy2 House/BSUB
+26106:Select:DLPH
+26107:Attack:BadGuy2 House/BSUB
+26400:Select:MTNK
+26401:Attack:BadGuy2 House/@object
+26402:Attack:BadGuy1 House/@object
+26403:Select:DEST
+26404:Attack:BadGuy2 House/@building
+26405:Attack:BadGuy2 House/BSUB
+26406:Select:DLPH
+26407:Attack:BadGuy2 House/BSUB
+26700:Select:MTNK
+26701:Attack:BadGuy2 House/@object
+26702:Attack:BadGuy1 House/@object
+26703:Select:DEST
+26704:Attack:BadGuy2 House/@building
+26705:Attack:BadGuy2 House/BSUB
+26706:Select:DLPH
+26707:Attack:BadGuy2 House/BSUB
+27000:Select:MTNK
+27001:Attack:BadGuy2 House/@object
+27002:Attack:BadGuy1 House/@object
+27003:Select:DEST
+27004:Attack:BadGuy2 House/@building
+27005:Attack:BadGuy2 House/BSUB
+27006:Select:DLPH
+27007:Attack:BadGuy2 House/BSUB
+27300:Select:MTNK
+27301:Attack:BadGuy2 House/@object
+27302:Attack:BadGuy1 House/@object
+27303:Select:DEST
+27304:Attack:BadGuy2 House/@building
+27305:Attack:BadGuy2 House/BSUB
+27306:Select:DLPH
+27307:Attack:BadGuy2 House/BSUB
+27600:Select:MTNK
+27601:Attack:BadGuy2 House/@object
+27602:Attack:BadGuy1 House/@object
+27603:Select:DEST
+27604:Attack:BadGuy2 House/@building
+27605:Attack:BadGuy2 House/BSUB
+27606:Select:DLPH
+27607:Attack:BadGuy2 House/BSUB
+27900:Select:MTNK
+27901:Attack:BadGuy2 House/@object
+27902:Attack:BadGuy1 House/@object
+27903:Select:DEST
+27904:Attack:BadGuy2 House/@building
+27905:Attack:BadGuy2 House/BSUB
+27906:Select:DLPH
+27907:Attack:BadGuy2 House/BSUB
+28200:Select:MTNK
+28201:Attack:BadGuy2 House/@object
+28202:Attack:BadGuy1 House/@object
+28203:Select:DEST
+28204:Attack:BadGuy2 House/@building
+28205:Attack:BadGuy2 House/BSUB
+28206:Select:DLPH
+28207:Attack:BadGuy2 House/BSUB
+28500:Select:MTNK
+28501:Attack:BadGuy2 House/@object
+28502:Attack:BadGuy1 House/@object
+28503:Select:DEST
+28504:Attack:BadGuy2 House/@building
+28505:Attack:BadGuy2 House/BSUB
+28506:Select:DLPH
+28507:Attack:BadGuy2 House/BSUB
+28800:Select:MTNK
+28801:Attack:BadGuy2 House/@object
+28802:Attack:BadGuy1 House/@object
+28803:Select:DEST
+28804:Attack:BadGuy2 House/@building
+28805:Attack:BadGuy2 House/BSUB
+28806:Select:DLPH
+28807:Attack:BadGuy2 House/BSUB
+29100:Select:MTNK
+29101:Attack:BadGuy2 House/@object
+29102:Attack:BadGuy1 House/@object
+29103:Select:DEST
+29104:Attack:BadGuy2 House/@building
+29105:Attack:BadGuy2 House/BSUB
+29106:Select:DLPH
+29107:Attack:BadGuy2 House/BSUB
+29400:Select:MTNK
+29401:Attack:BadGuy2 House/@object
+29402:Attack:BadGuy1 House/@object
+29403:Select:DEST
+29404:Attack:BadGuy2 House/@building
+29405:Attack:BadGuy2 House/BSUB
+29406:Select:DLPH
+29407:Attack:BadGuy2 House/BSUB
+29700:Select:MTNK
+29701:Attack:BadGuy2 House/@object
+29702:Attack:BadGuy1 House/@object
+29703:Select:DEST
+29704:Attack:BadGuy2 House/@building
+29705:Attack:BadGuy2 House/BSUB
+29706:Select:DLPH
+29707:Attack:BadGuy2 House/BSUB
+30000:Select:MTNK
+30001:Attack:BadGuy2 House/@object
+30002:Attack:BadGuy1 House/@object
+30003:Select:DEST
+30004:Attack:BadGuy2 House/@building
+30005:Attack:BadGuy2 House/BSUB
+30006:Select:DLPH
+30007:Attack:BadGuy2 House/BSUB
+30300:Select:MTNK
+30301:Attack:BadGuy2 House/@object
+30302:Attack:BadGuy1 House/@object
+30303:Select:DEST
+30304:Attack:BadGuy2 House/@building
+30305:Attack:BadGuy2 House/BSUB
+30306:Select:DLPH
+30307:Attack:BadGuy2 House/BSUB
+30600:Select:MTNK
+30601:Attack:BadGuy2 House/@object
+30602:Attack:BadGuy1 House/@object
+30603:Select:DEST
+30604:Attack:BadGuy2 House/@building
+30605:Attack:BadGuy2 House/BSUB
+30606:Select:DLPH
+30607:Attack:BadGuy2 House/BSUB
+30900:Select:MTNK
+30901:Attack:BadGuy2 House/@object
+30902:Attack:BadGuy1 House/@object
+30903:Select:DEST
+30904:Attack:BadGuy2 House/@building
+30905:Attack:BadGuy2 House/BSUB
+30906:Select:DLPH
+30907:Attack:BadGuy2 House/BSUB
+31200:Select:MTNK
+31201:Attack:BadGuy2 House/@object
+31202:Attack:BadGuy1 House/@object
+31203:Select:DEST
+31204:Attack:BadGuy2 House/@building
+31205:Attack:BadGuy2 House/BSUB
+31206:Select:DLPH
+31207:Attack:BadGuy2 House/BSUB
+31500:Select:MTNK
+31501:Attack:BadGuy2 House/@object
+31502:Attack:BadGuy1 House/@object
+31503:Select:DEST
+31504:Attack:BadGuy2 House/@building
+31505:Attack:BadGuy2 House/BSUB
+31506:Select:DLPH
+31507:Attack:BadGuy2 House/BSUB
+31800:Select:MTNK
+31801:Attack:BadGuy2 House/@object
+31802:Attack:BadGuy1 House/@object
+31803:Select:DEST
+31804:Attack:BadGuy2 House/@building
+31805:Attack:BadGuy2 House/BSUB
+31806:Select:DLPH
+31807:Attack:BadGuy2 House/BSUB
+32100:Select:MTNK
+32101:Attack:BadGuy2 House/@object
+32102:Attack:BadGuy1 House/@object
+32103:Select:DEST
+32104:Attack:BadGuy2 House/@building
+32105:Attack:BadGuy2 House/BSUB
+32106:Select:DLPH
+32107:Attack:BadGuy2 House/BSUB
+32400:Select:MTNK
+32401:Attack:BadGuy2 House/@object
+32402:Attack:BadGuy1 House/@object
+32403:Select:DEST
+32404:Attack:BadGuy2 House/@building
+32405:Attack:BadGuy2 House/BSUB
+32406:Select:DLPH
+32407:Attack:BadGuy2 House/BSUB
+32700:Select:MTNK
+32701:Attack:BadGuy2 House/@object
+32702:Attack:BadGuy1 House/@object
+32703:Select:DEST
+32704:Attack:BadGuy2 House/@building
+32705:Attack:BadGuy2 House/BSUB
+32706:Select:DLPH
+32707:Attack:BadGuy2 House/BSUB
+33000:Select:MTNK
+33001:Attack:BadGuy2 House/@object
+33002:Attack:BadGuy1 House/@object
+33003:Select:DEST
+33004:Attack:BadGuy2 House/@building
+33005:Attack:BadGuy2 House/BSUB
+33006:Select:DLPH
+33007:Attack:BadGuy2 House/BSUB
+33300:Select:MTNK
+33301:Attack:BadGuy2 House/@object
+33302:Attack:BadGuy1 House/@object
+33303:Select:DEST
+33304:Attack:BadGuy2 House/@building
+33305:Attack:BadGuy2 House/BSUB
+33306:Select:DLPH
+33307:Attack:BadGuy2 House/BSUB
+33600:Select:MTNK
+33601:Attack:BadGuy2 House/@object
+33602:Attack:BadGuy1 House/@object
+33603:Select:DEST
+33604:Attack:BadGuy2 House/@building
+33605:Attack:BadGuy2 House/BSUB
+33606:Select:DLPH
+33607:Attack:BadGuy2 House/BSUB
+33900:Select:MTNK
+33901:Attack:BadGuy2 House/@object
+33902:Attack:BadGuy1 House/@object
+33903:Select:DEST
+33904:Attack:BadGuy2 House/@building
+33905:Attack:BadGuy2 House/BSUB
+33906:Select:DLPH
+33907:Attack:BadGuy2 House/BSUB
+34200:Select:MTNK
+34201:Attack:BadGuy2 House/@object
+34202:Attack:BadGuy1 House/@object
+34203:Select:DEST
+34204:Attack:BadGuy2 House/@building
+34205:Attack:BadGuy2 House/BSUB
+34206:Select:DLPH
+34207:Attack:BadGuy2 House/BSUB
+34500:Select:MTNK
+34501:Attack:BadGuy2 House/@object
+34502:Attack:BadGuy1 House/@object
+34503:Select:DEST
+34504:Attack:BadGuy2 House/@building
+34505:Attack:BadGuy2 House/BSUB
+34506:Select:DLPH
+34507:Attack:BadGuy2 House/BSUB
+34800:Select:MTNK
+34801:Attack:BadGuy2 House/@object
+34802:Attack:BadGuy1 House/@object
+34803:Select:DEST
+34804:Attack:BadGuy2 House/@building
+34805:Attack:BadGuy2 House/BSUB
+34806:Select:DLPH
+34807:Attack:BadGuy2 House/BSUB
+35100:Select:MTNK
+35101:Attack:BadGuy2 House/@object
+35102:Attack:BadGuy1 House/@object
+35103:Select:DEST
+35104:Attack:BadGuy2 House/@building
+35105:Attack:BadGuy2 House/BSUB
+35106:Select:DLPH
+35107:Attack:BadGuy2 House/BSUB
+35400:Select:MTNK
+35401:Attack:BadGuy2 House/@object
+35402:Attack:BadGuy1 House/@object
+35403:Select:DEST
+35404:Attack:BadGuy2 House/@building
+35405:Attack:BadGuy2 House/BSUB
+35406:Select:DLPH
+35407:Attack:BadGuy2 House/BSUB
+35700:Select:MTNK
+35701:Attack:BadGuy2 House/@object
+35702:Attack:BadGuy1 House/@object
+35703:Select:DEST
+35704:Attack:BadGuy2 House/@building
+35705:Attack:BadGuy2 House/BSUB
+35706:Select:DLPH
+35707:Attack:BadGuy2 House/BSUB
+36000:Select:MTNK
+36001:Attack:BadGuy2 House/@object
+36002:Attack:BadGuy1 House/@object
+36003:Select:DEST
+36004:Attack:BadGuy2 House/@building
+36005:Attack:BadGuy2 House/BSUB
+36006:Select:DLPH
+36007:Attack:BadGuy2 House/BSUB
+36300:Select:MTNK
+36301:Attack:BadGuy2 House/@object
+36302:Attack:BadGuy1 House/@object
+36303:Select:DEST
+36304:Attack:BadGuy2 House/@building
+36305:Attack:BadGuy2 House/BSUB
+36306:Select:DLPH
+36307:Attack:BadGuy2 House/BSUB
+36600:Select:MTNK
+36601:Attack:BadGuy2 House/@object
+36602:Attack:BadGuy1 House/@object
+36603:Select:DEST
+36604:Attack:BadGuy2 House/@building
+36605:Attack:BadGuy2 House/BSUB
+36606:Select:DLPH
+36607:Attack:BadGuy2 House/BSUB
+36900:Select:MTNK
+36901:Attack:BadGuy2 House/@object
+36902:Attack:BadGuy1 House/@object
+36903:Select:DEST
+36904:Attack:BadGuy2 House/@building
+36905:Attack:BadGuy2 House/BSUB
+36906:Select:DLPH
+36907:Attack:BadGuy2 House/BSUB
+37200:Select:MTNK
+37201:Attack:BadGuy2 House/@object
+37202:Attack:BadGuy1 House/@object
+37203:Select:DEST
+37204:Attack:BadGuy2 House/@building
+37205:Attack:BadGuy2 House/BSUB
+37206:Select:DLPH
+37207:Attack:BadGuy2 House/BSUB
+37500:Select:MTNK
+37501:Attack:BadGuy2 House/@object
+37502:Attack:BadGuy1 House/@object
+37503:Select:DEST
+37504:Attack:BadGuy2 House/@building
+37505:Attack:BadGuy2 House/BSUB
+37506:Select:DLPH
+37507:Attack:BadGuy2 House/BSUB
+37800:Select:MTNK
+37801:Attack:BadGuy2 House/@object
+37802:Attack:BadGuy1 House/@object
+37803:Select:DEST
+37804:Attack:BadGuy2 House/@building
+37805:Attack:BadGuy2 House/BSUB
+37806:Select:DLPH
+37807:Attack:BadGuy2 House/BSUB
+38100:Select:MTNK
+38101:Attack:BadGuy2 House/@object
+38102:Attack:BadGuy1 House/@object
+38103:Select:DEST
+38104:Attack:BadGuy2 House/@building
+38105:Attack:BadGuy2 House/BSUB
+38106:Select:DLPH
+38107:Attack:BadGuy2 House/BSUB
+38400:Select:MTNK
+38401:Attack:BadGuy2 House/@object
+38402:Attack:BadGuy1 House/@object
+38403:Select:DEST
+38404:Attack:BadGuy2 House/@building
+38405:Attack:BadGuy2 House/BSUB
+38406:Select:DLPH
+38407:Attack:BadGuy2 House/BSUB
+38700:Select:MTNK
+38701:Attack:BadGuy2 House/@object
+38702:Attack:BadGuy1 House/@object
+38703:Select:DEST
+38704:Attack:BadGuy2 House/@building
+38705:Attack:BadGuy2 House/BSUB
+38706:Select:DLPH
+38707:Attack:BadGuy2 House/BSUB
+39000:Select:MTNK
+39001:Attack:BadGuy2 House/@object
+39002:Attack:BadGuy1 House/@object
+39003:Select:DEST
+39004:Attack:BadGuy2 House/@building
+39005:Attack:BadGuy2 House/BSUB
+39006:Select:DLPH
+39007:Attack:BadGuy2 House/BSUB
+39300:Select:MTNK
+39301:Attack:BadGuy2 House/@object
+39302:Attack:BadGuy1 House/@object
+39303:Select:DEST
+39304:Attack:BadGuy2 House/@building
+39305:Attack:BadGuy2 House/BSUB
+39306:Select:DLPH
+39307:Attack:BadGuy2 House/BSUB
+39600:Select:MTNK
+39601:Attack:BadGuy2 House/@object
+39602:Attack:BadGuy1 House/@object
+39603:Select:DEST
+39604:Attack:BadGuy2 House/@building
+39605:Attack:BadGuy2 House/BSUB
+39606:Select:DLPH
+39607:Attack:BadGuy2 House/BSUB
+39900:Select:MTNK
+39901:Attack:BadGuy2 House/@object
+39902:Attack:BadGuy1 House/@object
+39903:Select:DEST
+39904:Attack:BadGuy2 House/@building
+39905:Attack:BadGuy2 House/BSUB
+39906:Select:DLPH
+39907:Attack:BadGuy2 House/BSUB
+5100:Census:BadGuy1 House
+5101:Census:BadGuy2 House
+10100:Census:BadGuy1 House
+10101:Census:BadGuy2 House
+15100:Census:BadGuy1 House
+15101:Census:BadGuy2 House
+20100:Census:BadGuy1 House
+20101:Census:BadGuy2 House
+25100:Census:BadGuy1 House
+25101:Census:BadGuy2 House
+30100:Census:BadGuy1 House
+30101:Census:BadGuy2 House
+35100:Census:BadGuy1 House
+35101:Census:BadGuy2 House
+1510:Census:Player House

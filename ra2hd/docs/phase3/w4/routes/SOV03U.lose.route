@@ -1,0 +1,97 @@
+# SOV03U loss: `Lab Destroyed` (event 48 on the Battle Lab) enables
+# `Player Loses`. The opening of SOV03U.route without engineers; the
+# protected Rhinos break the gate GAGATE_A 100/47 and shell the Battle
+# Lab GATECH 101/27.
+# Trainer (logged): Reveal; Add Credits x3, Instant Build, Fast Units,
+# Full Power; Protect on the Rhinos.
+1000:Reveal
+1001:Select:SMCV
+1002:DeployScan
+1003:Deploy
+1300:Census:Player House
+1301:Census:BadGuy1 House
+1400:AddCredits
+1401:AddCredits
+1402:AddCredits
+1403:InstantBuild
+1404:FastUnits
+1405:FullPower
+1410:Build:NAPOWR
+1440:Place:NAPOWR
+1460:Build:NAHAND
+1490:PlaceFar:NAHAND
+1510:Build:NAREFN
+1540:Place:NAREFN
+1560:Build:NAPOWR
+1590:Place:NAPOWR
+1610:Build:NAPOWR
+1640:Place:NAPOWR
+1660:Build:NAWEAP
+1690:PlaceFar:NAWEAP
+1700:Census:Player House
+1720:Build:HTNK
+1721:Build:HTNK
+1722:Build:HTNK
+1723:Build:HTNK
+1724:Build:HTNK
+1725:Build:HTNK
+1726:Build:HTNK
+1727:Build:HTNK
+2200:Select:HTNK
+2201:ClickCell:84/118
+2400:Census:Player House
+2500:Select:HTNK
+2500:Protect
+2501:Attack:BadGuy1 House/GAGATE_A/0
+2800:Select:HTNK
+2800:Protect
+2801:Attack:BadGuy1 House/GAGATE_A/0
+3100:Select:HTNK
+3100:Protect
+3101:Attack:BadGuy1 House/GAGATE_A/0
+3400:Select:HTNK
+3400:Protect
+3401:Attack:BadGuy1 House/GAGATE_A/0
+3700:Select:HTNK
+3700:Protect
+3701:Attack:BadGuy1 House/GAGATE_A/0
+4000:Select:HTNK
+4000:Protect
+4001:Attack:BadGuy1 House/GAGATE_A/1
+4300:Select:HTNK
+4300:Protect
+4301:Attack:BadGuy1 House/GAGATE_A/1
+4600:Select:HTNK
+4600:Protect
+4601:Attack:BadGuy1 House/GAGATE_A/1
+4900:Select:HTNK
+4900:Protect
+4901:Attack:BadGuy1 House/GAGATE_A/1
+5200:Select:HTNK
+5200:Protect
+5201:Attack:BadGuy1 House/GAGATE_A/1
+5500:Select:HTNK
+5500:Protect
+5501:Attack:BadGuy1 House/GATECH
+5800:Select:HTNK
+5800:Protect
+5801:Attack:BadGuy1 House/GATECH
+6100:Select:HTNK
+6100:Protect
+6101:Attack:BadGuy1 House/GATECH
+6400:Select:HTNK
+6400:Protect
+6401:Attack:BadGuy1 House/GATECH
+6700:Select:HTNK
+6700:Protect
+6701:Attack:BadGuy1 House/GATECH
+7000:Select:HTNK
+7000:Protect
+7001:Attack:BadGuy1 House/GATECH
+7300:Select:HTNK
+7300:Protect
+7301:Attack:BadGuy1 House/GATECH
+7600:Select:HTNK
+7600:Protect
+7601:Attack:BadGuy1 House/GATECH
+8000:Census:Player House

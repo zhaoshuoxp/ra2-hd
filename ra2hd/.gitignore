@@ -1,0 +1,8 @@
+# RA2 HD: the machine's paths and everything generated stay local.
+/config.toml
+/work/
+/out/
+# The repository ignores *.txt and *.png; the records' text files and
+# small docs images are kept (packaging/check_repo.py caps their size).
+!/docs/**/*.txt
+!/docs/**/*.png

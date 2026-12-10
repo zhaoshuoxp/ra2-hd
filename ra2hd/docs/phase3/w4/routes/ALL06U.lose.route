@@ -1,0 +1,210 @@
+# ALL06U loss: `_Loss (Pentagon)` is disabled by `Player Takes Command`
+# (1579), so the loss is `_Loss (Player Only)` (event 11, all Player
+# objects). The opening of ALL06U.route (MCV, base, five Grizzlies),
+# then the Grizzlies force-fire every Player object type in turn, and
+# last drive at BadGuy2 House unprotected.
+# Trainer (logged): Reveal; Add Credits x2, Instant Build, Fast Units.
+500:Reveal
+2700:Select:AMCV
+2701:ClickCell:92/155
+2950:Select:AMCV
+2951:Deploy
+3300:Census:Player House
+3400:AddCredits
+3401:AddCredits
+3402:InstantBuild
+3403:FastUnits
+3410:Build:GAPOWR
+3440:Place:GAPOWR
+3460:Build:GAPILE
+3490:Place:GAPILE
+3510:Build:GAREFN
+3540:Place:GAREFN
+3560:Build:GAPOWR
+3590:Place:GAPOWR
+3610:Build:GAWEAP
+3640:Place:GAWEAP
+3660:Build:GAPOWR
+3690:Place:GAPOWR
+3700:Census:Player House
+3800:Build:MTNK
+3801:Build:MTNK
+3802:Build:MTNK
+3803:Build:MTNK
+3804:Build:MTNK
+5000:Select:MTNK
+5001:ForceClick:ATESLA/0
+5300:Select:MTNK
+5301:ForceClick:ATESLA/0
+5600:Select:MTNK
+5601:ForceClick:ATESLA/0
+5900:Select:MTNK
+5901:ForceClick:ATESLA/0
+6200:Select:MTNK
+6201:ForceClick:ATESLA/0
+6500:Select:MTNK
+6501:ForceClick:ATESLA/0
+6800:Select:MTNK
+6801:ForceClick:ATESLA/0
+7100:Select:MTNK
+7101:ForceClick:ATESLA/0
+7400:Select:MTNK
+7401:ForceClick:ATESLA/0
+7700:Select:MTNK
+7701:ForceClick:ATESLA/0
+8000:Select:MTNK
+8001:ForceClick:ATESLA/0
+8300:Select:MTNK
+8301:ForceClick:ATESLA/0
+8600:Select:MTNK
+8601:ForceClick:ATESLA/0
+8900:Select:MTNK
+8901:ForceClick:ATESLA/0
+9200:Select:MTNK
+9201:ForceClick:ATESLA/0
+9500:Select:MTNK
+9501:ForceClick:ATESLA/0
+9800:Select:MTNK
+9801:ForceClick:GAPILL/0
+10100:Select:MTNK
+10101:ForceClick:GAPILL/0
+10400:Select:MTNK
+10401:ForceClick:GAPILL/0
+10700:Select:MTNK
+10701:ForceClick:GAPILL/0
+11000:Select:MTNK
+11001:ForceClick:GAPILL/0
+11300:Select:MTNK
+11301:ForceClick:GAPILL/0
+11600:Select:MTNK
+11601:ForceClick:GAPILL/0
+11900:Select:MTNK
+11901:ForceClick:GAPILL/0
+12200:Select:MTNK
+12201:ForceClick:GAPILL/0
+12500:Select:MTNK
+12501:ForceClick:GAPILL/0
+12800:Select:MTNK
+12801:ForceClick:GAPILL/0
+13100:Select:MTNK
+13101:ForceClick:GAPILL/0
+13400:Select:MTNK
+13401:ForceClick:NASAM/0
+13700:Select:MTNK
+13701:ForceClick:NASAM/0
+14000:Select:MTNK
+14001:ForceClick:NASAM/0
+14300:Select:MTNK
+14301:ForceClick:NASAM/0
+14600:Select:MTNK
+14601:ForceClick:GAPOWR/0
+14900:Select:MTNK
+14901:ForceClick:GAPOWR/0
+15200:Select:MTNK
+15201:ForceClick:GAPOWR/0
+15500:Select:MTNK
+15501:ForceClick:GAPOWR/0
+15800:Select:MTNK
+15801:ForceClick:GAPOWR/0
+16100:Select:MTNK
+16101:ForceClick:GAPOWR/0
+16400:Select:MTNK
+16401:ForceClick:GAPOWR/0
+16700:Select:MTNK
+16701:ForceClick:GAPOWR/0
+17000:Select:MTNK
+17001:ForceClick:GAPOWR/0
+17300:Select:MTNK
+17301:ForceClick:GAPOWR/0
+17600:Select:MTNK
+17601:ForceClick:GAPOWR/0
+17900:Select:MTNK
+17901:ForceClick:GAPOWR/0
+18200:Select:MTNK
+18201:ForceClick:GAPOWR/0
+18500:Select:MTNK
+18501:ForceClick:GAPOWR/0
+18800:Select:MTNK
+18801:ForceClick:GAPOWR/0
+19100:Select:MTNK
+19101:ForceClick:GAPOWR/0
+19400:Select:MTNK
+19401:ForceClick:GAPOWR/0
+19700:Select:MTNK
+19701:ForceClick:GAPOWR/0
+20000:Select:MTNK
+20001:ForceClick:GAPILE/0
+20300:Select:MTNK
+20301:ForceClick:GAPILE/0
+20600:Select:MTNK
+20601:ForceClick:CMIN/0
+20900:Select:MTNK
+20901:ForceClick:CMIN/0
+21200:Select:MTNK
+21201:ForceClick:CMIN/0
+21500:Select:MTNK
+21501:ForceClick:CMIN/0
+21800:Select:MTNK
+21801:ForceClick:GAREFN/0
+22100:Select:MTNK
+22101:ForceClick:GAREFN/0
+22400:Select:MTNK
+22401:ForceClick:GACNST/0
+22700:Select:MTNK
+22701:ForceClick:GACNST/0
+23000:Select:MTNK
+23001:ForceClick:GAWEAP/0
+23300:Select:MTNK
+23301:ForceClick:GAWEAP/0
+23600:Select:MTNK
+23601:ForceClick:INGALITE/0
+23900:Select:MTNK
+23901:ForceClick:INGALITE/0
+6000:Census:Player House
+9000:Census:Player House
+12000:Census:Player House
+15000:Census:Player House
+18000:Census:Player House
+21000:Census:Player House
+24000:Census:Player House
+27000:Census:Player House
+24200:Select:MTNK
+24201:Attack:BadGuy2 House
+24500:Select:MTNK
+24501:Attack:BadGuy2 House
+24800:Select:MTNK
+24801:Attack:BadGuy2 House
+25100:Select:MTNK
+25101:Attack:BadGuy2 House
+25400:Select:MTNK
+25401:Attack:BadGuy2 House
+25700:Select:MTNK
+25701:Attack:BadGuy2 House
+26000:Select:MTNK
+26001:Attack:BadGuy2 House
+26300:Select:MTNK
+26301:Attack:BadGuy2 House
+26600:Select:MTNK
+26601:Attack:BadGuy2 House
+26900:Select:MTNK
+26901:Attack:BadGuy2 House
+27200:Select:MTNK
+27201:Attack:BadGuy2 House
+27500:Select:MTNK
+27501:Attack:BadGuy2 House
+27800:Select:MTNK
+27801:Attack:BadGuy2 House
+28100:Select:MTNK
+28101:Attack:BadGuy2 House
+28400:Select:MTNK
+28401:Attack:BadGuy2 House
+28700:Select:MTNK
+28701:Attack:BadGuy2 House
+29000:Select:MTNK
+29001:Attack:BadGuy2 House
+29300:Select:MTNK
+29301:Attack:BadGuy2 House
+29600:Select:MTNK
+29601:Attack:BadGuy2 House
+29900:Select:MTNK
+29901:Attack:BadGuy2 House

@@ -1,0 +1,10 @@
+500:Reveal
+510:Select:SPY
+511:Protect
+1800:Select:SPY
+1801:ClickCell:100/94
+4300:Reveal
+4400:Select:NONE
+4401:ClickCell:66/42
+4600:Select:NONE
+4601:ClickCell:78/56

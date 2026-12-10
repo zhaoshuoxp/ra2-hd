@@ -1,0 +1,8 @@
+# SOV12S loss: untouched (censuses only); the Allied chrono attacks
+# destroy every Player building (`Lose Condition`, event 11).
+1000:Probe
+6000:Census:Player House
+12000:Census:Player House
+18000:Census:Player House
+24000:Census:Player House
+30000:Census:Player House

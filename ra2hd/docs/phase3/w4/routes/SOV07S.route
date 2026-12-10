@@ -1,0 +1,262 @@
+# SOV07S Moscow lab first try: hold the Battle Lab NATECH 76/65 against
+# the chronoshifted attacks (it must not be destroyed, captured or
+# spied: `LabDestroyed`, `LabCaptured`, `LabSpied`) until `Massive Last
+# Attempt` (elapsed 2550, frame 38250) enables `PlayerWin1` (event 9:
+# no BadGuy1 units). Tesla coils and attack dogs by the lab catch the
+# spies and engineers; protected Rhinos hunt BadGuy1 at the end and
+# flak tracks shoot down the last Rocketeers (a first try ended with
+# three JUMPJET hovering out of the Rhinos' reach).
+# Trainer (logged): Reveal; Add Credits x3, Instant Build, Fast Units,
+# Full Power, Invincible, Damage Boost.
+1000:Reveal
+1001:AddCredits
+1002:AddCredits
+1003:AddCredits
+1004:InstantBuild
+1005:FastUnits
+1006:FullPower
+1007:Invincible
+1008:DamageBoost
+1010:Build:NAREFN
+1040:Place:NAREFN
+1060:Build:NAPOWR
+1090:Place:NAPOWR
+1110:Build:NAPOWR
+1140:Place:NAPOWR
+1160:Build:NAWEAP
+1190:Place:NAWEAP
+1210:Build:NARADR
+1240:Place:NARADR
+1260:Build:TESLA
+1290:Place:TESLA
+1310:Build:TESLA
+1340:Place:TESLA
+1360:Build:TESLA
+1390:Place:TESLA
+1410:Build:TESLA
+1440:Place:TESLA
+1460:Build:TESLA
+1490:Place:TESLA
+1510:Build:TESLA
+1540:Place:TESLA
+1560:Build:NAFLAK
+1590:Place:NAFLAK
+1610:Build:NAFLAK
+1640:Place:NAFLAK
+1700:Build:DOG
+1701:Build:DOG
+1702:Build:DOG
+1703:Build:DOG
+1704:Build:DOG
+1705:Build:DOG
+1706:Build:DOG
+1707:Build:DOG
+1720:Build:HTNK
+1721:Build:HTNK
+1722:Build:HTNK
+1723:Build:HTNK
+1724:Build:HTNK
+1725:Build:HTNK
+1726:Build:HTNK
+1727:Build:HTNK
+1728:Build:HTNK
+1729:Build:HTNK
+2000:Census:Player House
+6000:Census:Player House
+12000:Census:Player House
+18000:Census:Player House
+24000:Census:Player House
+30000:Census:Player House
+36000:Census:Player House
+38400:Select:HTNK
+38400:Protect
+38401:Attack:BadGuy1 House
+38800:Select:HTNK
+38800:Protect
+38801:Attack:BadGuy1 House
+39200:Select:HTNK
+39200:Protect
+39201:Attack:BadGuy1 House
+39600:Select:HTNK
+39600:Protect
+39601:Attack:BadGuy1 House
+40000:Select:HTNK
+40000:Protect
+40001:Attack:BadGuy1 House
+40400:Select:HTNK
+40400:Protect
+40401:Attack:BadGuy1 House
+40800:Select:HTNK
+40800:Protect
+40801:Attack:BadGuy1 House
+41200:Select:HTNK
+41200:Protect
+41201:Attack:BadGuy1 House
+41600:Select:HTNK
+41600:Protect
+41601:Attack:BadGuy1 House
+42000:Select:HTNK
+42000:Protect
+42001:Attack:BadGuy1 House
+42400:Select:HTNK
+42400:Protect
+42401:Attack:BadGuy1 House
+42800:Select:HTNK
+42800:Protect
+42801:Attack:BadGuy1 House
+43200:Select:HTNK
+43200:Protect
+43201:Attack:BadGuy1 House
+43600:Select:HTNK
+43600:Protect
+43601:Attack:BadGuy1 House
+44000:Select:HTNK
+44000:Protect
+44001:Attack:BadGuy1 House
+44400:Select:HTNK
+44400:Protect
+44401:Attack:BadGuy1 House
+44800:Select:HTNK
+44800:Protect
+44801:Attack:BadGuy1 House
+45200:Select:HTNK
+45200:Protect
+45201:Attack:BadGuy1 House
+45600:Select:HTNK
+45600:Protect
+45601:Attack:BadGuy1 House
+46000:Select:HTNK
+46000:Protect
+46001:Attack:BadGuy1 House
+46400:Select:HTNK
+46400:Protect
+46401:Attack:BadGuy1 House
+46800:Select:HTNK
+46800:Protect
+46801:Attack:BadGuy1 House
+47200:Select:HTNK
+47200:Protect
+47201:Attack:BadGuy1 House
+47600:Select:HTNK
+47600:Protect
+47601:Attack:BadGuy1 House
+48000:Select:HTNK
+48000:Protect
+48001:Attack:BadGuy1 House
+48400:Select:HTNK
+48400:Protect
+48401:Attack:BadGuy1 House
+48800:Select:HTNK
+48800:Protect
+48801:Attack:BadGuy1 House
+49200:Select:HTNK
+49200:Protect
+49201:Attack:BadGuy1 House
+49600:Select:HTNK
+49600:Protect
+49601:Attack:BadGuy1 House
+50000:Select:HTNK
+50000:Protect
+50001:Attack:BadGuy1 House
+39050:Census:BadGuy1 House
+42050:Census:BadGuy1 House
+45050:Census:BadGuy1 House
+48050:Census:BadGuy1 House
+37000:Build:HTK
+37001:Build:HTK
+37002:Build:HTK
+37003:Build:HTK
+37004:Build:HTK
+37005:Build:HTK
+37006:Build:HTK
+37007:Build:HTK
+38600:Select:HTK
+38600:Protect
+38601:Attack:BadGuy1 House/JUMPJET
+39000:Select:HTK
+39000:Protect
+39001:Attack:BadGuy1 House/JUMPJET
+39400:Select:HTK
+39400:Protect
+39401:Attack:BadGuy1 House/JUMPJET
+39800:Select:HTK
+39800:Protect
+39801:Attack:BadGuy1 House/JUMPJET
+40200:Select:HTK
+40200:Protect
+40201:Attack:BadGuy1 House/JUMPJET
+40600:Select:HTK
+40600:Protect
+40601:Attack:BadGuy1 House/JUMPJET
+41000:Select:HTK
+41000:Protect
+41001:Attack:BadGuy1 House/JUMPJET
+41400:Select:HTK
+41400:Protect
+41401:Attack:BadGuy1 House/JUMPJET
+41800:Select:HTK
+41800:Protect
+41801:Attack:BadGuy1 House/JUMPJET
+42200:Select:HTK
+42200:Protect
+42201:Attack:BadGuy1 House/JUMPJET
+42600:Select:HTK
+42600:Protect
+42601:Attack:BadGuy1 House/JUMPJET
+43000:Select:HTK
+43000:Protect
+43001:Attack:BadGuy1 House/JUMPJET
+43400:Select:HTK
+43400:Protect
+43401:Attack:BadGuy1 House/JUMPJET
+43800:Select:HTK
+43800:Protect
+43801:Attack:BadGuy1 House/JUMPJET
+44200:Select:HTK
+44200:Protect
+44201:Attack:BadGuy1 House/JUMPJET
+44600:Select:HTK
+44600:Protect
+44601:Attack:BadGuy1 House/JUMPJET
+45000:Select:HTK
+45000:Protect
+45001:Attack:BadGuy1 House/JUMPJET
+45400:Select:HTK
+45400:Protect
+45401:Attack:BadGuy1 House/JUMPJET
+45800:Select:HTK
+45800:Protect
+45801:Attack:BadGuy1 House/JUMPJET
+46200:Select:HTK
+46200:Protect
+46201:Attack:BadGuy1 House/JUMPJET
+46600:Select:HTK
+46600:Protect
+46601:Attack:BadGuy1 House/JUMPJET
+47000:Select:HTK
+47000:Protect
+47001:Attack:BadGuy1 House/JUMPJET
+47400:Select:HTK
+47400:Protect
+47401:Attack:BadGuy1 House/JUMPJET
+47800:Select:HTK
+47800:Protect
+47801:Attack:BadGuy1 House/JUMPJET
+48200:Select:HTK
+48200:Protect
+48201:Attack:BadGuy1 House/JUMPJET
+48600:Select:HTK
+48600:Protect
+48601:Attack:BadGuy1 House/JUMPJET
+49000:Select:HTK
+49000:Protect
+49001:Attack:BadGuy1 House/JUMPJET
+49400:Select:HTK
+49400:Protect
+49401:Attack:BadGuy1 House/JUMPJET
+49800:Select:HTK
+49800:Protect
+49801:Attack:BadGuy1 House/JUMPJET
+50200:Select:HTK
+50200:Protect
+50201:Attack:BadGuy1 House/JUMPJET

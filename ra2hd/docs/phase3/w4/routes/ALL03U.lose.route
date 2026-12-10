@@ -1,0 +1,113 @@
+# ALL03U Washington: build a base, take the Russian2 base, then the
+# psychic beacon NAPSYB 75/34 (its death starts the President's exit).
+# Trainer (logged): Add Credits x2, Instant Build, Fast Units.
+900:AddCredits, 901:AddCredits, 902:InstantBuild, 903:FastUnits
+910:Build:GAPOWR
+940:Place:GAPOWR
+960:Build:GAPILE
+990:Place:GAPILE
+1010:Build:GAREFN
+1040:Place:GAREFN
+1060:Build:GAPOWR
+1090:Place:GAPOWR
+1110:Build:GAWEAP
+1140:Place:GAWEAP
+1160:Build:GAPOWR
+1190:Place:GAPOWR
+1000:Probe
+1300:Probe
+1300:Build:MTNK
+1301:Build:MTNK
+1302:Build:MTNK
+1303:Build:MTNK
+1304:Build:MTNK
+1305:Build:MTNK
+1306:Build:MTNK
+1307:Build:MTNK
+1308:Build:MTNK
+1309:Build:MTNK
+1310:Build:MTNK
+1311:Build:MTNK
+1312:Build:MTNK
+1313:Build:MTNK
+1314:Build:MTNK
+1315:Build:MTNK
+1316:Build:MTNK
+1317:Build:MTNK
+1318:Build:MTNK
+1319:Build:MTNK
+1320:Build:MTNK
+1321:Build:MTNK
+1322:Build:MTNK
+1323:Build:MTNK
+1324:Build:MTNK
+2000:Probe
+2600:Probe
+4600:Select:MTNK, 4601:Attack:Russian2 House
+4800:Select:MTNK, 4801:Attack:Russian2 House
+5000:Select:MTNK, 5001:Attack:Russian2 House
+5002:Probe, 5002:Census:Russian2 House
+5200:Select:MTNK, 5201:Attack:Russian2 House
+5400:Select:MTNK, 5401:Attack:Russian2 House
+5600:Select:MTNK, 5601:Attack:Russian2 House
+5800:Select:MTNK, 5801:Attack:Russian2 House
+6000:Select:MTNK, 6001:Attack:Russian2 House
+6002:Probe, 6002:Census:Russian2 House
+6200:Select:MTNK, 6201:Attack:Russian2 House
+6400:Select:MTNK, 6401:Attack:Russian2 House
+6600:Select:MTNK, 6601:Attack:Russian2 House
+6800:Select:MTNK, 6801:Attack:Russian2 House
+7000:Select:MTNK, 7001:ForceClick:CAWASH01/0
+7002:Probe, 7002:Census:Russian1 House
+7200:Select:MTNK, 7201:ForceClick:CAWASH01/0
+7400:Select:MTNK, 7401:ForceClick:CAWASH01/0
+7600:Select:MTNK, 7601:ForceClick:CAWASH01/0
+7800:Select:MTNK, 7801:ForceClick:CAWASH01/0
+8000:Select:MTNK, 8001:ForceClick:CAWASH01/0
+8002:Probe, 8002:Census:Russian1 House
+8200:Select:MTNK, 8201:ForceClick:CAWASH01/0
+8400:Select:MTNK, 8401:ForceClick:CAWASH01/0
+8600:Select:MTNK, 8601:ForceClick:CAWASH01/0
+8800:Select:MTNK, 8801:ForceClick:CAWASH01/0
+9000:Select:MTNK, 9001:ForceClick:CAWASH01/0
+9002:Probe, 9002:Census:Russian1 House
+9200:Select:MTNK, 9201:ForceClick:CAWASH01/0
+9400:Select:MTNK, 9401:ForceClick:CAWASH01/0
+9600:Select:MTNK, 9601:ForceClick:CAWASH01/0
+9800:Select:MTNK, 9801:ForceClick:CAWASH01/0
+10000:Select:MTNK, 10001:ForceClick:CAWASH01/0
+10002:Probe, 10002:Census:Russian1 House
+10200:Select:MTNK, 10201:ForceClick:CAWASH01/0
+10400:Select:MTNK, 10401:ForceClick:CAWASH01/0
+10600:Select:MTNK, 10601:ForceClick:CAWASH01/0
+10800:Select:MTNK, 10801:ForceClick:CAWASH01/0
+11000:Select:MTNK, 11001:ForceClick:CAWASH01/0
+11002:Probe, 11002:Census:Russian1 House
+11200:Select:MTNK, 11201:ForceClick:CAWASH01/0
+11400:Select:MTNK, 11401:ForceClick:CAWASH01/0
+11600:Select:MTNK, 11601:ForceClick:CAWASH01/0
+11800:Select:MTNK, 11801:ForceClick:CAWASH01/0
+12000:Select:MTNK, 12001:ForceClick:CAWASH01/0
+12002:Probe, 12002:Census:Russian1 House
+12200:Select:MTNK, 12201:ForceClick:CAWASH01/0
+12400:Select:MTNK, 12401:ForceClick:CAWASH01/0
+12600:Select:MTNK, 12601:ForceClick:CAWASH01/0
+12800:Select:MTNK, 12801:ForceClick:CAWASH01/0
+13000:Select:MTNK, 13001:ForceClick:CAWASH01/0
+13002:Probe, 13002:Census:Russian1 House
+13200:Select:MTNK, 13201:ForceClick:CAWASH01/0
+13400:Select:MTNK, 13401:ForceClick:CAWASH01/0
+13600:Select:MTNK, 13601:ForceClick:CAWASH01/0
+13800:Select:MTNK, 13801:ForceClick:CAWASH01/0
+14000:Select:MTNK, 14001:ForceClick:CAWASH01/0
+14002:Probe, 14002:Census:Russian1 House
+14200:Select:MTNK, 14201:ForceClick:CAWASH01/0
+14400:Select:MTNK, 14401:ForceClick:CAWASH01/0
+14600:Select:MTNK, 14601:ForceClick:CAWASH01/0
+14800:Select:MTNK, 14801:ForceClick:CAWASH01/0
+15000:Select:MTNK, 15001:ForceClick:CAWASH01/0
+15002:Probe, 15002:Census:Russian1 House
+15200:Select:MTNK, 15201:ForceClick:CAWASH01/0
+15400:Select:MTNK, 15401:ForceClick:CAWASH01/0
+15600:Select:MTNK, 15601:ForceClick:CAWASH01/0
+15800:Select:MTNK, 15801:ForceClick:CAWASH01/0

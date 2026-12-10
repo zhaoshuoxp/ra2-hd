@@ -1,0 +1,62 @@
+# ALL05S Siberia: Tanya leads into the Red base, the spies enter the
+# battle lab NATECH 100/94 (Objective 1, map enlarges), then Tanya C4s
+# both nuclear silos, Orange NAMISL 56/63 then Yellow NAMISL 65/40.
+# Trainer (logged): Reveal (again after the map grows); Protect on Tanya and the three spies.
+500:Reveal
+510:Select:TANY
+511:Protect
+515:Select:SPY
+516:Protect
+600:Select:TANY
+601:ClickCell:104/106
+1400:Select:TANY
+1401:ClickCell:102/98
+1800:Select:SPY
+1801:ClickCell:100/94
+3700:Select:TANY
+3701:ClickCell:56/63
+4600:Select:TANY
+4601:ClickCell:56/63
+5500:Select:TANY
+5501:ClickCell:56/63
+6400:Census:OrangeTeam House
+6400:Census:Tanya House
+6500:Select:TANY
+6501:ClickCell:45/86
+7000:Census:Player House
+7000:Census:Civilians House
+7100:Select:MTNK
+7101:Protect
+7200:Select:MTNK
+7201:ClickCell:79/59
+8080:Census:Player House
+8100:Select:MTNK
+8101:ClickCell:82/57
+8980:Census:Player House
+9000:Select:MTNK
+9001:ClickCell:82/47
+9880:Census:Player House
+9900:Select:MTNK
+9901:ClickCell:79/41
+10780:Census:Player House
+10800:Select:MTNK
+10801:ClickCell:74/41
+11680:Census:Player House
+11700:Select:MTNK
+11701:Click:NAMISL/0
+12300:Select:MTNK
+12301:Click:NAMISL/0
+12900:Select:MTNK
+12901:Click:NAMISL/0
+13500:Select:MTNK
+13501:Click:NAMISL/0
+14100:Select:MTNK
+14101:Click:NAMISL/0
+14700:Select:MTNK
+14701:Click:NAMISL/0
+15300:Select:MTNK
+15301:Click:NAMISL/0
+15900:Select:MTNK
+15901:Click:NAMISL/0
+16000:Census:YellowTeam House
+16000:Probe

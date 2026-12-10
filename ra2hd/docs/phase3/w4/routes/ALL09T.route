@@ -1,0 +1,221 @@
+# ALL09T Yucatan: the five protected Navy SEALs walk south into the
+# Soviet base and C4 every BadGuy1 building, type by type, then the
+# Mayan buildings of House Balabos (its prism pyramids and the CAMEX
+# ruins): event 10 for both houses.
+# Trainer (logged): Reveal; Protect on the SEALs.
+900:Reveal
+910:Select:GHOST
+911:Protect
+1000:Select:GHOST
+1001:Attack:BadGuy1 House/NAWEAP
+1300:Select:GHOST
+1301:Attack:BadGuy1 House/NAHAND
+1600:Select:GHOST
+1601:Attack:BadGuy1 House/NACNST
+1900:Select:GHOST
+1901:Attack:BadGuy1 House/NADEPT
+2200:Select:GHOST
+2201:Attack:BadGuy1 House/NATECH
+2500:Select:GHOST
+2501:Attack:BadGuy1 House/NARADR
+2800:Select:GHOST
+2801:Attack:BadGuy1 House/NAREFN
+3100:Select:GHOST
+3101:Attack:BadGuy1 House/NAREFN
+3400:Select:GHOST
+3401:Attack:BadGuy1 House/NAPOWR
+3700:Select:GHOST
+3701:Attack:BadGuy1 House/NAPOWR
+4000:Select:GHOST
+4001:Attack:BadGuy1 House/NAPOWR
+4300:Select:GHOST
+4301:Attack:BadGuy1 House/NAPOWR
+4600:Select:GHOST
+4601:Attack:BadGuy1 House/NAPOWR
+4900:Select:GHOST
+4901:Attack:BadGuy1 House/NAPOWR
+5200:Select:GHOST
+5201:Attack:BadGuy1 House/TESLA
+5500:Select:GHOST
+5501:Attack:BadGuy1 House/TESLA
+5800:Select:GHOST
+5801:Attack:BadGuy1 House/TESLA
+6100:Select:GHOST
+6101:Attack:BadGuy1 House/TESLA
+6400:Select:GHOST
+6401:Attack:BadGuy1 House/NAFLAK
+6700:Select:GHOST
+6701:Attack:BadGuy1 House/NAFLAK
+7000:Select:GHOST
+7001:Attack:BadGuy1 House/NAFLAK
+7300:Select:GHOST
+7301:Attack:BadGuy1 House/NAFLAK
+7600:Select:GHOST
+7601:Attack:BadGuy1 House/NALASR
+7900:Select:GHOST
+7901:Attack:BadGuy1 House/NALASR
+8200:Select:GHOST
+8201:Attack:BadGuy1 House/NALASR
+8500:Select:GHOST
+8501:Attack:House Balabos/MAYAN
+8800:Select:GHOST
+8801:Attack:House Balabos/MAYAN
+9100:Select:GHOST
+9101:Attack:BadGuy1 House/NAWEAP
+9400:Select:GHOST
+9401:Attack:BadGuy1 House/NAHAND
+9700:Select:GHOST
+9701:Attack:BadGuy1 House/NACNST
+10000:Select:GHOST
+10001:Attack:BadGuy1 House/NADEPT
+10300:Select:GHOST
+10301:Attack:BadGuy1 House/NATECH
+10600:Select:GHOST
+10601:Attack:BadGuy1 House/NARADR
+10900:Select:GHOST
+10901:Attack:BadGuy1 House/NAREFN
+11200:Select:GHOST
+11201:Attack:BadGuy1 House/NAPOWR
+11500:Select:GHOST
+11501:Attack:BadGuy1 House/TESLA
+11800:Select:GHOST
+11801:Attack:BadGuy1 House/NAFLAK
+12100:Select:GHOST
+12101:Attack:BadGuy1 House/NALASR
+12400:Select:GHOST
+12401:Attack:House Balabos/MAYAN
+12700:Select:GHOST
+12701:Attack:BadGuy1 House/NAWEAP
+13000:Select:GHOST
+13001:Attack:BadGuy1 House/NAHAND
+13300:Select:GHOST
+13301:Attack:BadGuy1 House/NACNST
+13600:Select:GHOST
+13601:Attack:BadGuy1 House/NADEPT
+13900:Select:GHOST
+13901:Attack:BadGuy1 House/NATECH
+14200:Select:GHOST
+14201:Attack:BadGuy1 House/NARADR
+14500:Select:GHOST
+14501:Attack:BadGuy1 House/NAREFN
+14800:Select:GHOST
+14801:Attack:BadGuy1 House/NAPOWR
+15100:Select:GHOST
+15101:Attack:BadGuy1 House/TESLA
+15400:Select:GHOST
+15401:Attack:BadGuy1 House/NAFLAK
+15700:Select:GHOST
+15701:Attack:BadGuy1 House/NALASR
+16000:Select:GHOST
+16001:Attack:House Balabos/MAYAN
+16300:Select:GHOST
+16301:Attack:BadGuy1 House/NAWEAP
+16600:Select:GHOST
+16601:Attack:BadGuy1 House/NAHAND
+16900:Select:GHOST
+16901:Attack:BadGuy1 House/NACNST
+17200:Select:GHOST
+17201:Attack:BadGuy1 House/NADEPT
+17500:Select:GHOST
+17501:Attack:BadGuy1 House/NATECH
+17800:Select:GHOST
+17801:Attack:BadGuy1 House/NARADR
+18100:Select:GHOST
+18101:Attack:BadGuy1 House/NAREFN
+18400:Select:GHOST
+18401:Attack:BadGuy1 House/NAPOWR
+18700:Select:GHOST
+18701:Attack:BadGuy1 House/TESLA
+19000:Select:GHOST
+19001:Attack:BadGuy1 House/NAFLAK
+19300:Select:GHOST
+19301:Attack:BadGuy1 House/NALASR
+19600:Select:GHOST
+19601:Attack:House Balabos/MAYAN
+3000:Census:BadGuy1 House
+3000:Census:House Balabos
+3000:Census:Player House
+6000:Census:BadGuy1 House
+6000:Census:House Balabos
+6000:Census:Player House
+9000:Census:BadGuy1 House
+9000:Census:House Balabos
+9000:Census:Player House
+12000:Census:BadGuy1 House
+12000:Census:House Balabos
+12000:Census:Player House
+15000:Census:BadGuy1 House
+15000:Census:House Balabos
+15000:Census:Player House
+18000:Census:BadGuy1 House
+18000:Census:House Balabos
+18000:Census:Player House
+21000:Census:BadGuy1 House
+21000:Census:House Balabos
+21000:Census:Player House
+24000:Census:BadGuy1 House
+24000:Census:House Balabos
+24000:Census:Player House
+19900:Select:GHOST
+19901:Attack:BadGuy1 House/NAFLAK
+20200:Select:GHOST
+20201:Attack:BadGuy1 House/NAFLAK
+20500:Select:GHOST
+20501:Attack:BadGuy1 House/NAFLAK
+20800:Select:GHOST
+20801:Attack:House Balabos/CAMEX05
+21100:Select:GHOST
+21101:Attack:House Balabos/CAMEX05
+21400:Select:GHOST
+21401:Attack:House Balabos/CAMEX05
+21700:Select:GHOST
+21701:Attack:House Balabos/CAMEX04
+22000:Select:GHOST
+22001:Attack:House Balabos/CAMEX03
+22300:Select:GHOST
+22301:Attack:House Balabos/CAMEX03
+22600:Select:GHOST
+22601:Attack:BadGuy1 House
+22900:Select:GHOST
+22901:Attack:BadGuy1 House/NAFLAK
+23200:Select:GHOST
+23201:Attack:BadGuy1 House/NAFLAK
+23500:Select:GHOST
+23501:Attack:BadGuy1 House/NAFLAK
+23800:Select:GHOST
+23801:Attack:House Balabos/CAMEX05
+24100:Select:GHOST
+24101:Attack:House Balabos/CAMEX05
+24400:Select:GHOST
+24401:Attack:House Balabos/CAMEX05
+24700:Select:GHOST
+24701:Attack:House Balabos/CAMEX04
+25000:Select:GHOST
+25001:Attack:House Balabos/CAMEX03
+25300:Select:GHOST
+25301:Attack:House Balabos/CAMEX03
+25600:Select:GHOST
+25601:Attack:BadGuy1 House
+25900:Select:GHOST
+25901:Attack:BadGuy1 House/NAFLAK
+26200:Select:GHOST
+26201:Attack:BadGuy1 House/NAFLAK
+26500:Select:GHOST
+26501:Attack:BadGuy1 House/NAFLAK
+26800:Select:GHOST
+26801:Attack:House Balabos/CAMEX05
+27100:Select:GHOST
+27101:Attack:House Balabos/CAMEX05
+27400:Select:GHOST
+27401:Attack:House Balabos/CAMEX05
+27700:Select:GHOST
+27701:Attack:House Balabos/CAMEX04
+28000:Select:GHOST
+28001:Attack:House Balabos/CAMEX03
+28300:Select:GHOST
+28301:Attack:House Balabos/CAMEX03
+28600:Select:GHOST
+28601:Attack:BadGuy1 House
+27000:Census:BadGuy1 House
+27000:Census:House Balabos
+27000:Census:Player House

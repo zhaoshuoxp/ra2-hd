@@ -1,0 +1,812 @@
+# SOV07TMD (Yuri's castle): `Castle Attacked` (on Yuri's Castle
+# CATRAN03 65,67, BadGuy1) is linked to `_Win (Bldgs KIA)` (event 48:
+# the castle destroyed), which enables `_Win (Cheer)` and `_Win (Game
+# Over)`. The MCV deploys where it lands (149,148). With All Tech the
+# Soviet Construction Yard builds an Allied War Factory GAWEAP and a
+# Robot Control Center GAROBO, and robot tanks ROBO (immune to the
+# psychic towers YAPSYT and to Yuri's units' mind control), six every
+# 600 frames; every 300 frames from 4000 they attack the BadGuy1 object
+# nearest them, then the castle (the last click that finds a target
+# wins). Trainer (logged): Reveal, Invincible, Damage Boost, Add
+# Credits x3, Instant Build, Fast Units, Full Power, Build Anywhere,
+# All Tech at 1000-1010.
+1000:Reveal
+1001:Invincible
+1002:DamageBoost
+1003:AddCredits
+1004:AddCredits
+1005:AddCredits
+1006:InstantBuild
+1007:FastUnits
+1008:FullPower
+1009:BuildAnywhere
+1010:AllTech
+1020:Select:SMCV
+1021:DeployScan
+1022:Deploy
+1120:Select:SMCV
+1121:DeployScan
+1122:Deploy
+1220:Select:SMCV
+1221:DeployScan
+1222:Deploy
+1320:Select:SMCV
+1321:DeployScan
+1322:Deploy
+1400:Census:Player House
+1500:Build:NAPOWR
+1540:Place:NAPOWR
+1580:Place:NAPOWR
+1620:Place:NAPOWR
+1660:Build:NAPOWR
+1700:Place:NAPOWR
+1740:Place:NAPOWR
+1780:Place:NAPOWR
+1820:Build:NAREFN
+1860:Place:NAREFN
+1900:Place:NAREFN
+1940:Place:NAREFN
+1980:Build:GAWEAP
+2020:Place:GAWEAP
+2060:Place:GAWEAP
+2100:Place:GAWEAP
+2140:Build:NAPOWR
+2180:Place:NAPOWR
+2220:Place:NAPOWR
+2260:Place:NAPOWR
+2300:Build:GAROBO
+2340:Place:GAROBO
+2380:Place:GAROBO
+2420:Place:GAROBO
+2460:Build:NAPOWR
+2500:Place:NAPOWR
+2540:Place:NAPOWR
+2580:Place:NAPOWR
+2620:Census:Player House
+2720:Build:ROBO
+2728:Build:ROBO
+2736:Build:ROBO
+2744:Build:ROBO
+2752:Build:ROBO
+2760:Build:ROBO
+3320:Build:ROBO
+3328:Build:ROBO
+3336:Build:ROBO
+3344:Build:ROBO
+3352:Build:ROBO
+3360:Build:ROBO
+3920:Build:ROBO
+3928:Build:ROBO
+3936:Build:ROBO
+3944:Build:ROBO
+3952:Build:ROBO
+3960:Build:ROBO
+4060:Select:ROBO
+4061:Attack:BadGuy1 House/@object
+4062:Attack:BadGuy1 House/CATRAN03
+4360:Select:ROBO
+4361:Attack:BadGuy1 House/@object
+4362:Attack:BadGuy1 House/CATRAN03
+4520:Build:ROBO
+4528:Build:ROBO
+4536:Build:ROBO
+4544:Build:ROBO
+4552:Build:ROBO
+4560:Build:ROBO
+4660:Select:ROBO
+4661:Attack:BadGuy1 House/@object
+4662:Attack:BadGuy1 House/CATRAN03
+4960:Select:ROBO
+4961:Attack:BadGuy1 House/@object
+4962:Attack:BadGuy1 House/CATRAN03
+5120:Build:ROBO
+5128:Build:ROBO
+5136:Build:ROBO
+5144:Build:ROBO
+5152:Build:ROBO
+5160:Build:ROBO
+5260:Select:ROBO
+5261:Attack:BadGuy1 House/@object
+5262:Attack:BadGuy1 House/CATRAN03
+5560:Select:ROBO
+5561:Attack:BadGuy1 House/@object
+5562:Attack:BadGuy1 House/CATRAN03
+5720:Build:ROBO
+5728:Build:ROBO
+5736:Build:ROBO
+5744:Build:ROBO
+5752:Build:ROBO
+5760:Build:ROBO
+5860:Select:ROBO
+5861:Attack:BadGuy1 House/@object
+5862:Attack:BadGuy1 House/CATRAN03
+6090:Census:Player House
+6091:Census:BadGuy1 House
+6160:Select:ROBO
+6161:Attack:BadGuy1 House/@object
+6162:Attack:BadGuy1 House/CATRAN03
+6320:Build:ROBO
+6328:Build:ROBO
+6336:Build:ROBO
+6344:Build:ROBO
+6352:Build:ROBO
+6360:Build:ROBO
+6460:Select:ROBO
+6461:Attack:BadGuy1 House/@object
+6462:Attack:BadGuy1 House/CATRAN03
+6760:Select:ROBO
+6761:Attack:BadGuy1 House/@object
+6762:Attack:BadGuy1 House/CATRAN03
+6920:Build:ROBO
+6928:Build:ROBO
+6936:Build:ROBO
+6944:Build:ROBO
+6952:Build:ROBO
+6960:Build:ROBO
+7060:Select:ROBO
+7061:Attack:BadGuy1 House/@object
+7062:Attack:BadGuy1 House/CATRAN03
+7360:Select:ROBO
+7361:Attack:BadGuy1 House/@object
+7362:Attack:BadGuy1 House/CATRAN03
+7520:Build:ROBO
+7528:Build:ROBO
+7536:Build:ROBO
+7544:Build:ROBO
+7552:Build:ROBO
+7560:Build:ROBO
+7660:Select:ROBO
+7661:Attack:BadGuy1 House/@object
+7662:Attack:BadGuy1 House/CATRAN03
+7960:Select:ROBO
+7961:Attack:BadGuy1 House/@object
+7962:Attack:BadGuy1 House/CATRAN03
+8120:Build:ROBO
+8128:Build:ROBO
+8136:Build:ROBO
+8144:Build:ROBO
+8152:Build:ROBO
+8160:Build:ROBO
+8260:Select:ROBO
+8261:Attack:BadGuy1 House/@object
+8262:Attack:BadGuy1 House/CATRAN03
+8560:Select:ROBO
+8561:Attack:BadGuy1 House/@object
+8562:Attack:BadGuy1 House/CATRAN03
+8720:Build:ROBO
+8728:Build:ROBO
+8736:Build:ROBO
+8744:Build:ROBO
+8752:Build:ROBO
+8760:Build:ROBO
+8860:Select:ROBO
+8861:Attack:BadGuy1 House/@object
+8862:Attack:BadGuy1 House/CATRAN03
+9090:Census:Player House
+9091:Census:BadGuy1 House
+9160:Select:ROBO
+9161:Attack:BadGuy1 House/@object
+9162:Attack:BadGuy1 House/CATRAN03
+9320:Build:ROBO
+9328:Build:ROBO
+9336:Build:ROBO
+9344:Build:ROBO
+9352:Build:ROBO
+9360:Build:ROBO
+9460:Select:ROBO
+9461:Attack:BadGuy1 House/@object
+9462:Attack:BadGuy1 House/CATRAN03
+9760:Select:ROBO
+9761:Attack:BadGuy1 House/@object
+9762:Attack:BadGuy1 House/CATRAN03
+9920:Build:ROBO
+9928:Build:ROBO
+9936:Build:ROBO
+9944:Build:ROBO
+9952:Build:ROBO
+9960:Build:ROBO
+10060:Select:ROBO
+10061:Attack:BadGuy1 House/@object
+10062:Attack:BadGuy1 House/CATRAN03
+10360:Select:ROBO
+10361:Attack:BadGuy1 House/@object
+10362:Attack:BadGuy1 House/CATRAN03
+10520:Build:ROBO
+10528:Build:ROBO
+10536:Build:ROBO
+10544:Build:ROBO
+10552:Build:ROBO
+10560:Build:ROBO
+10660:Select:ROBO
+10661:Attack:BadGuy1 House/@object
+10662:Attack:BadGuy1 House/CATRAN03
+10960:Select:ROBO
+10961:Attack:BadGuy1 House/@object
+10962:Attack:BadGuy1 House/CATRAN03
+11120:Build:ROBO
+11128:Build:ROBO
+11136:Build:ROBO
+11144:Build:ROBO
+11152:Build:ROBO
+11160:Build:ROBO
+11260:Select:ROBO
+11261:Attack:BadGuy1 House/@object
+11262:Attack:BadGuy1 House/CATRAN03
+11560:Select:ROBO
+11561:Attack:BadGuy1 House/@object
+11562:Attack:BadGuy1 House/CATRAN03
+11720:Build:ROBO
+11728:Build:ROBO
+11736:Build:ROBO
+11744:Build:ROBO
+11752:Build:ROBO
+11760:Build:ROBO
+11860:Select:ROBO
+11861:Attack:BadGuy1 House/@object
+11862:Attack:BadGuy1 House/CATRAN03
+12090:Census:Player House
+12091:Census:BadGuy1 House
+12160:Select:ROBO
+12161:Attack:BadGuy1 House/@object
+12162:Attack:BadGuy1 House/CATRAN03
+12320:Build:ROBO
+12328:Build:ROBO
+12336:Build:ROBO
+12344:Build:ROBO
+12352:Build:ROBO
+12360:Build:ROBO
+12460:Select:ROBO
+12461:Attack:BadGuy1 House/@object
+12462:Attack:BadGuy1 House/CATRAN03
+12760:Select:ROBO
+12761:Attack:BadGuy1 House/@object
+12762:Attack:BadGuy1 House/CATRAN03
+12920:Build:ROBO
+12928:Build:ROBO
+12936:Build:ROBO
+12944:Build:ROBO
+12952:Build:ROBO
+12960:Build:ROBO
+13060:Select:ROBO
+13061:Attack:BadGuy1 House/@object
+13062:Attack:BadGuy1 House/CATRAN03
+13360:Select:ROBO
+13361:Attack:BadGuy1 House/@object
+13362:Attack:BadGuy1 House/CATRAN03
+13520:Build:ROBO
+13528:Build:ROBO
+13536:Build:ROBO
+13544:Build:ROBO
+13552:Build:ROBO
+13560:Build:ROBO
+13660:Select:ROBO
+13661:Attack:BadGuy1 House/@object
+13662:Attack:BadGuy1 House/CATRAN03
+13960:Select:ROBO
+13961:Attack:BadGuy1 House/@object
+13962:Attack:BadGuy1 House/CATRAN03
+14120:Build:ROBO
+14128:Build:ROBO
+14136:Build:ROBO
+14144:Build:ROBO
+14152:Build:ROBO
+14160:Build:ROBO
+14260:Select:ROBO
+14261:Attack:BadGuy1 House/@object
+14262:Attack:BadGuy1 House/CATRAN03
+14560:Select:ROBO
+14561:Attack:BadGuy1 House/@object
+14562:Attack:BadGuy1 House/CATRAN03
+14720:Build:ROBO
+14728:Build:ROBO
+14736:Build:ROBO
+14744:Build:ROBO
+14752:Build:ROBO
+14760:Build:ROBO
+14860:Select:ROBO
+14861:Attack:BadGuy1 House/@object
+14862:Attack:BadGuy1 House/CATRAN03
+15090:Census:Player House
+15091:Census:BadGuy1 House
+15160:Select:ROBO
+15161:Attack:BadGuy1 House/@object
+15162:Attack:BadGuy1 House/CATRAN03
+15320:Build:ROBO
+15328:Build:ROBO
+15336:Build:ROBO
+15344:Build:ROBO
+15352:Build:ROBO
+15360:Build:ROBO
+15460:Select:ROBO
+15461:Attack:BadGuy1 House/@object
+15462:Attack:BadGuy1 House/CATRAN03
+15760:Select:ROBO
+15761:Attack:BadGuy1 House/@object
+15762:Attack:BadGuy1 House/CATRAN03
+15920:Build:ROBO
+15928:Build:ROBO
+15936:Build:ROBO
+15944:Build:ROBO
+15952:Build:ROBO
+15960:Build:ROBO
+16060:Select:ROBO
+16061:Attack:BadGuy1 House/@object
+16062:Attack:BadGuy1 House/CATRAN03
+16360:Select:ROBO
+16361:Attack:BadGuy1 House/@object
+16362:Attack:BadGuy1 House/CATRAN03
+16520:Build:ROBO
+16528:Build:ROBO
+16536:Build:ROBO
+16544:Build:ROBO
+16552:Build:ROBO
+16560:Build:ROBO
+16660:Select:ROBO
+16661:Attack:BadGuy1 House/@object
+16662:Attack:BadGuy1 House/CATRAN03
+16960:Select:ROBO
+16961:Attack:BadGuy1 House/@object
+16962:Attack:BadGuy1 House/CATRAN03
+17120:Build:ROBO
+17128:Build:ROBO
+17136:Build:ROBO
+17144:Build:ROBO
+17152:Build:ROBO
+17160:Build:ROBO
+17260:Select:ROBO
+17261:Attack:BadGuy1 House/@object
+17262:Attack:BadGuy1 House/CATRAN03
+17560:Select:ROBO
+17561:Attack:BadGuy1 House/@object
+17562:Attack:BadGuy1 House/CATRAN03
+17860:Select:ROBO
+17861:Attack:BadGuy1 House/@object
+17862:Attack:BadGuy1 House/CATRAN03
+18090:Census:Player House
+18091:Census:BadGuy1 House
+18160:Select:ROBO
+18161:Attack:BadGuy1 House/@object
+18162:Attack:BadGuy1 House/CATRAN03
+18460:Select:ROBO
+18461:Attack:BadGuy1 House/@object
+18462:Attack:BadGuy1 House/CATRAN03
+18760:Select:ROBO
+18761:Attack:BadGuy1 House/@object
+18762:Attack:BadGuy1 House/CATRAN03
+19060:Select:ROBO
+19061:Attack:BadGuy1 House/@object
+19062:Attack:BadGuy1 House/CATRAN03
+19360:Select:ROBO
+19361:Attack:BadGuy1 House/@object
+19362:Attack:BadGuy1 House/CATRAN03
+19660:Select:ROBO
+19661:Attack:BadGuy1 House/@object
+19662:Attack:BadGuy1 House/CATRAN03
+19960:Select:ROBO
+19961:Attack:BadGuy1 House/@object
+19962:Attack:BadGuy1 House/CATRAN03
+20260:Select:ROBO
+20261:Attack:BadGuy1 House/@object
+20262:Attack:BadGuy1 House/CATRAN03
+20560:Select:ROBO
+20561:Attack:BadGuy1 House/@object
+20562:Attack:BadGuy1 House/CATRAN03
+20860:Select:ROBO
+20861:Attack:BadGuy1 House/@object
+20862:Attack:BadGuy1 House/CATRAN03
+21090:Census:Player House
+21091:Census:BadGuy1 House
+21160:Select:ROBO
+21161:Attack:BadGuy1 House/@object
+21162:Attack:BadGuy1 House/CATRAN03
+21460:Select:ROBO
+21461:Attack:BadGuy1 House/@object
+21462:Attack:BadGuy1 House/CATRAN03
+21760:Select:ROBO
+21761:Attack:BadGuy1 House/@object
+21762:Attack:BadGuy1 House/CATRAN03
+22060:Select:ROBO
+22061:Attack:BadGuy1 House/@object
+22062:Attack:BadGuy1 House/CATRAN03
+22360:Select:ROBO
+22361:Attack:BadGuy1 House/@object
+22362:Attack:BadGuy1 House/CATRAN03
+22660:Select:ROBO
+22661:Attack:BadGuy1 House/@object
+22662:Attack:BadGuy1 House/CATRAN03
+22960:Select:ROBO
+22961:Attack:BadGuy1 House/@object
+22962:Attack:BadGuy1 House/CATRAN03
+23260:Select:ROBO
+23261:Attack:BadGuy1 House/@object
+23262:Attack:BadGuy1 House/CATRAN03
+23560:Select:ROBO
+23561:Attack:BadGuy1 House/@object
+23562:Attack:BadGuy1 House/CATRAN03
+23860:Select:ROBO
+23861:Attack:BadGuy1 House/@object
+23862:Attack:BadGuy1 House/CATRAN03
+24090:Census:Player House
+24091:Census:BadGuy1 House
+24160:Select:ROBO
+24161:Attack:BadGuy1 House/@object
+24162:Attack:BadGuy1 House/CATRAN03
+24460:Select:ROBO
+24461:Attack:BadGuy1 House/@object
+24462:Attack:BadGuy1 House/CATRAN03
+24760:Select:ROBO
+24761:Attack:BadGuy1 House/@object
+24762:Attack:BadGuy1 House/CATRAN03
+25060:Select:ROBO
+25061:Attack:BadGuy1 House/@object
+25062:Attack:BadGuy1 House/CATRAN03
+25360:Select:ROBO
+25361:Attack:BadGuy1 House/@object
+25362:Attack:BadGuy1 House/CATRAN03
+25660:Select:ROBO
+25661:Attack:BadGuy1 House/@object
+25662:Attack:BadGuy1 House/CATRAN03
+25960:Select:ROBO
+25961:Attack:BadGuy1 House/@object
+25962:Attack:BadGuy1 House/CATRAN03
+26260:Select:ROBO
+26261:Attack:BadGuy1 House/@object
+26262:Attack:BadGuy1 House/CATRAN03
+26560:Select:ROBO
+26561:Attack:BadGuy1 House/@object
+26562:Attack:BadGuy1 House/CATRAN03
+26860:Select:ROBO
+26861:Attack:BadGuy1 House/@object
+26862:Attack:BadGuy1 House/CATRAN03
+27090:Census:Player House
+27091:Census:BadGuy1 House
+27160:Select:ROBO
+27161:Attack:BadGuy1 House/@object
+27162:Attack:BadGuy1 House/CATRAN03
+27460:Select:ROBO
+27461:Attack:BadGuy1 House/@object
+27462:Attack:BadGuy1 House/CATRAN03
+27760:Select:ROBO
+27761:Attack:BadGuy1 House/@object
+27762:Attack:BadGuy1 House/CATRAN03
+28060:Select:ROBO
+28061:Attack:BadGuy1 House/@object
+28062:Attack:BadGuy1 House/CATRAN03
+28360:Select:ROBO
+28361:Attack:BadGuy1 House/@object
+28362:Attack:BadGuy1 House/CATRAN03
+28660:Select:ROBO
+28661:Attack:BadGuy1 House/@object
+28662:Attack:BadGuy1 House/CATRAN03
+28960:Select:ROBO
+28961:Attack:BadGuy1 House/@object
+28962:Attack:BadGuy1 House/CATRAN03
+29260:Select:ROBO
+29261:Attack:BadGuy1 House/@object
+29262:Attack:BadGuy1 House/CATRAN03
+29560:Select:ROBO
+29561:Attack:BadGuy1 House/@object
+29562:Attack:BadGuy1 House/CATRAN03
+29860:Select:ROBO
+29861:Attack:BadGuy1 House/@object
+29862:Attack:BadGuy1 House/CATRAN03
+30090:Census:Player House
+30091:Census:BadGuy1 House
+30160:Select:ROBO
+30161:Attack:BadGuy1 House/@object
+30162:Attack:BadGuy1 House/CATRAN03
+30460:Select:ROBO
+30461:Attack:BadGuy1 House/@object
+30462:Attack:BadGuy1 House/CATRAN03
+30760:Select:ROBO
+30761:Attack:BadGuy1 House/@object
+30762:Attack:BadGuy1 House/CATRAN03
+31060:Select:ROBO
+31061:Attack:BadGuy1 House/@object
+31062:Attack:BadGuy1 House/CATRAN03
+31360:Select:ROBO
+31361:Attack:BadGuy1 House/@object
+31362:Attack:BadGuy1 House/CATRAN03
+31660:Select:ROBO
+31661:Attack:BadGuy1 House/@object
+31662:Attack:BadGuy1 House/CATRAN03
+31960:Select:ROBO
+31961:Attack:BadGuy1 House/@object
+31962:Attack:BadGuy1 House/CATRAN03
+32260:Select:ROBO
+32261:Attack:BadGuy1 House/@object
+32262:Attack:BadGuy1 House/CATRAN03
+32560:Select:ROBO
+32561:Attack:BadGuy1 House/@object
+32562:Attack:BadGuy1 House/CATRAN03
+32860:Select:ROBO
+32861:Attack:BadGuy1 House/@object
+32862:Attack:BadGuy1 House/CATRAN03
+33090:Census:Player House
+33091:Census:BadGuy1 House
+33160:Select:ROBO
+33161:Attack:BadGuy1 House/@object
+33162:Attack:BadGuy1 House/CATRAN03
+33460:Select:ROBO
+33461:Attack:BadGuy1 House/@object
+33462:Attack:BadGuy1 House/CATRAN03
+33760:Select:ROBO
+33761:Attack:BadGuy1 House/@object
+33762:Attack:BadGuy1 House/CATRAN03
+34060:Select:ROBO
+34061:Attack:BadGuy1 House/@object
+34062:Attack:BadGuy1 House/CATRAN03
+34360:Select:ROBO
+34361:Attack:BadGuy1 House/@object
+34362:Attack:BadGuy1 House/CATRAN03
+34660:Select:ROBO
+34661:Attack:BadGuy1 House/@object
+34662:Attack:BadGuy1 House/CATRAN03
+34960:Select:ROBO
+34961:Attack:BadGuy1 House/@object
+34962:Attack:BadGuy1 House/CATRAN03
+35260:Select:ROBO
+35261:Attack:BadGuy1 House/@object
+35262:Attack:BadGuy1 House/CATRAN03
+35560:Select:ROBO
+35561:Attack:BadGuy1 House/@object
+35562:Attack:BadGuy1 House/CATRAN03
+35860:Select:ROBO
+35861:Attack:BadGuy1 House/@object
+35862:Attack:BadGuy1 House/CATRAN03
+36090:Census:Player House
+36091:Census:BadGuy1 House
+36160:Select:ROBO
+36161:Attack:BadGuy1 House/@object
+36162:Attack:BadGuy1 House/CATRAN03
+36460:Select:ROBO
+36461:Attack:BadGuy1 House/@object
+36462:Attack:BadGuy1 House/CATRAN03
+36760:Select:ROBO
+36761:Attack:BadGuy1 House/@object
+36762:Attack:BadGuy1 House/CATRAN03
+37060:Select:ROBO
+37061:Attack:BadGuy1 House/@object
+37062:Attack:BadGuy1 House/CATRAN03
+37360:Select:ROBO
+37361:Attack:BadGuy1 House/@object
+37362:Attack:BadGuy1 House/CATRAN03
+37660:Select:ROBO
+37661:Attack:BadGuy1 House/@object
+37662:Attack:BadGuy1 House/CATRAN03
+37960:Select:ROBO
+37961:Attack:BadGuy1 House/@object
+37962:Attack:BadGuy1 House/CATRAN03
+38260:Select:ROBO
+38261:Attack:BadGuy1 House/@object
+38262:Attack:BadGuy1 House/CATRAN03
+38560:Select:ROBO
+38561:Attack:BadGuy1 House/@object
+38562:Attack:BadGuy1 House/CATRAN03
+38860:Select:ROBO
+38861:Attack:BadGuy1 House/@object
+38862:Attack:BadGuy1 House/CATRAN03
+39090:Census:Player House
+39091:Census:BadGuy1 House
+39160:Select:ROBO
+39161:Attack:BadGuy1 House/@object
+39162:Attack:BadGuy1 House/CATRAN03
+39460:Select:ROBO
+39461:Attack:BadGuy1 House/@object
+39462:Attack:BadGuy1 House/CATRAN03
+39760:Select:ROBO
+39761:Attack:BadGuy1 House/@object
+39762:Attack:BadGuy1 House/CATRAN03
+40060:Select:ROBO
+40061:Attack:BadGuy1 House/@object
+40062:Attack:BadGuy1 House/CATRAN03
+40360:Select:ROBO
+40361:Attack:BadGuy1 House/@object
+40362:Attack:BadGuy1 House/CATRAN03
+40660:Select:ROBO
+40661:Attack:BadGuy1 House/@object
+40662:Attack:BadGuy1 House/CATRAN03
+40960:Select:ROBO
+40961:Attack:BadGuy1 House/@object
+40962:Attack:BadGuy1 House/CATRAN03
+41260:Select:ROBO
+41261:Attack:BadGuy1 House/@object
+41262:Attack:BadGuy1 House/CATRAN03
+41560:Select:ROBO
+41561:Attack:BadGuy1 House/@object
+41562:Attack:BadGuy1 House/CATRAN03
+41860:Select:ROBO
+41861:Attack:BadGuy1 House/@object
+41862:Attack:BadGuy1 House/CATRAN03
+42090:Census:Player House
+42091:Census:BadGuy1 House
+42160:Select:ROBO
+42161:Attack:BadGuy1 House/@object
+42162:Attack:BadGuy1 House/CATRAN03
+42460:Select:ROBO
+42461:Attack:BadGuy1 House/@object
+42462:Attack:BadGuy1 House/CATRAN03
+42760:Select:ROBO
+42761:Attack:BadGuy1 House/@object
+42762:Attack:BadGuy1 House/CATRAN03
+43060:Select:ROBO
+43061:Attack:BadGuy1 House/@object
+43062:Attack:BadGuy1 House/CATRAN03
+43360:Select:ROBO
+43361:Attack:BadGuy1 House/@object
+43362:Attack:BadGuy1 House/CATRAN03
+43660:Select:ROBO
+43661:Attack:BadGuy1 House/@object
+43662:Attack:BadGuy1 House/CATRAN03
+43960:Select:ROBO
+43961:Attack:BadGuy1 House/@object
+43962:Attack:BadGuy1 House/CATRAN03
+44260:Select:ROBO
+44261:Attack:BadGuy1 House/@object
+44262:Attack:BadGuy1 House/CATRAN03
+44560:Select:ROBO
+44561:Attack:BadGuy1 House/@object
+44562:Attack:BadGuy1 House/CATRAN03
+44860:Select:ROBO
+44861:Attack:BadGuy1 House/@object
+44862:Attack:BadGuy1 House/CATRAN03
+45090:Census:Player House
+45091:Census:BadGuy1 House
+45160:Select:ROBO
+45161:Attack:BadGuy1 House/@object
+45162:Attack:BadGuy1 House/CATRAN03
+45460:Select:ROBO
+45461:Attack:BadGuy1 House/@object
+45462:Attack:BadGuy1 House/CATRAN03
+45760:Select:ROBO
+45761:Attack:BadGuy1 House/@object
+45762:Attack:BadGuy1 House/CATRAN03
+46060:Select:ROBO
+46061:Attack:BadGuy1 House/@object
+46062:Attack:BadGuy1 House/CATRAN03
+46360:Select:ROBO
+46361:Attack:BadGuy1 House/@object
+46362:Attack:BadGuy1 House/CATRAN03
+46660:Select:ROBO
+46661:Attack:BadGuy1 House/@object
+46662:Attack:BadGuy1 House/CATRAN03
+46960:Select:ROBO
+46961:Attack:BadGuy1 House/@object
+46962:Attack:BadGuy1 House/CATRAN03
+47260:Select:ROBO
+47261:Attack:BadGuy1 House/@object
+47262:Attack:BadGuy1 House/CATRAN03
+47560:Select:ROBO
+47561:Attack:BadGuy1 House/@object
+47562:Attack:BadGuy1 House/CATRAN03
+47860:Select:ROBO
+47861:Attack:BadGuy1 House/@object
+47862:Attack:BadGuy1 House/CATRAN03
+48090:Census:Player House
+48091:Census:BadGuy1 House
+48160:Select:ROBO
+48161:Attack:BadGuy1 House/@object
+48162:Attack:BadGuy1 House/CATRAN03
+48460:Select:ROBO
+48461:Attack:BadGuy1 House/@object
+48462:Attack:BadGuy1 House/CATRAN03
+48760:Select:ROBO
+48761:Attack:BadGuy1 House/@object
+48762:Attack:BadGuy1 House/CATRAN03
+49060:Select:ROBO
+49061:Attack:BadGuy1 House/@object
+49062:Attack:BadGuy1 House/CATRAN03
+49360:Select:ROBO
+49361:Attack:BadGuy1 House/@object
+49362:Attack:BadGuy1 House/CATRAN03
+49660:Select:ROBO
+49661:Attack:BadGuy1 House/@object
+49662:Attack:BadGuy1 House/CATRAN03
+49960:Select:ROBO
+49961:Attack:BadGuy1 House/@object
+49962:Attack:BadGuy1 House/CATRAN03
+50260:Select:ROBO
+50261:Attack:BadGuy1 House/@object
+50262:Attack:BadGuy1 House/CATRAN03
+50560:Select:ROBO
+50561:Attack:BadGuy1 House/@object
+50562:Attack:BadGuy1 House/CATRAN03
+50860:Select:ROBO
+50861:Attack:BadGuy1 House/@object
+50862:Attack:BadGuy1 House/CATRAN03
+51090:Census:Player House
+51091:Census:BadGuy1 House
+51160:Select:ROBO
+51161:Attack:BadGuy1 House/@object
+51162:Attack:BadGuy1 House/CATRAN03
+51460:Select:ROBO
+51461:Attack:BadGuy1 House/@object
+51462:Attack:BadGuy1 House/CATRAN03
+51760:Select:ROBO
+51761:Attack:BadGuy1 House/@object
+51762:Attack:BadGuy1 House/CATRAN03
+52060:Select:ROBO
+52061:Attack:BadGuy1 House/@object
+52062:Attack:BadGuy1 House/CATRAN03
+52360:Select:ROBO
+52361:Attack:BadGuy1 House/@object
+52362:Attack:BadGuy1 House/CATRAN03
+52660:Select:ROBO
+52661:Attack:BadGuy1 House/@object
+52662:Attack:BadGuy1 House/CATRAN03
+52960:Select:ROBO
+52961:Attack:BadGuy1 House/@object
+52962:Attack:BadGuy1 House/CATRAN03
+53260:Select:ROBO
+53261:Attack:BadGuy1 House/@object
+53262:Attack:BadGuy1 House/CATRAN03
+53560:Select:ROBO
+53561:Attack:BadGuy1 House/@object
+53562:Attack:BadGuy1 House/CATRAN03
+53860:Select:ROBO
+53861:Attack:BadGuy1 House/@object
+53862:Attack:BadGuy1 House/CATRAN03
+54090:Census:Player House
+54091:Census:BadGuy1 House
+54160:Select:ROBO
+54161:Attack:BadGuy1 House/@object
+54162:Attack:BadGuy1 House/CATRAN03
+54460:Select:ROBO
+54461:Attack:BadGuy1 House/@object
+54462:Attack:BadGuy1 House/CATRAN03
+54760:Select:ROBO
+54761:Attack:BadGuy1 House/@object
+54762:Attack:BadGuy1 House/CATRAN03
+55060:Select:ROBO
+55061:Attack:BadGuy1 House/@object
+55062:Attack:BadGuy1 House/CATRAN03
+55360:Select:ROBO
+55361:Attack:BadGuy1 House/@object
+55362:Attack:BadGuy1 House/CATRAN03
+55660:Select:ROBO
+55661:Attack:BadGuy1 House/@object
+55662:Attack:BadGuy1 House/CATRAN03
+55960:Select:ROBO
+55961:Attack:BadGuy1 House/@object
+55962:Attack:BadGuy1 House/CATRAN03
+56260:Select:ROBO
+56261:Attack:BadGuy1 House/@object
+56262:Attack:BadGuy1 House/CATRAN03
+56560:Select:ROBO
+56561:Attack:BadGuy1 House/@object
+56562:Attack:BadGuy1 House/CATRAN03
+56860:Select:ROBO
+56861:Attack:BadGuy1 House/@object
+56862:Attack:BadGuy1 House/CATRAN03
+57090:Census:Player House
+57091:Census:BadGuy1 House
+57160:Select:ROBO
+57161:Attack:BadGuy1 House/@object
+57162:Attack:BadGuy1 House/CATRAN03
+57460:Select:ROBO
+57461:Attack:BadGuy1 House/@object
+57462:Attack:BadGuy1 House/CATRAN03
+57760:Select:ROBO
+57761:Attack:BadGuy1 House/@object
+57762:Attack:BadGuy1 House/CATRAN03
+58060:Select:ROBO
+58061:Attack:BadGuy1 House/@object
+58062:Attack:BadGuy1 House/CATRAN03
+58360:Select:ROBO
+58361:Attack:BadGuy1 House/@object
+58362:Attack:BadGuy1 House/CATRAN03
+58660:Select:ROBO
+58661:Attack:BadGuy1 House/@object
+58662:Attack:BadGuy1 House/CATRAN03
+58960:Select:ROBO
+58961:Attack:BadGuy1 House/@object
+58962:Attack:BadGuy1 House/CATRAN03
+59260:Select:ROBO
+59261:Attack:BadGuy1 House/@object
+59262:Attack:BadGuy1 House/CATRAN03
+59560:Select:ROBO
+59561:Attack:BadGuy1 House/@object
+59562:Attack:BadGuy1 House/CATRAN03
+59860:Select:ROBO
+59861:Attack:BadGuy1 House/@object
+59862:Attack:BadGuy1 House/CATRAN03

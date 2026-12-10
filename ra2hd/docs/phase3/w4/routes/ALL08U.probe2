@@ -1,0 +1,22 @@
+500:Reveal
+510:Select:TANY
+511:Protect
+600:Select:TANY
+601:ClickCell:92/60
+1500:Census:TanyaLand House
+1600:Select:TANY
+1601:ClickCell:90/95
+2500:Census:TanyaLand House
+2600:Select:TANY
+2601:ClickCell:62/92
+3500:Census:TanyaLand House
+3600:Select:TANY
+3601:ClickCell:50/89
+4300:Census:TanyaLand House
+4400:Select:TANY
+4401:Click:NAPSYB/0
+5000:Census:TanyaLand House
+5000:Census:Evil House
+5000:Probe
+6500:Census:Player House
+6500:Probe

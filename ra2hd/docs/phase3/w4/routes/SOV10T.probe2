@@ -1,0 +1,14 @@
+# SOV10T probe: how far the landed units can move.
+1000:Reveal
+1100:Select:E2/0
+1101:ClickCell:150/165
+1102:Select:E2/1
+1103:ClickCell:155/150
+1104:Select:E2/2
+1105:ClickCell:160/130
+1106:Select:HTNK/0
+1107:ClickCell:161/110
+1108:Select:SAPC/0
+1109:ClickCell:140/150
+1900:Census:Player House
+2600:Census:Player House

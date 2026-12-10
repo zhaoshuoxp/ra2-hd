@@ -1,0 +1,60 @@
+# ALL11T probe2: where do the Harriers go?
+1000:Reveal
+1001:Invincible
+1002:AddCredits
+1003:AddCredits
+1004:AddCredits
+1005:InstantBuild
+1006:FastUnits
+1007:FullPower
+1010:Build:GAAIRC
+1040:Place:GAAIRC
+1970:Build:GAPOWR
+2000:Place:GAPOWR
+2030:Build:GAPOWR
+2060:Place:GAPOWR
+2090:Build:GAPOWR
+2120:Place:GAPOWR
+2150:Build:GAWEAP
+2180:Place:GAWEAP
+2210:Build:GATECH
+2240:Place:GATECH
+2270:Build:GACSPH
+2300:Place:GACSPH
+1080:Build:ORCA
+1081:Build:ORCA
+1082:Build:ORCA
+1083:Build:ORCA
+1084:Build:ORCA
+1085:Build:ORCA
+1086:Build:ORCA
+1087:Build:ORCA
+3000:Select:ORCA
+3001:Click:NAMISL/0
+3002:Reveal
+3600:Select:ORCA
+3601:Click:NAMISL/0
+3602:Reveal
+4200:Select:ORCA
+4201:Click:NAMISL/0
+4202:Reveal
+3100:Census:Player House
+3250:Census:Player House
+3400:Census:Player House
+3550:Census:Player House
+3700:Census:Player House
+3850:Census:Player House
+4000:Census:Player House
+4150:Census:Player House
+4300:Census:Player House
+4450:Census:Player House
+4600:Census:Player House
+4750:Census:Player House
+4900:Census:Player House
+5050:Census:Player House
+5200:Census:Player House
+5350:Census:Player House
+5500:Census:Player House
+5650:Census:Player House
+5800:Census:Player House
+5950:Census:Player House

@@ -1,0 +1,79 @@
+# SOV02T loss: `Player Loses` needs every Confederation object destroyed
+# (event 11). The player starts with eight Rhinos, fourteen conscripts
+# and a Radar (82/13); the MCV lands only after the pillbox 72/53 falls,
+# which this route never attacks. Rhinos and conscripts force-fire the
+# Radar, the Rhinos force-fire each other down to one, the conscripts
+# force-fire the last Rhino, then walk into the southern Allied base
+# (pillboxes 73-83/113) and are killed there.
+# Trainer: Reveal only (logged).
+1000:Reveal
+1100:Select:HTNK
+1101:ForceClick:NARADR/0
+1250:Select:E2
+1251:ForceClick:NARADR/0
+1400:Select:HTNK
+1401:ForceClick:NARADR/0
+1550:Select:E2
+1551:ForceClick:NARADR/0
+1700:Select:HTNK
+1701:ForceClick:NARADR/0
+1850:Select:E2
+1851:ForceClick:NARADR/0
+2000:Select:HTNK
+2001:ForceClick:NARADR/0
+2150:Select:E2
+2151:ForceClick:NARADR/0
+2300:Select:HTNK
+2301:ForceClick:NARADR/0
+2450:Select:E2
+2451:ForceClick:NARADR/0
+2600:Census:Confederation
+2700:Select:HTNK
+2701:ForceClick:HTNK/0
+2950:Select:HTNK
+2951:ForceClick:HTNK/0
+3200:Select:HTNK
+3201:ForceClick:HTNK/0
+3450:Select:HTNK
+3451:ForceClick:HTNK/0
+3700:Select:HTNK
+3701:ForceClick:HTNK/0
+3950:Select:HTNK
+3951:ForceClick:HTNK/0
+4200:Select:HTNK
+4201:ForceClick:HTNK/0
+4450:Select:HTNK
+4451:ForceClick:HTNK/0
+4700:Select:HTNK
+4701:ForceClick:HTNK/0
+5000:Census:Confederation
+5100:Select:E2
+5101:ForceClick:HTNK/0
+5400:Select:E2
+5401:ForceClick:HTNK/0
+5700:Select:E2
+5701:ForceClick:HTNK/0
+6000:Select:E2
+6001:ForceClick:HTNK/0
+6300:Select:E2
+6301:ForceClick:HTNK/0
+6600:Select:E2
+6601:ForceClick:HTNK/0
+6900:Select:E2
+6901:ForceClick:HTNK/0
+7200:Select:E2
+7201:ForceClick:HTNK/0
+7600:Census:Confederation
+7700:Select:E2
+7701:ClickCell:79/116
+8300:Select:E2
+8301:ClickCell:79/116
+8900:Select:E2
+8901:ClickCell:79/116
+9500:Select:E2
+9501:ClickCell:79/116
+10100:Select:E2
+10101:ClickCell:79/116
+10700:Select:E2
+10701:ClickCell:79/116
+11400:Census:Confederation

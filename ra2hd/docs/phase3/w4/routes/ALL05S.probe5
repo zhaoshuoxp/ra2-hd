@@ -1,0 +1,55 @@
+# ALL05S Siberia: Tanya leads into the Red base, the spies enter the
+# battle lab NATECH 100/94 (Objective 1, map enlarges), then Tanya C4s
+# both nuclear silos, Orange NAMISL 56/63 then Yellow NAMISL 65/40.
+# Trainer (logged): Reveal (again after the map grows); Protect on Tanya and the three spies.
+500:Reveal
+510:Select:TANY
+511:Protect
+515:Select:SPY
+516:Protect
+600:Select:TANY
+601:ClickCell:104/106
+1400:Select:TANY
+1401:ClickCell:102/98
+1800:Select:SPY
+1801:ClickCell:100/94
+3700:Select:TANY
+3701:ClickCell:56/63
+4600:Select:TANY
+4601:ClickCell:56/63
+5500:Select:TANY
+5501:ClickCell:56/63
+6400:Census:OrangeTeam House
+6400:Census:Tanya House
+6500:Select:TANY
+6501:ClickCell:68/63
+6900:Select:TANY
+6901:ClickCell:79/59
+7390:Census:Tanya House
+7400:Select:TANY
+7401:ClickCell:82/57
+8290:Census:Tanya House
+8300:Select:TANY
+8301:ClickCell:82/47
+9190:Census:Tanya House
+9200:Select:TANY
+9201:ClickCell:79/41
+10090:Census:Tanya House
+10100:Select:TANY
+10101:ClickCell:74/41
+10990:Census:Tanya House
+11000:Select:TANY
+11001:Click:NAMISL/0
+11500:Census:Tanya House
+11600:Select:TANY
+11601:Click:NAMISL/0
+12100:Census:Tanya House
+12200:Select:TANY
+12201:Click:NAMISL/0
+12700:Census:Tanya House
+12800:Select:TANY
+12801:Click:NAMISL/0
+13300:Census:Tanya House
+13400:Select:TANY
+13401:Click:NAMISL/0
+13900:Census:Tanya House

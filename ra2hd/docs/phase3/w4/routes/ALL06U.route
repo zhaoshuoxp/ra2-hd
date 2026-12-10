@@ -1,0 +1,397 @@
+# ALL06U Washington DC (Pentagon): the landing MCV deploys by the
+# Pentagon, then a base and 25 Grizzlies take the south Soviet base
+# (BadGuy2, around 110-126/111-132) and the north and west bases
+# (BadGuy1), then clean up both houses' last objects.
+# Trainer (logged): Reveal; Add Credits x2, Instant Build, Fast Units
+# after the Construction Yard stands.
+500:Reveal
+2700:Select:AMCV
+2701:ClickCell:92/155
+2950:Select:AMCV
+2951:Deploy
+3300:Census:Player House
+3400:AddCredits
+3401:AddCredits
+3402:InstantBuild
+3403:FastUnits
+3410:Build:GAPOWR
+3440:Place:GAPOWR
+3460:Build:GAPILE
+3490:Place:GAPILE
+3510:Build:GAREFN
+3540:Place:GAREFN
+3560:Build:GAPOWR
+3590:Place:GAPOWR
+3610:Build:GAWEAP
+3640:Place:GAWEAP
+3660:Build:GAPOWR
+3690:Place:GAPOWR
+3700:Census:Player House
+3800:Build:MTNK
+3801:Build:MTNK
+3802:Build:MTNK
+3803:Build:MTNK
+3804:Build:MTNK
+3805:Build:MTNK
+3806:Build:MTNK
+3807:Build:MTNK
+3808:Build:MTNK
+3809:Build:MTNK
+3810:Build:MTNK
+3811:Build:MTNK
+3812:Build:MTNK
+3813:Build:MTNK
+3814:Build:MTNK
+3815:Build:MTNK
+3816:Build:MTNK
+3817:Build:MTNK
+3818:Build:MTNK
+3819:Build:MTNK
+3820:Build:MTNK
+3821:Build:MTNK
+3822:Build:MTNK
+3823:Build:MTNK
+3824:Build:MTNK
+6400:Select:MTNK
+6401:Protect
+6500:Select:MTNK
+6501:ClickCell:113/123
+6900:Select:MTNK
+6901:ClickCell:113/123
+7300:Select:MTNK
+7301:ClickCell:113/129
+7700:Select:MTNK
+7701:ClickCell:113/129
+8100:Select:MTNK
+8101:ClickCell:119/124
+8500:Select:MTNK
+8501:ClickCell:119/124
+8900:Select:MTNK
+8901:ClickCell:116/113
+9300:Select:MTNK
+9301:ClickCell:116/113
+9700:Select:MTNK
+9701:ClickCell:112/111
+10100:Select:MTNK
+10101:ClickCell:112/111
+10500:Select:MTNK
+10501:Attack:BadGuy2 House
+10800:Select:MTNK
+10801:Attack:BadGuy2 House
+11100:Select:MTNK
+11101:Attack:BadGuy2 House
+11400:Select:MTNK
+11401:Attack:BadGuy2 House
+11700:Select:MTNK
+11701:Attack:BadGuy2 House
+12000:Select:MTNK
+12001:Attack:BadGuy2 House
+12300:Select:MTNK
+12301:Attack:BadGuy2 House
+12600:Select:MTNK
+12601:Attack:BadGuy2 House
+12900:Select:MTNK
+12901:Attack:BadGuy2 House
+13200:Select:MTNK
+13201:Attack:BadGuy2 House
+13500:Select:MTNK
+13501:ClickCell:93/50
+13900:Select:MTNK
+13901:ClickCell:93/50
+14300:Select:MTNK
+14301:ClickCell:93/50
+14700:Select:MTNK
+14701:ClickCell:98/47
+15100:Select:MTNK
+15101:ClickCell:98/47
+15500:Select:MTNK
+15501:ClickCell:98/47
+15900:Select:MTNK
+15901:ClickCell:101/50
+16300:Select:MTNK
+16301:ClickCell:101/50
+16700:Select:MTNK
+16701:ClickCell:101/50
+17100:Select:MTNK
+17101:ClickCell:98/43
+17500:Select:MTNK
+17501:ClickCell:98/43
+17900:Select:MTNK
+17901:ClickCell:98/43
+18300:Select:MTNK
+18301:ClickCell:97/26
+18700:Select:MTNK
+18701:ClickCell:97/26
+19100:Select:MTNK
+19101:ClickCell:97/26
+19500:Select:MTNK
+19501:ClickCell:92/28
+19900:Select:MTNK
+19901:ClickCell:92/28
+20300:Select:MTNK
+20301:ClickCell:92/28
+20700:Select:MTNK
+20701:ClickCell:103/28
+21100:Select:MTNK
+21101:ClickCell:103/28
+21500:Select:MTNK
+21501:ClickCell:103/28
+21900:Select:MTNK
+21901:ClickCell:60/59
+22300:Select:MTNK
+22301:ClickCell:60/59
+22700:Select:MTNK
+22701:ClickCell:60/59
+23100:Select:MTNK
+23101:ClickCell:56/81
+23500:Select:MTNK
+23501:ClickCell:56/81
+23900:Select:MTNK
+23901:ClickCell:56/81
+24300:Select:MTNK
+24301:Attack:BadGuy1 House
+24450:Select:MTNK
+24451:Attack:BadGuy2 House
+24600:Select:MTNK
+24601:Attack:BadGuy1 House
+24750:Select:MTNK
+24751:Attack:BadGuy2 House
+24900:Select:MTNK
+24901:Attack:BadGuy1 House
+25050:Select:MTNK
+25051:Attack:BadGuy2 House
+25200:Select:MTNK
+25201:Attack:BadGuy1 House
+25350:Select:MTNK
+25351:Attack:BadGuy2 House
+25500:Select:MTNK
+25501:Attack:BadGuy1 House
+25650:Select:MTNK
+25651:Attack:BadGuy2 House
+25800:Select:MTNK
+25801:Attack:BadGuy1 House
+25950:Select:MTNK
+25951:Attack:BadGuy2 House
+26100:Select:MTNK
+26101:Attack:BadGuy1 House
+26250:Select:MTNK
+26251:Attack:BadGuy2 House
+26400:Select:MTNK
+26401:Attack:BadGuy1 House
+26550:Select:MTNK
+26551:Attack:BadGuy2 House
+26700:Select:MTNK
+26701:Attack:BadGuy1 House
+26850:Select:MTNK
+26851:Attack:BadGuy2 House
+27000:Select:MTNK
+27001:Attack:BadGuy1 House
+27150:Select:MTNK
+27151:Attack:BadGuy2 House
+27300:Select:MTNK
+27301:Attack:BadGuy1 House
+27450:Select:MTNK
+27451:Attack:BadGuy2 House
+27600:Select:MTNK
+27601:Attack:BadGuy1 House
+27750:Select:MTNK
+27751:Attack:BadGuy2 House
+27900:Select:MTNK
+27901:Attack:BadGuy1 House
+28050:Select:MTNK
+28051:Attack:BadGuy2 House
+28200:Select:MTNK
+28201:Attack:BadGuy1 House
+28350:Select:MTNK
+28351:Attack:BadGuy2 House
+28500:Select:MTNK
+28501:Attack:BadGuy1 House
+28650:Select:MTNK
+28651:Attack:BadGuy2 House
+28800:Select:MTNK
+28801:Attack:BadGuy1 House
+28950:Select:MTNK
+28951:Attack:BadGuy2 House
+29100:Select:MTNK
+29101:Attack:BadGuy1 House
+29250:Select:MTNK
+29251:Attack:BadGuy2 House
+29400:Select:MTNK
+29401:Attack:BadGuy1 House
+29550:Select:MTNK
+29551:Attack:BadGuy2 House
+29700:Select:MTNK
+29701:Attack:BadGuy1 House
+29850:Select:MTNK
+29851:Attack:BadGuy2 House
+30000:Select:MTNK
+30001:Attack:BadGuy1 House
+30150:Select:MTNK
+30151:Attack:BadGuy2 House
+30300:Select:MTNK
+30301:Attack:BadGuy1 House
+30450:Select:MTNK
+30451:Attack:BadGuy2 House
+30600:Select:MTNK
+30601:Attack:BadGuy1 House
+30750:Select:MTNK
+30751:Attack:BadGuy2 House
+30900:Select:MTNK
+30901:Attack:BadGuy1 House
+31050:Select:MTNK
+31051:Attack:BadGuy2 House
+31200:Select:MTNK
+31201:Attack:BadGuy1 House
+31350:Select:MTNK
+31351:Attack:BadGuy2 House
+31500:Select:MTNK
+31501:Attack:BadGuy1 House
+31650:Select:MTNK
+31651:Attack:BadGuy2 House
+31800:Select:MTNK
+31801:Attack:BadGuy1 House
+31950:Select:MTNK
+31951:Attack:BadGuy2 House
+32100:Select:MTNK
+32101:Attack:BadGuy1 House
+32250:Select:MTNK
+32251:Attack:BadGuy2 House
+32400:Select:MTNK
+32401:Attack:BadGuy1 House
+32550:Select:MTNK
+32551:Attack:BadGuy2 House
+32700:Select:MTNK
+32701:Attack:BadGuy1 House
+32850:Select:MTNK
+32851:Attack:BadGuy2 House
+33000:Select:MTNK
+33001:Attack:BadGuy1 House
+33150:Select:MTNK
+33151:Attack:BadGuy2 House
+33300:Select:MTNK
+33301:Attack:BadGuy1 House
+33450:Select:MTNK
+33451:Attack:BadGuy2 House
+33600:Select:MTNK
+33601:Attack:BadGuy1 House
+33750:Select:MTNK
+33751:Attack:BadGuy2 House
+33900:Select:MTNK
+33901:Attack:BadGuy1 House
+34050:Select:MTNK
+34051:Attack:BadGuy2 House
+34200:Select:MTNK
+34201:Attack:BadGuy1 House
+34350:Select:MTNK
+34351:Attack:BadGuy2 House
+34500:Select:MTNK
+34501:Attack:BadGuy1 House
+34650:Select:MTNK
+34651:Attack:BadGuy2 House
+34800:Select:MTNK
+34801:Attack:BadGuy1 House
+34950:Select:MTNK
+34951:Attack:BadGuy2 House
+35100:Select:MTNK
+35101:Attack:BadGuy1 House
+35250:Select:MTNK
+35251:Attack:BadGuy2 House
+35400:Select:MTNK
+35401:Attack:BadGuy1 House
+35550:Select:MTNK
+35551:Attack:BadGuy2 House
+35700:Select:MTNK
+35701:Attack:BadGuy1 House
+35850:Select:MTNK
+35851:Attack:BadGuy2 House
+36000:Select:MTNK
+36001:Attack:BadGuy1 House
+36150:Select:MTNK
+36151:Attack:BadGuy2 House
+9000:Build:MTNK
+9001:Build:MTNK
+9002:Build:MTNK
+9003:Build:MTNK
+9004:Build:MTNK
+9005:Build:MTNK
+9006:Build:MTNK
+9007:Build:MTNK
+9008:Build:MTNK
+9009:Build:MTNK
+9010:Build:MTNK
+9011:Build:MTNK
+9012:Build:MTNK
+9013:Build:MTNK
+9014:Build:MTNK
+9015:Build:MTNK
+9016:Build:MTNK
+9017:Build:MTNK
+9018:Build:MTNK
+9019:Build:MTNK
+9020:Build:MTNK
+9021:Build:MTNK
+9022:Build:MTNK
+9023:Build:MTNK
+9024:Build:MTNK
+11000:Select:MTNK
+11001:Protect
+16000:Build:MTNK
+16001:Build:MTNK
+16002:Build:MTNK
+16003:Build:MTNK
+16004:Build:MTNK
+16005:Build:MTNK
+16006:Build:MTNK
+16007:Build:MTNK
+16008:Build:MTNK
+16009:Build:MTNK
+16010:Build:MTNK
+16011:Build:MTNK
+16012:Build:MTNK
+16013:Build:MTNK
+16014:Build:MTNK
+16015:Build:MTNK
+16016:Build:MTNK
+16017:Build:MTNK
+16018:Build:MTNK
+16019:Build:MTNK
+16020:Build:MTNK
+16021:Build:MTNK
+16022:Build:MTNK
+16023:Build:MTNK
+16024:Build:MTNK
+18000:Select:MTNK
+18001:Protect
+6000:Census:BadGuy1 House
+6000:Census:BadGuy2 House
+6000:Probe
+9000:Census:BadGuy1 House
+9000:Census:BadGuy2 House
+9000:Probe
+12000:Census:BadGuy1 House
+12000:Census:BadGuy2 House
+12000:Probe
+15000:Census:BadGuy1 House
+15000:Census:BadGuy2 House
+15000:Probe
+18000:Census:BadGuy1 House
+18000:Census:BadGuy2 House
+18000:Probe
+21000:Census:BadGuy1 House
+21000:Census:BadGuy2 House
+21000:Probe
+24000:Census:BadGuy1 House
+24000:Census:BadGuy2 House
+24000:Probe
+27000:Census:BadGuy1 House
+27000:Census:BadGuy2 House
+27000:Probe
+30000:Census:BadGuy1 House
+30000:Census:BadGuy2 House
+30000:Probe
+33000:Census:BadGuy1 House
+33000:Census:BadGuy2 House
+33000:Probe
+36000:Census:BadGuy1 House
+36000:Census:BadGuy2 House
+36000:Probe

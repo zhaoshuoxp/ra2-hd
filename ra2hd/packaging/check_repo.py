@@ -1,0 +1,65 @@
+"""Refuse files the RA2 HD repository must not carry.
+
+    python3 ra2hd/packaging/check_repo.py [--base v0.4.7]
+
+Checks every file the fork adds or changes against the upstream release it
+is based on (`git diff --name-only <base>`), plus staged and untracked,
+not ignored files. Upstream's own files (its synthetic test archives under
+`.github/release/windows/test-game`, for one) are upstream's and are not
+checked. Refused:
+
+- any file over 50 MB (GitHub's warning size; the release volumes are
+  uploaded as release assets, never committed);
+- retail game file names: archives and data (`*.mix`, `*.csf`, `*.bik`,
+  `*.shp`, `*.vxl`, `*.hva`, `*.tmp` art, `*.pal`, `*.aud`, `*.wav`), and
+  copies of the retail INIs (`rules*.ini`, `art*.ini`, `ai*.ini`, ...);
+- images over 1 MB outside the fork's source tree (docs images stay small).
+
+Exit status 1 lists what was refused.
+"""
+import argparse
+import os
+import re
+import subprocess
+import sys
+
+LIMIT = 50 * 1000 * 1000
+DOC_IMAGE_LIMIT = 1000 * 1000
+RETAIL_EXT = re.compile(r'\.(mix|csf|bik|shp|vxl|hva|pal|aud|wav|tem|sno|urb|ubn|des|lun)$', re.I)
+RETAIL_INI = re.compile(
+    r'^(rules|rulesmd|art|artmd|ai|aimd|sound|soundmd|eva|evamd|theme|thememd|battle|battlemd|'
+    r'mapsel|mapselmd|missions|missionmd|keyboard|keyboardmd|ra2|ra2md|ui|uimd|coop|coopmd|'
+    r'mpmodes|mpmodesmd)\.ini$', re.I)
+IMAGE = re.compile(r'\.(png|jpe?g|gif|webp|bmp|pcx)$', re.I)
+
+
+def git(*args):
+    return subprocess.run(['git', *args], capture_output=True, text=True, check=True).stdout
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--base', default='v0.4.7', help='the upstream release the fork is based on')
+    a = ap.parse_args()
+    os.chdir(git('rev-parse', '--show-toplevel').strip())
+    names = set(git('diff', '--name-only', '--diff-filter=AMR', a.base).split('\n'))
+    names |= set(git('diff', '--name-only', '--cached', '--diff-filter=AMR').split('\n'))
+    names |= set(git('ls-files', '--others', '--exclude-standard').split('\n'))
+    refused = []
+    for name in sorted(n for n in names if n and os.path.isfile(n)):
+        size = os.path.getsize(name)
+        base = os.path.basename(name)
+        if size > LIMIT:
+            refused.append(f'{name}: {size / 1e6:.1f} MB, over 50 MB')
+        if RETAIL_EXT.search(base) or RETAIL_INI.match(base):
+            refused.append(f'{name}: a retail game file name')
+        if IMAGE.search(base) and size > DOC_IMAGE_LIMIT and not name.startswith('src/'):
+            refused.append(f'{name}: image of {size / 1e6:.1f} MB, over 1 MB')
+    for line in refused:
+        print('refused', line)
+    print(f'{len(names)} files checked, {len(refused)} refused')
+    sys.exit(1 if refused else 0)
+
+
+if __name__ == '__main__':
+    main()

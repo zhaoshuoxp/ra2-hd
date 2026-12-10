@@ -1,0 +1,50 @@
+# SOV01T probe: do the Rhinos take a plain move order?
+950:Reveal
+960:Select:SMCV
+961:DeployScan
+962:Deploy
+1300:Census:Player House
+1399:Reveal
+1400:AddCredits
+1401:AddCredits
+1402:InstantBuild
+1403:FastUnits
+1410:Build:NAPOWR
+1440:Place:NAPOWR
+1460:Build:NAHAND
+1490:Place:NAHAND
+1510:Build:NAREFN
+1540:Place:NAREFN
+1560:Build:NAPOWR
+1590:Place:NAPOWR
+1610:Build:NAWEAP
+1640:Place:NAWEAP
+1660:Build:NAPOWR
+1690:Place:NAPOWR
+1710:Census:Player House
+1800:Build:HTNK
+1801:Build:HTNK
+1802:Build:HTNK
+1803:Build:HTNK
+1804:Build:HTNK
+1805:Build:HTNK
+1806:Build:HTNK
+1807:Build:HTNK
+1808:Build:HTNK
+1809:Build:HTNK
+1810:Build:HTNK
+1811:Build:HTNK
+1812:Build:HTNK
+1813:Build:HTNK
+1814:Build:HTNK
+1815:Build:HTNK
+1816:Build:HTNK
+1817:Build:HTNK
+1818:Build:HTNK
+1819:Build:HTNK
+3000:Select:HTNK
+3001:ClickCell:100/120
+3600:Census:Player House
+3700:Select:HTNK
+3701:Attack:BadGuy1 House/GAPOWR
+4500:Census:Player House
