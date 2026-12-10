@@ -401,7 +401,9 @@ impl OutcomeBannerArt {
 }
 
 /// RA2 HD fork, phase 2: whether RA2 HD's result banner takes the slot,
-/// and for which result: a skirmish's verdict with no country card up.
+/// and for which result: a match's or a mission's verdict with no country
+/// card up (phase 3: missions too, so the banner's text is the language in
+/// use rather than the retail `GRFXTXT` picture's).
 fn ra2hd_banner_shows(
     match_state: &MatchState,
     options_profile: &RetailOptionsProfile,
@@ -409,14 +411,19 @@ fn ra2hd_banner_shows(
     if active_art(match_state, options_profile).is_some() {
         return None;
     }
-    let skirmish = match_state
-        .sim_runtime
-        .presentation()?
-        .simulation
-        .session()
-        .game_mode_nonzero();
-    skirmish.then_some(())?;
+    match_state.sim_runtime.presentation()?;
     visible_verdict(match_state).map(|kind| kind == HouseOutcomeKind::Victory)
+}
+
+/// RA2 HD fork, phase 3: the labels RA2 HD's result banner is lettered
+/// with: `TXT_SCENARIO_WON` / `TXT_SCENARIO_LOST` in a mission,
+/// `TXT_VICTORIOUS` / `TXT_LOST` in a match.
+pub(crate) fn ra2hd_labels(match_state: &MatchState) -> [&'static str; 2] {
+    let campaign = !match_state
+        .sim_runtime
+        .presentation()
+        .is_some_and(|runtime| runtime.simulation.session().game_mode_nonzero());
+    [HouseOutcomeKind::Victory, HouseOutcomeKind::Defeat].map(|kind| result_view(kind, campaign).1)
 }
 
 /// RA2 HD fork, phase 2: the atlas of RA2 HD's result banner when the
@@ -578,7 +585,8 @@ fn banner_quad(
     {
         return BannerQuad::Picture(quad, camera);
     }
-    // RA2 HD fork, phase 2: RA2 HD's result banner in a skirmish.
+    // RA2 HD fork, phase 2: RA2 HD's result banner in a skirmish or (phase 3)
+    // a mission.
     if let Some(quad) = ra2hd_banner_shows(match_state, settings)
         .and_then(|victory| renderer.ra2hd_result_banner.quad(victory, view, camera))
     {

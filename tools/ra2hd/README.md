@@ -269,9 +269,12 @@ Each topic: what it is for, where it lives, and how to check it still works.
     or `TXT_LOST` lettered over it in RA2 HD's gold, stroke and shadow, in
     the owner's HD faces (Noto Sans; Hiragino Sans GB W6 read from macOS,
     bundled Noto Sans CJK elsewhere). The banner is lettered when it first
-    shows and again when the text changes, and sampled linearly. Campaign
-    missions, a country's `[EndGameScreens]` card and a mod without the
-    pictures keep upstream's banner. Hooks: `app/renderer_state.rs` (the
+    shows and again when the text changes, and sampled linearly. Phase 3
+    (2026-12-09): campaign missions take it too, lettered with
+    `TXT_SCENARIO_WON` / `TXT_SCENARIO_LOST`: the retail `GRFXTXT`
+    picture is in the game files' language (the owner saw a Traditional
+    "任務完成" with Simplified Chinese chosen). A country's `[EndGameScreens]` card
+    and a mod without the pictures keep upstream's banner. Hooks: `app/renderer_state.rs` (the
     field), `app/presentation/render/mod.rs` (lettering before the banner
     is laid out), `app/presentation/outcome_banner.rs` (`banner_quad`,
     `ra2hd_banner_shows`, `ra2hd_texture`),

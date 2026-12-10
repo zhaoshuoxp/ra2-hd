@@ -9,16 +9,17 @@
 //!
 //! With the HD interface on, a skirmish's banner is that picture: the mod's
 //! `hd_art/pack/result/{victory,defeat}.png` (RA2 HD's 2x pictures), with the
-//! game's own `TXT_VICTORIOUS` / `TXT_LOST` lettered over it when the
+//! game's own `TXT_VICTORIOUS` / `TXT_LOST` (in a campaign mission, phase 3:
+//! `TXT_SCENARIO_WON` / `TXT_SCENARIO_LOST`) lettered over it when the
 //! banner first shows and again whenever the text changes (a new language).
 //! The lettering follows RA2 HD's: centred at x 218, baseline 48 (victory)
 //! or 94 (defeat), 34 px for Latin text and 46 px for Chinese, a five-stop
 //! gold gradient, a thin dark stroke and a soft shadow down and right. The
 //! faces are the owner's HD text faces: Noto Sans (bundled) for Latin and
 //! Hiragino Sans GB W6, read from macOS's fonts and never bundled, for
-//! Chinese (the bundled Noto Sans CJK where it is missing). Campaign
-//! missions, a country's `[EndGameScreens]` card and a mod without the
-//! pictures keep upstream's banner. Presentation only.
+//! Chinese (the bundled Noto Sans CJK where it is missing). A country's
+//! `[EndGameScreens]` card and a mod without the pictures keep upstream's
+//! banner. Presentation only.
 
 use swash::scale::{Render, ScaleContext, Source};
 use swash::zeno::{Format, Vector};
