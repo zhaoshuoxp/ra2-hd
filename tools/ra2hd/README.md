@@ -815,6 +815,28 @@ Each topic: what it is for, where it lives, and how to check it still works.
     Windows decoder is compile-checked on its own against `windows` 0.62
     (`x86_64-pc-windows-msvc`); its first run is the owner's.
 
+36. **Wide mission loading pages** (phase 3, 2026-12-09, owner item 3).
+    A mission's 800x600 loading page stood between black bars in a wide
+    window. As the Electron build does, with the HD menus on, the HD pack's
+    band for the page (`hd_art/pack/shell/<hash>.wide.png`, named by the
+    page's own hash like its HD picture; the world map and grid alone,
+    1600x520 logical at 2x, its middle 800 columns the page's, from
+    `phase3/tools/compose_loading_pages.py --wide`) draws beside the page,
+    and the title strip, the progress housing and its fill stretch to the
+    window's edges, the strip keeping 16 columns and the housing 172
+    columns at each end. Text, briefing and page stay as they were; a 4:3
+    window, the HD menus off or a page without a band are unchanged.
+    Code: `render/ra2hd_loading_wide.rs`. Hooks:
+    `render/loading_screen_chrome.rs` (the atlas's `ra2hd_wide`, opened
+    from the campaign page piece), `app/loading/pump/render.rs` (the band
+    under the page, the chrome and fill stretched), `render/mod.rs`,
+    `app/diagnostics/shell_capture.rs` (the campaign loading checkpoints
+    at any size). Check: tests `ra2hd_loading_wide`; the bands' middles
+    equal the page backdrops pixel for pixel (all 40); `--shell-capture
+    campaign-all1-loading-first-frame` at 1920x1080 and 2560x1080 (band,
+    strip and bar to the edges, no seam at the page's sides) and at
+    800x600 (unchanged).
+
 ## Syncing with upstream
 
 `tools/ra2hd/sync_upstream.sh` does the routine part. The fork takes

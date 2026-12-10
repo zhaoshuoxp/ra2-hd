@@ -1857,6 +1857,8 @@ where
             | ShellCaptureCheckpoint::SkirmishDiplomacy
             | ShellCaptureCheckpoint::SkirmishInGameMenu(_)
             | ShellCaptureCheckpoint::SkirmishLoadingFirstFrame
+            // RA2 HD fork, phase 3: the wide mission loading page (topic 36).
+            | ShellCaptureCheckpoint::CampaignLoadingFirst(_)
     )
         || matches!(
             checkpoint.movies_target(),

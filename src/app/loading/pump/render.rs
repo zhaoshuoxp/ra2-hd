@@ -166,6 +166,9 @@ struct NativeLoadingTextDraw {
 struct NativeLoadingFramePlan {
     /// VERA: [`wide_quads`], under everything.
     wide: Vec<SpriteInstance>,
+    /// RA2 HD fork, phase 3: a mission page's band beside it
+    /// (`render/ra2hd_loading_wide.rs`).
+    ra2hd_wide: Vec<SpriteInstance>,
     instances: Vec<SpriteInstance>,
     text_draws: Vec<NativeLoadingTextDraw>,
 }
@@ -528,6 +531,7 @@ fn build_native_loading_instances(
     let mut instances = Vec::with_capacity(12);
     let pictured = atlas.wide_picture.is_some() && is_wide(scale);
     if let Some(campaign) = campaign {
+        let chrome_at = instances.len();
         push_campaign_loading_chrome(
             &mut instances,
             &campaign.layout,
@@ -539,6 +543,15 @@ fn build_native_loading_instances(
             atlas.solid_texel,
             scale,
         );
+        // RA2 HD fork, phase 3: the title and the bar to a wide window's edges.
+        if atlas.ra2hd_wide.is_some() && is_wide(scale) {
+            crate::render::ra2hd_loading_wide::widen_chrome(
+                &mut instances,
+                chrome_at,
+                [campaign.layout.title, campaign.layout.bar],
+                scale.window(),
+            );
+        }
     } else if let Some(background) = atlas.background.filter(|_| !pictured) {
         // Standard art hangs off the same base origin as its row and copy,
         // mapped through the scale as they are.
@@ -801,6 +814,7 @@ fn build_native_loading_frame_plan(
             0,
             1,
         ) {
+            let row_at = instances.len();
             push_loading_participant_row(
                 &mut instances,
                 atlas.progress_frame0,
@@ -811,6 +825,17 @@ fn build_native_loading_frame_plan(
                 &layout,
                 scale,
             );
+            // RA2 HD fork, phase 3: the fill grows with the wide bar.
+            if let Some(campaign) =
+                campaign.filter(|_| atlas.ra2hd_wide.is_some() && is_wide(scale))
+            {
+                crate::render::ra2hd_loading_wide::widen_fill(
+                    &mut instances,
+                    row_at,
+                    campaign.layout.bar,
+                    scale.window(),
+                );
+            }
         }
     } else {
         // Redraw643C0B..36 draws every source-node row, including a peer at0%.
@@ -862,6 +887,14 @@ fn build_native_loading_frame_plan(
     }
     NativeLoadingFramePlan {
         wide: wide_quads(atlas, scale).unwrap_or_default(),
+        // RA2 HD fork, phase 3.
+        ra2hd_wide: (atlas.ra2hd_wide.as_ref())
+            .zip(campaign)
+            .filter(|_| is_wide(scale))
+            .map(|(wide, campaign)| {
+                wide.quads(campaign.layout.body, scale.window(), BACKGROUND_DEPTH)
+            })
+            .unwrap_or_default(),
         instances,
         text_draws,
     }
@@ -960,6 +993,7 @@ fn encode_native_loading_plan(
 ) -> anyhow::Result<()> {
     let view = presenter.source_render_view();
     let wide_buffer = batch.create_instance_buffer(gpu, &frame_plan.wide);
+    let ra2hd_wide_buffer = batch.create_instance_buffer(gpu, &frame_plan.ra2hd_wide);
     let instances = frame_plan.instances;
     let text_draws = frame_plan.text_draws;
     batch.update_camera(
@@ -1014,6 +1048,12 @@ fn encode_native_loading_plan(
         {
             let texture = picture.batch_texture();
             batch.draw_with_buffer_passthrough(&mut pass, texture, buffer, *count);
+        }
+        // RA2 HD fork, phase 3: the mission page's wide band.
+        if let (Some(wide), Some((buffer, count))) =
+            (atlas.ra2hd_wide.as_ref(), ra2hd_wide_buffer.as_ref())
+        {
+            batch.draw_with_buffer_passthrough(&mut pass, wide.texture(), buffer, *count);
         }
         batch.draw_with_buffer_passthrough(&mut pass, &atlas.texture, &buffer, count);
         for ((draw, backing_buffer), text_buffer) in text_draws

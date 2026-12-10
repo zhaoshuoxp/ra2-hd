@@ -294,6 +294,9 @@ pub struct LoadingScreenAtlas {
     /// RA2 HD fork, phase 2: whether a wide window with no picture of the
     /// player's own stretches the standard art's frame to its edges.
     pub(crate) bezel_fill: bool,
+    /// RA2 HD fork, phase 3: a mission page's band across a wide window
+    /// (`render/ra2hd_loading_wide.rs`).
+    pub(crate) ra2hd_wide: Option<crate::render::ra2hd_loading_wide::WideLoading>,
     pub background: Option<LoadingScreenEntry>,
     pub progress_frame0: LoadingScreenEntry,
     /// Source-node order, matching ProgressScreen643C0B's row iteration.
@@ -465,6 +468,7 @@ pub fn build_loading_screen_atlas_with_composition<'a>(
         texture,
         wide_picture: None,
         bezel_fill: false,
+        ra2hd_wide: None,
         background: background_label.and_then(|label| by_label.get(&label).copied()),
         progress_frame0: *by_label.get("progbarm.shp")?,
         participants: participant_labels
@@ -504,6 +508,19 @@ pub fn build_campaign_loading_screen_atlas(
 ) -> Option<LoadingScreenAtlas> {
     let rendered =
         render_campaign_entries(assets, width, background_name, background_palette_name)?;
+    // RA2 HD fork, phase 3: the page's band across a wide window.
+    let ra2hd_wide = rendered
+        .iter()
+        .find(|piece| piece.label == CAMPAIGN_BACKGROUND_LABEL)
+        .and_then(|piece| {
+            crate::render::ra2hd_loading_wide::WideLoading::open(
+                gpu,
+                batch,
+                piece.width,
+                piece.height,
+                &piece.rgba,
+            )
+        });
     let (texture, packed) = pack_chrome_atlas(gpu, batch, "Loading", &rendered)?;
     let by_label: HashMap<String, LoadingScreenEntry> = rendered
         .iter()
@@ -514,6 +531,7 @@ pub fn build_campaign_loading_screen_atlas(
         texture,
         wide_picture: None,
         bezel_fill: false,
+        ra2hd_wide,
         background: Some(*by_label.get(CAMPAIGN_BACKGROUND_LABEL)?),
         progress_frame0: *by_label.get(CAMPAIGN_PROGRESS_LABEL)?,
         participants: Vec::new(),
