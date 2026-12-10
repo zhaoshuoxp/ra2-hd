@@ -869,6 +869,14 @@ Each topic: what it is for, where it lives, and how to check it still works.
     Yuri's MCV, `PCV`). Check: an Allied skirmish with All Technology
     builds and places YAPOWR, YABRCK, YAGRND, YAPPET and trains INIT.
 
+38. **Campaign page list scale from the first frame** (phase 3,
+    2026-12-09, owner). The campaign page's dialog took its scale only on
+    the first pointer message, so the mission browser's rows were drawn
+    squeezed (unscaled 19 px rows) until the mouse moved. The page now sets
+    the scale each time its tree is built. Hook:
+    `app/frontend/menu_page_render.rs`. Check: `--shell-capture
+    campaign-0x94-entry-tick-2` with the browser shows normal rows.
+
 ## Syncing with upstream
 
 `tools/ra2hd/sync_upstream.sh` does the routine part. The fork takes

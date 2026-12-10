@@ -203,6 +203,12 @@ impl FamilyPage {
             &frontend.single_player_shell_state,
             frontend.campaign.as_ref(),
         );
+        // RA2 HD fork (tools/ra2hd/README.md, topic 38): the rects follow
+        // the page's scale, so its list's rows must too, from the first frame
+        // and not from the first pointer message on.
+        if let Some(campaign) = &campaign {
+            dialogs.set_scale_in(self.dialog(), campaign.scale);
+        }
         page_tree(
             dialogs,
             self.dialog(),
