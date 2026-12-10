@@ -5,8 +5,9 @@
 Checks every file the fork adds or changes against the upstream release it
 is based on (`git diff --name-only <base>`), plus staged and untracked,
 not ignored files. Upstream's own files (its synthetic test archives under
-`.github/release/windows/test-game`, for one) are upstream's and are not
-checked. Refused:
+`.github/release/windows/test-game`, for one) are upstream's, and the
+Electron project in `electron/` is published as it was (release 0.5):
+neither is checked. Refused:
 
 - any file over 50 MB (GitHub's warning size; the release volumes are
   uploaded as release assets, never committed);
@@ -46,7 +47,7 @@ def main():
     names |= set(git('diff', '--name-only', '--cached', '--diff-filter=AMR').split('\n'))
     names |= set(git('ls-files', '--others', '--exclude-standard').split('\n'))
     refused = []
-    for name in sorted(n for n in names if n and os.path.isfile(n)):
+    for name in sorted(n for n in names if n and os.path.isfile(n) and not n.startswith('electron/')):
         size = os.path.getsize(name)
         base = os.path.basename(name)
         if size > LIMIT:
