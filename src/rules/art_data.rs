@@ -4335,7 +4335,7 @@ mod anim_runtime_metadata_tests {
 
 // RA2 HD fork, phase 2 (W2.2): pictures a theater lacks draw the SHP.
 #[path = "ra2hd_theater_pictures.rs"]
-mod ra2hd_theater_pictures;
+pub mod ra2hd_theater_pictures;
 
 #[cfg(all(test, tests_rules_a_n))]
 #[path = "art_data_tests.rs"]

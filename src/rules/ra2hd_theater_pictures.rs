@@ -122,6 +122,22 @@ impl ArtRegistry {
     }
 }
 
+/// The canvas a picture of `size` pixels is drawn on, for a section that
+/// declares `canvas`: `canvas` when `size` is a whole multiple of it; else,
+/// for an even-sized picture, half its size, the canvas of the theater SHP it
+/// is the mod's 2x of (module docs). [`ArtRegistry::fit_theater_picture_sizes`]
+/// does this for a section's own picture before the art is installed; this
+/// covers the pictures that share its `PictureSize=` (a buildup, a bib, a
+/// damaged state: the new-urban tank bunker's `NNTBNKMK` is 128x126 at 2x
+/// while the section declares 138x126). Presentation only.
+pub fn own_canvas(size: [u32; 2], canvas: [u32; 2]) -> [u32; 2] {
+    let declared = canvas.map(|side| side as i32);
+    if whole_multiple(size, declared) || size[0] % 2 != 0 || size[1] % 2 != 0 || size[0] == 0 {
+        return canvas;
+    }
+    [size[0] / 2, size[1] / 2]
+}
+
 /// Whether `size` is `canvas` times one whole scale, 1 to 8.
 fn whole_multiple(size: [u32; 2], canvas: [i32; 2]) -> bool {
     (1..=8).any(|k: i32| {
@@ -303,6 +319,15 @@ fn shp_of(picture: &str) -> String {
 mod ra2hd_theater_pictures_tests {
     use super::*;
     use crate::rules::ini_parser::IniFile;
+
+    #[test]
+    fn a_picture_off_the_declared_canvas_takes_its_own_half_size() {
+        // The new-urban tank bunker's buildup in a 138x126 section.
+        assert_eq!(own_canvas([256, 252], [138, 126]), [128, 126]);
+        assert_eq!(own_canvas([276, 252], [138, 126]), [138, 126]);
+        assert_eq!(own_canvas([138, 126], [138, 126]), [138, 126]);
+        assert_eq!(own_canvas([255, 252], [138, 126]), [138, 126]);
+    }
 
     fn registry(text: &str) -> ArtRegistry {
         ArtRegistry::from_ini(&IniFile::from_str(text))

@@ -327,6 +327,14 @@ Each topic: what it is for, where it lives, and how to check it still works.
     urban and desert map, and on YR's lunar `sov06lmd.map` (with a
     reveal-map trigger added), logs "draw their SHP" and "take their ...
     picture's own canvas" and shows no art problem on screen.
+    Phase 3 (2026-12-09): the pictures that share the section's
+    `PictureSize=` (a buildup, a bib, a damaged state) take their own
+    canvas the same way as each is read (`own_canvas`, hooked into
+    `render/picture_atlas.rs`): YR's ALL02UMD (new urban) showed "[NATBNK]
+    NNTBNKMK.png cannot be drawn" at the start, the tank bunker's buildup
+    being 128x126 there and 138x126 in the section. Check:
+    `phase3/tools/load_sweep.sh` loads all 40 missions for 120 frames with
+    the packed mod; no "cannot be drawn" line in any log.
     The Red Alert 2 edition reads `art.ini`, not `artmd.ini`, so the mod
     also carries an `art.ini` (`phase2/tools/convert_ra2_art.py`): RA2's
     retail `art.ini` with the same declarations in each section whose

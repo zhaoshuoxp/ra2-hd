@@ -280,6 +280,8 @@ impl GamePictureFrames {
         let mut stream = PictureFrameStream::new(&bytes)?;
         let size = stream.size();
         let canvas = canvas.unwrap_or(size);
+        // RA2 HD fork, phase 3: a theater's picture on its own SHP canvas.
+        let canvas = crate::rules::art_data::ra2hd_theater_pictures::own_canvas(size, canvas);
         let scale = size[0] / canvas[0].max(1);
         if scale == 0 || scale > PICTURE_SCALE_MAX || size != [canvas[0] * scale, canvas[1] * scale]
         {
@@ -654,6 +656,8 @@ pub(crate) fn redraw_page_sprites(
     let mut stream = PictureFrameStream::new(bytes)?;
     let size = stream.size();
     let canvas = canvas.unwrap_or(size);
+    // RA2 HD fork, phase 3: a theater's picture on its own SHP canvas.
+    let canvas = crate::rules::art_data::ra2hd_theater_pictures::own_canvas(size, canvas);
     let scale = size[0] / canvas[0].max(1);
     if scale == 0 || scale > PICTURE_SCALE_MAX || size != [canvas[0] * scale, canvas[1] * scale] {
         return Err(PictureArtError::Scale {
