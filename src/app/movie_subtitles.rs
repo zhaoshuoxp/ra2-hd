@@ -134,6 +134,11 @@ impl Lines<'_> {
 /// `movie`'s cues for the interface language: its own subtitles, then the
 /// game's `subtitlemd.txt` (`0x006C99D0`).
 pub(crate) fn cues_for_movie(assets: Option<&AssetManager>, movie: &str) -> Option<Vec<Subtitle>> {
+    // RA2 HD fork (topic 42): the mod's subtitles for the language in use
+    // answer whatever the install's files hold.
+    if let Some(cues) = crate::app::ra2hd_movie_subtitles::cues(movie) {
+        return cues;
+    }
     // `-ra2` reads `subtitle.txt` first; the MD table remains a fallback so
     // movies absent from the base table still get their cues.
     let game_file = assets.and_then(|assets| {

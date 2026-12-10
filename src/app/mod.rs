@@ -138,6 +138,8 @@ pub(crate) mod ra2hd_trainer_test;
 pub(crate) mod ra2hd_mission_run;
 // RA2 HD fork: All Technology's strip leaves out iconless types (topic 37).
 pub(crate) mod ra2hd_trainer_strip;
+// RA2 HD fork: movie subtitles in the language in use (topic 42).
+pub(crate) mod ra2hd_movie_subtitles;
 pub(crate) mod random_map_file;
 #[cfg(all(test, tests_app))]
 mod random_map_lifecycle_tests;

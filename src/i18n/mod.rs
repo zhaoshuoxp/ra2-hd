@@ -88,6 +88,9 @@ pub(crate) mod cameo_labels;
 mod ra2hd_text;
 // RA2 HD fork: the offline trainer's text (topic 29).
 mod ra2hd_trainer_text;
+// RA2 HD fork: movie subtitles in the language in use (topic 42).
+mod ra2hd_movie_text;
+pub use ra2hd_movie_text::movie_subtitle_files;
 
 use cameo_labels::CameoLabel;
 

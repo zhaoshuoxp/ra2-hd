@@ -1,0 +1,62 @@
+{
+  "_comment": [
+    "Movie subtitle lines the Electron RA2 HD locale files lack, for convert_movie_text.py.",
+    "Keys follow Electron's naming: '<movie>' for Red Alert 2, 'yr_<movie>' for Yuri's Revenge.",
+    "Each list holds one line per subtitle cue that has text, in the order of the game's",
+    "subtitle file. zh-CN is the game's own Chinese text; en and zh-TW were written for",
+    "this fork (2026-12-10) from it.",
+    "'aliases' names movies whose cues are those of another movie."
+  ],
+  "aliases": {
+    "s01_f00f": "s01_f00e",
+    "s01_f00g": "s01_f00e",
+    "s01_f00k": "s01_f00e"
+  },
+  "lines": {
+    "a05_p02e": {
+      "zh-CN": ["看来我们的精锐间谍小队已经暴露了，", "我还需要多一点人手。", "记住，这次不要用意大利间谍好吗？"],
+      "zh-TW": ["看來我們的精銳間諜小隊已經暴露了，", "我還需要多一點人手。", "記住，這次不要用義大利間諜好嗎？"],
+      "en": ["Looks like our elite spy team has been exposed.", "I'm going to need a few more people.", "And remember, no Italian spies this time, okay?"]
+    },
+    "a07_p02e": {
+      "zh-CN": ["指挥官，您的裂缝产生器可以用来干扰苏联雷达。", "就能阻止他们在这块区域里发射核武器。"],
+      "zh-TW": ["指揮官，您的裂縫產生器可以用來干擾蘇聯雷達。", "就能阻止他們在這塊區域裡發射核武器。"],
+      "en": ["Commander, your Gap Generators can jam the Soviet radar.", "That will stop them from launching nuclear missiles in this area."]
+    },
+    "s11_p02e": {
+      "zh-CN": ["将军，如果能看透你的想法就好了，", "我还是有机会的。"],
+      "zh-TW": ["將軍，如果能看透你的想法就好了，", "我還是有機會的。"],
+      "en": ["General, if only I could read your mind,", "I would still have a chance."]
+    },
+    "yr_a03_p02e": {
+      "zh-CN": ["盟军指挥官，请注意，", "你挑衅的攻击行为将遭受惩罚，", "西雅图已经是我的了，", "把你的部队撤出本区域，", "否则我会展开核弹攻击把这座城市化为灰烬。"],
+      "zh-TW": ["盟軍指揮官，請注意，", "你挑釁的攻擊行為將遭受懲罰，", "西雅圖已經是我的了，", "把你的部隊撤出本區域，", "否則我會展開核彈攻擊把這座城市化為灰燼。"],
+      "en": ["Attention, Allied Commander.", "Your provocative attacks will be punished.", "Seattle is already mine.", "Withdraw your forces from this area,", "or I will launch a nuclear strike and reduce this city to ashes."]
+    },
+    "yr_a03_p03e": {
+      "zh-CN": ["指挥官，尤里的核弹攻击已经使我们的基地严重受损，", "如果你可以占领一些发电厂的话，", "我们说不定可以让天气控制装置恢复作用，", "并展开反击。"],
+      "zh-TW": ["指揮官，尤里的核彈攻擊已經使我們的基地嚴重受損，", "如果你可以佔領一些發電廠的話，", "我們說不定可以讓天氣控制裝置恢復作用，", "並展開反擊。"],
+      "en": ["Commander, Yuri's nuclear strike has badly damaged our base.", "If you can capture some power plants,", "we may be able to bring the Weather Control Device back online", "and strike back."]
+    },
+    "yr_a05_p02e": {
+      "zh-CN": ["尤里正在使用基因科技来改造他的部队。"],
+      "zh-TW": ["尤里正在使用基因科技來改造他的部隊。"],
+      "en": ["Yuri is using genetic technology to alter his troops."]
+    },
+    "yr_a07_p02e": {
+      "zh-CN": ["我准备了一项惊喜给你，指挥官，", "一个称为基因突变器的新装置。", "你在战场上遇过我的狂兽人了吧？", "借由这项装置，", "我可以将你可怜的步兵转变成忠诚的狂兽人，", "只对我忠诚。"],
+      "zh-TW": ["我準備了一項驚喜給你，指揮官，", "一個稱為基因突變器的新裝置。", "你在戰場上遇過我的狂獸人了吧？", "藉由這項裝置，", "我可以將你可憐的步兵轉變成忠誠的狂獸人，", "只對我忠誠。"],
+      "en": ["I have prepared a surprise for you, Commander:", "a new device called the Genetic Mutator.", "You have met my Brutes on the battlefield, yes?", "With this device", "I can turn your pitiful infantry into loyal Brutes,", "loyal only to me."]
+    },
+    "yr_s02_p01e": {
+      "zh-CN": ["在我们的时间轴中，", "这场战争里，我们的部队数量远超过盟军，", "尽管如此，我们还是战败了。"],
+      "zh-TW": ["在我們的時間軸中，", "這場戰爭裡，我們的部隊數量遠超過盟軍，", "儘管如此，我們還是戰敗了。"],
+      "en": ["In our timeline,", "in this war, our forces far outnumbered the Allies.", "Even so, we were defeated."]
+    },
+    "yr_renegade": {
+      "zh-CN": ["为全球百万爱好命令与征服的玩家而设计", "我们为您隆重呈现", "援军抵达", "NOD 之手遭受攻击", "发现敌军踪迹", "将于 2001 年十一月与您见面"],
+      "zh-TW": ["為全球百萬愛好命令與征服的玩家而設計", "我們為您隆重呈現", "援軍抵達", "NOD 之手遭受攻擊", "發現敵軍蹤跡", "將於 2001 年十一月與您見面"],
+      "en": ["Made for the millions of Command & Conquer fans around the world", "We proudly present", "Reinforcements have arrived", "Hand of Nod under attack", "Enemy forces detected", "Coming November 2001"]
+    }
+  }
+}

@@ -960,6 +960,35 @@ Each topic: what it is for, where it lives, and how to check it still works.
     under `ra2hd/` is engine code; `build_app.sh` now takes its default
     mod from the config.
 
+42. **Movie subtitles in the chosen language** (phase 4, owner
+    2026-12-10). A movie's cues come from the game's `subtitle.txt` /
+    `subtitlemd.txt`, in the install's language (English has none of its
+    own), so a Chinese install showed Chinese subtitles in the
+    full-screen movies and in the radar transmissions (which the game
+    posts as messages at the top left) whatever language was chosen. The
+    install only proves the player owns the game: the mod carries whole
+    subtitle files per language and edition,
+    `languages/ra2hd.<tag>.<edition>.subtitle.txt` in the game's format,
+    and when the chosen language has them they alone answer a movie's
+    cues, whatever the install holds (`app/ra2hd_movie_subtitles.rs`,
+    `i18n/ra2hd_movie_text.rs`; RA2 Mode reads the `ra2` file, then the
+    `yr` one, as the game falls back from `subtitle.txt` to
+    `subtitlemd.txt`). `ra2hd/tools/phase4/convert_movie_text.py` writes
+    them from the game's files (times, places, colours) and the Electron
+    build's `hd:movie:` labels in English, Simplified and Traditional
+    Chinese, plus `ra2hd/tools/phase4/movie_subtitles_extra.json` (nine
+    radar transmissions and the YR Renegade trailer the Electron files
+    lack; their English and Traditional text written for the fork, and
+    `S01_F00F/G/K` taking `S01_F00E`'s lines); it fails when a movie's
+    lines do not match its cues one for one. Without files for the
+    language the game's files answer as before.
+    Hooks: `app/movie_subtitles.rs` (`cues_for_movie`), `app/mod.rs`,
+    `i18n/mod.rs`. Check: tests `ra2hd_movie_subtitles_tests`,
+    `ra2hd_movie_text_tests`; a mission run's log says
+    `movie A01_f00e: 35 subtitle cues in the language in use, first
+    Some("Good morning, Commander.")` with `--language en` on a Chinese
+    install.
+
 ## Syncing with upstream
 
 `tools/ra2hd/sync_upstream.sh` does the routine part. The fork takes
