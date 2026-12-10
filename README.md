@@ -1,208 +1,139 @@
-<img src="docs/images/new-conscirpt-hero-image.png" alt="VERA20K hero image" width="100%">
+# Red Alert 2 HD
 
-<p align="center" dir="ltr">
-  <a href="README.vi.md" lang="vi">Tiếng Việt</a> · <a href="README.sv.md" lang="sv">Svenska</a> · <a href="README.zh-CN.md" lang="zh-CN">简体中文</a> · <a href="README.zh-TW.md" lang="zh-TW">繁體中文</a> · <a href="README.de.md" lang="de">Deutsch</a> · <a href="README.ar.md" lang="ar" dir="rtl"><img src="docs/images/readme-arabic.svg" height="24" align="top" alt="العربية"></a> · <a href="README.es.md" lang="es">Español</a> · <a href="README.ko.md" lang="ko">한국어</a> · <a href="README.ru.md" lang="ru">Русский</a> · <a href="README.th.md" lang="th">ไทย</a> · <a href="README.tr.md" lang="tr">Türkçe</a> · <strong>English</strong>
-</p>
-<p align="center" dir="ltr">
-  <a href="https://discord.gg/kmjRUn5m5F"><img src="https://img.shields.io/badge/dynamic/xml?url=https://badgen.net/discord/online-members/kmjRUn5m5F&amp;query=substring-after%28/%2A/%40aria-label%2C%20%27%3A%20%27%29&amp;label=VERA20K%20Discord&amp;style=flat&amp;color=5865F2&amp;logo=discord&amp;logoColor=white&amp;cacheSeconds=3600" alt="Join Discord" height="23" align="middle"></a>
-  <img src="https://img.shields.io/badge/VERA20K_QQ-1097193563-1EBAFC?style=flat&amp;logo=qq&amp;logoColor=white" alt="QQ group (VERA20K)" height="23" align="middle">
-  <img src="https://img.shields.io/badge/RA20K.com_QQ-319832195-1EBAFC?style=flat&amp;logo=qq&amp;logoColor=white" alt="QQ group (RA20K.com)" height="23" align="middle">
-  <a href="https://space.bilibili.com/3747591147752186"><img src="https://img.shields.io/badge/Bilibili-VERA20K-FB7299?style=flat&amp;labelColor=FB7299&amp;logo=bilibili&amp;logoColor=white" alt="VERA20K on Bilibili" height="23" align="middle"></a>
-  <a href="https://space.bilibili.com/24957695"><img src="https://img.shields.io/badge/Bilibili-Rust%E7%BA%A2%E8%AD%A6-FB7299?style=flat&amp;labelColor=FB7299&amp;logo=bilibili&amp;logoColor=white" alt="Rust红警 on Bilibili" height="23" align="middle"></a>
-</p>
+<p align="center"><strong>English</strong> · <a href="README.zh-CN.md" lang="zh-CN">简体中文</a></p>
 
-<!-- Keep all translated READMEs in sync when changing the text below. -->
+Command & Conquer: Red Alert 2 and Yuri's Revenge with HD art, on macOS and Windows.
+The game runs in a changed version of the [VERA20K](https://github.com/YuriPlanet/vera20k)
+engine, a Rust reimplementation of Yuri's Revenge. Its HD art comes from the
+[Electron RA2 HD](electron/) project (release `0.5`). You need your own copy of the games.
 
-# VERA20K
+This is a changed version of VERA20K. It is not VERA20K, and the VERA20K developers do not
+support it. It is not affiliated with or endorsed by Electronic Arts.
 
-VERA20K is a community-led open-source reimplementation of the Red Alert 2: Yuri's Revenge engine
-in Rust. Bring your own copy of the game to start developing or gaming.
+[![Skirmish with HD art at 2560x1600](ra2hd/docs/images/battlefield.jpg)](ra2hd/docs/images/battlefield.jpg)
 
-VERA20K is made by gamers, for gamers, and gamers have the final say in where it goes.
-
-<img src="docs/images/vera20k-screenshots.png" alt="VERA20K skirmish setup screen and in-game view" width="100%">
-
-## Download and play
-
-1. Install Red Alert 2: Yuri's Revenge from Steam or the EA app.
-2. Download VERA20K for your system from the [releases page](https://github.com/YuriPlanet/vera20k/releases).
-3. Open the file you downloaded. It finds your game and sets up VERA20K in its own folder.
-
-Stuck? See the [help page](https://vera20k.org/help).
-
-On a Nintendo Switch? Try the unofficial [homebrew port](https://gitee.com/chumenzuoguai/vera20k-switch/releases) by chumenzuoguai.
-
-## Status
-
-Skirmish, LAN and online matches work, and VERA20K already has features the original never had, such as formation orders, terrain deformation and a Red Alert 2 mode. Mods and maps can also add their own code with [Wasm modules](docs/en/wasm-modules/guide.md). The campaigns aren't finished yet. Next we want to finish them, make big battles run well on older PCs and add new game modes and features. We also want to fix bugs, improve the random map generator and make the UI better, especially for multiplayer.
-
-## Contributing
-
-**Valued PRs** — refactoring, performance, pathfinding, UI/UX, random map generator.
-
-Contributors can take responsibility for engine areas, with broad freedom to make changes that
-move VERA20K forward.
-
-Maintainers will help with review, integration and merging. You'll keep full credit for your
-contribution.
-
-Admins: [Halvor Nikolai Rusten](https://github.com/hrusten), [风雨声](https://github.com/996666925), [Kironix](https://github.com/EncoreAlpha), [Randerion(HaoJun0823)](https://github.com/HaoJun0823), [libi](https://github.com/libi), [zzzzzzh123](https://github.com/zzzzzzh123), [八音盒](https://github.com/1372704087)
-
-Discussion is on [Discord](https://discord.gg/kmjRUn5m5F) and in the QQ group (1097193563).
-
-## Architecture
-
-The engine has three main parts:
-
-- **Simulation:** Owns gameplay state and logic.
-- **Rendering:** Draws terrain, units and buildings on the GPU using the original game's art.
-- **Application:** Handles input, menus, audio, and platform integration, connecting the systems.
-
-This separation supports deterministic gameplay.
-
-Arrows show data flow:
-
-![Application sends commands to simulation, which returns world state; application sends draw data to rendering.](docs/images/architecture.png)
-
-## Build and run
-
-<p dir="ltr">
-  <a href="https://github.com/YuriPlanet/vera20k/actions/workflows/linux.yml?query=branch%3Amain" title="Latest Linux library test run (run manually)"><img src="https://github.com/YuriPlanet/vera20k/actions/workflows/linux.yml/badge.svg?branch=main" alt="Linux library tests" height="23" align="middle"></a>
-  <a href="https://github.com/YuriPlanet/vera20k/actions/workflows/windows.yml?query=branch%3Amain" title="Latest Windows library test run (run manually)"><img src="https://github.com/YuriPlanet/vera20k/actions/workflows/windows.yml/badge.svg?branch=main" alt="Windows library tests" height="23" align="middle"></a>
+<p>
+  <img src="ra2hd/docs/images/main-menu.jpg" width="32%" alt="Main menu">
+  <img src="ra2hd/docs/images/campaign.jpg" width="32%" alt="Campaign page">
+  <img src="ra2hd/docs/images/skirmish-zh.jpg" width="32%" alt="Skirmish setup in Chinese">
 </p>
 
-You need:
+## What you get
 
-- **Rust and Git:** [Rust](https://rustup.rs/) 1.97 or later, installed with rustup, and
-  [Git](https://git-scm.com/).
-- **Build tools:** on Windows, the Visual Studio C++ build tools, which the Rust installer offers
-  to install; on macOS, `xcode-select --install`; on Debian and Ubuntu,
-  `sudo apt install build-essential libasound2-dev libxkbcommon-x11-0 pkg-config`.
+- **HD art at 2x or 4x**: units, buildings, terrain, trees, ore, bridges, cameos and building
+  pips, picked in **Options → HD Art** (Off, 2x, 4x; Page Up toggles it). Sharp at 178% and 200% zoom.
+- **Both games**: Red Alert 2 and Yuri's Revenge, picked when the app starts. Each has its own
+  splash, intro, menus and campaigns.
+- **Campaigns**: every Allied and Soviet mission of both games, with a mission browser, the three
+  difficulties, save and load.
+- **Skirmish** against the original AI, on wide screens down to 16:10.
+- **HD screens**: main menu, campaign pages, briefings, loading screens, score screens and the
+  victory and defeat banners are redrawn in HD.
+- **HD movies**: KingsZNHONE's HD cutscenes and radar transmissions, with the originals as
+  fallback.
+- **Offline trainer**: credits, build time, heal, invincible, All Technology and more, for
+  offline games only.
+- **Languages**: the game's text in English, Simplified Chinese or Traditional Chinese, with
+  HD Chinese lettering on every screen.
+
+Online and LAN play come from VERA20K and have not been tested with the HD art.
+
+## What you need
+
+- **The games**: your own installed copy of Red Alert 2 and Yuri's Revenge. The EA App, the
+  Steam *Command & Conquer: The Ultimate Collection* and retail CD installs all work. This
+  project ships no EA game files.
+- **macOS**: a Mac with Apple Silicon (M1 or later). Intel Macs are not supported.
+- **Windows**: Windows 10 or 11, 64-bit.
+- **Disk**: about 8 GB for the program and the HD art, and 5.5 GB more for the HD movies.
+
+## Install
+
+Until the v1.0.0 release is published, build from source (see below).
+
+1. Download from the [releases page](https://github.com/zhaoshuoxp/ra2-hd/releases):
+   - the program for your system (`RA2HD-macOS` or `RA2HD-Windows`);
+   - the HD art volumes (`RA2HD-Mod.7z.001`, `.002`, ...), the same for both systems;
+   - optionally the HD movie volumes (`RA2HD-Movies.7z.001`, ...);
+   - `SHA256SUMS.txt`.
+2. Check the downloads against `SHA256SUMS.txt`, then unpack. Open the first volume
+   (`.7z.001`) with 7-Zip on Windows or `7zz x` on macOS; the other volumes are read from the
+   same folder.
+3. Put the unpacked folders where the release notes say, next to the program.
+4. Start the game. On first run it asks for your Red Alert 2 / Yuri's Revenge folder and checks
+   the files it needs.
+
+**macOS**: the app is not notarised, so macOS blocks it the first time. Right-click
+`RA2HD.app`, choose **Open**, then **Open** again. If macOS still refuses, open
+**System Settings → Privacy & Security** and click **Open Anyway**.
+
+**Windows**: SmartScreen may warn about an unknown publisher. Click **More info**, then
+**Run anyway**.
+
+## Build from source
+
+You need [Rust](https://rustup.rs/) 1.97 or later and Git; on macOS also
+`xcode-select --install`, on Windows the Visual Studio C++ build tools. You also need the HD
+art (the unpacked mod volumes from a release).
 
 ```sh
-git clone https://github.com/YuriPlanet/vera20k.git
-cd vera20k
+git clone https://github.com/zhaoshuoxp/ra2-hd.git
+cd ra2-hd
 cp config.toml.example config.toml
-# Edit config.toml and set ra2_dir to your game folder before running:
-cargo run --release --bin vera20k
+# Edit config.toml: set ra2_dir to your game folder.
+cargo build --release --bin vera20k
 ```
 
-The game should now start up. Have fun developing and testing!
+To build the macOS app and the Windows package from the mod, copy `ra2hd/config.example.toml`
+to `ra2hd/config.toml`, set `mod` to the unpacked mod folder, and run:
 
-## How we work
+```sh
+ra2hd/packaging/build_packages.sh ~/RA2HD-packages --no-build
+```
 
-Contributors build and maintain VERA20K with the help of AI coding agents under human direction
-and review. We study how the original game behaves, reimplement compatible mechanics and file
-formats in Rust, and verify compatibility with [comparison tools](tools/native_oracle.md) and
-playtesting. Agents follow [AGENTS.md](AGENTS.md).
+See [ra2hd/README.md](ra2hd/README.md) for the packaging scripts and the development tools,
+and [tools/ra2hd/README.md](tools/ra2hd/README.md) for every change this project makes to
+VERA20K.
 
-## Customization
+## Repository layout
 
-You can add your own mods, maps, music and more. They go in the VERA20K folder: the install
-folder on Windows, `~/Library/Application Support/VERA20k` on macOS and `~/.local/share/VERA20k`
-on Linux.
+| Path | What it is |
+| --- | --- |
+| `/` | The VERA20K engine with this project's changes (Rust). |
+| `tools/ra2hd/` | The list of changes to VERA20K, the app builder and the upstream sync script. |
+| `ra2hd/` | Packaging scripts, the tools that made the HD mod, and the project's plans and records. |
+| `electron/` | The earlier Electron RA2 HD project (release `0.5`, tag `electron-v0.5`), kept as it was. |
 
-VERA20K uses the original Yuri's Revenge rules by default. In **Options**, you can change
-sound, graphics and controls or turn on VERA features. The game saves your preferences in
-`VERA.INI`, with VERA-specific options under `[VERA]`.
+## Known limits
 
-- **Mods:** in **Options → Mods**, **Add Mod** installs a mod you downloaded and **New Mod** starts your own. Each mod gets its own folder in `Mods`.
-- **Maps:** put `.map`, `.mpr` or `.yrm` files in `Maps` to play them in Skirmish. Maps you download online are saved there too.
-- **Music:** put WAV or AUD files in `musics` and add a `music.ini` there with `enable=yes` under `[Music]`. Your songs then play in matches alongside the game's music; `ExclusiveMode=yes` plays only yours.
-- **HD art:** an [HD art pack](docs/en/hd-art.md) is installed and picked like a mod. Then turn on **HD art** in **Options**.
-- **Languages:** a `vera20k.<language>.ini` file adds a language or changes the game's text. See [translating](src/i18n/README.md).
+- macOS builds are Apple Silicon only and ad-hoc signed, not notarised.
+- Online and LAN play are untested with the HD art.
+- The engine is VERA20K's: where VERA20K differs from the original game, this project does too.
 
-Lobby settings, mods and maps can change the rules for a match. Mods and maps can enable supported
-[Ares](docs/en/ares.md), [Phobos](docs/en/phobos.md) and [Kratos](docs/en/kratos.md) features through their
-INI files. A mod can also enable Ares by including `ares.mix`. Some Phobos features are not in the
-game yet: they still wait to be ported.
+## Credits
 
-To create a mod, start with the [modding guide](docs/en/modding.md).
+- **[VERA20K](https://github.com/YuriPlanet/vera20k)** by Halvor Nikolai Rusten and the VERA20K
+  contributors: the engine this project builds on.
+- **Electron RA2 HD** ([`electron/`](electron/)): the source of the HD art. It builds on
+  [huangkaoya/ts-redalert2](https://github.com/huangkaoya/ts-redalert2); see
+  [electron/README.md](electron/README.md).
+- **KingsZNHONE**: the HD movie pack, which its author shared publicly.
+- Through VERA20K: software developed by the [Ares Contributors](LICENSES/Ares.txt), the
+  [Phobos Developers](docs/en/phobos.md#original-project-and-authors) and the
+  [Kratos Authors](docs/en/kratos.md#original-project-and-authors).
 
-## Support
+## Licence and legal
 
-<a href="https://paypal.me/vera20k"><img src="https://img.shields.io/badge/Donate_via_PayPal-FFC439?style=flat&amp;logo=paypal&amp;logoColor=003087" alt="Support VERA20K via PayPal" height="23"></a>
-
-All donations received are distributed
-to contributors according to the [TIBTRE contribution ledger](https://github.com/YuriPlanet/tibtre-ledger).
-
-Payouts to contributors:
-
-<p><img src="https://img.shields.io/badge/PayPal-003087?style=flat&amp;logo=paypal&amp;logoColor=white" alt="PayPal" height="23"> <img src="https://img.shields.io/badge/China_UnionPay-E21836?style=flat&amp;logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9Ii02IC02IDI2OCAxNzIiPjxwYXRoIGQ9Ik01MC4wNDE2MzEsMC4wMDA2Njc1NjMzMDUgTDExMy44MjAyMTEsMC4wMDA2Njc1NjMzMDUgQzEyMi43MjMxMjcsMC4wMDA2Njc1NjMzMDUgMTI4LjI2MDQzOCw3LjI1NzMxMzQ1IDEyNi4xODM1NTgsMTYuMTg5NzY1NyBMOTYuNDkwMDcxNSwxNDMuNjc1NDE2IEM5NC4zOTQ1MzY1LDE1Mi41NzY3NzcgODUuNDgwNzM5LDE1OS44Mzk2NDEgNzYuNTcxNjA1LDE1OS44Mzk2NDEgTDEyLjc5OTI0MzMsMTU5LjgzOTY0MSBDMy45MDg3NjQsMTU5LjgzOTY0MSAtMS42NDA5ODQ0NCwxNTIuNTc2Nzc3IDAuNDM1ODk2MjA4LDE0My42NzU0MTYgTDMwLjE0MTgxODYsMTYuMTg5NzY1NyBDMzIuMjE4Njk5Myw3LjI1NzMxMzQ1IDQxLjEyNzgzMzMsMC4wMDA2Njc1NjMzMDUgNTAuMDQxNjMxLDAuMDAwNjY3NTYzMzA1IiBmaWxsPSIjRTIxODM2IiBzdHJva2U9IiNmZmYiIHN0cm9rZS13aWR0aD0iOCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPjxwYXRoIGQ9Ik0xMDguNTEzMjgzLDAuMDAwNjY3NTYzMzA1IEwxODEuODU3MDE4LDAuMDAwNjY3NTYzMzA1IEMxOTAuNzU4Mzc4LDAuMDAwNjY3NTYzMzA1IDE4Ni43NDQ1MjcsNy4yNTczMTM0NSAxODQuNjUwNTQ2LDE2LjE4OTc2NTcgTDE1NC45NjE3MjQsMTQzLjY3NTQxNiBDMTUyLjg3ODYyNSwxNTIuNTc2Nzc3IDE1My41Mjg0MjcsMTU5LjgzOTY0MSAxNDQuNjA4NDExLDE1OS44Mzk2NDEgTDcxLjI2NDY3NzUsMTU5LjgzOTY0MSBDNjIuMzQ0NjYxNSwxNTkuODM5NjQxIDU2LjgyNDQ0OTUsMTUyLjU3Njc3NyA1OC45MTk5ODUsMTQzLjY3NTQxNiBMODguNjA3MjUyNSwxNi4xODk3NjU3IEM5MC43MTUyMjQsNy4yNTczMTM0NSA5OS42MDU3MDM1LDAuMDAwNjY3NTYzMzA1IDEwOC41MTMyODMsMC4wMDA2Njc1NjMzMDUiIGZpbGw9IiMwMDQ0N0MiIHN0cm9rZT0iI2ZmZiIgc3Ryb2tlLXdpZHRoPSI4IiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8%2BPHBhdGggZD0iTTE3OC45NDc4MywwLjAwMDY2NzU2MzMwNSBMMjQyLjcyNjQwOSwwLjAwMDY2NzU2MzMwNSBDMjUxLjY0MTc2MiwwLjAwMDY2NzU2MzMwNSAyNTcuMTc5MDc0LDcuMjU3MzEzNDUgMjU1LjA4NTA5MywxNi4xODk3NjU3IEwyMjUuMzk2MjcxLDE0My42NzU0MTYgQzIyMy4zMDA3MzYsMTUyLjU3Njc3NyAyMTQuMzgwNzE5LDE1OS44Mzk2NDEgMjA1LjQ2NjkyMiwxNTkuODM5NjQxIEwxNDEuNzE3ODc5LDE1OS44Mzk2NDEgQzEzMi43OTc4NjMsMTU5LjgzOTY0MSAxMjcuMjY1MjE1LDE1Mi41NzY3NzcgMTI5LjM1NDUzMiwxNDMuNjc1NDE2IEwxNTkuMDQ4MDE3LDE2LjE4OTc2NTcgQzE2MS4xMjQ4OTksNy4yNTczMTM0NSAxNzAuMDI3ODE0LDAuMDAwNjY3NTYzMzA1IDE3OC45NDc4MywwLjAwMDY2NzU2MzMwNSIgZmlsbD0iIzAwN0I4NCIgc3Ryb2tlPSIjZmZmIiBzdHJva2Utd2lkdGg9IjgiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz48L3N2Zz4%3D" alt="China UnionPay" height="23"> <img src="https://img.shields.io/badge/Alipay-1677FF?style=flat&amp;logo=alipay&amp;logoColor=white" alt="Alipay" height="23"> <img src="https://img.shields.io/badge/Vipps-FF5B24?style=flat&amp;logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjQzLjUgMjEuNSAyNyAyNyI%2BPHBhdGggZD0iTTU3LjMsNDAuNmMzLjcsMCw1LjgtMS44LDcuOC00LjRjMS4xLTEuNCwyLjUtMS43LDMuNS0wLjlzMS4xLDIuMywwLDMuN2MtMi45LDMuOC02LjYsNi4xLTExLjMsNi4xIGMtNS4xLDAtOS42LTIuOC0xMi43LTcuN2MtMC45LTEuMy0wLjctMi43LDAuMy0zLjRzMi41LTAuNCwzLjQsMUM1MC41LDM4LjMsNTMuNSw0MC42LDU3LjMsNDAuNnogTTY0LjIsMjguM2MwLDEuOC0xLjQsMy0zLDMgcy0zLTEuMi0zLTNzMS40LTMsMy0zQzYyLjgsMjUuMyw2NC4yLDI2LjYsNjQuMiwyOC4zeiIgZmlsbD0iI2ZmZiIvPjwvc3ZnPg%3D%3D" alt="Vipps" height="23"> <img src="https://img.shields.io/badge/SEPA-2D4B9A?style=flat&amp;logo=sepa&amp;logoColor=white" alt="SEPA" height="23"> <img src="https://img.shields.io/badge/Bitcoin-F7931A?style=flat&amp;logo=bitcoin&amp;logoColor=white" alt="Bitcoin" height="23"></p>
-
-## Media
-
-<p>
-  <img src="docs/images/cnc-vietnam.webp" width="64" height="64" align="left" alt="Command &amp; Conquer Vietnam (YouTube)">
-  VERA20K is featured on Command &amp; Conquer Vietnam.<br>
-  <a href="https://www.youtube.com/watch?v=njpQRCTZ_MY">1 vs 29 Brutal AI on Arctic Circle 30</a><br>
-  <a href="https://www.youtube.com/watch?v=7r_z_7w0InA&amp;t=1440s">Survival Fortress 5.0</a><br>
-  <a href="https://www.youtube.com/watch?v=wHDX_ixacF0&amp;t=329s">FlyingZ Elite Survival Map</a><br clear="all">
-</p>
-
-<p>
-  <img src="docs/images/haojun0823.webp" width="64" height="64" align="left" alt="HaoJun Yang">
-  VERA20K is featured on HaoJun Yang.<br>
-  <a href="https://www.youtube.com/watch?v=ucz-EiMeW88">Red Alert 2 in VERA20K 0.41</a><br clear="all">
-</p>
-
-## Map editors
-
-<p>
-  <a href="https://github.com/996666925/ra2-map-editor"><img src="https://ra2.diy/favicon.svg" width="64" height="64" align="left" alt="YR Map Editor"></a>
-  <a href="https://github.com/996666925/ra2-map-editor">YR Map Editor</a><br>
-  Create Yuri’s Revenge maps and playtest them in VERA20K.<br clear="all">
-</p>
-
-<p>
-  <a href="https://play.thaira2.com/fa2/"><img src="https://play.thaira2.com/fa2/assets/fa2/logo.png" width="64" height="64" align="left" alt="RA2:YR web map editor"></a>
-  <a href="https://play.thaira2.com/fa2/">RA2:YR web map editor</a> by THAI RA2 LOVERS<br>
-  Make Yuri’s Revenge maps in your browser with your own game files.<br clear="all">
-</p>
-
-<p>
-  <a href="https://github.com/handama/FA2sp/releases"><img src="https://avatars.githubusercontent.com/u/55939089?s=128" width="64" height="64" align="left" alt="handama"></a>
-  <a href="https://github.com/handama/FA2sp/releases">FA2sp HDM Edition</a> by handama<br>
-  Make Yuri’s Revenge maps on Windows, with many extra tools and fixes.<br clear="all">
-</p>
-
-## Credits and legal
-
-Thanks to OpenRA, XCC Mixer, the ModEnc wiki, Project Perfect Mod, EA's GPL source release of
-Command & Conquer and Red Alert, World-Altering Editor, Final Alert, YRpp, Ares, Phobos and
-many others.
-
-Copyright © 2026 Halvor Nikolai Rusten and VERA20K contributors.
-VERA20K is an independent Rust reimplementation built for compatibility with retail Red Alert 2:
-Yuri's Revenge game files. It does not distribute `gamemd.exe` or other retail Yuri's Revenge
-files. VERA20K's source code is licensed under the [GPLv3](LICENSE-GPL) with
-[additional terms](LEGAL.md#additional-terms) where applicable (see [LEGAL.md](LEGAL.md)). The
-project also includes third-party open-source components under their respective licenses, including
-those credited below.
-
-Players supply their own Yuri's Revenge game files. Command & Conquer and Red Alert are
-trademarks of Electronic Arts Inc. The retail game files remain the property of Electronic Arts,
-and the screenshots and the app icon (Red Alert 2's red star) show game art owned by Electronic
-Arts. VERA20K is not affiliated with or endorsed by Electronic Arts.
-
-This product includes software developed by the [Ares Contributors](LICENSES/Ares.txt).
-
-This product includes software developed by the [Phobos Developers](docs/en/phobos.md#original-project-and-authors).
-
-This product includes software developed by the [Kratos Authors](docs/en/kratos.md#original-project-and-authors).
-
-**Read the [legal notice](LEGAL.md) before you share, sell or fork VERA20K.**
-
-## Documentation
-
-- [Documentation Atlas](https://yuriplanet.github.io/vera20k/docs-atlas.html): browse all documentation in the browser by topic — gameplay, extensions, build, rules, interface and multiplayer.
-- [WebAssembly preview](docs/en/wasm.md): an opt-in single-player build that runs in a browser.
-- [Modding guide](docs/en/modding.md): what mods can and can't do, and how VERA20K differs from the original game.
-- [INI profiles](docs/en/ini-roots.md): choosing rules, art and AI files.
-- [Ares](docs/en/ares.md), [Phobos](docs/en/phobos.md), [Kratos](docs/en/kratos.md),
-  [NPatch](docs/en/npatch.md) and [VeraX](docs/en/verax.md): extension support and limitations.
-- [Engine overview](docs/en/index.md): code layout and how the engine fits together.
-- [Developer tools](tools/README.md): builds, tests and asset inspection.
-- [Map testing](tools/map_observation.md): scripted scenarios, screenshots and match observations.
-- [Native comparisons](tools/native_oracle.md): comparing behavior with the original game.
-- [Ghidra workflow](docs/en/ghidra-workflow.md): inspecting the original engine.
+- **Engine code** (everything outside `electron/`): GPL-3.0 ([LICENSE-GPL](LICENSE-GPL)), with
+  the additional terms and notices in VERA20K's [LEGAL.md](LEGAL.md), which apply to this
+  project as a changed version of VERA20K. Third-party components keep their own licences
+  ([LICENSES/](LICENSES/)).
+- **`electron/`**: under its own [LICENSE](electron/LICENSE). It contains code reconstructed from
+  the Chrono Divide client, which is not licensed under GPL-3.0 or any other open-source licence.
+- **HD art and HD movies**: derived from Electronic Arts' original art and films. They are for
+  personal, non-commercial use by people who own the games. They grant no rights to the
+  original art, and GPL-3.0 does not apply to them.
+- **Game files**: players supply their own Red Alert 2 and Yuri's Revenge files. Command &
+  Conquer and Red Alert are trademarks of Electronic Arts Inc. The game files remain the
+  property of Electronic Arts, and the screenshots show game art owned by Electronic Arts.
+  This project is not affiliated with or endorsed by Electronic Arts.

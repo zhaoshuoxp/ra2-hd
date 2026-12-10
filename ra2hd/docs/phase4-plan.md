@@ -157,6 +157,18 @@ Done 2026-12-10 by the owner-approved list, `docs/phase4-cleanup-inventory.md`
   2026-12-10).
 - Repo description and topics updated by the owner or with the owner's
   OK.
+- Done (2026-12-10): tag `electron-v0.5` on `0c859426e` (main and release
+  0.5), pushed with the owner's OK. Branch `ra2hd/rehome`: the fork
+  (`ra2hd/phase1`) as the main line, merged with one commit that moves
+  the Electron files into `electron/` (`git mv`, trees checked equal on
+  both sides), then the remotes renamed (`upstream` VERA20K with pushes
+  blocked, `origin` the owner's repo; `sync_upstream.sh` follows).
+  Pushed as a branch for the owner's review; `main` untouched.
+- Owner (2026-12-10): before `main` is replaced, GitHub Actions are
+  turned off in the repository's settings (upstream's nightly and
+  capability tests run on a schedule on the default branch; nightly
+  would try to publish a dev release); P6 turns on what it needs.
+  `main` is replaced after the P5 READMEs are on the branch.
 
 ### P5. README (English and Chinese)
 

@@ -1,5 +1,9 @@
 # Red Alert 2 HD · 红色警戒 2 高清重制
 
+> **本项目已迁移到 VERA20K 引擎版本**：见仓库根目录的 [README](../README.zh-CN.md)。这里的 Electron 版本（release 0.5）原样保留，不再更新。
+>
+> **This project has moved to the VERA20K engine version**: see the [README](../README.md) at the repository root. This Electron version (release 0.5) is kept as it was and is no longer updated.
+
 [中文](#中文介绍) · [English](#english)
 
 <img src="desktop/icons/app-icon.png" width="160" alt="Red Alert 2 HD application icon">

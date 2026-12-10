@@ -4,7 +4,8 @@
 #   capture_cjk.sh <label> shell <route>        a --shell-capture page
 #   capture_cjk.sh <label> match <leave> <shots>  a hidden skirmish
 # Env: BIN (default: the fast build), LANG_TAG (zh-CN), BUNDLED (0/1),
-# SIZE (2560x1600), SCRIPT (a trainer test script, match only).
+# SIZE (2560x1600), SCRIPT (a trainer test script, match only), ZOOM (100),
+# EXTRA_VERA (more [VERA] lines, e.g. "WideMainMenu=yes").
 set -euo pipefail
 eval "$(python3 "$(dirname "$0")/../ra2hd_paths.py" --shell)"  # RA2HD_* paths (ra2hd/config.toml)
 label="$1"; kind="$2"
@@ -26,7 +27,7 @@ EOF
 cat > "$out/VERA.INI" <<EOF
 [VERA]
 FullScreen=yes
-Zoom=100
+Zoom=${ZOOM:-100}
 Ares=Off
 HdArt=yes
 HdArtDensity=2
@@ -35,6 +36,7 @@ VSync=no
 OriginalAI=yes
 Language=${LANG_TAG:-zh-CN}
 RA2HDTrainer=yes
+${EXTRA_VERA:-}
 EOF
 envs=(VERA20K_HD_ART=1)
 [ "${BUNDLED:-0}" = 1 ] && envs+=(VERA20K_RA2HD_BUNDLED_CJK=1)

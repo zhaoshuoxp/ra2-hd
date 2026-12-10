@@ -15,7 +15,13 @@
 set -euo pipefail
 repo="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$repo"
-fork=ra2hd/phase1
+# The branch to sync: the current one (main on the owner's repository).
+fork="${RA2HD_FORK:-$(git rev-parse --abbrev-ref HEAD)}"
+# Upstream's READMEs: the fork keeps its own English and Chinese ones and
+# drops the other translations (owner, 2026-12-10).
+own_readmes="README.md README.zh-CN.md"
+dropped_readmes="README.ar.md README.de.md README.es.md README.ko.md README.ru.md README.sv.md
+  README.th.md README.tr.md README.vi.md README.zh-TW.md"
 bench="${RA2HD_BENCH:-$HOME/RA2HD-Phase2-Bench}"
 runs="${RA2HD_RUNS:-$HOME/RA2HD/phase1/work/runs.noindex/sync}"
 # Tests of the files the fork changes (tools/ra2hd/README.md, "Topics").
@@ -120,7 +126,19 @@ for file in $fork_files; do
 done | sort | uniq -c | sort -rn
 branch="ra2hd/sync-$(date +%Y%m%d)"
 git switch --quiet -c "$branch" "$fork"
-if git merge --no-ff --no-edit -m "Merge upstream VERA20K $upstream ($(git rev-parse --short "$upstream^{commit}")) into the RA2 HD fork" "$upstream"; then
+git merge --no-ff --no-commit "$upstream" > /dev/null || true
+# Keep the fork's READMEs whatever upstream changed in them.
+for file in $own_readmes; do
+  git checkout --quiet "$fork" -- "$file"
+done
+for file in $dropped_readmes; do
+  git rm --quiet --cached --ignore-unmatch -- "$file"
+  rm -f -- "$file"
+done
+message="Merge upstream VERA20K $upstream ($(git rev-parse --short "$upstream^{commit}")) into the RA2 HD fork"
+printf '%s\n' "$message" > "$(git rev-parse --git-path MERGE_MSG)"
+if [ -z "$(git diff --name-only --diff-filter=U)" ]; then
+  git commit --quiet --no-edit -m "$message"
   echo "merged cleanly on $branch; now run: tools/ra2hd/sync_upstream.sh --check"
 else
   echo

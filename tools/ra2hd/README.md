@@ -980,8 +980,11 @@ a skirmish spawn until upstream fixes it.
    before), fetches `upstream` with its tags, picks the newest release tag on
    `upstream/main` (stopping if the fork already has it), lists the upstream
    PRs that touch fork files, and merges that tag into a new branch
-   `ra2hd/sync-<date>` cut from `ra2hd/phase1`; the merge message names
-   the tag. We merge rather than rebase: one resolution per sync
+   `ra2hd/sync-<date>` cut from the current branch (`RA2HD_FORK` to pick
+   another); the merge message names the tag. The fork's `README.md` and
+   `README.zh-CN.md` are kept as they are and upstream's other translated
+   READMEs stay deleted, whatever upstream changed in them (owner,
+   2026-12-10). We merge rather than rebase: one resolution per sync
    instead of one per fork commit per sync, and the fork's commits keep
    their hashes.
 2. If it stops on conflicts, resolve them (below), `git add` the files and
@@ -989,7 +992,7 @@ a skirmish spawn until upstream fixes it.
 3. `tools/ra2hd/sync_upstream.sh --check` builds, runs the fork's tests and
    the fidelity check, and writes captures to compare with the last sync's.
 4. When the check passes and the captures look right, fast-forward:
-   `git switch ra2hd/phase1 && git merge --ff-only ra2hd/sync-<date>`. Then
+   `git switch <branch> && git merge --ff-only ra2hd/sync-<date>`. Then
    rebuild the bench package if it is to be shipped.
 
 ### Resolving a conflict
