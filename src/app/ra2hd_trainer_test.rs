@@ -23,7 +23,8 @@
 //! any house's, 0 the first, and left-click it through the match's own mouse
 //! path, so the selection takes the order a player's click gives there),
 //! `ForceClick:<type>[/<n>]` (the same with Ctrl held: a forced attack),
-//! `ClickCell:<rx>/<ry>` (the same on a cell: a move), `DeployScan` (log
+//! `ClickCell:<rx>/<ry>` (the same on a cell: a move), `Strip` (log each
+//! sidebar tab's cameos), `DeployScan` (log
 //! the cells near the first MCV where it could deploy), `CommandBar:<n>`
 //! (press the bottom bar's n-th native button, as a click on it does: 4
 //! deploys or undeploys the selection, 6 guards), `Census:<house>` (log
@@ -66,6 +67,7 @@ enum Step {
     ClickCell(u16, u16),
     CommandBar(usize),
     Census(String),
+    Strip,
     // RA2 HD fork: the last field is Ctrl held (`ForceAttack:`), for an
     // ally the scenario turns against the player.
     Attack(String, Option<String>, usize, bool),
@@ -133,6 +135,9 @@ fn parse_step(name: &str) -> Option<Step> {
             (Some(type_id), nth) => (Some(type_id.to_owned()), nth.unwrap_or("0").parse().ok()?),
         };
         return Some(Step::Attack(house, type_id, nth, force));
+    }
+    if name == "Strip" {
+        return Some(Step::Strip);
     }
     if let Some(house) = name.strip_prefix("Census:") {
         return Some(Step::Census(house.to_owned()));
@@ -615,6 +620,7 @@ fn run(state: &mut AppState, step: &Step, progress: &mut Progress) -> String {
             let up = crate::app::input::ra2hd_trainer::mouse_button(state, left, false);
             format!("{pointed}, click taken {down}/{up}")
         }
+        Step::Strip => strip_note(&state.match_state),
         Step::Census(house) => state
             .match_state
             .sim_runtime
@@ -1166,4 +1172,44 @@ mod tests {
         );
         assert_eq!(parse_step("Select:ENGINEER/x"), None);
     }
+}
+
+/// The `Strip` step's note: each sidebar tab's cameos, in order, an
+/// unavailable one marked `-`.
+fn strip_note(match_state: &crate::app::match_runtime::state::MatchState) -> String {
+    let model = &match_state.match_presentation.sidebar_projection.model;
+    if model.cameos_unseeded() {
+        return "no strips yet".to_string();
+    }
+    let Some(runtime) = match_state.sim_runtime.runtime() else {
+        return "no runtime".to_string();
+    };
+    let interner = runtime.simulation.interner();
+    crate::ui::sidebar::SidebarTab::all()
+        .into_iter()
+        .map(|tab| {
+            let items: Vec<String> = model
+                .cameo_strips()
+                .items(tab)
+                .iter()
+                .map(|cameo| {
+                    let name = match cameo.id {
+                        crate::ui::sidebar::cameo_order::CameoId::Object(id) => {
+                            interner.resolve(id).to_string()
+                        }
+                        crate::ui::sidebar::cameo_order::CameoId::SuperWeapon(_) => {
+                            "SW".to_string()
+                        }
+                    };
+                    if cameo.available {
+                        name
+                    } else {
+                        format!("-{name}")
+                    }
+                })
+                .collect();
+            format!("{tab:?} {}: {}", items.len(), items.join(" "))
+        })
+        .collect::<Vec<_>>()
+        .join(" | ")
 }

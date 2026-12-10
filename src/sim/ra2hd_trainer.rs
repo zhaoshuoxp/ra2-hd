@@ -214,6 +214,29 @@ pub(crate) fn flags_for_house(
     }
 }
 
+/// Under All Technology, whether some side's factory of `obj`'s kind builds
+/// it (`ownable` is its `Get_Ownable` mask). The trainer's CanBuild answers
+/// No for the rest, the civilian buildings: they have no factory, so the
+/// strip would drop them anyway, but first the hundreds of them would fill
+/// the building strip's 75 records and keep Yuri's buildings, last in the
+/// type list, off it.
+pub(crate) fn tech_all_reaches(
+    rules: &RuleSet,
+    obj: &crate::rules::object_type::ObjectType,
+    ownable: u32,
+) -> bool {
+    let kind = Some(crate::rules::object_type::FactoryType::for_category(
+        obj.category,
+    ));
+    let owners = rules
+        .building_ids
+        .iter()
+        .filter_map(|id| rules.object(id))
+        .filter(|factory| factory.factory_type() == kind)
+        .fold(0, |mask, factory| mask | factory.owner_mask(rules));
+    ownable & owners != 0
+}
+
 /// Under All Technology, the owner mask `factory` also answers for: every
 /// side's mask among the factories of its kind (same `Factory=`, same
 /// `Naval=`). An Allied barracks then trains Yuri infantry, as the Electron
@@ -707,6 +730,33 @@ impl Simulation {
 #[cfg(all(test, tests_sim_p_s))]
 mod tests {
     use super::*;
+
+    /// Under All Technology a type is reached when some side's factory of
+    /// its kind builds it: Yuri's power plant is, a civilian building is not.
+    #[test]
+    fn all_technology_reaches_only_what_some_factory_builds() {
+        let rules = RuleSet::from_ini(&crate::rules::ini_parser::IniFile::from_str(
+            "[Countries]\n0=Americans\n1=YuriCountry\n2=Neutral\n\
+             [InfantryTypes]\n0=INIT\n\
+             [BuildingTypes]\n0=GACNST\n1=YACNST\n2=YAPOWR\n3=GAPILE\n4=CAHOSP\n\
+             [INIT]\nOwner=YuriCountry\n\
+             [GACNST]\nOwner=Americans\nFactory=BuildingType\n\
+             [YACNST]\nOwner=YuriCountry\nFactory=BuildingType\n\
+             [YAPOWR]\nOwner=YuriCountry\n\
+             [GAPILE]\nOwner=Americans\nFactory=InfantryType\n\
+             [CAHOSP]\nOwner=Neutral\n",
+        ))
+        .unwrap();
+        let reaches = |name: &str| {
+            let obj = rules.object(name).unwrap();
+            tech_all_reaches(&rules, obj, obj.owner_mask(&rules))
+        };
+        assert!(reaches("YAPOWR"));
+        assert!(reaches("GACNST"));
+        assert!(!reaches("CAHOSP"));
+        // These rules have no Yuri barracks, so no factory trains INIT.
+        assert!(!reaches("INIT"));
+    }
     use crate::sim::game_entity::GameEntity;
     use crate::sim::house_state::HouseState;
 

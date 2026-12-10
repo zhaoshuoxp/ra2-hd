@@ -1306,6 +1306,11 @@ impl SidebarModel {
         }
     }
 
+    /// RA2 HD fork (trainer test): no strip has been reconciled yet.
+    pub(crate) fn cameos_unseeded(&self) -> bool {
+        self.cameos.is_none()
+    }
+
     pub(crate) fn cameo_strips(&self) -> &CameoStrips {
         &self
             .cameos

@@ -144,6 +144,12 @@ pub(crate) fn can_build(
     let trainer = debug_flags_for(session, debug_tools, houses, owner);
     #[cfg(feature = "debug-tools")]
     if trainer.tech_all {
+        // RA2 HD fork (tools/ra2hd/README.md, topic 37): only a type some
+        // side's factory builds.
+        let ownable = get_ownable(obj, rules, session.rule_policy().double_owned());
+        if !crate::sim::cheats::ra2hd_trainer::tech_all_reaches(rules, obj, ownable) {
+            return CanBuild::No;
+        }
         return build_limit(
             entities,
             interner,
@@ -1942,9 +1948,6 @@ pub(crate) fn toggle_factory_primary(
     true
 }
 
-/// `TechnoTypeClass::Get_Ownable @ 0x00711EC0` (vtable `+0x70` of every
-/// TechnoType class): every house for a `DoubleOwned=` type outside a
-/// campaign, else the `Owner=` houses (`+0x6CC`).
 /// RA2 HD fork (topic 37): see `ra2hd_trainer::tech_all_factory_mask`.
 #[cfg(feature = "debug-tools")]
 fn ra2hd_tech_all_mask(rules: &RuleSet, factory: &ObjectType) -> u32 {
@@ -1956,6 +1959,9 @@ fn ra2hd_tech_all_mask(_: &RuleSet, _: &ObjectType) -> u32 {
     0
 }
 
+/// `TechnoTypeClass::Get_Ownable @ 0x00711EC0` (vtable `+0x70` of every
+/// TechnoType class): every house for a `DoubleOwned=` type outside a
+/// campaign, else the `Owner=` houses (`+0x6CC`).
 fn get_ownable(obj: &ObjectType, rules: &RuleSet, policy: DoubleOwnedPolicy) -> u32 {
     if obj.double_owned && policy == DoubleOwnedPolicy::AllCountries {
         return 0x7FFF_FFFF;

@@ -869,12 +869,20 @@ Each topic: what it is for, where it lives, and how to check it still works.
     every side's types of its kind (the same `Factory=` and `Naval=` as a
     factory of that side): an Allied barracks trains Yuri infantry and an
     Allied yard builds Yuri structures, as the Electron trainer does. A
-    type that no side's factory builds stays off the strip. Code:
-    `sim/ra2hd_trainer.rs` (`tech_all_factory_mask`). Hooks:
-    `sim/production/can_build.rs` (the factory scan's owner test),
+    type that no side's factory builds (a civilian building) is refused
+    by the trainer's CanBuild: retail's 75-record strip otherwise filled
+    with the hundreds of them before Yuri's buildings, last in the type
+    list, could enter, and the strip later dropped the civilian ones,
+    leaving the building tab without Yuri's (owner, 2026-12-09 night).
+    Code: `sim/ra2hd_trainer.rs` (`tech_all_factory_mask`,
+    `tech_all_reaches`). Hooks: `sim/production/can_build.rs` (the factory
+    scan's owner test, CanBuild's All Technology branch),
     `app/ra2hd_trainer_test.rs` (the test switch's Deploy also finds
-    Yuri's MCV, `PCV`). Check: an Allied skirmish with All Technology
-    builds and places YAPOWR, YABRCK, YAGRND, YAPPET and trains INIT.
+    Yuri's MCV, `PCV`; the `Strip` step logs each tab's cameos, through
+    `app/sidebar_projection.rs` `cameos_unseeded`). Check: an Allied
+    skirmish with All Technology builds and places YAPOWR, YABRCK, YAGRND,
+    YAPPET and trains INIT; its `Strip` lists 39 buildings, Yuri's among
+    them (23 before).
 
 38. **Campaign page list scale from the first frame** (phase 3,
     2026-12-09, owner). The campaign page's dialog took its scale only on
