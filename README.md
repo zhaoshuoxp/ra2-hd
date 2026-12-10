@@ -10,13 +10,7 @@ engine, a Rust reimplementation of Yuri's Revenge. Its HD art comes from the
 This is a changed version of VERA20K. It is not VERA20K, and the VERA20K developers do not
 support it. It is not affiliated with or endorsed by Electronic Arts.
 
-[![Skirmish with HD art at 2560x1600](ra2hd/docs/images/battlefield.jpg)](ra2hd/docs/images/battlefield.jpg)
-
-<p>
-  <img src="ra2hd/docs/images/main-menu.jpg" width="32%" alt="Main menu">
-  <img src="ra2hd/docs/images/campaign.jpg" width="32%" alt="Campaign page">
-  <img src="ra2hd/docs/images/skirmish-zh.jpg" width="32%" alt="Skirmish setup in Chinese">
-</p>
+[![Red Alert 2 HD: HD art, a battle, the widescreen main menu, the campaign missions, a loading screen and the HD sidebar](ra2hd/docs/images/ra2hd-showcase.jpg)](ra2hd/docs/images/ra2hd-showcase.jpg)
 
 ## What you get
 

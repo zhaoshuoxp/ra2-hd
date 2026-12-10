@@ -4,6 +4,7 @@
 #   capture_cjk.sh <label> shell <route>        a --shell-capture page
 #   capture_cjk.sh <label> match <leave> <shots>  a hidden skirmish
 # Env: BIN (default: the fast build), LANG_TAG (zh-CN), BUNDLED (0/1),
+#   EXTRA_ARGS (more --shell-capture switches, such as --wide-main-menu),
 # SIZE (2560x1600), SCRIPT (a trainer test script, match only), ZOOM (100),
 # EXTRA_VERA (more [VERA] lines, e.g. "WideMainMenu=yes").
 set -euo pipefail
@@ -45,7 +46,7 @@ case "$kind" in
     route="$3"
     (cd "$out" && env "${envs[@]}" "$bin" --mod RA2HD --shell-capture "$route" \
       --width "${size%x*}" --height "${size#*x}" --cursor-x "${CURSOR_X:-$(( ${size%x*} / 2 ))}" --cursor-y "${CURSOR_Y:-$(( ${size#*x} / 2 ))}" \
-      --language "${LANG_TAG:-zh-CN}" --output "$out/shots" > stdout.log 2>&1) || echo "exit $?" > "$out/exit.txt"
+      --language "${LANG_TAG:-zh-CN}" --output "$out/shots" ${EXTRA_ARGS:-} > stdout.log 2>&1) || echo "exit $?" > "$out/exit.txt"
     ;;
   match)
     leave="$3"; shots="$4"

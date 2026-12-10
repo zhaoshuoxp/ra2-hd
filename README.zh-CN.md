@@ -10,13 +10,7 @@
 本项目是 VERA20K 的修改版，不是 VERA20K，VERA20K 的开发者不为它提供支持。本项目与
 Electronic Arts 无关，也未获其认可。
 
-[![2560x1600 下的高清遭遇战](ra2hd/docs/images/battlefield.jpg)](ra2hd/docs/images/battlefield.jpg)
-
-<p>
-  <img src="ra2hd/docs/images/main-menu.jpg" width="32%" alt="主菜单">
-  <img src="ra2hd/docs/images/campaign.jpg" width="32%" alt="战役页">
-  <img src="ra2hd/docs/images/skirmish-zh.jpg" width="32%" alt="中文遭遇战设置页">
-</p>
+[![Red Alert 2 HD：高清美术、实机对战、宽屏主菜单、战役选关、载入画面和高清侧边栏](ra2hd/docs/images/ra2hd-showcase.jpg)](ra2hd/docs/images/ra2hd-showcase.jpg)
 
 ## 功能
 
