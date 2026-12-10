@@ -1,13 +1,16 @@
 # RA2 HD fork of VERA20K
 
-This branch (`ra2hd/phase1`) carries the RA2 HD remaster's changes on top of
-upstream VERA20K (`origin`, https://github.com/yuriplanet/vera20k). It is
-never pushed to `origin`. Upstream moves fast (about 30 merged PRs a day in
+This repository (github.com/zhaoshuoxp/ra2-hd, remote `origin`; the branch
+was `ra2hd/phase1`) carries the RA2 HD remaster's changes on top of
+upstream VERA20K (remote `upstream`, https://github.com/yuriplanet/vera20k),
+with the earlier Electron RA2 HD project in `electron/`. It is never pushed
+to `upstream`. Upstream moves fast (about 30 merged PRs a day in
 December 2026), so the fork is kept small, marked and easy to re-apply, and is
 synced often.
 
-The phase-1 plan and results are in the RA2HD workspace,
-`docs/phase1-vertical-slice.md`; the art tools are in `phase1/tools`. This
+The phase plans and results are in `ra2hd/docs` (phase 1:
+`ra2hd/docs/phase1-vertical-slice.md`); the art tools are in `ra2hd/tools`
+(topic 41). This
 file and the sync script live in `tools/ra2hd/`, a folder upstream does not
 have, because upstream's `.gitignore` ignores new Markdown files at the root
 and in `docs/`.
@@ -961,7 +964,7 @@ Each topic: what it is for, where it lives, and how to check it still works.
 
 `tools/ra2hd/sync_upstream.sh` does the routine part. The fork takes
 upstream's release tags only (`vX.Y.Z`, about every two to three days),
-never `origin/main` between them (owner decision, 2026-12-04): sync when a
+never `upstream/main` between them (owner decision, 2026-12-04): sync when a
 new release is out. The last sync before this rule brought v0.4.5+51
 (untagged); the first under it (2026-12-05) took v0.4.7, which had come
 out the same day as v0.4.6 and contains it. v0.4.7 needed
@@ -974,8 +977,8 @@ a skirmish spawn until upstream fixes it.
 
 1. `tools/ra2hd/sync_upstream.sh` checks the tree is clean, enables
    `git rerere` (git then replays a conflict resolution it has seen
-   before), fetches `origin` with its tags, picks the newest release tag on
-   `origin/main` (stopping if the fork already has it), lists the upstream
+   before), fetches `upstream` with its tags, picks the newest release tag on
+   `upstream/main` (stopping if the fork already has it), lists the upstream
    PRs that touch fork files, and merges that tag into a new branch
    `ra2hd/sync-<date>` cut from `ra2hd/phase1`; the merge message names
    the tag. We merge rather than rebase: one resolution per sync
@@ -1002,7 +1005,7 @@ a skirmish spawn until upstream fixes it.
 - **Renames and moves**: git follows most (upstream moved `docs/*.md` to
   `docs/en/`); when it does not, apply our hunk to the new path.
 - When a resolution is not obvious, look at the upstream PR that changed
-  the lines (`git log origin/main -L<start>,<end>:<file>`) to learn what it
+  the lines (`git log upstream/main -L<start>,<end>:<file>`) to learn what it
   was for before choosing.
 
 ### Same fix on both sides
@@ -1037,8 +1040,8 @@ problem), often differently.
 ### Checks after each sync
 
 - `cargo build --release` and the fork's tests (the script's list). A
-  failing test may be upstream's own: run it on a clean `origin/main`
-  worktree (`git worktree add --detach <dir> origin/main`). Only failures
+  failing test may be upstream's own: run it on a clean `upstream/main`
+  worktree (`git worktree add --detach <dir> upstream/main`). Only failures
   upstream does not have, or failure lists that name fork files, are ours.
   At the first sync upstream itself failed five `architecture_guards`
   ratchets (in LAN/WOL services, room INIs, sim and rules files), and the

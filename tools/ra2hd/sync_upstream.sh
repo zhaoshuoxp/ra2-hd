@@ -6,7 +6,8 @@
 #                                           tag into ra2hd/sync-<date>
 #
 # The fork takes upstream's release tags only (vX.Y.Z, owner decision
-# 2026-12-04), never origin/main between them.
+# 2026-12-04), never upstream/main between them. The remote `upstream` is
+# VERA20K (github.com/yuriplanet/vera20k); `origin` is the owner's repository.
 #   tools/ra2hd/sync_upstream.sh --check    build, fork tests, fidelity, captures
 #
 # Environment: RA2HD_BENCH (default ~/RA2HD-Phase2-Bench), RA2HD_RUNS (where
@@ -32,7 +33,7 @@ check() {
   cargo build --release 2>&1 | tail -2
   echo "== fork tests"
   # A failure here may be upstream's own: run the failing test on a clean
-  # `origin/main` worktree before blaming the fork (README, "Checks").
+  # `upstream/main` worktree before blaming the fork (README, "Checks").
   # shellcheck disable=SC2086
   python3 -m tools.cargo_run -- test --lib -- $tests > "$out/tests.log" 2>&1 \
     || echo "fork tests: FAILURES, see $out/tests.log" >&2
@@ -97,12 +98,12 @@ if [ -n "$(git status --porcelain)" ]; then
 fi
 git config rerere.enabled true
 git config rerere.autoupdate true
-git fetch --quiet --tags origin
+git fetch --quiet --tags upstream
 # The newest release tag on upstream's main: vX.Y.Z, no dev-build suffix.
-upstream=$(git tag --merged origin/main --sort=-v:refname --list 'v*' |
+upstream=$(git tag --merged upstream/main --sort=-v:refname --list 'v*' |
   grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -1 || true)
 if [ -z "$upstream" ]; then
-  echo "no release tag on origin/main" >&2
+  echo "no release tag on upstream/main" >&2
   exit 1
 fi
 if git merge-base --is-ancestor "$upstream" "$fork"; then
