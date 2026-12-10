@@ -1,0 +1,27 @@
+{
+  "SNOW": {
+    "schemaVersion": 1,
+    "revision": "yr-snow-roads-r23",
+    "sha256": "de52f5b09147870c423242e00b7b4433c1434a57abdb932681475eb9fa7ded68"
+  },
+  "URBAN": {
+    "schemaVersion": 1,
+    "revision": "urban-road-slopes-repair-r1",
+    "sha256": "9ba22d199d59ff2b090baa13b77fff5388f30c24179c3c821f3aca12dc30c615"
+  },
+  "NEWURBAN": {
+    "schemaVersion": 1,
+    "revision": "yr-newurban-bridge-deck-material-r11",
+    "sha256": "c2529e56e2d40a2f594accd9044e7b5c7e08c357e6c9ad5c6b3c61f28fe79678"
+  },
+  "LUNAR": {
+    "schemaVersion": 1,
+    "revision": "yr-lunar-complete-terrain-r2",
+    "sha256": "b82ae2b6e0fabe387706e2c82ffdfce6c632d247d0b7a1d089be65814e64b5c6"
+  },
+  "DESERT": {
+    "schemaVersion": 1,
+    "revision": "yr-desert-source-reuse-r3",
+    "sha256": "97d8bf41700bc32d03883d1d20cd540f24341ba2a5e26eb19caf565b0329f8a7"
+  }
+}
