@@ -9,13 +9,13 @@
 # 2026-12-04), never origin/main between them.
 #   tools/ra2hd/sync_upstream.sh --check    build, fork tests, fidelity, captures
 #
-# Environment: RA2HD_BENCH (default ~/RA2HD-Phase1-Bench), RA2HD_RUNS (where
+# Environment: RA2HD_BENCH (default ~/RA2HD-Phase2-Bench), RA2HD_RUNS (where
 # runs and captures go, default ~/RA2HD/phase1/work/runs.noindex/sync).
 set -euo pipefail
 repo="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$repo"
 fork=ra2hd/phase1
-bench="${RA2HD_BENCH:-$HOME/RA2HD-Phase1-Bench}"
+bench="${RA2HD_BENCH:-$HOME/RA2HD-Phase2-Bench}"
 runs="${RA2HD_RUNS:-$HOME/RA2HD/phase1/work/runs.noindex/sync}"
 # Tests of the files the fork changes (tools/ra2hd/README.md, "Topics").
 tests="sprite_atlas picture_atlas hd_terrain overlay_atlas bridge_atlas hd_art asset_manager
