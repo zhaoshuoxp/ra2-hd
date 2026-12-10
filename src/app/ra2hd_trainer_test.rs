@@ -391,9 +391,9 @@ fn run(state: &mut AppState, step: &Step, progress: &mut Progress) -> String {
             let mcv = state.match_state.sim_runtime.runtime().and_then(|runtime| {
                 let sim = &runtime.simulation;
                 own.iter().copied().find(|&id| {
-                    sim.entities().get(id).is_some_and(|entity| {
-                        sim.interner().resolve(entity.type_ref()).ends_with("MCV")
-                    })
+                    sim.entities()
+                        .get(id)
+                        .is_some_and(|entity| is_mcv(sim.interner().resolve(entity.type_ref())))
                 })
             });
             let owner = crate::app::input::commands::preferred_command_owner(
@@ -743,6 +743,11 @@ fn place_cell(
     None
 }
 
+/// An Allied or Soviet MCV, or Yuri's (`PCV`).
+fn is_mcv(name: &str) -> bool {
+    name.ends_with("MCV") || name == "PCV"
+}
+
 /// The MCV-centred cells within eight of the first MCV where its
 /// `DeploysInto=` building fits, as the deploy itself tests them.
 fn deploy_scan(state: &AppState) -> String {
@@ -753,10 +758,7 @@ fn deploy_scan(state: &AppState) -> String {
     let sim = &runtime.simulation;
     let Some((id, entity)) = own.iter().find_map(|&id| {
         let entity = sim.entities().get(id)?;
-        sim.interner()
-            .resolve(entity.type_ref())
-            .ends_with("MCV")
-            .then_some((id, entity))
+        is_mcv(sim.interner().resolve(entity.type_ref())).then_some((id, entity))
     }) else {
         return "no MCV".to_string();
     };

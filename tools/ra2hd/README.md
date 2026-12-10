@@ -857,6 +857,18 @@ Each topic: what it is for, where it lives, and how to check it still works.
     strip and bar to the edges, no seam at the page's sides) and at
     800x600 (unchanged).
 
+37. **Trainer All Technology on every side** (phase 3, 2026-12-09, owner).
+    With the offline trainer's All Technology on, a factory also builds
+    every side's types of its kind (the same `Factory=` and `Naval=` as a
+    factory of that side): an Allied barracks trains Yuri infantry and an
+    Allied yard builds Yuri structures, as the Electron trainer does. A
+    type that no side's factory builds stays off the strip. Code:
+    `sim/ra2hd_trainer.rs` (`tech_all_factory_mask`). Hooks:
+    `sim/production/can_build.rs` (the factory scan's owner test),
+    `app/ra2hd_trainer_test.rs` (the test switch's Deploy also finds
+    Yuri's MCV, `PCV`). Check: an Allied skirmish with All Technology
+    builds and places YAPOWR, YABRCK, YAGRND, YAPPET and trains INIT.
+
 ## Syncing with upstream
 
 `tools/ra2hd/sync_upstream.sh` does the routine part. The fork takes

@@ -1681,6 +1681,12 @@ fn scan_factories<'a>(
     let double_owned = session.rule_policy().double_owned();
     let ownable = get_ownable(obj, rules, double_owned);
     let naval_unit = obj.category == ObjectCategory::Vehicle && obj.naval;
+    // RA2 HD fork (tools/ra2hd/README.md, topic 37): the trainer's All
+    // Technology lets a factory build every side's types of its kind.
+    #[cfg(feature = "debug-tools")]
+    let any_side = debug_flags_for(session, debug_tools, houses, owner).tech_all;
+    #[cfg(not(feature = "debug-tools"))]
+    let any_side = false;
     let mut candidate = FactorySearch::Missing;
     for FactoryCandidate {
         id,
@@ -1709,7 +1715,8 @@ fn scan_factories<'a>(
                     true,
                     true,
                 ) == CanBuild::Yes)
-            && ownable & get_ownable(building_type, rules, double_owned) != 0
+            && (ownable & get_ownable(building_type, rules, double_owned) != 0
+                || any_side && ownable & ra2hd_tech_all_mask(rules, building_type) != 0)
             && if !skip_busy_airfield
                 && obj.category == ObjectCategory::Aircraft
                 && !building.seldom.radio_contacts.is_empty()
@@ -1938,6 +1945,17 @@ pub(crate) fn toggle_factory_primary(
 /// `TechnoTypeClass::Get_Ownable @ 0x00711EC0` (vtable `+0x70` of every
 /// TechnoType class): every house for a `DoubleOwned=` type outside a
 /// campaign, else the `Owner=` houses (`+0x6CC`).
+/// RA2 HD fork (topic 37): see `ra2hd_trainer::tech_all_factory_mask`.
+#[cfg(feature = "debug-tools")]
+fn ra2hd_tech_all_mask(rules: &RuleSet, factory: &ObjectType) -> u32 {
+    crate::sim::cheats::ra2hd_trainer::tech_all_factory_mask(rules, factory)
+}
+
+#[cfg(not(feature = "debug-tools"))]
+fn ra2hd_tech_all_mask(_: &RuleSet, _: &ObjectType) -> u32 {
+    0
+}
+
 fn get_ownable(obj: &ObjectType, rules: &RuleSet, policy: DoubleOwnedPolicy) -> u32 {
     if obj.double_owned && policy == DoubleOwnedPolicy::AllCountries {
         return 0x7FFF_FFFF;

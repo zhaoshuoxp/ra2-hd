@@ -214,6 +214,24 @@ pub(crate) fn flags_for_house(
     }
 }
 
+/// Under All Technology, the owner mask `factory` also answers for: every
+/// side's mask among the factories of its kind (same `Factory=`, same
+/// `Naval=`). An Allied barracks then trains Yuri infantry, as the Electron
+/// trainer did, while a type no side's factory builds (a civilian building)
+/// stays off the strip. Only asked while the switch is on.
+pub(crate) fn tech_all_factory_mask(
+    rules: &RuleSet,
+    factory: &crate::rules::object_type::ObjectType,
+) -> u32 {
+    let kind = factory.factory_type();
+    rules
+        .building_ids
+        .iter()
+        .filter_map(|id| rules.object(id))
+        .filter(|other| other.factory_type() == kind && other.naval == factory.naval)
+        .fold(0, |mask, other| mask | other.owner_mask(rules))
+}
+
 /// Whether a positive hit on `target` is dropped: it is one of the
 /// trainer's protected objects.
 pub(crate) fn protected_target(
