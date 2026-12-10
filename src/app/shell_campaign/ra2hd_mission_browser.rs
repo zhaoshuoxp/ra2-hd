@@ -49,6 +49,21 @@ pub(super) fn select_first(campaign: Option<&mut CampaignShellState>) {
     }
 }
 
+/// The speed a campaign started from the page plays at: Faster, the notch
+/// below 90/s (`ui::shell::game_speed`), where gamemd starts every mission at
+/// Fast (2). Restart and the next mission keep the speed played at.
+const CAMPAIGN_GAME_SPEED: i32 = 1;
+
+/// RA2 HD fork (topic 39): the launch options a campaign started from the
+/// page gets, none in retail.
+pub(super) fn campaign_options() -> Option<crate::app::match_bootstrap::CampaignLaunchOptions> {
+    Some(crate::app::match_bootstrap::CampaignLaunchOptions {
+        game_speed: CAMPAIGN_GAME_SPEED,
+        build_off_ally: crate::sim::game_options::GameOptions::default().build_off_ally,
+        scenario_directory: None,
+    })
+}
+
 /// What the campaign page shows when it reopens.
 pub(super) enum Ra2hdCampaignPage {
     /// Its own menu (the emblems).
@@ -134,5 +149,18 @@ impl App {
                 &state.settings,
             );
         }
+    }
+}
+
+#[cfg(all(test, tests_app))]
+mod tests {
+    use crate::ui::shell::game_speed::SpeedContext;
+
+    #[test]
+    fn a_campaign_starts_one_notch_below_ninety() {
+        let speed = super::campaign_options().unwrap().game_speed;
+        let ninety = SpeedContext::Offline
+            .visual_position(i32::from(crate::sim::game_options::GAME_SPEED_90_TPS));
+        assert_eq!(SpeedContext::Offline.visual_position(speed), ninety - 1);
     }
 }

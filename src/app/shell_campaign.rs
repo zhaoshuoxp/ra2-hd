@@ -562,9 +562,14 @@ impl App {
                             .battle,
                     )?,
                     profile.difficulty(),
-                    None,
+                    // RA2 HD fork (tools/ra2hd/README.md, topic 39).
+                    ra2hd_mission_browser::campaign_options(),
                 ),
-                Selection::AresListed(index) => (index, profile.difficulty(), None),
+                Selection::AresListed(index) => (
+                    index,
+                    profile.difficulty(),
+                    ra2hd_mission_browser::campaign_options(),
+                ),
                 Selection::Listed(index) => {
                     let row = state.process_assets.client_campaigns()?.get(index)?;
                     (

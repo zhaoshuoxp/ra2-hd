@@ -877,6 +877,15 @@ Each topic: what it is for, where it lives, and how to check it still works.
     `app/frontend/menu_page_render.rs`. Check: `--shell-capture
     campaign-0x94-entry-tick-2` with the browser shows normal rows.
 
+39. **Campaign default speed** (phase 3, 2026-12-09, owner). A campaign
+    started from the emblems or the mission browser runs one notch below
+    90 frames a second (stored speed 1) instead of retail's stored 2; a
+    speed the player sets in the game still carries to the next mission
+    of the run. Code: `app/shell_campaign/ra2hd_mission_browser.rs`
+    (`campaign_options`). Hook: `app/shell_campaign.rs`
+    (`commit_campaign_start`). Check: test
+    `a_campaign_starts_one_notch_below_ninety`.
+
 ## Syncing with upstream
 
 `tools/ra2hd/sync_upstream.sh` does the routine part. The fork takes
