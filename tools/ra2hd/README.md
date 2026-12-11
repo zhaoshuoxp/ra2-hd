@@ -1103,6 +1103,22 @@ Each topic: what it is for, where it lives, and how to check it still works.
       pixels (2195 at 2x, 8739 at 4x) into frames 1-3 of each picture.
     - `ra2hd/tools/phase3/run_trainer.sh` takes `SKIP_MOVIES=0` to play
       movies in a hidden run (by default every movie still ends at once).
+48. **HD helicopters with turning rotors** (phase 4, owner 2026-12-11).
+    `render/ra2hd_rotors.rs` and `instances/ra2hd_hd_units.rs`
+    (`rotor_body`, `push_rotors`), with hooks in `instances/units.rs`
+    (`ModelFacts::ra2hd_rotor_body`, the composite and turret arms) and
+    `render/unit_atlas.rs` (the rotor keys and their single-limb raster).
+    - The Siege Chopper `SCHP` and the Nighthawk `SHAD` draw their HD
+      airframe picture, as the Electron edition did; `hd_units::still`
+      refused them because their HVA animates. The limbs the HVA moves
+      (the rotors: every non-empty limb whose transform differs from
+      frame 0 in some frame) are drawn as voxels over the picture, one
+      atlas sprite per limb and frame (`VxlRenderParams::section`), keyed
+      by a turret index below `KEY_BASE` so they never meet a real turret.
+    - The rotors take the body's animation frame, so they turn exactly as
+      the voxel model did: every frame in flight (`WalkRate=1`) and not
+      while the helicopter hovers idle (`IdleRate=0`, the original game's
+      rule). The deployed Siege Chopper `SCHD` already had its picture.
 
 ## Syncing with upstream
 

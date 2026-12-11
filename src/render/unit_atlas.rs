@@ -140,6 +140,9 @@ impl UnitSpriteKey {
             slope_type: self.slope_type,
             slope_blend,
             use_buffer,
+            // RA2 HD fork (tools/ra2hd/README.md, topic 48): a rotor key
+            // draws its one section.
+            section: crate::render::ra2hd_rotors::section_of_key(self.turret_index),
             ..VxlRenderParams::default()
         }
     }
@@ -1098,6 +1101,21 @@ fn seed_unit_variant_keys(
             },
             is_ground_vehicle,
             &barrel_pitches,
+        );
+    }
+    // RA2 HD fork (tools/ra2hd/README.md, topic 48): the rotor sections a
+    // helicopter drawn from its HD picture draws over it.
+    for (turret_index, frames) in
+        crate::render::ra2hd_rotors::rotor_keys(asset_manager, variant, rules)
+    {
+        insert_unit_layer_keys(
+            needed,
+            variant,
+            VxlLayer::Composite,
+            turret_index,
+            frames,
+            false,
+            &[0],
         );
     }
     // Aircraft414728 includes the body frame remainder in its shadow cache

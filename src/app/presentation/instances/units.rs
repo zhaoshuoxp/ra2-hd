@@ -1066,6 +1066,10 @@ pub(crate) fn unit_visitor<'a>(
                             }),
                             // RA2 HD fork (tools/ra2hd/README.md, topic 47): the
                             // gun pictures `gun_pictures` turns down.
+                            // RA2 HD fork (tools/ra2hd/README.md, topic 48).
+                            ra2hd_rotor_body: hd_voxels
+                                .zip(voxel)
+                                .and_then(|(hd, voxel)| super::ra2hd_hd_units::rotor_body(hd, voxel)),
                             ra2hd_gun_pictures: hd_voxels.zip(voxel).and_then(|(hd, voxel)| {
                                 let guns = object_draws_turret_parts(model_object, turret_index);
                                 let indexed = object_indexed_turret_count(model_object) > 0;
@@ -1135,10 +1139,14 @@ pub(crate) fn unit_visitor<'a>(
                     let (hd, pictures) = hd_voxels.zip(pictures).filter(|_| level)?;
                     hd.entry(pictures, step, hc)
                 };
+                // RA2 HD fork (tools/ra2hd/README.md, topic 48): a helicopter's
+                // airframe draws from its picture and its rotors on top.
+                let ra2hd_rotor_body = model.ra2hd_rotor_body.filter(|_| model.body_pictures.is_none());
                 let body_picture = picture(
-                    model.body_pictures,
+                    model.body_pictures.or(ra2hd_rotor_body.map(|body| body.pictures)),
                     crate::render::vxl_raster::voxel_facing_step(body_facing),
                 );
+                let ra2hd_rotors = ra2hd_rotor_body.filter(|_| body_picture.is_some());
                 if let Some(declared) = declared_model {
                     let (turret_facing, barrel_elevation) = match body {
                         BodyDraw::Turret { .. } => (render_pose.turret, render_pose.barrel),
@@ -1278,7 +1286,15 @@ pub(crate) fn unit_visitor<'a>(
                                 || super::ra2hd_hd_units::barrel_rests(barrel_pitch)
                         })
                         .map(|guns| guns.pictures));
-                    let pictures = body_picture.zip(picture(guns, gun_step));
+                    // RA2 HD fork (topic 48): a helicopter without gun parts
+                    // draws its airframe's picture alone.
+                    let pictures = match (body_picture, picture(guns, gun_step)) {
+                        (Some(body), Some(gun)) => Some((body, Some(gun))),
+                        (Some(body), None) if ra2hd_rotors.is_some_and(|rotors| rotors.gunless) => {
+                            Some((body, None))
+                        }
+                        _ => None,
+                    };
                     emit_turret_unit_sprites(
                         pictures,
                         no_shadow,
@@ -1316,6 +1332,7 @@ pub(crate) fn unit_visitor<'a>(
                         ground_pose,
                         pieces,
                         high_terrain,
+                        ra2hd_rotors.map_or(0, |rotors| rotors.sections),
                     );
                 } else {
                     // A type with indexed gun models shares its bare hull key when
@@ -1455,7 +1472,28 @@ pub(crate) fn unit_visitor<'a>(
                         // the voxel image's place.
                         match body_picture {
                             Some(picture) => {
-                                super::hd_units::push_picture(picture, sprite, body_center, pieces)
+                                super::hd_units::push_picture(picture, sprite, body_center, pieces);
+                                // RA2 HD fork (tools/ra2hd/README.md, topic 48).
+                                super::ra2hd_hd_units::push_rotors(
+                                    ra2hd_rotors.map_or(0, |rotors| rotors.sections),
+                                    &key,
+                                    sprite,
+                                    body_center,
+                                    |rotor| {
+                                        voxel_part_entry(
+                                            renderer.unit_frame.poses(),
+                                            match_state,
+                                            rules,
+                                            process_assets,
+                                            atlas,
+                                            drawer,
+                                            None,
+                                            rotor,
+                                            None,
+                                        )
+                                    },
+                                    |source, sprite| push_unit_sprite(source, sprite, pieces),
+                                );
                             }
                             None => push_unit_sprite(texture_source, sprite, pieces),
                         }
@@ -1716,6 +1754,8 @@ struct ModelFacts {
     /// RA2 HD fork (topic 47): the gun pictures `gun_pictures` turns down
     /// (`ra2hd_hd_units`).
     ra2hd_gun_pictures: Option<super::ra2hd_hd_units::GunPictures>,
+    /// RA2 HD fork (topic 48): a helicopter airframe's pictures and rotors.
+    ra2hd_rotor_body: Option<super::ra2hd_hd_units::RotorBody>,
 }
 
 /// How an object's body is drawn this frame.
@@ -3253,7 +3293,7 @@ fn composite_draw_state(
 /// VERA-only: `pictures`, HD art's of the body and of the turret and barrel
 /// (`hd_units`), draw in place of the voxel images.
 fn emit_turret_unit_sprites(
-    pictures: Option<(ShpSpriteEntry, ShpSpriteEntry)>,
+    pictures: Option<(ShpSpriteEntry, Option<ShpSpriteEntry>)>,
     no_shadow: bool,
     geometry: &VehicleGeometry,
     atlas: &crate::render::unit_atlas::UnitAtlas,
@@ -3289,6 +3329,9 @@ fn emit_turret_unit_sprites(
     mut ground_pose: Option<crate::render::vxl_raster::GroundPose>,
     pieces: &mut Vec<ObjectPieceInstance>,
     high_terrain: crate::render::locomotor_visual::HighTerrainLift,
+    // RA2 HD fork (tools/ra2hd/README.md, topic 48): the rotor sections
+    // drawn over a helicopter's picture.
+    ra2hd_rotors: u64,
 ) {
     let slope_type = stable_slope_for_key(slope_state);
     let voxel_adjust = super::foot_depth::unit_z_adjust(
@@ -3519,7 +3562,31 @@ fn emit_turret_unit_sprites(
     if let Some((body, gun)) = pictures {
         let turret_center = [center_x + tur_ox, center_y + tur_oy];
         super::hd_units::push_picture(body, part, [center_x, center_y], pieces);
-        super::hd_units::push_picture(gun, part, turret_center, pieces);
+        // RA2 HD fork (topic 48): a helicopter without gun parts has no gun
+        // picture; its rotors draw over the airframe.
+        if let Some(gun) = gun {
+            super::hd_units::push_picture(gun, part, turret_center, pieces);
+        }
+        super::ra2hd_hd_units::push_rotors(
+            ra2hd_rotors,
+            &body_key,
+            part,
+            [center_x, center_y],
+            |rotor| {
+                voxel_part_entry(
+                    renderer.unit_frame.poses(),
+                    match_state,
+                    rules,
+                    process_assets,
+                    atlas,
+                    drawer,
+                    None,
+                    rotor,
+                    None,
+                )
+            },
+            |source, sprite| push_unit_sprite(source, sprite, pieces),
+        );
     } else {
         let body = body_entry_opt.map(|(entry, source)| (entry, source, [0.0, 0.0]));
         for (entry, texture_source, [ox, oy]) in body.into_iter().chain(turret_layers()) {

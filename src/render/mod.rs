@@ -71,6 +71,8 @@ pub(crate) mod ra2hd_movies;
 // RA2 HD fork, phase 4: the HD pack's palette from the game (topic 43).
 pub(crate) mod ra2hd_reference_palette;
 pub(crate) mod ra2hd_result_banner;
+// RA2 HD fork, phase 4: helicopter rotors over HD pictures (topic 48).
+pub(crate) mod ra2hd_rotors;
 pub(crate) mod ra2hd_shell_art;
 pub(crate) mod hd_voxel;
 pub(crate) mod hud_paint;
