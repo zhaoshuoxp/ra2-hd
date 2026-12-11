@@ -1119,6 +1119,29 @@ Each topic: what it is for, where it lives, and how to check it still works.
       the voxel model did: every frame in flight (`WalkRate=1`) and not
       while the helicopter hovers idle (`IdleRate=0`, the original game's
       rule). The deployed Siege Chopper `SCHD` already had its picture.
+49. **HD pictures painted in another finish, and the Navy SEAL** (phase 4,
+    owner 2026-12-11), mod data only.
+    - Some RA2 HD voxel pictures were painted in a different finish from
+      the retail voxel: the Gattling Tank body `YTNK` off-white where the
+      retail one is dark olive (it showed once topic 47 let the turret draw
+      its picture; the body had fallen back to the voxel with it). A
+      side-by-side of all 103 voxel pictures against `asset render` of
+      their VXL found the same in the Lasher `LTNK` and the civilian
+      `JEEP`. `ra2hd/tools/phase4/match_voxel_tone.py --picture
+      <png> --reference <asset render folder>` maps a picture's own
+      (non-owner) pixels through per-channel histogram matching onto the
+      retail render's colours, keeping the HD detail and the owner colour;
+      the three pictures were rewritten with it. The Tesla Tank `TTNK`
+      and the Floating Disc `DISK` came out too grey and keep their RA2 HD
+      colours (owner's choice); the Rhino and the Apocalypse stay too.
+    - RA2 HD has no picture of the Navy SEAL (`GHOST`, image `SEAL`), only
+      of its arctic variant `SEALA`, which the game draws on snow maps
+      (`AlternateArcticArt`). Both retail SHPs share their 1238 frames and
+      outlines, so `ra2hd/tools/phase4/recolor_shp_picture.py` makes
+      `SEAL.png` (2x and `4x/`) from `SEALA.png` by adding, at each HD
+      pixel, the retail colour change of the pixel under it (blurred and
+      filled a little past the outline); the art INIs give `[SEAL]` the
+      picture.
 
 ## Syncing with upstream
 
