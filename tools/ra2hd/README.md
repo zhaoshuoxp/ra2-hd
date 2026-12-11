@@ -1142,6 +1142,30 @@ Each topic: what it is for, where it lives, and how to check it still works.
       pixel, the retail colour change of the pixel under it (blurred and
       filled a little past the outline); the art INIs give `[SEAL]` the
       picture.
+50. **HD art folders packed into archives** (phase 4, owner 2026-12-11).
+    - The mod's HD art came as about 20,000 loose files: the 2x and 4x SHP
+      pictures were already packed by `repack_mod.py`, but the terrain,
+      sidebar, voxel, shell, mission, result and UI folders were not.
+      `ra2hd/tools/phase3/repack_mod.py` now also packs each of
+      `hd_art/pack/{terrain,sidebar,voxels,shell,missions,result}` and
+      `hd_art/ui/{edition,menu,splash,trainer/allied,trainer/soviet,trainer/yuri}`
+      into `<folder>.mix` beside it (same MIX layout as `pack_mix.py`, files
+      keyed by the CRC of their upper-cased name) and drops the folder. The
+      packed mod has 54 files; the INIs, reports, languages and widescreen
+      files stay loose. Every packaging script already runs `repack_mod.py`.
+    - `src/assets/ra2hd_packed_files.rs`: `read(path)` returns a loose file
+      if there is one, otherwise the entry of that name in its folder's
+      archive (index cached per archive); `is_file` and `is_dir` answer
+      the same way. `src/render/ra2hd_packed_image.rs` decodes a picture
+      from it. The HD readers (`hd_loader`, `hd_voxel`, `hd_terrain`,
+      `hd_menu_scene`, `sidebar_smoothing`, the startup splash, the edition
+      page and the `ra2hd_*` shell, loading, mission preview, result banner
+      and trainer art) go through these, behind marked hooks.
+    - Checked: every entry of the 12 archives equals its loose file (11,268
+      files); the main menu, wide main menu, campaign page and the first
+      loading frame capture the same from both mods (the wide menu differs
+      only in its animated glow), and a skirmish draws its terrain, sidebar
+      and voxels from the archives.
 
 ## Syncing with upstream
 

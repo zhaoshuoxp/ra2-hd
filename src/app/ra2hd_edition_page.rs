@@ -488,7 +488,7 @@ fn read_covers() -> [Option<image::RgbaImage>; 2] {
     let dir = folder();
     ["ra2.png", "yr.png"].map(|name| {
         let path = dir.as_ref()?.join(name);
-        match image::open(&path) {
+        match crate::render::ra2hd_packed_image::open(&path) {
             Ok(picture) => Some(picture.into_rgba8()),
             Err(error) => {
                 log::warn!("RA2HD edition page: {}: {error}", path.display());

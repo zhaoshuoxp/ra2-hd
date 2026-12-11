@@ -35,7 +35,8 @@ pub(crate) fn hd_pieces<'a>(
     pieces: impl Iterator<Item = (u32, u32, &'a [u8])>,
 ) -> Vec<Option<HdPiece>> {
     let dump = std::env::var_os("VERA20K_HD_DUMP_SHELL").map(PathBuf::from);
-    let folder = crate::render::hd_art::pack_subdir(FOLDER).filter(|dir| dir.is_dir());
+    let folder = crate::render::hd_art::pack_subdir(FOLDER)
+        .filter(|dir| crate::assets::ra2hd_packed_files::is_dir(dir));
     if !hd_menus && dump.is_none() {
         return Vec::new();
     }
@@ -75,7 +76,7 @@ pub(crate) fn hd_pieces<'a>(
 
 /// The picture at `path` when it is a whole multiple 2 to 8 of the piece.
 fn read_picture(path: &std::path::Path, width: u32, height: u32) -> Option<HdPiece> {
-    let picture = image::open(path).ok()?.into_rgba8();
+    let picture = crate::render::ra2hd_packed_image::open(path).ok()?.into_rgba8();
     let (w, h) = picture.dimensions();
     let scale = w / width;
     if !(2..=8).contains(&scale) || w != width * scale || h != height * scale {

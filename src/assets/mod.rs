@@ -46,6 +46,8 @@ pub mod model_file;
 pub mod opus_file;
 pub mod pal_file;
 pub mod pcx_file;
+// RA2 HD fork (tools/ra2hd/README.md, topic 50): HD art folders read from archives.
+pub mod ra2hd_packed_files;
 pub mod picture_file;
 mod resource_filename_patch;
 pub mod shp_decode;

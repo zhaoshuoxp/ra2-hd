@@ -75,7 +75,7 @@ pub(super) fn load(
 }
 
 fn load_icon(path: &std::path::Path) -> Option<[Option<RenderedChromeEntry>; 2]> {
-    let sheet = image::open(path).ok()?.into_rgba8();
+    let sheet = crate::render::ra2hd_packed_image::open(path).ok()?.into_rgba8();
     let (width, height) = sheet.dimensions();
     if width % FRAMES != 0 || width == 0 || height == 0 {
         log::warn!("Trainer icon {} is not two frames wide", path.display());

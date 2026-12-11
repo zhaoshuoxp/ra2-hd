@@ -60,10 +60,10 @@ impl MissionPreview {
 
 fn open(gpu: &GpuContext, batch: &BatchRenderer, name: &str) -> Option<BatchTexture> {
     let path = crate::render::hd_art::pack_subdir("missions")?.join(name);
-    if !path.is_file() {
+    if !crate::assets::ra2hd_packed_files::is_file(&path) {
         return None;
     }
-    let image = match image::open(&path) {
+    let image = match crate::render::ra2hd_packed_image::open(&path) {
         Ok(image) => image.into_rgba8(),
         Err(error) => {
             log::warn!("Mission picture {} is unreadable: {error}", path.display());

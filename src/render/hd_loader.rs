@@ -32,7 +32,8 @@ struct Job {
 
 /// `path`'s PNG as RGBA when it is `size` pixels, else `None`.
 pub(crate) fn read_picture(path: &Path, size: [u32; 2]) -> Option<Vec<u8>> {
-    let bytes = std::fs::read(path).ok()?;
+    // RA2 HD fork (topic 50): packed HD art folders.
+    let bytes = crate::assets::ra2hd_packed_files::read(path)?;
     let image = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
         .ok()?
         .into_rgba8();

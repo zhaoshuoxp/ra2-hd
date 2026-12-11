@@ -76,7 +76,7 @@ impl ResultBanner {
         }
         let build = |name: &str, text: &str, win: bool| -> Option<BatchTexture> {
             let path = crate::render::hd_art::pack_subdir(FOLDER)?.join(format!("{name}.png"));
-            let picture = image::open(&path).ok()?.into_rgba8();
+            let picture = crate::render::ra2hd_packed_image::open(&path).ok()?.into_rgba8();
             let [w, h] = LOGICAL.map(|side| (side * DENSITY) as u32);
             let picture = if picture.dimensions() == (w, h) {
                 picture

@@ -316,7 +316,7 @@ fn ra2hd_splash(assets: &AssetManager, yr: bool) -> Option<image::RgbaImage> {
     let path = crate::map::source::mod_dir()?
         .join("hd_art/ui/splash")
         .join(if yr { "yr.png" } else { "ra2.png" });
-    let image = image::open(&path).ok()?.into_rgba8();
+    let image = crate::render::ra2hd_packed_image::open(&path).ok()?.into_rgba8();
     log::info!("Startup splash uses the HD art {}", path.display());
     Some(image)
 }

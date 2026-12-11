@@ -116,7 +116,9 @@ fn look(dir: &Path, parts: Parts, files: &[SharedBytes]) -> Looked {
 fn read(dir: &Path, name: &str) -> Result<Option<Found>, String> {
     let file = |stem: &str| -> Option<SharedBytes> {
         ["png", "webp"].iter().find_map(|extension| {
-            let bytes = std::fs::read(dir.join(format!("{stem}.{extension}"))).ok()?;
+            // RA2 HD fork (topic 50): packed HD art folders.
+            let bytes =
+                crate::assets::ra2hd_packed_files::read(&dir.join(format!("{stem}.{extension}")))?;
             Some(Arc::<[u8]>::from(bytes).into())
         })
     };
@@ -207,7 +209,9 @@ pub(crate) struct HdVoxels {
 impl HdVoxels {
     /// The pack's pictures, or None for a pack without a `voxels` folder.
     pub(crate) fn open() -> Option<Self> {
-        let dir = super::hd_art::pack_subdir("voxels").filter(|dir| dir.is_dir())?;
+        // RA2 HD fork (topic 50): packed HD art folders.
+        let dir = super::hd_art::pack_subdir("voxels")
+            .filter(|dir| crate::assets::ra2hd_packed_files::is_dir(dir))?;
         Some(Self::new(dir))
     }
 

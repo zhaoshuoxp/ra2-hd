@@ -57,11 +57,11 @@ impl WideLoading {
         let hash = crate::render::hd_art::frame_hash(width, height, rgba);
         let path =
             crate::render::hd_art::pack_subdir("shell")?.join(format!("{hash:016x}.wide.png"));
-        if !path.is_file() {
+        if !crate::assets::ra2hd_packed_files::is_file(&path) {
             return None;
         }
         let started = crate::util::time::Instant::now();
-        let image = image::open(&path).ok()?.into_rgba8();
+        let image = crate::render::ra2hd_packed_image::open(&path).ok()?.into_rgba8();
         let (w, h) = image.dimensions();
         let logical_width = w as f32 * PAGE[1] / h.max(1) as f32;
         let limit = gpu.device().limits().max_texture_dimension_2d;

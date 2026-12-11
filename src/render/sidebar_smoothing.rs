@@ -264,7 +264,8 @@ fn piece_pixels(rgba: &[u8], stride: usize, piece: [u32; 4]) -> Vec<u8> {
 fn hd_picture(pixels: &[u8], width: usize, height: usize, factor: usize) -> Option<Vec<u8>> {
     let hash = crate::render::hd_art::frame_hash(width as u32, height as u32, pixels);
     let path = crate::render::hd_art::pack_subdir("sidebar")?.join(format!("{hash:016x}.png"));
-    let picture = image::open(path).ok()?.into_rgba8();
+    // RA2 HD fork (topic 50): packed HD art folders.
+    let picture = crate::render::ra2hd_packed_image::open(&path).ok()?.into_rgba8();
     if picture.dimensions() != (width as u32 * 4, height as u32 * 4) {
         return None;
     }

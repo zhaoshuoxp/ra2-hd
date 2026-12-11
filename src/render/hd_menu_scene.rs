@@ -328,7 +328,8 @@ impl HdMenuSceneSlot {
 /// `name` in `dir` as RGBA at [`SCENE`]'s size; None, logged, otherwise.
 fn read_picture(dir: &Path, name: &str) -> Option<Vec<u8>> {
     let path = dir.join(name);
-    let image = match image::open(&path) {
+    // RA2 HD fork (topic 50): packed HD art folders.
+    let image = match crate::render::ra2hd_packed_image::open(&path) {
         Ok(image) => image.into_rgba8(),
         Err(error) => {
             log::warn!("HD menu scene: {}: {error}", path.display());

@@ -200,7 +200,8 @@ impl RgbaTwin {
         indices: Option<Vec<u8>>,
         arts: Vec<Option<PictureArt>>,
     ) -> Option<Self> {
-        let dir = pack_dir().filter(|dir| dir.is_dir());
+        // RA2 HD fork (topic 50): packed HD art folders.
+        let dir = pack_dir().filter(|dir| crate::assets::ra2hd_packed_files::is_dir(dir));
         if dir.is_none() && arts.iter().all(Option::is_none) {
             return None;
         }
