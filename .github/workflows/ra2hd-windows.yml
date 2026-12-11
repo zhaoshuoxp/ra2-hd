@@ -1,0 +1,41 @@
+# RA2 HD fork, phase 4 (topic 44): the public edition's prebuilt Windows
+# program, built the way ra2hd/packaging/bench/windows/build.ps1 builds it on
+# the owner's machine (a release build of the vera20k binary). Started by
+# hand only: the repository keeps Actions off and turns them on for this
+# run alone (owner, 2026-12-10). The artifact is vera20k.exe, which
+# ra2hd/packaging/build_packages.sh puts into the Windows program package.
+name: RA2 HD Windows program
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      # The embedded INI and text files keep their LF bytes.
+      - name: Check out with LF line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: stable
+      - name: Build vera20k.exe
+        env:
+          VERA20K_COMMIT: ${{ github.sha }}
+        run: cargo build --release --bin vera20k
+      - name: Hash
+        shell: pwsh
+        run: (Get-FileHash target\release\vera20k.exe -Algorithm SHA256).Hash | Tee-Object vera20k.exe.sha256
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vera20k-windows-x64-${{ github.sha }}
+          path: |
+            target/release/vera20k.exe
+            vera20k.exe.sha256
+          if-no-files-found: error
+          retention-days: 30

@@ -2,7 +2,11 @@
 # RA2 HD fork, phase 2 (W5): assemble RA2HD.app, the owner's playable macOS
 # build. See tools/ra2hd/README.md, topic "Playable build".
 #
-#   tools/ra2hd/build_app.sh [--no-build] [OUT_DIR]
+#   tools/ra2hd/build_app.sh [--no-build] [--no-mod] [OUT_DIR]
+#
+# --no-mod leaves the mod out: the public edition's app, which plays the
+# shared mod volumes unpacked into RA2HD-Mod beside it (src/util/ra2hd_app.rs,
+# phase 4, topic 44).
 #
 # Builds the release program (unless --no-build) and writes OUT_DIR/RA2HD.app
 # (default OUT_DIR: ~/RA2HD-Phase2): the program named RA2HD, which keeps its
@@ -18,13 +22,19 @@
 set -euo pipefail
 repo="$(cd "$(dirname "$0")/../.." && pwd)"
 build=1
-if [ "${1:-}" = --no-build ]; then
-  build=0
-  shift
-fi
+with_mod=1
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --no-build) build=0; shift ;;
+    --no-mod) with_mod=0; shift ;;
+    *) break ;;
+  esac
+done
 out="${1:-$HOME/RA2HD-Phase2}"
 mod="${RA2HD_MOD:-$(python3 "$repo/ra2hd/tools/ra2hd_paths.py" mod)}"
-[ -f "$mod/artmd.ini" ] || { echo "no mod at $mod" >&2; exit 1; }
+if [ "$with_mod" = 1 ]; then
+  [ -d "$mod/hd_art" ] || { echo "no mod at $mod" >&2; exit 1; }
+fi
 
 cd "$repo"
 if [ "$build" = 1 ]; then
@@ -61,10 +71,16 @@ for size in 16 32 128 256 512; do
 done
 iconutil -c icns -o "$stage/Contents/Resources/RA2HD.icns" "$iconset"
 rm -rf "$iconset"
-cp -cR "$mod" "$stage/Contents/Resources/Mods/RA2HD"
+if [ "$with_mod" = 1 ]; then
+  cp -cR "$mod" "$stage/Contents/Resources/Mods/RA2HD"
+fi
 codesign --force --sign - "$stage"
 codesign --verify --strict "$stage"
 # Replace the previous app only once the new one is complete.
 rm -rf "$out/RA2HD.app"
 mv "$stage" "$out/RA2HD.app"
-echo "built $out/RA2HD.app ($version-ra2hd-$commit, mod $(du -sh "$mod" | cut -f1))"
+if [ "$with_mod" = 1 ]; then
+  echo "built $out/RA2HD.app ($version-ra2hd-$commit, mod $(du -sh "$mod" | cut -f1))"
+else
+  echo "built $out/RA2HD.app ($version-ra2hd-$commit, no mod)"
+fi

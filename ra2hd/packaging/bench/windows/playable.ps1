@@ -1,3 +1,5 @@
+﻿# Saved as UTF-8 with a BOM: Windows PowerShell 5.1 reads a script without
+# one in the system code page, and the dialogs carry Chinese text.
 # Phase 2 (W5): the playable RA2 HD build on Windows, the counterpart of the
 # macOS RA2HD.app. Assembles a folder that starts the game directly with the
 # HD mod and keeps its settings, saves and logs between sessions:
@@ -14,7 +16,16 @@
 #
 #   powershell -ExecutionPolicy Bypass -File windows\playable.ps1
 #   ... -GameDir "D:\Games\Yuri's Revenge"   another Yuri's Revenge folder
-#                                            (default: common\yr)
+#                                            (default: common\yr, else the
+#                                            installation found or chosen)
+#
+# Phase 4 (topic 44), the public edition: the package carries no game files
+# and no mod. The mod is the shared mod volumes unpacked into RA2HD-Mod and
+# the HD movies into RA2HD-Movies, beside this package's folder or inside
+# it. Without -GameDir and common\yr, the script looks where EA App, Origin,
+# Steam and the CD installs put Red Alert 2 and Yuri's Revenge (registry
+# keys and common folders), offers the folder it finds, else opens a folder
+# chooser; the game folder is read in place, nothing is copied.
 #   ... -Out "D:\RA2HD-Play"                 another folder
 #   ... -NoShortcut                          no desktop shortcut
 param(
@@ -26,8 +37,87 @@ $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $root = Split-Path -Parent $here
 if (-not $Out) { $Out = Join-Path $root 'RA2HD-Play' }
-$mod = Join-Path $root 'common\mods\RA2HD'
-if (-not (Test-Path (Join-Path $mod 'artmd.ini'))) { throw "No HD mod at $mod" }
+# The mod: the bench package's copy, else the public edition's RA2HD-Mod.
+function Test-HdMod([string]$folder) {
+    (Test-Path (Join-Path $folder 'hd_art')) -and
+        ((Test-Path (Join-Path $folder 'expandmd90.mix')) -or (Test-Path (Join-Path $folder 'artmd.ini')))
+}
+$parent = Split-Path -Parent $root
+$mod = @((Join-Path $root 'common\mods\RA2HD'), (Join-Path $root 'RA2HD-Mod'), (Join-Path $parent 'RA2HD-Mod')) |
+    Where-Object { Test-HdMod $_ } | Select-Object -First 1
+if (-not $mod) { throw "No HD mod: unpack the mod volumes into $(Join-Path $parent 'RA2HD-Mod')" }
+$mod = (Resolve-Path $mod).Path
+
+# The game folder (phase 4, topic 44): Red Alert 2 and Yuri's Revenge, both
+# archives in one folder, as every release installs them.
+function Test-GameFolder([string]$folder) {
+    $folder -and (Test-Path -LiteralPath (Join-Path $folder 'ra2md.mix')) -and
+        (Test-Path -LiteralPath (Join-Path $folder 'ra2.mix'))
+}
+function Find-GameFolders {
+    $found = New-Object System.Collections.Generic.List[string]
+    $keys = @(
+        @('HKLM:\SOFTWARE\WOW6432Node\Electronic Arts\EA Games\Command and Conquer Red Alert II', 'Install Dir'),
+        @('HKLM:\SOFTWARE\WOW6432Node\Electronic Arts\EA Games\Yuri''s Revenge', 'Install Dir'),
+        @('HKLM:\SOFTWARE\Electronic Arts\EA Games\Command and Conquer Red Alert II', 'Install Dir'),
+        @('HKLM:\SOFTWARE\WOW6432Node\Westwood\Yuri''s Revenge', 'InstallPath'),
+        @('HKLM:\SOFTWARE\WOW6432Node\Westwood\Red Alert 2', 'InstallPath'),
+        @('HKLM:\SOFTWARE\Westwood\Yuri''s Revenge', 'InstallPath'),
+        @('HKLM:\SOFTWARE\Westwood\Red Alert 2', 'InstallPath')
+    )
+    foreach ($key in $keys) {
+        $value = (Get-ItemProperty -LiteralPath $key[0] -Name $key[1] -ErrorAction SilentlyContinue).($key[1])
+        if ($value) {
+            # Westwood's InstallPath names the program, EA's Install Dir the folder.
+            if ($value -match '\.exe$') { $value = Split-Path -Parent $value }
+            $found.Add($value.Trim('"'))
+        }
+    }
+    $steam = (Get-ItemProperty -LiteralPath 'HKCU:\Software\Valve\Steam' -Name SteamPath -ErrorAction SilentlyContinue).SteamPath
+    $libraries = @()
+    if ($steam) {
+        $libraries += $steam
+        $vdf = Join-Path $steam 'steamapps\libraryfolders.vdf'
+        if (Test-Path -LiteralPath $vdf) {
+            $libraries += Select-String -LiteralPath $vdf -Pattern '"path"\s+"([^"]+)"' |
+                ForEach-Object { $_.Matches[0].Groups[1].Value -replace '\\\\', '\' }
+        }
+    }
+    foreach ($library in $libraries) {
+        $found.Add((Join-Path $library 'steamapps\common\Command & Conquer Red Alert II'))
+    }
+    foreach ($base in @(${env:ProgramFiles(x86)}, $env:ProgramFiles) | Where-Object { $_ }) {
+        foreach ($folder in @('EA Games\Command and Conquer Red Alert II', 'Origin Games\Command and Conquer Red Alert II',
+                              'EA Games\Command & Conquer The First Decade\Command & Conquer(tm) Red Alert(tm) II',
+                              'Westwood\RA2', 'Steam\steamapps\common\Command & Conquer Red Alert II')) {
+            $found.Add((Join-Path $base $folder))
+        }
+    }
+    $found | Where-Object { Test-GameFolder $_ } | ForEach-Object { (Resolve-Path -LiteralPath $_).Path } |
+        Select-Object -Unique
+}
+function Select-GameFolder {
+    Add-Type -AssemblyName System.Windows.Forms
+    $found = @(Find-GameFolders)
+    Write-Host "Game folders found: $($found -join '; ')"
+    if ($found.Count -gt 0) {
+        $answer = [System.Windows.Forms.MessageBox]::Show(
+            "Use this Red Alert 2 / Yuri's Revenge folder?`n使用这个游戏文件夹吗？`n`n$($found[0])`n`nNo / 否: choose another folder / 选择其他文件夹",
+            'RA2 HD', 'YesNoCancel', 'Question')
+        if ($answer -eq 'Yes') { return $found[0] }
+        if ($answer -eq 'Cancel') { return $null }
+    }
+    $dialog = New-Object System.Windows.Forms.FolderBrowserDialog
+    $dialog.Description = "Choose the folder with ra2.mix and ra2md.mix / 选择含有 ra2.mix 和 ra2md.mix 的游戏文件夹"
+    if ($found.Count -gt 0) { $dialog.SelectedPath = Split-Path -Parent $found[0] }
+    while ($dialog.ShowDialog() -eq 'OK') {
+        if (Test-GameFolder $dialog.SelectedPath) { return $dialog.SelectedPath }
+        [System.Windows.Forms.MessageBox]::Show(
+            "No ra2.mix and ra2md.mix in this folder.`n这个文件夹里没有 ra2.mix 和 ra2md.mix。`n`n$($dialog.SelectedPath)",
+            'RA2 HD', 'OK', 'Warning') | Out-Null
+    }
+    return $null
+}
 
 $exe = Join-Path $here 'vera20k.exe'
 if (-not (Test-Path $exe)) {
@@ -63,10 +153,12 @@ if ($item -and $item.LinkType -eq 'Junction') {
 
 # Phase 3 (W3): the HD movie pack. The game finds a folder RA2HD-Movies
 # beside it or in a parent folder; the play folder gets a junction to the
-# package's copy, so another -Out folder finds it too.
-$movies = Join-Path $root 'RA2HD-Movies'
+# package's copy, so another -Out folder finds it too. The public edition's
+# pack sits beside the package folder (topic 44).
+$movies = @((Join-Path $root 'RA2HD-Movies'), (Join-Path $parent 'RA2HD-Movies')) |
+    Where-Object { Test-Path (Join-Path $_ 'manifest.json') } | Select-Object -First 1
 $movieLink = Join-Path $Out 'RA2HD-Movies'
-if ((Test-Path (Join-Path $movies 'manifest.json')) -and -not (Test-Path $movieLink)) {
+if ($movies -and -not (Test-Path $movieLink)) {
     New-Item -ItemType Junction -Path $movieLink -Target $movies | Out-Null
     Write-Host "HD movies linked to $movies"
 }
@@ -95,9 +187,13 @@ if (-not $have) {
 # config.toml: the game folder, settings beside the program, the HD mod.
 $config = Join-Path $Out 'config.toml'
 if ($GameDir -or -not (Test-Path $config)) {
-    if (-not $GameDir) { $GameDir = Join-Path $root 'common\yr' }
-    if (-not (Test-Path (Join-Path $GameDir 'ra2md.mix'))) { throw "No Yuri's Revenge (ra2md.mix) in $GameDir" }
-    $yr = (Resolve-Path $GameDir).Path -replace '\\', '/'
+    if (-not $GameDir) {
+        $GameDir = Join-Path $root 'common\yr'
+        if (-not (Test-GameFolder $GameDir)) { $GameDir = Select-GameFolder }
+        if (-not $GameDir) { throw 'No game folder chosen' }
+    }
+    if (-not (Test-Path -LiteralPath (Join-Path $GameDir 'ra2md.mix'))) { throw "No Yuri's Revenge (ra2md.mix) in $GameDir" }
+    $yr = (Resolve-Path -LiteralPath $GameDir).Path -replace '\\', '/'
     if (Test-Path $config) {
         # Keep the player's other settings; only the game folder changes.
         $lines = Get-Content $config | ForEach-Object {

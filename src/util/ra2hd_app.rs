@@ -16,7 +16,11 @@
 //!   keeps off;
 //! - links the data folder's `Mods/RA2HD` to the bundle's copy of the mod on
 //!   every launch, so a moved or rebuilt app is still found. A real folder
-//!   there is the player's own and is left alone.
+//!   there is the player's own and is left alone. The public edition's app
+//!   carries no mod: the mod volumes, shared with Windows, unpack into
+//!   [`BESIDE`] next to the app, which the link then names, and which gets
+//!   Red Alert 2 Mode's name of its packed pictures ([`link_ra2_archive`];
+//!   phase 4, topic 44).
 //!
 //! The app runs as one of two copies (owner, 2026-12-05). Opened by hand,
 //! it is the edition picker: a window, never full screen, with the startup
@@ -44,6 +48,13 @@ use std::path::{Path, PathBuf};
 pub const PROGRAM: &str = "RA2HD";
 /// The mod folder's name, in the bundle and in the data folder's Mods.
 pub const MOD: &str = "RA2HD";
+/// RA2 HD fork, phase 4 (topic 44): the public edition's version (owner,
+/// 2026-12-10), which the release files are named after
+/// (`ra2hd/packaging/build_release.sh`).
+pub const VERSION: &str = "1.0.0";
+/// RA2 HD fork, phase 4 (topic 44): the public edition's mod folder beside
+/// the app, as the shared mod volumes unpack.
+pub const BESIDE: &str = "RA2HD-Mod";
 
 /// The bundle when this process is `<name>.app/Contents/MacOS/RA2HD`.
 fn bundle() -> Option<PathBuf> {
@@ -210,11 +221,15 @@ fn prepare(app: &Path, data: &Path) -> anyhow::Result<()> {
             .with_context(|| format!("writing {}", settings.display()))?;
         log::info!("RA2HD app: first VERA.INI, HD art on");
     }
-    let source = app.join("Contents/Resources/Mods").join(MOD);
-    if !source.is_dir() {
-        log::warn!("RA2HD app: no mod in {}", source.display());
+    let Some(source) = mod_source(app) else {
+        log::warn!(
+            "RA2HD app: no mod in {} or {}",
+            app.join("Contents/Resources/Mods").join(MOD).display(),
+            app.with_file_name(BESIDE).display()
+        );
         return Ok(());
-    }
+    };
+    link_ra2_archive(&source);
     let mods = data.join("Mods");
     std::fs::create_dir_all(&mods)?;
     let link = mods.join(MOD);
@@ -233,6 +248,33 @@ fn prepare(app: &Path, data: &Path) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+/// The mod the app plays: the bundle's copy, else the public edition's
+/// folder beside the app.
+#[cfg(unix)]
+fn mod_source(app: &Path) -> Option<PathBuf> {
+    [
+        app.join("Contents/Resources/Mods").join(MOD),
+        app.with_file_name(BESIDE),
+    ]
+    .into_iter()
+    .find(|folder| folder.is_dir())
+}
+
+/// Red Alert 2 Mode mounts a mod's numbered archives as `expandNN.mix`,
+/// Yuri's Revenge as `expandmdNN.mix`: a packed mod's 2x pictures get the
+/// Red Alert 2 name too, a hard link (as `windows\playable.ps1` makes).
+#[cfg(unix)]
+fn link_ra2_archive(source: &Path) {
+    let (yr, ra2) = (source.join("expandmd90.mix"), source.join("expand90.mix"));
+    if !yr.is_file() || ra2.exists() {
+        return;
+    }
+    match std::fs::hard_link(&yr, &ra2) {
+        Ok(()) => log::info!("RA2HD app: Red Alert 2 Mode archive {}", ra2.display()),
+        Err(error) => log::warn!("RA2HD app: no {} ({error})", ra2.display()),
+    }
 }
 
 #[cfg(not(unix))]
@@ -350,6 +392,26 @@ mod tests {
                 .file_type()
                 .is_symlink()
         );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_public_app_plays_the_mod_beside_it() {
+        let root = std::env::temp_dir().join(format!("ra2hd_app_beside_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (app, beside, data) = (
+            root.join("RA2HD.app"),
+            root.join(BESIDE),
+            root.join("data"),
+        );
+        std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
+        std::fs::create_dir_all(&beside).unwrap();
+        std::fs::write(beside.join("expandmd90.mix"), b"pictures").unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        prepare(&app, &data).unwrap();
+        assert_eq!(std::fs::read_link(data.join("Mods").join(MOD)).unwrap(), beside);
+        assert_eq!(std::fs::read(beside.join("expand90.mix")).unwrap(), b"pictures");
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

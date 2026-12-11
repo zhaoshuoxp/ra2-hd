@@ -1010,6 +1010,25 @@ Each topic: what it is for, where it lives, and how to check it still works.
     and draws the same openings of ALL01T and ALL01UMD (differences at the
     level of two runs of the same mod).
 
+44. **The public edition's layout and first run** (phase 4, P6, owner
+    2026-12-10). The release carries no game files, and one set of mod
+    volumes serves both platforms: `RA2HD.app` or `RA2HD-Windows` sits
+    beside `RA2HD-Mod` (the packed mod) and `RA2HD-Movies`. The app links
+    its data folder's mod to the bundle's copy, else to `RA2HD-Mod` beside
+    the app, and gives a packed mod Red Alert 2 Mode's name of its 2x
+    archive, `expand90.mix`, a hard link (`util/ra2hd_app.rs`; upstream's
+    first launch then asks for the game folder). On Windows `RA2HD.cmd`
+    runs `windows\playable.ps1` once, which finds the mod and the movies
+    beside the package, and without `common\yr` or `-GameDir` looks for the
+    game where EA App, Origin, Steam and the CD installs put it (registry
+    keys, Steam libraries, common folders), offers what it finds, else
+    opens a folder chooser; the folder is read in place. The Windows
+    program is built by `.github/workflows/ra2hd-windows.yml`, started by
+    hand; `ra2hd/packaging/build_release.sh` writes the release files
+    (the app zip, the Windows zip, 1900 MiB 7z volumes of the mod and the
+    movies, `SHA256SUMS.txt`) and refuses a mod that still holds a game
+    file. `VERSION` in `util/ra2hd_app.rs` names them.
+
 ## Syncing with upstream
 
 `tools/ra2hd/sync_upstream.sh` does the routine part. The fork takes
