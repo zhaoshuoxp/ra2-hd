@@ -311,13 +311,15 @@ fn mapped_ranges(font: &[u8]) -> Vec<(u32, u32)> {
 #[cfg(windows)]
 fn embed_windows_resources() {
     // Red Alert 2's own icon: the 32-bit images of retail game.exe's icon group.
-    const ICON: &str = r".github\release\windows\vera20k.ico";
+    // RA2 HD fork (topic 45): RA2 HD's own icon (the Electron RA2 HD app's)
+    // and name, not the retail game's icon.
+    const ICON: &str = r"electron\desktop\icons\app-icon.ico";
     println!("cargo::rerun-if-changed={ICON}");
     let mut resource = winresource::WindowsResource::new();
     resource
         .set_icon(ICON)
-        .set("ProductName", "VERA20k")
-        .set("FileDescription", "VERA20k")
+        .set("ProductName", "RA2 HD")
+        .set("FileDescription", "RA2 HD (VERA20k)")
         .set("OriginalFilename", "vera20k.exe")
         .set(
             "LegalCopyright",

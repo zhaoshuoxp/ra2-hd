@@ -206,7 +206,8 @@ pub const WINDOW_TITLE: &str = if crate::rules::PHOBOS_ENABLED {
 /// Identity stamp shared by the status screen and the telemetry capture. Not a
 /// retail build string, and not the tactical view's version description —
 /// that one is Phobos's own text ([`phobos_version`]).
-pub(crate) const BUILD_STAMP: &str = concat!("VERA20K ", env!("CARGO_PKG_VERSION"));
+// RA2 HD fork (topic 45): the release names RA2 HD and the engine it runs.
+pub(crate) const BUILD_STAMP: &str = crate::util::ra2hd_app::BUILD_STAMP;
 
 pub(crate) use shell_random_map::RandomMapGenerationRetention;
 pub(crate) use state::{AppState, PlatformState, reset_scenario_exit_runtime};

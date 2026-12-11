@@ -1029,6 +1029,18 @@ Each topic: what it is for, where it lives, and how to check it still works.
     movies, `SHA256SUMS.txt`) and refuses a mod that still holds a game
     file. `VERSION` in `util/ra2hd_app.rs` names them.
 
+45. **RA2 HD's name, version and icon** (phase 4, P6, owner 2026-12-10).
+    `BUILD_STAMP` (the main menu's version line, the status screen,
+    telemetry) is `RA2 HD 1.0.0 (VERA20K <engine version>)`
+    (`util/ra2hd_app.rs`, `VERSION` and `BUILD_STAMP`; hook in
+    `app/mod.rs`), and the edition page's line reads `Red Alert 2 HD 1.0.0
+    (VERA20K <engine version>)`. Both packages carry the Electron RA2 HD
+    app's icon (`electron/desktop/icons`) instead of upstream's red star
+    (macOS, `tools/ra2hd/build_app.sh`) and the retail game's icon
+    (Windows, `build.rs`, which also names the program RA2 HD); the app's
+    bundle identifier is `io.github.zhaoshuoxp.ra2hd` and its version
+    `VERSION`.
+
 ## Syncing with upstream
 
 `tools/ra2hd/sync_upstream.sh` does the routine part. The fork takes

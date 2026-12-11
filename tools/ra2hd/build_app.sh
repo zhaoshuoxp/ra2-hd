@@ -49,28 +49,20 @@ mkdir -p "$stage/Contents/MacOS" "$stage/Contents/Resources/Mods"
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
 commit="$(git rev-parse --short HEAD)$(git diff --quiet HEAD -- src || echo +)"
 stamp="$(date +%Y%m%d.%H%M%S)"
-# Upstream's Info.plist, renamed; the version names the fork commit built.
+# Upstream's Info.plist, renamed; the version is RA2 HD's (VERSION in
+# src/util/ra2hd_app.rs, topic 45), the build number the build time.
+ra2hd_version="$(sed -n 's/^pub const VERSION: \&str = "\(.*\)";/\1/p' src/util/ra2hd_app.rs)"
 sed -e 's/<string>VERA20K<\/string>/<string>RA2HD<\/string>/' \
-  -e 's/io\.github\.yuriplanet\.vera20k/local.ra2hd.phase2/' \
-  -e "s/@VERSION@/$version-ra2hd-$commit/" -e "s/@BUILD@/$stamp/" \
+  -e 's/io\.github\.yuriplanet\.vera20k/io.github.zhaoshuoxp.ra2hd/' \
+  -e "s/@VERSION@/$ra2hd_version/" -e "s/@BUILD@/$stamp/" \
   -e 's/@MINIMUM_MACOS@/12.0/' \
   -e 's/VERA20K reads/RA2HD reads/' \
   .github/release/macos/Info.plist.in > "$stage/Contents/Info.plist"
 plutil -lint -s "$stage/Contents/Info.plist"
 cp "$program" "$stage/Contents/MacOS/RA2HD"
 cp LICENSE-GPL "$stage/Contents/Resources/"
-# Icon: upstream's red star (no tile; this build is not distributed).
-iconset="$out/.RA2HD.iconset"
-rm -rf "$iconset"
-mkdir -p "$iconset"
-for size in 16 32 128 256 512; do
-  sips -s format png -z "$size" "$size" .github/release/icon.png \
-    --out "$iconset/icon_${size}x${size}.png" > /dev/null
-  sips -s format png -z $((size * 2)) $((size * 2)) .github/release/icon.png \
-    --out "$iconset/icon_${size}x${size}@2x.png" > /dev/null
-done
-iconutil -c icns -o "$stage/Contents/Resources/RA2HD.icns" "$iconset"
-rm -rf "$iconset"
+# Icon: RA2 HD's own, the Electron RA2 HD app's (phase 4, topic 45).
+cp electron/desktop/icons/app-icon.icns "$stage/Contents/Resources/RA2HD.icns"
 if [ "$with_mod" = 1 ]; then
   cp -cR "$mod" "$stage/Contents/Resources/Mods/RA2HD"
 fi

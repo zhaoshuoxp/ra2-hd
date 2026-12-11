@@ -52,6 +52,10 @@ pub const MOD: &str = "RA2HD";
 /// 2026-12-10), which the release files are named after
 /// (`ra2hd/packaging/build_release.sh`).
 pub const VERSION: &str = "1.0.0";
+/// RA2 HD fork, phase 4 (topic 45): the version line of the main menu, the
+/// edition page and the status screen, naming this release and the engine
+/// it runs (owner, 2026-12-10). The literal is [`VERSION`]'s.
+pub const BUILD_STAMP: &str = concat!("RA2 HD 1.0.0 (VERA20K ", env!("CARGO_PKG_VERSION"), ")");
 /// RA2 HD fork, phase 4 (topic 44): the public edition's mod folder beside
 /// the app, as the shared mod volumes unpack.
 pub const BESIDE: &str = "RA2HD-Mod";
@@ -339,6 +343,14 @@ mod tests {
         assert_eq!(
             data_folder_below(Path::new("/Users/x")),
             Path::new("/Users/x/Library/Application Support/RA2HD")
+        );
+    }
+
+    #[test]
+    fn the_build_stamp_names_this_release_and_the_engine() {
+        assert_eq!(
+            BUILD_STAMP,
+            format!("RA2 HD {VERSION} (VERA20K {})", env!("CARGO_PKG_VERSION"))
         );
     }
 

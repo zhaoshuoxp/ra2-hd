@@ -299,7 +299,12 @@ struct Labels {
 
 impl Labels {
     fn read(strings: &crate::app::strings::Strings) -> Self {
-        let version = format!("(VERA20K {})", env!("CARGO_PKG_VERSION"));
+        // RA2 HD fork (topic 45): "Red Alert 2 HD 1.0.0 (VERA20K 0.4.7)".
+        let version = format!(
+            "{} (VERA20K {})",
+            crate::util::ra2hd_app::VERSION,
+            env!("CARGO_PKG_VERSION")
+        );
         Self {
             heading: strings.label("HD:ChooseEdition", "Choose your game"),
             names: [
