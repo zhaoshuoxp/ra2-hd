@@ -43,26 +43,47 @@ Online and LAN play come from VERA20K and have not been tested with the HD art.
 
 ## Install
 
-Until the v1.0.0 release is published, build from source (see below).
-
 1. Download from the [releases page](https://github.com/zhaoshuoxp/ra2-hd/releases):
-   - the program for your system (`RA2HD-macOS` or `RA2HD-Windows`);
-   - the HD art volumes (`RA2HD-Mod.7z.001`, `.002`, ...), the same for both systems;
-   - optionally the HD movie volumes (`RA2HD-Movies.7z.001`, ...);
-   - `SHA256SUMS.txt`.
-2. Check the downloads against `SHA256SUMS.txt`, then unpack. Open the first volume
-   (`.7z.001`) with 7-Zip on Windows or `7zz x` on macOS; the other volumes are read from the
-   same folder.
-3. Put the unpacked folders where the release notes say, next to the program.
-4. Start the game. On first run it asks for your Red Alert 2 / Yuri's Revenge folder and checks
-   the files it needs.
+   - the program for your system: `RA2HD-1.0.0-macOS-arm64.zip` (Apple Silicon) or
+     `RA2HD-1.0.0-Windows-x64.zip`;
+   - every HD art volume, `RA2HD-1.0.0-Mod.7z.001`, `.002`, ..., shared by both systems;
+   - optionally the HD movie volumes, `RA2HD-1.0.0-Movies.7z.001`, ...;
+   - `SHA256SUMS.txt`, to check the downloads.
+2. Make one folder (e.g. `D:\RA2HD` or `~/RA2HD`) and put these side by side in it:
 
-**macOS**: the app is not notarised, so macOS blocks it the first time. Right-click
-`RA2HD.app`, choose **Open**, then **Open** again. If macOS still refuses, open
-**System Settings → Privacy & Security** and click **Open Anyway**.
+   ```text
+   RA2HD/
+     RA2HD.app or RA2HD-Windows/   the program (from its zip)
+     RA2HD-Mod/                    the HD art (from the Mod volumes)
+     RA2HD-Movies/                 the HD movies (optional, from the Movies volumes)
+   ```
 
-**Windows**: SmartScreen may warn about an unknown publisher. Click **More info**, then
-**Run anyway**.
+   Open only the first volume, `.7z.001`; the others are read from the same folder. Use
+   [7-Zip](https://www.7-zip.org/) on Windows; on macOS [Keka](https://www.keka.io/), or
+   `7zz x RA2HD-1.0.0-Mod.7z.001` in Terminal (`brew install sevenzip`).
+3. The game files: your own Red Alert 2 and Yuri's Revenge (EA App, Steam, Origin or CD),
+   the folder that holds `ra2.mix` and `ra2md.mix`. The game reads it in place and changes
+   nothing in it. On a Mac, copy that folder over from a Windows PC; an install in a Wine
+   setup such as CrossOver or Whisky is found too.
+4. Start:
+   - **Windows**: double-click `RA2HD-Windows\RA2HD.cmd`. The first time it looks where EA
+     App, Steam, Origin and CD installs put the game and asks; choose **No** to pick another
+     folder. It then makes `RA2HD-Play` and a desktop shortcut, which start the game from then
+     on. If SmartScreen says "Windows protected your PC", choose **More info**, then **Run
+     anyway** (the program is not signed).
+   - **macOS**: the app is not notarised. Before the first start, run once in Terminal (with
+     your folder's path):
+
+     ```sh
+     xattr -dr com.apple.quarantine ~/RA2HD/RA2HD.app
+     ```
+
+     Then double-click `RA2HD.app`. The first time it looks for the game folder and asks for
+     it when it finds none. Instead of the command you can choose **Open Anyway** in **System
+     Settings > Privacy & Security**.
+
+Settings, saves and logs live in `RA2HD-Play` on Windows and in
+`~/Library/Application Support/RA2HD` on macOS.
 
 ## Build from source
 

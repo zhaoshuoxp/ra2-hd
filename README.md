@@ -36,22 +36,44 @@ Electronic Arts 无关，也未获其认可。
 
 ## 安装
 
-在 v1.0.0 正式发布之前，请从源码编译（见下文）。
-
 1. 从 [releases 页面](https://github.com/zhaoshuoxp/ra2-hd/releases)下载：
-   - 你的系统对应的程序（`RA2HD-macOS` 或 `RA2HD-Windows`）；
-   - 高清美术分卷（`RA2HD-Mod.7z.001`、`.002` ……），两个系统共用；
-   - 可选的高清过场动画分卷（`RA2HD-Movies.7z.001` ……）；
-   - `SHA256SUMS.txt`。
-2. 用 `SHA256SUMS.txt` 校验下载的文件，然后解压。在 Windows 上用 7-Zip 打开第一个分卷
-   （`.7z.001`），在 macOS 上用 `7zz x`；其余分卷会从同一文件夹自动读取。
-3. 按 release 说明把解压出的文件夹放到程序旁边。
-4. 启动游戏。第一次运行时，它会让你选择红色警戒 2 / 尤里的复仇的安装文件夹，并检查所需的文件。
+   - 你的系统对应的程序：`RA2HD-1.0.0-macOS-arm64.zip`（Apple Silicon）或
+     `RA2HD-1.0.0-Windows-x64.zip`；
+   - 高清美术分卷 `RA2HD-1.0.0-Mod.7z.001`、`.002` ……，两个系统共用，需要全部下载；
+   - 可选的高清过场动画分卷 `RA2HD-1.0.0-Movies.7z.001` ……；
+   - `SHA256SUMS.txt`，用来校验下载的文件。
+2. 新建一个文件夹（例如 `D:\RA2HD` 或 `~/RA2HD`），把下面三样放在里面、互相并列：
 
-**macOS**：程序没有经过公证，所以第一次打开会被 macOS 拦下。右键点击 `RA2HD.app`，选择
-**打开**，再点一次**打开**。如果仍被拒绝，打开**系统设置 → 隐私与安全性**，点击**仍要打开**。
+   ```text
+   RA2HD/
+     RA2HD.app 或 RA2HD-Windows/   程序（解压 zip 得到）
+     RA2HD-Mod/                    高清美术（解压 Mod 分卷得到）
+     RA2HD-Movies/                 高清过场动画（可选，解压 Movies 分卷得到）
+   ```
 
-**Windows**：SmartScreen 可能会提示未知发布者。点击**更多信息**，再点击**仍要运行**。
+   解压分卷时只打开第一个 `.7z.001`，其余分卷会自动读取。Windows 用
+   [7-Zip](https://www.7-zip.org/)；macOS 用 [Keka](https://www.keka.io/) 或在终端运行
+   `7zz x RA2HD-1.0.0-Mod.7z.001`（`brew install sevenzip`）。
+3. 准备游戏文件：你需要自己正版的《红色警戒 2》和《尤里的复仇》（EA App、Steam、Origin 或光盘版），
+   即含有 `ra2.mix` 和 `ra2md.mix` 的那个文件夹。游戏原地读取，不会改动其中的任何文件。
+   在 Mac 上，可以把 Windows 电脑上装好的游戏文件夹整个复制过来，CrossOver / Whisky 等
+   Wine 环境里的安装也能自动找到。
+4. 启动：
+   - **Windows**：双击 `RA2HD-Windows\RA2HD.cmd`。第一次运行时它会在 EA App、Steam、Origin
+     和光盘版的安装位置里查找游戏，找到后询问是否使用；选“否”可以自己选择文件夹。随后它会建立
+     `RA2HD-Play` 文件夹和桌面快捷方式，以后从快捷方式启动即可。SmartScreen 提示“Windows 已保护你的电脑”时，
+     点击**更多信息**，再点击**仍要运行**（程序没有签名）。
+   - **macOS**：程序没有经过公证，第一次打开前先在终端运行一次（路径换成你的文件夹）：
+
+     ```sh
+     xattr -dr com.apple.quarantine ~/RA2HD/RA2HD.app
+     ```
+
+     然后双击 `RA2HD.app`。第一次运行时它会查找游戏文件夹，找不到时让你选择。也可以不运行上面的命令，
+     改为在**系统设置 → 隐私与安全性**里点击**仍要打开**。
+
+设置、存档和日志在 Windows 上位于 `RA2HD-Play`，在 macOS 上位于
+`~/Library/Application Support/RA2HD`。
 
 ## 从源码编译
 

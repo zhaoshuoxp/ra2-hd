@@ -15,7 +15,8 @@
 # the languages and VERA's terrain inside the program, so nothing else is
 # needed. The mod is cloned (APFS copy-on-write), which costs no space.
 #
-# Environment: RA2HD_MOD, the mod folder to ship (default: the `mod` path of
+# Environment: RA2HD_PROGRAM, the program to ship (default: target/release/
+# vera20k, which the build writes); RA2HD_MOD, the mod folder to ship (default: the `mod` path of
 # ra2hd/config.toml, see ra2hd/tools/ra2hd_paths.py).
 #
 # Never run this while the owner runs a benchmark or a test on this Mac.
@@ -40,7 +41,7 @@ cd "$repo"
 if [ "$build" = 1 ]; then
   cargo build --release --bin vera20k 2>&1 | tail -2
 fi
-program="$repo/target/release/vera20k"
+program="${RA2HD_PROGRAM:-$repo/target/release/vera20k}"
 [ -x "$program" ] || { echo "no program at $program" >&2; exit 1; }
 
 stage="$out/.RA2HD.app.new"
@@ -74,5 +75,5 @@ mv "$stage" "$out/RA2HD.app"
 if [ "$with_mod" = 1 ]; then
   echo "built $out/RA2HD.app ($version-ra2hd-$commit, mod $(du -sh "$mod" | cut -f1))"
 else
-  echo "built $out/RA2HD.app ($version-ra2hd-$commit, no mod)"
+  echo "built $out/RA2HD.app ($ra2hd_version, engine $version, $commit, no mod)"
 fi
