@@ -106,11 +106,9 @@ fn source_location() {
         .unwrap_or_default()
         .trim()
         .to_owned();
-    let source = if commit.is_empty() {
-        "github.com/YuriPlanet/vera20k".to_owned()
-    } else {
-        format!("github.com/YuriPlanet/vera20k/tree/{commit}")
-    };
+    // RA2 HD fork (tools/ra2hd/README.md, topic 51): the splash names the
+    // repository without the commit, which ran off the loading page.
+    let source = "github.com/YuriPlanet/vera20k".to_owned();
     println!("cargo::rustc-env=VERA20K_SOURCE={source}");
     println!("cargo::rustc-env=VERA20K_BUILD_COMMIT={commit}");
 }

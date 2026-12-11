@@ -1166,6 +1166,13 @@ Each topic: what it is for, where it lives, and how to check it still works.
       loading frame capture the same from both mods (the wide menu differs
       only in its animated glow), and a skirmish draws its terrain, sidebar
       and voxels from the archives.
+51. **The splash's source line without the commit** (phase 4, owner
+    2026-12-11). `build.rs` (`source_location`, marked hook): a release
+    build made with `VERA20K_COMMIT` (the Windows workflow sets it) named
+    `github.com/YuriPlanet/vera20k/tree/<40-hex commit>` in the startup
+    splash's licence line, which ran long; the line now names the
+    repository alone. `--version` still reports the commit
+    (`VERA20K_BUILD_COMMIT`).
 
 ## Syncing with upstream
 
