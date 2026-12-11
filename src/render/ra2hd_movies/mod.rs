@@ -4,7 +4,8 @@
 //! The pack is a folder named `RA2HD-Movies` with a `manifest.json`
 //! (`hd-movie-pack-v1`) and one H.264 MP4 per movie, found next to the game
 //! program (any of its first five parent folders, so beside a macOS app
-//! bundle too, also where a link to the program leads) or at
+//! bundle too, also where a link to the program leads), in an app bundle's
+//! `Contents/Resources` (the owner's full edition, phase 4, topic 46) or at
 //! `VERA20K_RA2HD_MOVIES`. A retail movie plays from
 //! the pack when an entry has its Bink stem as `id` and the SHA-256 of the
 //! Bink file read from the game's archives as `original.sha256`; anything
@@ -108,7 +109,9 @@ fn pack_folder() -> Option<PathBuf> {
                 .ancestors()
                 .skip(1)
                 .take(5)
-                .map(|dir| dir.join(PACK_FOLDER))
+                // Phase 4 (topic 46): the owner's full edition carries the
+                // pack inside the app, in Contents/Resources.
+                .flat_map(|dir| [dir.join(PACK_FOLDER), dir.join("Resources").join(PACK_FOLDER)])
                 .find(|dir| dir.join("manifest.json").is_file())
         })
 }

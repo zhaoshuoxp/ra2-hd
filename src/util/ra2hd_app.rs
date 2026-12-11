@@ -219,6 +219,7 @@ fn prepare(app: &Path, data: &Path) -> anyhow::Result<()> {
             .with_context(|| format!("writing {}", config.display()))?;
         log::info!("RA2HD app: first config.toml, mod {MOD}");
     }
+    use_bundled_game(app, &config)?;
     let settings = data.join("VERA.INI");
     if !settings.exists() {
         std::fs::write(&settings, FIRST_SETTINGS)
@@ -250,6 +251,36 @@ fn prepare(app: &Path, data: &Path) -> anyhow::Result<()> {
             std::os::unix::fs::symlink(&source, &link)?;
             log::info!("RA2HD app: mod linked to {}", source.display());
         }
+    }
+    Ok(())
+}
+
+/// RA2 HD fork, phase 4 (topic 46): the owner's full edition, never
+/// published, carries the game folder inside the app, in
+/// `Contents/Resources/Game`. When it holds the Yuri's Revenge archives,
+/// config.toml's `ra2_dir` names it on every launch (a moved app too), so
+/// upstream's game folder question never comes up.
+#[cfg(unix)]
+pub const GAME: &str = "Game";
+
+#[cfg(unix)]
+fn use_bundled_game(app: &Path, config: &Path) -> anyhow::Result<()> {
+    use anyhow::Context;
+    let game = app.join("Contents/Resources").join(GAME);
+    if !game.join("ra2md.mix").is_file() {
+        return Ok(());
+    }
+    let Some(game) = game.to_str() else {
+        log::warn!("RA2HD app: the bundled game folder's path is not UTF-8");
+        return Ok(());
+    };
+    let text = std::fs::read_to_string(config)
+        .with_context(|| format!("reading {}", config.display()))?;
+    let updated = crate::util::config::set_paths_key(&text, "ra2_dir", game);
+    if updated != text {
+        std::fs::write(config, updated)
+            .with_context(|| format!("writing {}", config.display()))?;
+        log::info!("RA2HD app: game folder {game} (bundled)");
     }
     Ok(())
 }
@@ -424,6 +455,36 @@ mod tests {
         prepare(&app, &data).unwrap();
         assert_eq!(std::fs::read_link(data.join("Mods").join(MOD)).unwrap(), beside);
         assert_eq!(std::fs::read(beside.join("expand90.mix")).unwrap(), b"pictures");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_full_edition_plays_the_game_inside_it_wherever_it_moves() {
+        let root = std::env::temp_dir().join(format!("ra2hd_app_full_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (one, two, data) = (
+            root.join("one/RA2HD.app"),
+            root.join("two/RA2HD.app"),
+            root.join("data"),
+        );
+        for app in [&one, &two] {
+            let game = app.join("Contents/Resources").join(GAME);
+            std::fs::create_dir_all(&game).unwrap();
+            std::fs::write(game.join("ra2md.mix"), b"archive").unwrap();
+            std::fs::create_dir_all(app.join("Contents/Resources/Mods").join(MOD)).unwrap();
+        }
+        std::fs::create_dir_all(&data).unwrap();
+        let ra2_dir = |data: &Path| {
+            crate::util::config::GameConfig::load_from(data, &data.join("program"))
+                .unwrap()
+                .paths
+                .ra2_dir
+        };
+        prepare(&one, &data).unwrap();
+        assert_eq!(ra2_dir(&data), one.join("Contents/Resources").join(GAME));
+        prepare(&two, &data).unwrap();
+        assert_eq!(ra2_dir(&data), two.join("Contents/Resources").join(GAME));
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

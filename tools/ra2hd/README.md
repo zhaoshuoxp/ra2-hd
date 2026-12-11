@@ -1041,6 +1041,20 @@ Each topic: what it is for, where it lives, and how to check it still works.
     bundle identifier is `io.github.zhaoshuoxp.ra2hd` and its version
     `VERSION`.
 
+46. **The owner's full edition** (phase 4, owner 2026-12-10; never
+    published: it carries the retail game's files). Both programs unpack
+    and play with no game folder question
+    (`ra2hd/packaging/build_full.sh`). The macOS app carries the game in
+    `Contents/Resources/Game`, which `util/ra2hd_app.rs` (`GAME`) names in
+    config.toml's `ra2_dir` on every launch, a moved app too, before
+    upstream's game folder question would run; the HD movies sit in
+    `Contents/Resources/RA2HD-Movies`, which the movie pack lookup also
+    reads (`render/ra2hd_movies`). The Windows folder needs no new code:
+    `RA2HD.exe` with a config.toml whose `ra2_dir = "Game"` is relative to
+    it, the mod as a real `Mods\RA2HD` folder and `RA2HD-Movies` beside the
+    program. Red Alert 2 Mode's `expand90.mix` is a link inside the app
+    and a copy in the Windows folder (a zip keeps no links there).
+
 ## Syncing with upstream
 
 `tools/ra2hd/sync_upstream.sh` does the routine part. The fork takes
