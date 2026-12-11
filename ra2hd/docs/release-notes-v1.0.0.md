@@ -1,5 +1,20 @@
 # RA2 HD 1.0.0
 
+> **2026-12-11 更新 / Updated:** 程序和高清美术分卷已替换为修复版，过场动画分卷不变。
+> 修复：战役胜负后等雷达影片和语音播完再退出；尤里的复仇盟军第 1 关时光传送等语音播完；
+> 作弊菜单不再被建筑遮挡；营火不再跳动；防空履带车、盖特林坦克炮塔、攻城/夜鹰直升机（旋翼转动）、
+> RA2 模式的心灵探测器、克隆缸和城市地标改用高清图；盖特林坦克、狂风坦克和吉普的高清涂装改回原版颜色；
+> 海豹部队有了高清图；高清美术打包成少量归档；启动画面的源代码地址缩短。
+>
+> The programs and the HD art volumes were replaced with fixed ones; the movie volumes are
+> unchanged. Fixes: a campaign mission's result waits for its radar movie and voice lines;
+> YR Allied 1's time shift waits for its line; the trainer pop-up is no longer hidden behind
+> buildings; the campfire no longer jitters; the Flak Track, the Gattling Tank's turret, the
+> Siege Chopper and Nighthawk (with turning rotors) and RA2 mode's Psychic Sensor, Cloning
+> Vats and city landmarks use HD pictures; the Gattling Tank, Lasher and Jeep pictures take
+> the original colours; the Navy SEAL has an HD picture; the HD art comes in a few archives;
+> the splash's source line is shorter.
+
 红色警戒 2 与尤里的复仇高清版，运行在 VERA20K 引擎的修改版上（VERA20K 0.4.7）。
 Red Alert 2 and Yuri's Revenge in HD, in a changed version of the VERA20K
 engine (VERA20K 0.4.7).
