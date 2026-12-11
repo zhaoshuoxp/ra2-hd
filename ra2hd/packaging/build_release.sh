@@ -56,10 +56,12 @@ rm -f "$stage/RA2HD-Mod/art.ini" "$stage/RA2HD-Mod/artmd.ini" "$stage/RA2HD-Mod/
   "$stage/RA2HD-Mod/hd_art/pack/reference.pal"
 find "$stage/RA2HD-Mod" -name .DS_Store -delete
 # Nothing of the game's may remain: no INI but the fork's own, no palette,
-# string table, movie or archive but the mod's picture archives.
+# string table, movie or archive but the mod's picture archives (with the
+# HD art folders packed by repack_mod.py, topic 50).
 left="$(cd "$stage/RA2HD-Mod" && find . -type f \( -iname '*.ini' -o -iname '*.pal' -o -iname '*.csf' \
   -o -iname '*.mix' -o -iname '*.shp' -o -iname '*.vxl' -o -iname '*.bik' \) \
-  ! -path './hd_art/ini/*' ! -path './languages/ra2hd.*' ! -name 'expandmd9?.mix' | head -5)"
+  ! -path './hd_art/ini/*' ! -path './languages/ra2hd.*' ! -name 'expandmd9?.mix' \
+  ! -path './hd_art/pack/*.mix' ! -path './hd_art/ui/*.mix' | head -5)"
 [ -z "$left" ] || { echo "game files left in the mod: $left" >&2; exit 1; }
 
 # The macOS app, without the mod.
