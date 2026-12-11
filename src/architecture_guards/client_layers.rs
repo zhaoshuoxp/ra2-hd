@@ -221,6 +221,8 @@ const CLIENT_LAYERS: &[(&str, Layer)] = &[
     ("app/ra2hd_edition_page.rs", Layer::Pages),
     // RA2 HD fork: the mission run's log and exit, run by the frame (topic 30).
     ("app/ra2hd_mission_run.rs", Layer::Entry),
+    // RA2 HD fork: the campaign movie waits, run by the frame (topic 47).
+    ("app/ra2hd_movie_waits.rs", Layer::Entry),
     // RA2 HD fork: the trainer's test switch, run by the frame (topic 29).
     ("app/ra2hd_trainer_test.rs", Layer::Entry),
     ("app/radar_movie.rs", Layer::Presentation),

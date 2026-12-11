@@ -335,6 +335,11 @@ pub(crate) fn drive_local_player_outcome_exit(state: &mut AppState, wall_ms: u64
     ) {
         return;
     }
+    // RA2 HD fork (tools/ra2hd/README.md, topic 47): a campaign mission's
+    // result waits for its radar movie and voice lines.
+    if crate::app::ra2hd_movie_waits::holds(state, wall_ms) {
+        return;
+    }
     log::info!(
         "Match end ready for local player '{owner}': {}",
         crate::app::match_runtime::scenario_exit::outcome_title(outcome)
@@ -1617,11 +1622,18 @@ fn advance_in_game_runtime_mode(
         .sim_runtime
         .runtime()
         .is_some_and(|rt| rt.simulation.session().scenario_paused());
+    // RA2 HD fork (tools/ra2hd/README.md, topic 47): a pausing radar movie
+    // stops a campaign world from its request, not from its first frame;
+    // the pass runs as the scenario pause's own does until the clip starts.
+    let ra2hd_clip_wait = service_live
+        && pacer_timing_admits
+        && !scenario_paused
+        && crate::app::ra2hd_movie_waits::world_waits_for_clip(&state.match_state, wall_ms);
     if service_live
-        && super::scenario_pause::blocks_main_tick(
+        && (super::scenario_pause::blocks_main_tick(
             state.match_state.session_mode(),
             scenario_paused,
-        )
+        ) || ra2hd_clip_wait)
         && pacer_timing_admits
     {
         // Main_Tick55D830..55D859 services53B560 and returns without Logic.
@@ -1642,7 +1654,9 @@ fn advance_in_game_runtime_mode(
                 wall_ms,
             );
         }
-        super::scenario_pause::apply_chrono_screen_step(state);
+        if !ra2hd_clip_wait {
+            super::scenario_pause::apply_chrono_screen_step(state);
+        }
         state
             .platform
             .frame_pacer
@@ -1661,7 +1675,7 @@ fn advance_in_game_runtime_mode(
         startup_admitted,
         frame_stepping,
         paused: state.match_state.paused(),
-        scenario_paused: scenario_paused && !replaying,
+        scenario_paused: (scenario_paused || ra2hd_clip_wait) && !replaying,
         menu_open: state.match_state.match_presentation.in_game_menu.is_open(),
         session_mode: state.match_state.session_mode(),
         pacer_timing_admits,

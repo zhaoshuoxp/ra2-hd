@@ -247,6 +247,9 @@ const APP_STATE_TAKERS: &[(&str, usize)] = &[
     // RA2 HD fork: the mission run's trigger log and outcome exit, as the
     // trainer's test switch (topic 30).
     ("app/ra2hd_mission_run.rs", 3),
+    // RA2 HD fork: a campaign result's wait for its radar movie, at the
+    // outcome router (topic 47).
+    ("app/ra2hd_movie_waits.rs", 1),
     // RA2 HD fork: the trainer's test switch, as `spawn_camera_pan` (topic 29).
     ("app/ra2hd_trainer_test.rs", 13),
     ("app/shell_campaign.rs", 6),
@@ -742,6 +745,8 @@ const KEPT_STATICS: &[(&str, &str, usize, Why)] = &[
 #[rustfmt::skip]
 const STATICS_TO_REMOVE: &[(&str, &str, usize, Why)] = &[
     // RA2 HD fork: PROGRESS, as `spawn_camera_pan` NEXT_SHOT (topic 29).
+    // RA2 HD fork: WAITS, the campaign movie waits (topic 47).
+    ("app/ra2hd_movie_waits.rs", "Mutex", 1, PLAY_STATE), // WAITS: `MatchPresentationState`
     ("app/ra2hd_trainer_test.rs", "Mutex", 1, PLAY_STATE), // PROGRESS: the spawn test switches' state
     ("app/spawn_camera_pan.rs", "Atomic*", 1, PLAY_STATE), // NEXT_SHOT: the spawn test switches' state
     ("i18n/mod.rs", "Atomic*", 3, PLAY_STATE), // `Strings`

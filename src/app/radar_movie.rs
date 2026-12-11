@@ -134,6 +134,16 @@ impl RadarMovies {
         self.playing.as_ref().map(MoviePlayback::surface)
     }
 
+    /// RA2 HD fork (topic 47): a pausing clip heads the queue and has not
+    /// started, for `ra2hd_movie_waits`.
+    pub(crate) fn ra2hd_pausing_head_waits(&self) -> bool {
+        self.playing.is_none()
+            && self
+                .queue
+                .front()
+                .is_some_and(|movie| movie.pause_simulation)
+    }
+
     pub(crate) const fn scenario_hold(&self) -> bool {
         self.scenario_hold
     }

@@ -140,6 +140,8 @@ pub(crate) mod ra2hd_mission_run;
 pub(crate) mod ra2hd_trainer_strip;
 // RA2 HD fork: movie subtitles in the language in use (topic 42).
 pub(crate) mod ra2hd_movie_subtitles;
+// RA2 HD fork: a campaign result waits for its radar movie and lines (topic 47).
+pub(crate) mod ra2hd_movie_waits;
 pub(crate) mod random_map_file;
 #[cfg(all(test, tests_app))]
 mod random_map_lifecycle_tests;

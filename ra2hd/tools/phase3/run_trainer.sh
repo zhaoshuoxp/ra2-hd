@@ -8,6 +8,7 @@
 #                            DIFF_HUMAN=0|1|2, SEED=, GAME_SPEED=)
 #   HD=1|0                   HD art (default 1); LANG_TAG=en|zh-CN|zh-TW
 #   HIDDEN_SIZE=WxH, ZOOM=N  window size and zoom; NOMOD=1 plays without the mod
+#   SKIP_MOVIES=0            play movies (default 1: every movie ends at once)
 #   SKIRMISH_SIDE=<country>  the skirmish player's country (0 America, 9 Yuri)
 set -euo pipefail
 eval "$(python3 "$(dirname "$0")/../ra2hd_paths.py" --shell)"  # RA2HD_* paths (ra2hd/config.toml)
@@ -66,7 +67,7 @@ else
 fi
 start=$(date +%s)
 (cd "$out" && env VERA20K_SPAWN_HIDDEN_WINDOW=1 VERA20K_SPAWN_HIDDEN_SIZE="${HIDDEN_SIZE:-1920x1080}" \
-  VERA20K_SPAWN_SKIP_MOVIES=1 VERA20K_SPAWN_LEAVE_AT_FRAME="$leave" VERA20K_SPAWN_FRAME_COST=1 \
+  VERA20K_SPAWN_SKIP_MOVIES="${SKIP_MOVIES:-1}" VERA20K_SPAWN_LEAVE_AT_FRAME="$leave" VERA20K_SPAWN_FRAME_COST=1 \
   VERA20K_SPAWN_SHOT_FRAMES="$shots" VERA20K_RA2HD_TRAINER_SCRIPT="$script" ${EXTRA_ENV:-} \
   "$bin" -SPAWN > stdout.log 2>&1) || echo "exit status $?" > "$out/exit.txt"
 echo "wall_seconds=$(( $(date +%s) - start ))" >> "$out/exit.txt"

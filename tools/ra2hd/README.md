@@ -1055,6 +1055,55 @@ Each topic: what it is for, where it lives, and how to check it still works.
     program. Red Alert 2 Mode's `expand90.mix` is a link inside the app
     and a copy in the Windows folder (a zip keeps no links there).
 
+47. **Campaign movie waits, the campfire, the trainer pop-up and HD unit
+    gaps** (phase 4,
+    owner 2026-12-10). `app/ra2hd_movie_waits.rs`, with one hook each in
+    `match_runtime/sim_tick.rs`:
+    - A campaign mission's result waits for its radar movie and voice
+      lines. The outcome router (`drive_local_player_outcome_exit`) leaves
+      the published result alone while a radar movie is queued or playing,
+      or a voice line plays or is queued, for at most 90 s; the original
+      game's teardown cut them (RA2 Allied 3: the President's radar movie,
+      20 s, was cut 14 s in; now the mission ends at 27.5 s, once it and
+      the lines are done). Skirmish and network matches route as before.
+    - A pausing radar movie stops a campaign world from its request. The
+      original game takes the clip's scenario pause only when the clip
+      starts (`0x00657C24`), after the radar has opened for it, so the
+      world ran on for a few seconds and a trigger timer could end first
+      (YR Allied 1: the time shift and the new map came while "the time
+      machine has enough power" still played). The runtime pass takes no
+      world frame while such a clip heads the queue unstarted
+      (`RadarMovies::ra2hd_pausing_head_waits`, at most 10 s); the radar
+      keeps opening, as it does under the scenario pause.
+    - The trainer's pop-up buttons draw with no depth test
+      (`presentation/render/draw_passes.rs`), as the rest of the screen
+      chrome does: the battlefield's buildings left their depth under them.
+    - HD voxel pictures of two guns `presentation/instances/hd_units.rs`
+      keeps on their voxels, from `instances/ra2hd_hd_units.rs` (one hook
+      each in `instances/units.rs`, `ModelFacts::ra2hd_gun_pictures`):
+      the Soviet Flak Track `HTK`, an offset turret (`TurretOffset=-80`)
+      with a barrel, draws its picture while the barrel rests (Unlimbo
+      pitches a unit's barrel by `FireAngle=`, default 8: one of the 32
+      steps, and no unit turns it again; a pitched barrel moves off the
+      offset turret, which no picture shows); the Gattling Tank's turret
+      `YTNKTUR`, whose HVA spins it over two frames, draws its picture
+      too (the spin stops, owner's choice).
+    - The RA2 art INI (mod data, `hd_art/ini/art.ini`) takes the Yuri's
+      Revenge pictures of 22 sections whose RA2 frames differ a little
+      (the conversion skipped them): the Psychic Sensor `NAPSIS`, the
+      Cloning Vats `NACLON` (with their active anims), the ammo crates
+      `AMMO01` and the civilian landmarks `CAWASH01` (White House),
+      `CAWASH14`, `CAWASH15`, `CAWASH19`, `CACHIG05`, `CACHIG06`,
+      `CACOLO01`, `CAMEX01`, `CAMIAM08`, `CAPARS11`, `CARUS03`, `CASTL04`.
+      Frame counts match; `make_art_additions.py` rebuilt the additions.
+    - The RA2 campfire `CAMSC06A` (and its theater letters `CT`, `CU`,
+      `CN`) is mod data only: HD re-rendered its stones and logs on every
+      frame, which flickered. `ra2hd/tools/phase2/fix_anim_wobble.py
+      --one-state --min 99 --retail <SHP> <palette>` copies frame 0's still
+      pixels (2195 at 2x, 8739 at 4x) into frames 1-3 of each picture.
+    - `ra2hd/tools/phase3/run_trainer.sh` takes `SKIP_MOVIES=0` to play
+      movies in a hidden run (by default every movie still ends at once).
+
 ## Syncing with upstream
 
 `tools/ra2hd/sync_upstream.sh` does the routine part. The fork takes

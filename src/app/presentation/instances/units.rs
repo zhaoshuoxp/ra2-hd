@@ -1064,6 +1064,21 @@ pub(crate) fn unit_visitor<'a>(
                                     super::hd_units::gun_pictures(hd, voxel, index, turret_offset)
                                 })?
                             }),
+                            // RA2 HD fork (tools/ra2hd/README.md, topic 47): the
+                            // gun pictures `gun_pictures` turns down.
+                            ra2hd_gun_pictures: hd_voxels.zip(voxel).and_then(|(hd, voxel)| {
+                                let guns = object_draws_turret_parts(model_object, turret_index);
+                                let indexed = object_indexed_turret_count(model_object) > 0;
+                                let index = indexed.then_some(turret_index);
+                                guns.then(|| {
+                                    super::ra2hd_hd_units::gun_pictures(
+                                        hd,
+                                        voxel,
+                                        index,
+                                        turret_offset,
+                                    )
+                                })?
+                            }),
                         }
                     });
                 let (anim_frame, turret_frame) = animation_frames_of(
@@ -1252,7 +1267,18 @@ pub(crate) fn unit_visitor<'a>(
                     };
                     // Turret unit: emit body, turret, and barrel as separate sprites.
                     let gun_step = crate::render::vxl_raster::voxel_facing_step_u16(turret_facing);
-                    let pictures = body_picture.zip(picture(model.gun_pictures, gun_step));
+                    // RA2 HD fork (tools/ra2hd/README.md, topic 47): the gun
+                    // pictures `gun_pictures` turns down (`ra2hd_hd_units`).
+                    let barrel_pitch =
+                        crate::render::vxl_raster::voxel_facing_step_u16(barrel_elevation) as i8 - 8;
+                    let guns = model.gun_pictures.or(model
+                        .ra2hd_gun_pictures
+                        .filter(|guns| {
+                            !guns.at_rest_only
+                                || super::ra2hd_hd_units::barrel_rests(barrel_pitch)
+                        })
+                        .map(|guns| guns.pictures));
+                    let pictures = body_picture.zip(picture(guns, gun_step));
                     emit_turret_unit_sprites(
                         pictures,
                         no_shadow,
@@ -1687,6 +1713,9 @@ struct ModelFacts {
     /// (`hd_units`).
     body_pictures: Option<usize>,
     gun_pictures: Option<usize>,
+    /// RA2 HD fork (topic 47): the gun pictures `gun_pictures` turns down
+    /// (`ra2hd_hd_units`).
+    ra2hd_gun_pictures: Option<super::ra2hd_hd_units::GunPictures>,
 }
 
 /// How an object's body is drawn this frame.

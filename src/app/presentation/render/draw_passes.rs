@@ -1559,7 +1559,9 @@ pub(super) fn dispatch_draw_passes(
     }
     // RA2 HD fork (tools/ra2hd/README.md, topic 29): the trainer's pop-up
     // buttons above the bar, from the bar's chrome, over the frame since
-    // the bar's surface ends at its strip; the tooltips go over them.
+    // the bar's surface ends at its strip; the tooltips go over them. They
+    // take no depth test (topic 47): the battlefield's buildings left their
+    // depth under them, which hid buttons behind tall neutral buildings.
     {
         let chrome = crate::app::presentation::sidebar_render::current_sidebar_chrome(
             match_state,
@@ -1576,7 +1578,7 @@ pub(super) fn dispatch_draw_passes(
                 Some(&atlas.texture)
             }
         });
-        draw_pooled_ui(
+        draw_pooled_ui_passthrough(
             &mut pass,
             &renderer.batch_renderer,
             pool,
