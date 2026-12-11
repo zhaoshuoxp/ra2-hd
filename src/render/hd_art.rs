@@ -121,7 +121,10 @@ pub(crate) fn pack_subdir(name: &str) -> Option<PathBuf> {
 }
 
 fn load_reference_palette(dir: &Path) -> Option<Vec<u8>> {
-    let bytes = std::fs::read(dir.join("reference.pal")).ok()?;
+    let bytes = std::fs::read(dir.join("reference.pal"))
+        .ok()
+        // RA2 HD fork (topic 43): the public mod ships no retail palette.
+        .or_else(crate::render::ra2hd_reference_palette::bytes)?;
     if bytes.len() < 768 {
         return None;
     }

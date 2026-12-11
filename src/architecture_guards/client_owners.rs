@@ -717,6 +717,9 @@ const KEPT_STATICS: &[(&str, &str, usize, Why)] = &[
     // RA2 HD fork: PACK, the HD movie pack's manifest, read once from the
     // folder found at start (topic 35).
     ("render/ra2hd_movies/mod.rs", "OnceLock", 1, PROCESS_INPUT),
+    // RA2 HD fork: PALETTE, the game's unittem.pal the HD pack was made
+    // against, taken once from the game folder the process plays (topic 43).
+    ("render/ra2hd_reference_palette.rs", "OnceLock", 1, PROCESS_INPUT),
     ("render/text_audit.rs", "LazyLock", 1, LOG_ONCE),
     ("render/text_engine/fonts.rs", "other", 1, BUILT_ONCE),
     ("render/text_engine/web_fonts.rs", "Atomic*", 1, NO_RECEIVER),

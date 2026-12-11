@@ -68,6 +68,8 @@ pub(crate) mod ra2hd_loading_wide;
 // RA2 HD fork, phase 3: the mission browser's picture (topic 34).
 pub(crate) mod ra2hd_mission_preview;
 pub(crate) mod ra2hd_movies;
+// RA2 HD fork, phase 4: the HD pack's palette from the game (topic 43).
+pub(crate) mod ra2hd_reference_palette;
 pub(crate) mod ra2hd_result_banner;
 pub(crate) mod ra2hd_shell_art;
 pub(crate) mod hd_voxel;

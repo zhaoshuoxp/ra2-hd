@@ -262,8 +262,14 @@ Done 2026-12-10 by the owner-approved list, `docs/phase4-cleanup-inventory.md`
   Microsoft YaHei. Fork topic 40 (`b46bb2dd2`); comparison sheet
   `phase4/work/p1-cjk-face-sheet.png`. Owner confirmed on Windows
   (2026-12-10); P1 done.
-- Still open: whether first run reads the game folder in place or copies
-  it.
+- Decided (owner, 2026-12-10, P6): first run reads the game folder in
+  place (nothing copied; patch-generated files go into the mod's own
+  folder); the Windows `vera20k.exe` is built by a GitHub Actions
+  Windows runner (Actions turned back on only for that one manually
+  started workflow, asking the owner each time); volumes are 7z volumes
+  (`.7z.001`...), store only, about 1.9 GB each. README front page in
+  Simplified Chinese (`README.md`), English in `README.en.md`
+  (`3bd3d8bfb`, pushed to `main`).
 
 ## Acceptance
 

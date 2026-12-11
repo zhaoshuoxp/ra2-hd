@@ -372,6 +372,8 @@ pub(crate) fn bind_rules_art_metadata(
     crate::rules::art_problems::begin();
     let mut art = crate::rules::art_data::ArtRegistry::from_ini(fixed_art);
     adopt_game_folder_pictures(&mut art, assets, theater_ext, theater_name);
+    // RA2 HD fork (topic 43): the HD pack's reference palette from the game.
+    crate::render::ra2hd_reference_palette::remember(assets);
     // RA2 HD fork, phase 2 (W2.2): one mod for every theater.
     let dropped = art.drop_pictures_the_theater_lacks(theater_name, |file| assets.contains(file));
     if !dropped.is_empty() {

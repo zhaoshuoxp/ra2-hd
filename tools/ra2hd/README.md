@@ -989,6 +989,27 @@ Each topic: what it is for, where it lives, and how to check it still works.
     Some("Good morning, Commander.")` with `--language en` on a Chinese
     install.
 
+43. **The HD mod's retail-derived files from the player's game** (phase 4,
+    P6, owner 2026-12-10: the public edition ships no retail bytes and
+    reads the game folder in place). The mod's `art.ini` / `artmd.ini`
+    were the retail INIs with `Picture=` / `PictureSize=` lines right
+    after section headers; the mod now also holds those lines alone,
+    `hd_art/ini/art.ini` and `hd_art/ini/artmd.ini`
+    (`ra2hd/tools/phase4/make_art_additions.py`, which checks they give the
+    mod's file back byte for byte), and when the mod does not ship the INI
+    itself they go back after the same headers of the player's INI as it
+    is read (`rules/ra2hd_art_additions.rs`, one hook in
+    `retail_sources::select_physical_ini`). Only VERA's drawing keys are
+    added, which no agreement compares. The HD pack's `reference.pal` was
+    a copy of the game's `unittem.pal`: without it the pack reads the
+    game's own, taken at the art load when its SHA-256 is the one the pack
+    was made against (`render/ra2hd_reference_palette.rs`, hooks in
+    `hd_art::load_reference_palette` and
+    `init_helpers::bind_rules_art_metadata`). A mod without `art.ini`,
+    `artmd.ini` and `reference.pal` reads the same bytes (271348 and 371889)
+    and draws the same openings of ALL01T and ALL01UMD (differences at the
+    level of two runs of the same mod).
+
 ## Syncing with upstream
 
 `tools/ra2hd/sync_upstream.sh` does the routine part. The fork takes

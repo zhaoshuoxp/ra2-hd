@@ -276,6 +276,8 @@ pub mod prerequisite;
 pub mod process_owner;
 pub mod projectile_type;
 pub mod radar_event_config;
+// RA2 HD fork, phase 4: the HD mod's art as additions to retail (topic 43).
+pub(crate) mod ra2hd_art_additions;
 #[cfg(all(test, tests_rules_o_z))]
 mod radial_indicator_tests;
 pub mod recoil;

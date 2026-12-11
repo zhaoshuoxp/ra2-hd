@@ -159,6 +159,16 @@ fn select_physical_ini(assets: &AssetManager, name: &str) -> Result<SelectedIni,
     let selected = assets
         .resolve_ref(name)
         .ok_or_else(|| format!("retail INI {name} is unavailable"))?;
+    // RA2 HD fork (topic 43): the HD mod's picture lines over the player's
+    // own art INI.
+    if let Some(bytes) = crate::rules::ra2hd_art_additions::with_additions(assets, name, selected.bytes)
+    {
+        let selected = AssetResolutionRef {
+            bytes: &bytes,
+            ..selected
+        };
+        return parse_physical_ini(name, selected);
+    }
     parse_physical_ini(name, selected)
 }
 
