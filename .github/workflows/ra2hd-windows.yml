@@ -21,6 +21,43 @@ jobs:
       - name: Check out with LF line endings
         run: git config --global core.autocrlf false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # RA2HD.cmd runs the setup on a first run and when the package's program
+      # is another build than the play folder's (an upgrade unpacked over an
+      # older package), and not otherwise. Checked here with stand-ins, since
+      # only a Windows machine runs it: hostname.exe and whoami.exe as the
+      # programs, and a setup that copies the program as playable.ps1 does.
+      - name: Check RA2HD.cmd's upgrade step
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'RA2HD cmd (test)'
+          New-Item -ItemType Directory -Force (Join-Path $root 'windows') | Out-Null
+          Copy-Item ra2hd\packaging\windows\RA2HD.cmd $root
+          Copy-Item $env:SystemRoot\System32\hostname.exe (Join-Path $root 'windows\vera20k.exe')
+          @'
+          $here = Split-Path -Parent $MyInvocation.MyCommand.Path
+          $out = Join-Path (Split-Path -Parent $here) 'RA2HD-Play'
+          New-Item -ItemType Directory -Force $out | Out-Null
+          Copy-Item (Join-Path $here 'vera20k.exe') (Join-Path $out 'RA2HD.exe.new') -Force
+          Move-Item (Join-Path $out 'RA2HD.exe.new') (Join-Path $out 'RA2HD.exe') -Force
+          if (-not (Test-Path (Join-Path $out 'VERA.INI'))) { Set-Content (Join-Path $out 'VERA.INI') '[Paths]' }
+          Add-Content (Join-Path $out 'setup.log') 'ran'
+          '@ | Set-Content (Join-Path $root 'windows\playable.ps1')
+          function Start-Package([int]$expected, [string]$what) {
+            & (Join-Path $root 'RA2HD.cmd')
+            if ($LASTEXITCODE -ne 0) { throw "$what`: RA2HD.cmd exit $LASTEXITCODE" }
+            $ran = @(Get-Content (Join-Path $root 'RA2HD-Play\setup.log')).Count
+            if ($ran -ne $expected) { throw "$what`: the setup ran $ran times, expected $expected" }
+            $a = (Get-FileHash (Join-Path $root 'windows\vera20k.exe')).Hash
+            $b = (Get-FileHash (Join-Path $root 'RA2HD-Play\RA2HD.exe')).Hash
+            if ($a -ne $b) { throw "$what`: the play folder's program is not the package's" }
+            Write-Host "$what`: ok"
+          }
+          Start-Package 1 'first run'
+          Start-Package 1 'second run'
+          Copy-Item $env:SystemRoot\System32\whoami.exe (Join-Path $root 'windows\vera20k.exe') -Force
+          Start-Package 2 'a newer package over it'
+          Start-Package 2 'the run after'
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
           toolchain: stable

@@ -32,8 +32,9 @@ while [ $# -gt 0 ]; do
   esac
 done
 out="${1:-$HOME/RA2HD-Phase2}"
-mod="${RA2HD_MOD:-$(python3 "$repo/ra2hd/tools/ra2hd_paths.py" mod)}"
+mod=""
 if [ "$with_mod" = 1 ]; then
+  mod="${RA2HD_MOD:-$(python3 "$repo/ra2hd/tools/ra2hd_paths.py" mod)}"
   [ -d "$mod/hd_art" ] || { echo "no mod at $mod" >&2; exit 1; }
 fi
 

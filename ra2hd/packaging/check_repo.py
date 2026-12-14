@@ -1,6 +1,6 @@
 """Refuse files the RA2 HD repository must not carry.
 
-    python3 ra2hd/packaging/check_repo.py [--base v0.4.7]
+    python3 ra2hd/packaging/check_repo.py [--base v0.5.0]
 
 Checks every file the fork adds or changes against the upstream release it
 is based on (`git diff --name-only <base>`), plus staged and untracked,
@@ -40,7 +40,7 @@ def git(*args):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--base', default='v0.4.7', help='the upstream release the fork is based on')
+    ap.add_argument('--base', default='v0.5.0', help='the upstream release the fork is based on')
     a = ap.parse_args()
     os.chdir(git('rev-parse', '--show-toplevel').strip())
     names = set(git('diff', '--name-only', '--diff-filter=AMR', a.base).split('\n'))

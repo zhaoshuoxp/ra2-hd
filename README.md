@@ -36,12 +36,13 @@ Electronic Arts 无关，也未获其认可。
 
 ## 安装
 
-1. 从 [releases 页面](https://github.com/zhaoshuoxp/ra2-hd/releases)下载：
-   - 你的系统对应的程序：`RA2HD-1.0.0-macOS-arm64.zip`（Apple Silicon）或
-     `RA2HD-1.0.0-Windows-x64.zip`；
-   - 高清美术分卷 `RA2HD-1.0.0-Mod.7z.001`、`.002` ……，两个系统共用，需要全部下载；
-   - 可选的高清过场动画分卷 `RA2HD-1.0.0-Movies.7z.001` ……；
-   - `SHA256SUMS.txt`，用来校验下载的文件。
+1. 下载：
+   - 你的系统对应的程序，在[最新的 release](https://github.com/zhaoshuoxp/ra2-hd/releases/latest)：
+     `RA2HD-1.1.0-macOS-arm64.zip`（Apple Silicon）或 `RA2HD-1.1.0-Windows-x64.zip`；
+   - 高清美术分卷 `RA2HD-1.0.0-Mod.7z.001` ～ `.004`，两个系统共用，需要全部下载。它们自 1.0.0
+     起没有变化，仍在 [v1.0.0 release](https://github.com/zhaoshuoxp/ra2-hd/releases/tag/v1.0.0)；
+   - 可选的高清过场动画分卷 `RA2HD-1.0.0-Movies.7z.001` ～ `.003`，同样在 v1.0.0 release；
+   - 两个 release 各自的 `SHA256SUMS.txt`，用来校验下载的文件。
 2. 新建一个文件夹（例如 `D:\RA2HD` 或 `~/RA2HD`），把下面三样放在里面、互相并列：
 
    ```text
@@ -74,6 +75,16 @@ Electronic Arts 无关，也未获其认可。
 
 设置、存档和日志在 Windows 上位于 `RA2HD-Play`，在 macOS 上位于
 `~/Library/Application Support/RA2HD`。
+
+### 从 1.0.0 升级
+
+只需要换程序，`RA2HD-Mod` 和 `RA2HD-Movies` 保持不动，设置会自动沿用。
+
+- **macOS**：用新的 `RA2HD.app` 替换旧的，再运行一次上面的 `xattr` 命令。
+- **Windows**：把新的 zip 解压覆盖到原来的 `RA2HD-Windows` 文件夹（不要删除其中的 `RA2HD-Play`），
+  然后双击一次 `RA2HD.cmd`：它会把新程序换进 `RA2HD-Play`，之后桌面快捷方式启动的就是新版本。
+
+1.0.0 的存档在 1.1.0 里不保证能读取。
 
 ## 从源码编译
 

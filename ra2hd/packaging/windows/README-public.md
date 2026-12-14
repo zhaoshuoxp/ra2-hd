@@ -9,16 +9,24 @@ of Red Alert 2 and Yuri's Revenge); the game folder is read where it is and
 nothing in it is changed.
 
 1. Put these three side by side in one folder, e.g. `D:\RA2HD`:
-   - `RA2HD-Windows` (this folder, from `RA2HD-1.0.0-Windows-x64.zip`);
+   - `RA2HD-Windows` (this folder, from `RA2HD-1.1.0-Windows-x64.zip`);
    - `RA2HD-Mod` (the HD mod: open `RA2HD-1.0.0-Mod.7z.001` with 7-Zip
-     and extract it there);
-   - `RA2HD-Movies` (the HD movies, optional: `RA2HD-1.0.0-Movies.7z.001`).
+     and extract it there; the volumes are the v1.0.0 release's, unchanged);
+   - `RA2HD-Movies` (the HD movies, optional: `RA2HD-1.0.0-Movies.7z.001`,
+     in the v1.0.0 release too).
 2. Double-click `RA2HD.cmd`. The first time it looks for the game folder
    (EA App, Steam, Origin, CD installs) and asks; choose **No** to pick
    another folder (the one with `ra2.mix` and `ra2md.mix`). It then makes
    `RA2HD-Play` and a desktop shortcut `RA2HD`, and starts the game.
 3. After that, start the game from the shortcut or `RA2HD.cmd`. Settings,
    saves and logs stay in `RA2HD-Play`.
+
+Upgrading from RA2 HD 1.0.0: unpack this package over the old
+`RA2HD-Windows` folder (keep `RA2HD-Play` in it; `RA2HD-Mod` and
+`RA2HD-Movies` stay as they are), then double-click `RA2HD.cmd` once. It
+puts the new program into `RA2HD-Play` and keeps your settings and game
+folder; the desktop shortcut then starts the new version. Saves from 1.0.0
+may not load.
 
 To use another game folder later:
 

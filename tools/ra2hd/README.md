@@ -1081,7 +1081,15 @@ Each topic: what it is for, where it lives, and how to check it still works.
     hand; `ra2hd/packaging/build_release.sh` writes the release files
     (the app zip, the Windows zip, 1900 MiB 7z volumes of the mod and the
     movies, `SHA256SUMS.txt`) and refuses a mod that still holds a game
-    file. `VERSION` in `util/ra2hd_app.rs` names them.
+    file. `VERSION` in `util/ra2hd_app.rs` names them. A release whose
+    art and movies did not change carries the two programs alone
+    (`build_release.sh --programs-only`) and its notes link to the
+    volumes of the release that has them: 1.1.0 plays 1.0.0's. An upgrade
+    on Windows is the new package unpacked over the old one: `RA2HD.cmd`
+    runs the setup again when the package's program differs in size or
+    time from the play folder's, which replaces the program and keeps the
+    rest; the workflow checks that step with stand-in programs before it
+    builds, since only a Windows machine runs it.
 
 45. **RA2 HD's name, version and icon** (phase 4, P6, owner 2026-12-10).
     `BUILD_STAMP` (the main menu's version line, the status screen,
@@ -1428,6 +1436,20 @@ problem), often differently.
     29), and the version 1.1.0 (topic 45: `ra2hd_app::VERSION` and the
     splash's `BUILD_STAMP`). The whole library suite again, 11940
     passed, 0 failed, 956 ignored; shell captures of the Options pages
-    and the skirmish Game Options box show no cheat box and no gap. The
-    READMEs' download names and the release notes still describe 1.0.0:
-    they change when 1.1.0 is published.
+    and the skirmish Game Options box show no cheat box and no gap.
+  - The 1.1.0 release (2026-12-13): programs only. The v1.0.0 release's
+    mod and movie volumes were downloaded and their hashes checked; the
+    mod is byte for byte the full edition's without the three files taken
+    from the game (art.ini, artmd.ini, the reference palette), the movie
+    pack the same files. With them unpacked beside the 1.1.0 app as the
+    public edition lays them out, on a copy of a 1.0.0 data folder: the
+    config.toml import, the mod link moved to `RA2HD-Mod`, the art
+    additions over the game's own art.ini (665 sections in Red Alert 2
+    Mode, 888 in Yuri's Revenge), the 136 HD movies and the zh-CN text
+    found, the main menu reached, no error in the log; a hidden skirmish
+    with that mod draws HD art, and fidelity is identical over 3100
+    ticks with it on and off. So the release notes
+    (`ra2hd/docs/release-notes-v1.1.0.md`) and the READMEs link to
+    v1.0.0's volumes. New with it: `--programs-only`, `RA2HD.cmd`'s
+    upgrade step and its check in the Windows workflow (topic 44), and
+    `build_app.sh --no-mod` no longer reads the mod's path.

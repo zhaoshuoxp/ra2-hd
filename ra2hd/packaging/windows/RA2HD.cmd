@@ -6,7 +6,19 @@ setlocal
 set "here=%~dp0"
 rem Since VERA20K v0.5.0 the play folder's VERA.INI holds the game folder too
 rem (a folder from RA2 HD 1.0.0 also has config.toml, which the game imports once).
-if not exist "%here%RA2HD-Play\VERA.INI" (
+set "setup="
+if not exist "%here%RA2HD-Play\VERA.INI" set "setup=1"
+rem A newer package unpacked over an older one (1.1.0 over 1.0.0): the play
+rem folder still holds the old program. playable.ps1 copies the package's
+rem program with its size and time, so a difference in either means the
+rem package's is another build; the setup then replaces the program and keeps
+rem the settings, the saves and the game folder.
+set "new="
+set "old="
+for %%A in ("%here%windows\vera20k.exe") do set "new=%%~zA %%~tA"
+for %%A in ("%here%RA2HD-Play\RA2HD.exe") do set "old=%%~zA %%~tA"
+if not "%new%"=="%old%" set "setup=1"
+if defined setup (
   powershell -NoProfile -ExecutionPolicy Bypass -File "%here%windows\playable.ps1"
   if errorlevel 1 (
     echo.

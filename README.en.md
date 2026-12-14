@@ -43,12 +43,16 @@ Online and LAN play come from VERA20K and have not been tested with the HD art.
 
 ## Install
 
-1. Download from the [releases page](https://github.com/zhaoshuoxp/ra2-hd/releases):
-   - the program for your system: `RA2HD-1.0.0-macOS-arm64.zip` (Apple Silicon) or
-     `RA2HD-1.0.0-Windows-x64.zip`;
-   - every HD art volume, `RA2HD-1.0.0-Mod.7z.001`, `.002`, ..., shared by both systems;
-   - optionally the HD movie volumes, `RA2HD-1.0.0-Movies.7z.001`, ...;
-   - `SHA256SUMS.txt`, to check the downloads.
+1. Download:
+   - the program for your system, from the
+     [latest release](https://github.com/zhaoshuoxp/ra2-hd/releases/latest):
+     `RA2HD-1.1.0-macOS-arm64.zip` (Apple Silicon) or `RA2HD-1.1.0-Windows-x64.zip`;
+   - every HD art volume, `RA2HD-1.0.0-Mod.7z.001` to `.004`, shared by both systems. They are
+     unchanged since 1.0.0 and stay in the
+     [v1.0.0 release](https://github.com/zhaoshuoxp/ra2-hd/releases/tag/v1.0.0);
+   - optionally the HD movie volumes, `RA2HD-1.0.0-Movies.7z.001` to `.003`, in the v1.0.0
+     release too;
+   - each release's `SHA256SUMS.txt`, to check the downloads.
 2. Make one folder (e.g. `D:\RA2HD` or `~/RA2HD`) and put these side by side in it:
 
    ```text
@@ -84,6 +88,19 @@ Online and LAN play come from VERA20K and have not been tested with the HD art.
 
 Settings, saves and logs live in `RA2HD-Play` on Windows and in
 `~/Library/Application Support/RA2HD` on macOS.
+
+### Upgrading from 1.0.0
+
+Only the program changes: leave `RA2HD-Mod` and `RA2HD-Movies` where they are. Your settings
+carry over.
+
+- **macOS**: replace the old `RA2HD.app` with the new one and run the `xattr` command above
+  once more.
+- **Windows**: unpack the new zip over the old `RA2HD-Windows` folder (keep the `RA2HD-Play`
+  folder in it), then double-click `RA2HD.cmd` once: it puts the new program into
+  `RA2HD-Play`, and the desktop shortcut starts the new version from then on.
+
+Saves from 1.0.0 may not load in 1.1.0.
 
 ## Build from source
 
