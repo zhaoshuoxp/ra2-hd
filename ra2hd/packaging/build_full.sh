@@ -19,7 +19,7 @@
 #
 # --game: a retail Yuri's Revenge folder (ra2.mix, ra2md.mix).
 # --windows-exe: the Windows program (ra2hd-windows.yml's vera20k.exe).
-# --program: the macOS program (default: target/release/vera20k).
+# --program: the macOS program (default: target/shipping/vera20k).
 # --mod: a packed mod (expandmd90.mix); default: the `mod` path of
 #   ra2hd/config.toml, packed by repack_mod.py when it is loose.
 # Movies: the `movies` path of ra2hd/config.toml.
@@ -62,7 +62,7 @@ copy_mod() {  # copy_mod DEST: the packed mod without Finder litter
 }
 
 # macOS: one app.
-RA2HD_MOD="$mod" RA2HD_PROGRAM="${program:-$repo/target/release/vera20k}" \
+RA2HD_MOD="$mod" RA2HD_PROGRAM="${program:-$repo/target/shipping/vera20k}" \
   "$repo/tools/ra2hd/build_app.sh" --no-build --no-mod "$out"
 res="$out/RA2HD.app/Contents/Resources"
 copy_mod "$res/Mods/RA2HD"

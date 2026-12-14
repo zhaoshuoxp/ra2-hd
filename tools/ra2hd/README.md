@@ -1453,3 +1453,13 @@ problem), often differently.
     v1.0.0's volumes. New with it: `--programs-only`, `RA2HD.cmd`'s
     upgrade step and its check in the Windows workflow (topic 44), and
     `build_app.sh --no-mod` no longer reads the mod's path.
+  - 1.1.0's programs are built with upstream's `shipping` profile, no
+    longer `--release` (owner's question, 2026-12-13): `build_app.sh`
+    with fat LTO, the Windows workflow with thin LTO, as upstream's
+    Release workflow builds for Windows. Measured on the Mac, the dense
+    scene to frame 4500, hidden at 2560x1600, HD art on, three runs
+    each, medians: `fast` 0.456 ms a tick and 4.36 ms a frame,
+    `--release` 0.417 and 4.16, `shipping` 0.385 and 3.84 (8% under
+    `--release`); the three runs of each do not overlap the others'.
+    The per-tick digests of the `shipping`, `--release` and `fast`
+    programs are the same over 3100 ticks. Not measured on Windows.

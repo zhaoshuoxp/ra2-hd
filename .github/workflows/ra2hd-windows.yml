@@ -1,6 +1,9 @@
 # RA2 HD fork, phase 4 (topic 44): the public edition's prebuilt Windows
-# program, built the way ra2hd/packaging/bench/windows/build.ps1 builds it on
-# the owner's machine (a release build of the vera20k binary). Started by
+# program. Since RA2 HD 1.1.0 it is built with upstream's `shipping` profile
+# (Cargo.toml: optimized across every crate), with thin LTO as upstream's
+# Release workflow builds for Windows, which keeps the link inside a hosted
+# runner's time; ra2hd/packaging/bench/windows/build.ps1 on the owner's
+# machine still makes a plain release build. Started by
 # hand only: the repository keeps Actions off and turns them on for this
 # run alone (owner, 2026-12-10). The artifact is vera20k.exe, which
 # ra2hd/packaging/build_packages.sh puts into the Windows program package.
@@ -15,7 +18,7 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
-    timeout-minutes: 120
+    timeout-minutes: 180
     steps:
       # The embedded INI and text files keep their LF bytes.
       - name: Check out with LF line endings
@@ -64,15 +67,16 @@ jobs:
       - name: Build vera20k.exe
         env:
           VERA20K_COMMIT: ${{ github.sha }}
-        run: cargo build --release --bin vera20k
+          CARGO_PROFILE_SHIPPING_LTO: thin
+        run: cargo build --profile shipping --bin vera20k
       - name: Hash
         shell: pwsh
-        run: (Get-FileHash target\release\vera20k.exe -Algorithm SHA256).Hash | Tee-Object vera20k.exe.sha256
+        run: (Get-FileHash target\shipping\vera20k.exe -Algorithm SHA256).Hash | Tee-Object vera20k.exe.sha256
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: vera20k-windows-x64-${{ github.sha }}
           path: |
-            target/release/vera20k.exe
+            target/shipping/vera20k.exe
             vera20k.exe.sha256
           if-no-files-found: error
           retention-days: 30

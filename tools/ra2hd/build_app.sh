@@ -8,14 +8,16 @@
 # shared mod volumes unpacked into RA2HD-Mod beside it (src/util/ra2hd_app.rs,
 # phase 4, topic 44).
 #
-# Builds the release program (unless --no-build) and writes OUT_DIR/RA2HD.app
+# Builds the program (unless --no-build) with upstream's `shipping` profile,
+# whole-program optimization (Cargo.toml; since RA2 HD 1.1.0, about 8% less
+# time a frame than --release on the dense scene), and writes OUT_DIR/RA2HD.app
 # (default OUT_DIR: ~/RA2HD-Phase2): the program named RA2HD, which keeps its
 # data in ~/Library/Application Support/RA2HD (src/util/ra2hd_app.rs), and
-# the HD mod in Contents/Resources/Mods/RA2HD. A plain release build carries
+# the HD mod in Contents/Resources/Mods/RA2HD. A plain build carries
 # the languages and VERA's terrain inside the program, so nothing else is
 # needed. The mod is cloned (APFS copy-on-write), which costs no space.
 #
-# Environment: RA2HD_PROGRAM, the program to ship (default: target/release/
+# Environment: RA2HD_PROGRAM, the program to ship (default: target/shipping/
 # vera20k, which the build writes); RA2HD_MOD, the mod folder to ship (default: the `mod` path of
 # ra2hd/config.toml, see ra2hd/tools/ra2hd_paths.py).
 #
@@ -40,9 +42,9 @@ fi
 
 cd "$repo"
 if [ "$build" = 1 ]; then
-  cargo build --release --bin vera20k 2>&1 | tail -2
+  cargo build --profile shipping --bin vera20k 2>&1 | tail -2
 fi
-program="${RA2HD_PROGRAM:-$repo/target/release/vera20k}"
+program="${RA2HD_PROGRAM:-$repo/target/shipping/vera20k}"
 [ -x "$program" ] || { echo "no program at $program" >&2; exit 1; }
 
 stage="$out/.RA2HD.app.new"
