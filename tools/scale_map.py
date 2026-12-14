@@ -39,6 +39,36 @@ with `--ore-fields 3 --ore-radius 7`.
 scene: one human Boris and MCV, one neutral construction yard, and map-level
 `[AudioVisual]`/`[BORIS]` colour overrides. Its committed entry is
 `tests/maps/airstrike.map`; see `tests/maps/airstrike.md`.
+
+`--radiation` (with exactly two starts) writes the Phobos multi-radiation-type
+scene: a green Desolator variant on the stock weapon plus blue, violet and amber
+variants, each bound to a different `[RadiationTypes]` entry, with overlapping
+fields, a detonating site warhead and high-strength neutral targets. Its
+committed entry is `tests/maps/radiation.map`; see `tests/maps/radiation.md`.
+
+`--sw-sidebar` (with exactly two starts) writes the Phobos superweapon-sidebar
+scene: a human MCV and six engineers beside four neutral superweapon buildings
+and two power plants, with map-level Phobos and sidebar rules. The UIMD switch
+stays local; see `tests/maps/sw-sidebar.md`.
+
+`--ore-spawners` (with exactly two starts) writes the Phobos ore-spawner scene:
+three Tiberium-tree types on the same row, one stock control, one custom gem
+field, and one cell-suppressed particle. Its committed entry is
+`tests/maps/phobos-ore-spawners.map`; see `tests/maps/phobos-ore-spawners.md`.
+
+`--power-plant-enhancers` (with exactly two starts) writes the Phobos
+power-plant-enhancer scene: a human MCV and four engineers beside one neutral
+power plant and three neutral pillboxes that name it as their
+`PowerPlantEnhancer.PowerPlants`, with `Amount`, `Factor` and `MaxCount` keys.
+Capturing them shows the output steps; see
+`tests/maps/phobos-power-plant-enhancer.md`.
+
+`--airburst-splits` (with exactly two starts) writes the Phobos airburst and
+split scene: a human MCV, one Grizzly firing a `Splits=yes` projectile and one
+IFV firing an `Airburst=yes` projectile, each beside a high-strength Neutral
+target. The parent projectile uses the Dreadnought missile voxel (`DMISL`) and
+the child is a Kirov bomb (`ZBOMB`) with an elite Kirov (`KTSTLEXP`) explosion;
+see `tests/maps/phobos-airburst-splits.md`.
 """
 
 import argparse
@@ -161,6 +191,53 @@ def match_layout(
     return ore, trees
 
 
+def radiation_deso_variant(name: str, secondary: str, label: str) -> str:
+    """A Desolator-shaped infantry whose deploy weapon binds one RadType."""
+    return f'''
+[{name}]
+UIName=Name:DESO
+Name={label}
+Image=DESO
+Category=Soldier
+Primary=RadBeamWeapon
+Secondary={secondary}
+Prerequisite=NAHAND,RADAR
+CrushSound=InfantrySquish
+Strength=150
+Armor=plate
+TechLevel=8
+Pip=red
+Sight=6
+Speed=4
+Owner=Americans
+Cost=600
+Soylent=300
+Points=30
+IsSelectableCombatant=yes
+VoiceSelect=DesolatorSelect
+VoiceMove=DesolatorMove
+VoiceAttack=DesolatorAttackCommand
+VoiceFeedback=
+VoiceSpecialAttack=DesolatorMove
+DieSound=DesolatorDie
+Locomotor={{4A582744-9839-11d1-B709-00A024DDAFD1}}
+PhysicalSize=1
+MovementZone=Infantry
+ThreatPosed=20
+Deployer=yes
+DeployFire=yes
+ImmuneToRadiation=yes
+Bombable=yes
+AllowedToStartInMultiplayer=yes
+VeteranAbilities=STRONGER,FIREPOWER,ROF,SIGHT,FASTER
+EliteAbilities=SELF_HEAL,STRONGER,FIREPOWER,ROF
+Size=1
+Fearless=yes
+SelfHealing=yes
+Crushable=no
+'''
+
+
 def build_map(
     size: int,
     starts: int | None = None,
@@ -170,6 +247,11 @@ def build_map(
     ore_radius: float | None = None,
     battle: int | None = None,
     airstrike: bool = False,
+    radiation: bool = False,
+    sw_sidebar: bool = False,
+    ore_spawners: bool = False,
+    power_plant_enhancers: bool = False,
+    airburst_splits: bool = False,
 ) -> str:
     if cell_array_width is None:
         cell_array_width = 512 if size <= 256 else 1024
@@ -185,6 +267,31 @@ def build_map(
         raise ValueError('an airstrike map needs exactly two starts')
     if airstrike and battle is not None:
         raise ValueError('an airstrike map cannot also be a battle')
+    if radiation and starts != 2:
+        raise ValueError('a radiation map needs exactly two starts')
+    if radiation and battle is not None:
+        raise ValueError('a radiation map cannot also be a battle')
+    if radiation and airstrike:
+        raise ValueError('a radiation map cannot also be an airstrike map')
+    if sw_sidebar and starts != 2:
+        raise ValueError('a superweapon-sidebar map needs exactly two starts')
+    if sw_sidebar and (battle is not None or airstrike or radiation):
+        raise ValueError('a superweapon-sidebar map cannot also be a battle or colour scene')
+    if ore_spawners and starts != 2:
+        raise ValueError('an ore-spawner map needs exactly two starts')
+    if ore_spawners and (battle is not None or airstrike or radiation or sw_sidebar
+                         or power_plant_enhancers):
+        raise ValueError('an ore-spawner map cannot also be a battle or other scene')
+    if power_plant_enhancers and starts != 2:
+        raise ValueError('a power-plant-enhancer map needs exactly two starts')
+    if power_plant_enhancers and (battle is not None or airstrike or radiation or sw_sidebar
+                                  or ore_spawners):
+        raise ValueError('a power-plant-enhancer map cannot also be a battle or colour scene')
+    if airburst_splits and starts != 2:
+        raise ValueError('an airburst-splits map needs exactly two starts')
+    if airburst_splits and (battle is not None or airstrike or radiation or sw_sidebar
+                            or ore_spawners or power_plant_enhancers):
+        raise ValueError('an airburst-splits map cannot also be another scene')
     cells = bytearray()
     for y in range(1, 2 * size):
         for x in range(1, 2 * size):
@@ -203,6 +310,31 @@ def build_map(
             raise ValueError(f'{starts} starts on size {size} are {pitch:.1f} cells apart; '
                              f'a match base needs {MIN_PITCH}')
         ore, trees = match_layout(size, start_cells, pitch, ore_fields=ore_fields, ore_radius=ore_radius)
+        airburst_units = ()
+        if airburst_splits:
+            sx, sy = start_cells[0]
+            airburst_units = (
+                ('<human player>', 'AMCV', sx - 6, sy),
+                ('<human player>', 'MTNK', sx, sy + 2),
+                ('Neutral', 'HTNK', sx + 4, sy + 2),
+                ('<human player>', 'FV', sx, sy + 7),
+                ('Neutral', 'HTNK', sx + 4, sy + 7),
+            )
+            if not all(in_diamond(size, x, y) for _, _, x, y in airburst_units):
+                raise ValueError('an airburst-splits scene needs clear cells beside start 0')
+            # Keep the observation lanes free of ore and trees; the map's
+            # deterministic decoration would otherwise hide the impact cells.
+            for _, _, x, y in airburst_units:
+                ore.pop((x, y), None)
+                trees.pop((x, y), None)
+            keepalive = (sx + 12, sy + 20)
+            if not in_diamond(size, *keepalive):
+                raise ValueError('the airburst-splits keepalive building needs a clear cell')
+            ore.pop(keepalive, None)
+            trees.pop(keepalive, None)
+            yard = (sx, sy - 10)
+            ore.pop(yard, None)
+            trees.pop(yard, None)
         for (x, y), (kind, density) in ore.items():
             overlay[y * cell_array_width + x] = kind
             overlay_data[y * cell_array_width + x] = density
@@ -251,7 +383,594 @@ LaserTargetColor=1
 [Infantry]
 0=<human player>,BORIS,256,{sx},{sy},0,Guard,None,0,-1,0,1,0
 '''
-    if cell_array_width > 512 and not airstrike:
+    radiation_text = ''
+    if radiation:
+        sx, sy = start_cells[0]
+        if not all(in_diamond(size, x, sy) for x in (sx - 6, sx + 18)):
+            raise ValueError('radiation scene needs eighteen cells on the right of start 0')
+        name = 'VERA Radiation Types Test'
+        home_cell = 'HomeCell=0\n'
+        variants = ''.join(
+            radiation_deso_variant(name, weapon, label)
+            for name, weapon, label in (
+                ('RADGREEN_DESO', 'RadEruptionWeapon', 'Green Radiation Desolator'),
+                ('RADBLUE_DESO', 'RadEruptionWeaponBlue', 'Blue Radiation Desolator'),
+                ('RADVIOLET_DESO', 'RadEruptionWeaponViolet', 'Violet Radiation Desolator'),
+                ('RADAMBER_DESO', 'RadEruptionWeaponAmber', 'Amber Radiation Desolator'),
+            )
+        )
+        radiation_text = f'''
+[Header]
+Width={2 * size}
+Height={2 * size}
+StartX={sx}
+StartY={sy}
+NumberStartingPoints=2
+
+[General]
+Phobos=yes
+
+[Structures]
+0=Neutral,GAPOWR,256,{sx},{sy - 4},64,None,1,0,1,0,0,None,None,None,0,0
+1=Neutral,GAPOWR,256,{sx + 6},{sy - 4},64,None,1,0,1,0,0,None,None,None,0,0
+2=Neutral,GAPOWR,256,{sx + 12},{sy - 6},64,None,1,0,1,0,0,None,None,None,0,0
+3=Neutral,GAPOWR,256,{sx + 12},{sy + 2},64,None,1,0,1,0,0,None,None,None,0,0
+
+[Units]
+0=<human player>,AMCV,256,{sx - 6},{sy},64,Guard,None,0,-1,0,-1,1,0
+
+[Infantry]
+0=<human player>,RADGREEN_DESO,256,{sx},{sy},0,Guard,None,0,-1,0,1,0
+1=<human player>,RADBLUE_DESO,256,{sx + 6},{sy - 2},0,Guard,None,0,-1,0,1,0
+2=<human player>,RADBLUE_DESO,256,{sx + 6},{sy + 2},0,Guard,None,0,-1,0,1,0
+3=<human player>,RADVIOLET_DESO,256,{sx + 12},{sy - 4},0,Guard,None,0,-1,0,1,0
+4=<human player>,RADAMBER_DESO,256,{sx + 12},{sy + 4},0,Guard,None,0,-1,0,1,0
+5=<human player>,E1,256,{sx + 3},{sy},0,Guard,None,0,-1,0,1,0
+6=<human player>,E1,256,{sx + 6},{sy},0,Guard,None,0,-1,0,1,0
+7=<human player>,E1,256,{sx + 14},{sy},0,Guard,None,0,-1,0,1,0
+8=<human player>,E1,256,{sx + 10},{sy + 2},0,Guard,None,0,-1,0,1,0
+
+[Radiation]
+UseGlobalRadApplicationDelay=no
+RadApplicationDelay.Building=6
+
+[RadiationTypes]
+0=RADBLUE
+1=RADVIOLET
+2=RADAMBER
+
+[RADBLUE]
+RadDurationMultiple=3
+RadApplicationDelay=24
+RadApplicationDelay.Building=6
+RadLevelMax=400
+RadLevelDelay=75
+RadLightDelay=75
+RadLevelFactor=0.15
+RadLightFactor=0.1
+RadTintFactor=1.0
+RadColor=0,128,255
+RadSiteWarhead=RadSite
+RadHasOwner=no
+RadHasInvoker=no
+
+[RADVIOLET]
+RadDurationMultiple=8
+RadApplicationDelay=32
+RadApplicationDelay.Building=6
+RadLevelMax=900
+RadLevelDelay=60
+RadLightDelay=60
+RadLevelFactor=0.25
+RadLightFactor=0.1
+RadTintFactor=1.0
+RadColor=255,0,255
+RadSiteWarhead=RadDetonateWarhead
+RadSiteWarhead.Detonate=yes
+RadSiteWarhead.Detonate.Full=no
+RadHasOwner=no
+RadHasInvoker=no
+
+[RADAMBER]
+RadDurationMultiple=2
+RadApplicationDelay=8
+RadApplicationDelay.Building=6
+RadLevelMax=250
+RadLevelDelay=120
+RadLightDelay=120
+RadLevelFactor=0.35
+RadLightFactor=0.1
+RadTintFactor=1.0
+RadColor=255,128,0
+RadSiteWarhead=RadSite
+RadHasOwner=yes
+RadHasInvoker=yes
+
+[WeaponTypes]
+1000=RadEruptionWeaponBlue
+1001=RadEruptionWeaponViolet
+1002=RadEruptionWeaponAmber
+
+[RadEruptionWeaponBlue]
+Damage=1
+ROF=60
+Range=4
+Speed=1
+AreaFire=yes
+FireOnce=no
+Projectile=InvisibleLow
+Warhead=RadEruptionWarheadBlue
+RadLevel=300
+RadType=RADBLUE
+Report=DesolatorDeploy
+
+[RadEruptionWeaponViolet]
+Damage=1
+ROF=60
+Range=4
+Speed=1
+AreaFire=yes
+FireOnce=no
+Projectile=InvisibleLow
+Warhead=RadEruptionWarheadViolet
+RadLevel=700
+RadType=RADVIOLET
+Report=DesolatorDeploy
+
+[RadEruptionWeaponAmber]
+Damage=1
+ROF=60
+Range=4
+Speed=1
+AreaFire=yes
+FireOnce=no
+Projectile=InvisibleLow
+Warhead=RadEruptionWarheadAmber
+RadLevel=180
+RadType=RADAMBER
+Report=DesolatorDeploy
+
+[Warheads]
+1000=RadEruptionWarheadBlue
+1001=RadEruptionWarheadViolet
+1002=RadEruptionWarheadAmber
+1003=RadDetonateWarhead
+
+[RadEruptionWarhead]
+CellSpread=4
+
+[RadEruptionWarheadBlue]
+Verses=100%,100%,100%,20%,10%,10%,0%,0%,0%,100%,100%
+InfDeath=7
+Radiation=yes
+CellSpread=3
+
+[RadEruptionWarheadViolet]
+Verses=100%,100%,100%,20%,10%,10%,0%,0%,0%,100%,100%
+InfDeath=7
+Radiation=yes
+CellSpread=5
+
+[RadEruptionWarheadAmber]
+Verses=100%,100%,100%,20%,10%,10%,0%,0%,0%,100%,100%
+InfDeath=7
+Radiation=yes
+CellSpread=2
+
+[RadDetonateWarhead]
+Verses=100%,100%,100%,100%,100%,100%,100%,100%,100%,100%,100%
+InfDeath=7
+CellSpread=2
+PercentAtMax=.5
+
+[InfantryTypes]
+999=RADGREEN_DESO
+1000=RADBLUE_DESO
+1001=RADVIOLET_DESO
+1002=RADAMBER_DESO
+{variants}
+[E1]
+Primary=none
+Secondary=none
+Strength=1000
+Armor=none
+
+[GAPOWR]
+Strength=100000
+'''
+    ore_spawners_text = ''
+    if ore_spawners:
+        sx, sy = start_cells[0]
+        placements = (
+            (sx + 6, sy, 'TIBTRE01'),
+            (sx + 12, sy, 'TIBTRE02'),
+            (sx + 18, sy, 'TIBTRE03'),
+        )
+        if not all(in_diamond(size, x, y) for x, y, _ in placements):
+            raise ValueError('ore-spawner scene needs eighteen cells to the right of start 0')
+        if any((x, y) in ore or (x, y) in trees for x, y, _ in placements):
+            raise ValueError('ore-spawner scene needs clear cells to the right of start 0')
+        terrain += ''.join(
+            f'{y * 1000 + x}={kind}\n' for x, y, kind in placements
+        )
+        name = 'VERA Phobos Ore Spawners Test'
+        home_cell = 'HomeCell=0\n'
+        ore_spawners_text = f'''
+[Header]
+Width={2 * size}
+Height={2 * size}
+StartX={sx}
+StartY={sy}
+NumberStartingPoints=2
+
+[Units]
+0=<human player>,AMCV,256,{sx - 6},{sy},64,Guard,None,0,-1,0,-1,1,0
+
+[TIBTRE01]
+AnimationRate=2
+AnimationProbability=1.0
+
+[TIBTRE02]
+AnimationRate=2
+AnimationProbability=1.0
+SpawnsTiberium.Type=1
+SpawnsTiberium.Range=2
+SpawnsTiberium.GrowthStage=6,10
+SpawnsTiberium.CellsPerAnim=3
+
+[TIBTRE03]
+AnimationRate=2
+AnimationProbability=1.0
+SpawnsTiberium.CellsPerAnim=0
+SpawnsTiberium.Particle=SmallGreySmoke
+'''
+    sidebar_text = ''
+    if sw_sidebar:
+        sx, sy = start_cells[0]
+        placements = (
+            ('GACSPH', sx + 10, sy),
+            ('GAWEAT', sx + 14, sy - 4),
+            ('NAIRON', sx + 14, sy + 4),
+            ('YAGNTC', sx + 8, sy - 8),
+            ('GAPOWR', sx + 4, sy + 8),
+            ('GAPOWR', sx + 18, sy - 8),
+        )
+        engineers = (
+            (sx + 10, sy + 4),
+            (sx + 14, sy),
+            (sx + 14, sy + 8),
+            (sx + 8, sy - 4),
+            (sx + 4, sy + 4),
+            (sx + 18, sy - 4),
+        )
+        if not all(in_diamond(size, x, y) for _, x, y in placements):
+            raise ValueError('superweapon-sidebar scene needs clear cells to the right of start 0')
+        if not all(in_diamond(size, x, y) for x, y in engineers):
+            raise ValueError('superweapon-sidebar engineers need clear cells beside the buildings')
+        name = 'VERA SuperWeapon Sidebar Test'
+        home_cell = 'HomeCell=0\n'
+        sidebar_text = f'''
+[Header]
+Width={2 * size}
+Height={2 * size}
+StartX={sx}
+StartY={sy}
+NumberStartingPoints=2
+
+[General]
+Phobos=yes
+
+[GlobalControls]
+ToggleSuperWeaponSidebarKeyEnabled=yes
+SuperWeaponSidebarKeysEnabled=yes
+
+[AudioVisual]
+SuperWeaponSidebar.AllowByDefault=yes
+
+[Structures]
+0=Neutral,GACSPH,256,{sx + 10},{sy},64,None,1,0,1,0,0,None,None,None,0,0
+1=Neutral,GAWEAT,256,{sx + 14},{sy - 4},64,None,1,0,1,0,0,None,None,None,0,0
+2=Neutral,NAIRON,256,{sx + 14},{sy + 4},64,None,1,0,1,0,0,None,None,None,0,0
+3=Neutral,YAGNTC,256,{sx + 8},{sy - 8},64,None,1,0,1,0,0,None,None,None,0,0
+4=Neutral,GAPOWR,256,{sx + 4},{sy + 8},64,None,1,0,1,0,0,None,None,None,0,0
+5=Neutral,GAPOWR,256,{sx + 18},{sy - 8},64,None,1,0,1,0,0,None,None,None,0,0
+
+[Units]
+0=<human player>,AMCV,256,{sx - 6},{sy},64,Guard,None,0,-1,0,-1,1,0
+
+[Infantry]
+0=<human player>,ENGINEER,256,{sx + 10},{sy + 4},64,Guard,None,0,-1,0,0,0
+1=<human player>,ENGINEER,256,{sx + 14},{sy},64,Guard,None,0,-1,0,0,0
+2=<human player>,ENGINEER,256,{sx + 14},{sy + 8},64,Guard,None,0,-1,0,0,0
+3=<human player>,ENGINEER,256,{sx + 8},{sy - 4},64,Guard,None,0,-1,0,0,0
+4=<human player>,ENGINEER,256,{sx + 4},{sy + 4},64,Guard,None,0,-1,0,0,0
+5=<human player>,ENGINEER,256,{sx + 18},{sy - 4},64,Guard,None,0,-1,0,0,0
+
+[GACSPH]
+Capturable=true
+Strength=100000
+[GAWEAT]
+Capturable=true
+Strength=100000
+[NAIRON]
+Capturable=true
+Strength=100000
+[YAGNTC]
+Capturable=true
+Strength=100000
+[GAPOWR]
+Capturable=true
+Power=1000
+Strength=100000
+'''
+    enhancer_text = ''
+    if power_plant_enhancers:
+        sx, sy = start_cells[0]
+        # One capturable power plant and three capturable pillboxes: the plant
+        # proves the base output, the pillboxes name it as their PowerPlants,
+        # and MaxCount=2 makes the third one observable as a no-op.
+        structures = (
+            ('GAPOWR', sx + 4, sy - 2),
+            ('GAPILL', sx + 10, sy - 2),
+            ('GAPILL', sx + 5, sy + 5),
+            ('GAPILL', sx + 9, sy - 7),
+        )
+        engineers = (
+            (sx + 4, sy + 3),
+            (sx + 10, sy + 2),
+            (sx + 5, sy + 8),
+            (sx + 9, sy - 10),
+        )
+        if not all(in_diamond(size, x, y) for _, x, y in structures):
+            raise ValueError('power-plant-enhancer scene needs clear cells to the right of start 0')
+        if not all(in_diamond(size, x, y) for x, y in engineers):
+            raise ValueError('power-plant-enhancer engineers need clear cells beside the buildings')
+        name = 'VERA Power Plant Enhancer Test'
+        structure_lines = '\n'.join(
+            f'{index}=Neutral,{kind},256,{x},{y},64,None,1,0,1,0,0,None,None,None,0,0'
+            for index, (kind, x, y) in enumerate(structures))
+        engineer_lines = '\n'.join(
+            f'{index}=<human player>,ENGINEER,256,{x},{y},64,Guard,None,0,-1,0,0,0'
+            for index, (x, y) in enumerate(engineers))
+        enhancer_text = f'''
+[Header]
+Width={2 * size}
+Height={2 * size}
+StartX={sx}
+StartY={sy}
+NumberStartingPoints=2
+
+[AudioVisual]
+ShowPowerPlantEnhancerRange=yes
+
+[Structures]
+{structure_lines}
+
+[Units]
+0=<human player>,AMCV,256,{sx - 6},{sy},64,Guard,None,0,-1,0,-1,1,0
+
+[Infantry]
+{engineer_lines}
+
+[GAPOWR]
+Capturable=true
+Power=200
+Strength=100000
+PowerPlant.DamageFactor=0.5
+
+[GAPILL]
+Capturable=true
+Strength=100000
+PowerPlantEnhancer.PowerPlants=GAPOWR
+PowerPlantEnhancer.Range=8
+PowerPlantEnhancer.Amount=100
+PowerPlantEnhancer.Factor=2.0
+PowerPlantEnhancer.MaxCount=2
+'''
+    airburst_text = ''
+    if airburst_splits:
+        sx, sy = start_cells[0]
+        unit_lines = '\n'.join(
+            f'{index}={owner},{kind},256,{x},{y},64,Guard,None,0,-1,0,-1,1,1'
+            for index, (owner, kind, x, y) in enumerate(airburst_units)
+        )
+        name = 'VERA Phobos Airburst Splits Test'
+        home_cell = 'HomeCell=0\n'
+        airburst_text = f'''
+[Header]
+Width={2 * size}
+Height={2 * size}
+StartX={sx}
+StartY={sy}
+NumberStartingPoints=2
+
+[General]
+Phobos=yes
+
+[Houses]
+0=VERA-OBSERVER
+1=Neutral
+
+[VERA-OBSERVER]
+Country=Americans
+PlayerControl=yes
+IQ=0
+TechLevel=10
+Credits=10000
+Edge=North
+Allies=VERA-OBSERVER
+
+[Neutral]
+Country=Neutral
+PlayerControl=no
+MultiplayPassive=no
+IQ=0
+TechLevel=0
+Credits=0
+Edge=North
+Allies=Neutral
+
+[Units]
+{unit_lines}
+
+[Structures]
+0=Neutral,GAPOWR,256,{sx + 12},{sy + 20},0,None,1,0,1,0,0,None,None,None,0,0
+1=Neutral,GACNST,256,{sx},{sy - 10},0,None,1,0,1,0,0,None,None,None,0,0
+
+[GAPOWR]
+Strength=100000
+
+[GACNST]
+Strength=1000000
+
+[MTNK]
+Primary=AB_SPLIT_GUN
+Strength=3000
+Sight=10
+
+[FV]
+Primary=AB_AIRBURST_GUN
+Strength=3000
+Sight=10
+
+[HTNK]
+Strength=1000000
+Primary=None
+Secondary=None
+
+[AB_SPLIT_GUN]
+Projectile=AB_SPLIT_SHOT
+Warhead=AB_PARENT_WH
+Damage=0
+Range=9
+ROF=180
+Speed=12
+Anim=GUNFIRE
+Bright=yes
+
+[AB_SPLIT_SHOT]
+Image=DMISL
+ROT=25
+Color=Green
+VeryHigh=yes
+High=yes
+Proximity=yes
+Ranged=yes
+Splits=yes
+AirburstWeapon=AB_CHILD_GUN
+Cluster=8
+AirburstSpread=3.0
+Splits.TargetingDistance=5.0
+Splits.TargetCellRange=4
+Splits.AllowRepeatTargets=no
+Splits.UseWeaponTargeting=yes
+RetargetSelf=no
+AirburstWeapon.HeadToTarget=yes
+AirburstWeapon.RadialFireSegments=8
+AirburstWeapon.SourceScatterMin=2.0
+AirburstWeapon.SourceScatterMax=4.0
+SubjectToCliffs=no
+SubjectToElevation=no
+SubjectToWalls=no
+
+[AB_AIRBURST_GUN]
+Projectile=AB_AIRBURST_SHOT
+Warhead=AB_PARENT_WH
+Damage=0
+Range=9
+ROF=180
+Speed=12
+Anim=GUNFIRE
+Bright=yes
+
+[AB_AIRBURST_SHOT]
+Image=DMISL
+ROT=25
+Color=Green
+Airburst=yes
+AirburstWeapon=AB_CHILD_GUN
+Cluster=12
+Airburst.UseCluster=yes
+AirburstSpread=4.0
+Airburst.RandomClusters=no
+AirburstWeapon.HeadToTarget=yes
+AirburstWeapon.RadialFireSegments=8
+AirburstWeapon.SourceScatterMin=2.0
+AirburstWeapon.SourceScatterMax=4.0
+RetargetSelf=no
+VeryHigh=yes
+High=yes
+AA=no
+Proximity=yes
+Ranged=yes
+SubjectToCliffs=no
+SubjectToElevation=no
+SubjectToWalls=no
+
+[AB_PARENT_WH]
+CellSpread=3.0
+PercentAtMax=.5
+Wall=yes
+Wood=yes
+Verses=100%,90%,90%,90%,90%,90%,95%,90%,85%,80%,80%
+Conventional=yes
+Rocker=yes
+InfDeath=2
+AnimList=brrlexp1
+Deform=10%
+DeformThreshhold=300
+Tiberium=yes
+Sparky=no
+ProneDamage=70%
+
+[AB_CHILD_GUN]
+Projectile=AB_CHILD_SHOT
+Warhead=AB_KIROV_3STAR
+Damage=1
+Range=6
+ROF=45
+Speed=2
+Bright=yes
+Report=KirovAttack
+
+[AB_CHILD_SHOT]
+Image=ZBOMB
+Arm=1
+ROT=60
+Shadow=no
+Proximity=yes
+Ranged=yes
+SubjectToCliffs=no
+SubjectToElevation=no
+SubjectToWalls=no
+
+[AB_KIROV_3STAR]
+CellSpread=3.0
+PercentAtMax=.5
+Wall=yes
+Wood=yes
+Verses=100%,90%,90%,90%,90%,90%,95%,90%,85%,80%,80%
+Conventional=yes
+Rocker=yes
+InfDeath=2
+AnimList=KTSTLEXP
+Deform=10%
+DeformThreshhold=300
+Tiberium=yes
+Sparky=no
+ProneDamage=70%
+ShakeXlo=4
+ShakeXhi=6
+ShakeYlo=4
+ShakeYhi=6
+WeaponShakeXlo=4
+WeaponShakeXhi=6
+WeaponShakeYlo=4
+WeaponShakeYhi=6
+IsLocalShake=yes
+'''
+    if (cell_array_width > 512 and not airstrike and not radiation and not sw_sidebar
+            and not ore_spawners and not power_plant_enhancers and not airburst_splits):
         name = f'Large Size {size}x{size} - {len(start_cells)} Starts'
     waypoints = '\n'.join(
         f'{index}={ry * 1000 + rx}'
@@ -259,10 +978,11 @@ LaserTargetColor=1
     # VERA's lobby seats more than the eight retail starts only on a map that
     # declares them (`skirmish_player_capacity`: MaxPlayers 9 to 30).
     max_players = f'MaxPlayers={len(start_cells)}\n' if len(start_cells) > 8 else ''
+    fog_off = 'FogOfWar=no\n' if airburst_splits else ''
     margin = 4
     return f'''[Basic]
 Name={name}
-{home_cell}{max_players}NewINIFormat=4
+{home_cell}{max_players}{fog_off}NewINIFormat=4
 MultiplayerOnly=1
 Official=no
 
@@ -290,7 +1010,7 @@ Level=0.032
 
 [IsoMapPack5]
 {pack_lzo(bytes(cells))}
-{battle_text}{airstrike_text}'''
+{battle_text}{airstrike_text}{radiation_text}{ore_spawners_text}{sidebar_text}{enhancer_text}{airburst_text}'''
 
 
 def main() -> None:
@@ -304,6 +1024,16 @@ def main() -> None:
                         help=f'with --starts: the scale battle, UNITS a house (default {UNITS_PER_HOUSE})')
     parser.add_argument('--airstrike', action='store_true',
                         help='with exactly two starts: the Phobos airstrike-colour scene')
+    parser.add_argument('--radiation', action='store_true',
+                        help='with exactly two starts: the Phobos multi-radiation-type scene')
+    parser.add_argument('--sw-sidebar', action='store_true',
+                        help='with exactly two starts: the Phobos superweapon-sidebar scene')
+    parser.add_argument('--ore-spawners', action='store_true',
+                        help='with exactly two starts: the Phobos ore-spawner scene')
+    parser.add_argument('--power-plant-enhancers', action='store_true',
+                        help='with exactly two starts: the Phobos power-plant-enhancer scene')
+    parser.add_argument('--airburst-splits', action='store_true',
+                        help='with exactly two starts: the Phobos airburst and splits scene')
     parser.add_argument('--cell-array-width', type=int, choices=(512, 1024), default=None,
                         help='overlay encoding width (default: select from map Size)')
     parser.add_argument('--ore-fields', type=int, default=1,
@@ -317,6 +1047,35 @@ def main() -> None:
         parser.error('--airstrike needs exactly two starts')
     if args.airstrike and args.battle is not None:
         parser.error('--airstrike cannot be combined with --battle')
+    if args.radiation and args.starts != 2:
+        parser.error('--radiation needs exactly two starts')
+    if args.radiation and args.battle is not None:
+        parser.error('--radiation cannot be combined with --battle')
+    if args.radiation and args.airstrike:
+        parser.error('--radiation cannot be combined with --airstrike')
+    if args.sw_sidebar and args.starts != 2:
+        parser.error('--sw-sidebar needs exactly two starts')
+    if args.sw_sidebar and (args.battle is not None or args.airstrike or args.radiation):
+        parser.error('--sw-sidebar cannot be combined with --battle or colour scenes')
+    if args.ore_spawners and args.starts != 2:
+        parser.error('--ore-spawners needs exactly two starts')
+    if args.ore_spawners and (
+        args.battle is not None or args.airstrike or args.radiation or args.sw_sidebar
+        or args.power_plant_enhancers
+    ):
+        parser.error('--ore-spawners cannot be combined with another scene')
+    if args.power_plant_enhancers and args.starts != 2:
+        parser.error('--power-plant-enhancers needs exactly two starts')
+    if args.power_plant_enhancers and (
+            args.battle is not None or args.airstrike or args.radiation or args.sw_sidebar
+            or args.ore_spawners):
+        parser.error('--power-plant-enhancers cannot be combined with --battle or colour scenes')
+    if args.airburst_splits and args.starts != 2:
+        parser.error('--airburst-splits needs exactly two starts')
+    if args.airburst_splits and (
+            args.battle is not None or args.airstrike or args.radiation or args.sw_sidebar
+            or args.ore_spawners or args.power_plant_enhancers):
+        parser.error('--airburst-splits cannot be combined with another scene')
     args.output.parent.mkdir(parents=True, exist_ok=True)
     # Explicit LF: the map is committed and regenerated byte-identically, so
     # the writer must not follow the host platform's newline translation.
@@ -329,6 +1088,11 @@ def main() -> None:
             ore_radius=args.ore_radius,
             battle=args.battle,
             airstrike=args.airstrike,
+            radiation=args.radiation,
+            sw_sidebar=args.sw_sidebar,
+            ore_spawners=args.ore_spawners,
+            power_plant_enhancers=args.power_plant_enhancers,
+            airburst_splits=args.airburst_splits,
         ),
         encoding='ascii',
         newline='\n',

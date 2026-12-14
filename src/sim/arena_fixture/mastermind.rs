@@ -52,7 +52,7 @@ impl MindScene {
         // A loaded match always has an overlay grid, and a Spark particle's
         // collision query reads it: without one the overload's sparks are
         // refused and retired before they can be counted.
-        *sim.map.overlay_grid = Some(crate::sim::overlay_grid::OverlayGrid::new(64, 64));
+        sim.map.overlay_grid = Some(crate::sim::overlay_grid::OverlayGrid::new(64, 64));
         // The arena's open LocalSize retains native Size width20 independently
         // of its rectangular terrain. Supply Size height64 for this larger
         // scene: Bullet In_Bounds568300 must admit the cardinal encounter and
@@ -70,7 +70,7 @@ impl MindScene {
         // Production scenario construction allocates the whole map's fog
         // domain before Reveal/ChangeOwner. The arena supplies terrain only;
         // per-owner mark helpers must not grow mismatched partial domains.
-        *sim.fog = crate::sim::vision::FogState::new(64, 64);
+        sim.fog = crate::sim::vision::FogState::new(64, 64);
         intern_rule_type_ids(&mut sim.interner, &rules);
         sim.resolve_type_handles(&rules);
         sim.resolve_rule_animation_lists(&rules);
@@ -146,9 +146,9 @@ impl MindScene {
     }
 
     pub fn step(&mut self) -> Vec<crate::sim::world::SimFireEvent> {
-        let before = self.sim.entities().get(self.mind).map(|actor| {
+        let before = self.sim.entities().get_with_core(self.mind).map(|(actor, core)| {
             (
-                actor.health.current(),
+                core.health().current(),
                 self.words(),
                 actor
                     .capture_manager()
@@ -168,11 +168,7 @@ impl MindScene {
             .expect("ordinary stock Mastermind frame");
         assert!(output.tick.frame_committed);
         if before.is_some_and(|(hp, _, _)| hp > 0)
-            && self
-                .sim
-                .entities()
-                .get(self.mind)
-                .is_none_or(|actor| !actor.lifecycle.object_alive())
+            && !self.sim.entities().is_object_alive(self.mind)
         {
             eprintln!(
                 "MIND actual terminal visited_frame={} before={before:?} houses={:?} shots={:?} lifecycle={:?}",
@@ -246,18 +242,19 @@ impl MindScene {
                     shot.fire_coord
                 );
             }
-            let controller = self.sim.entities().get(self.mind).unwrap();
-            assert!(controller.lifecycle.object_alive());
+            let (controller, controller_core) =
+                self.sim.entities().get_with_core(self.mind).unwrap();
+            assert!(controller_core.status().is_object_alive());
             assert_eq!(
-                controller.health.current(),
+                controller_core.health().current(),
                 self.rules.object("MIND").unwrap().strength,
                 "ordinary capture prerequisites must avoid counterfire before overload"
             );
             let owner = controller.owner();
             let victims = self.victims();
             for &id in &victims {
-                let captive = self.sim.entities().get(id).unwrap();
-                assert!(captive.lifecycle.object_alive() && captive.health.current() > 0);
+                let (captive, captive_core) = self.sim.entities().get_with_core(id).unwrap();
+                assert!(captive_core.status().is_object_alive() && captive_core.is_alive());
                 assert_eq!(captive.owner(), owner);
                 assert_eq!(captive.seldom.mind_control.controller(), Some(self.mind));
                 assert!(
@@ -329,7 +326,7 @@ impl MindScene {
         &self.sim
     }
 
-    pub(crate) fn simulation_mut(&mut self) -> &mut Simulation {
+    pub fn simulation_mut_for_test(&mut self) -> &mut Simulation {
         &mut self.sim
     }
 
@@ -353,17 +350,13 @@ impl MindScene {
     /// external resources through their existing owners, without claiming
     /// native/app SaveGame persistence.
     pub fn internal_snapshot_continuation(&self) -> Self {
-        let saved =
-            crate::sim::snapshot::GameSnapshot::save(&self.sim, 0, 0, "mastermind-overload", 0);
-        let mut loaded = crate::sim::snapshot::GameSnapshot::load(&saved)
-            .unwrap()
-            .sim;
-        *loaded.main_rng = (*self.sim.main_rng).clone();
-        *loaded.scenario_rng = (*self.sim.scenario_rng).clone();
-        *loaded.mapgen_rng = (*self.sim.mapgen_rng).clone();
+        let mut loaded = self.sim.roundtrip_simulation_for_test();
+        loaded.main_rng = self.sim.main_rng.clone();
+        loaded.scenario_rng = self.sim.scenario_rng.clone();
+        loaded.mapgen_rng = self.sim.mapgen_rng.clone();
         loaded.restore_after_snapshot_load().unwrap();
         loaded.rebuild_caches_after_load(
-            (*self.sim.map.resolved_terrain).clone().unwrap(),
+            self.sim.map.resolved_terrain.clone().unwrap(),
             *self.sim.terrain_speed_config(),
             &self.rules,
         );
@@ -378,7 +371,7 @@ impl MindScene {
     }
 
     pub fn first_pulse(&mut self) -> u32 {
-        let initial_health = self.sim.entities().get(self.mind).unwrap().health.current();
+        let initial_health = self.sim.entities().health(self.mind).unwrap().current();
         let spark = self
             .rules
             .ps_type_id_by_name(
@@ -398,12 +391,13 @@ impl MindScene {
                 .map(|(&id, _)| id)
                 .collect();
             self.step();
-            let controller = self.sim.entities().get(self.mind).unwrap();
-            assert!(controller.lifecycle.object_alive() && controller.health.current() > 0);
+            let (_, controller_core) =
+                self.sim.entities().get_with_core(self.mind).unwrap();
+            assert!(controller_core.status().is_object_alive() && controller_core.is_alive());
             assert_eq!(self.victims().len(), 4);
-            if controller.health.current() < initial_health {
+            if controller_core.health().current() < initial_health {
                 assert_eq!(
-                    initial_health - controller.health.current(),
+                    initial_health - controller_core.health().current(),
                     self.rules.mind_control.overload_damage[1],
                     "actual nonlethal C4 receiver loss must precede the missing rocking assertion"
                 );
@@ -425,7 +419,7 @@ impl MindScene {
                 eprintln!(
                     "MIND ordinary overload visited_frame={pulse_frame} tick={} health={} new_sparks={}",
                     self.sim.session.tick(),
-                    controller.health.current(),
+                    controller_core.health().current(),
                     born.len()
                 );
                 let words = self.words();
@@ -441,8 +435,9 @@ impl MindScene {
                     "direct overload store preserves the other three native words"
                 );
                 self.step();
-                let controller = self.sim.entities().get(self.mind).unwrap();
-                assert!(controller.lifecycle.object_alive() && controller.health.current() > 0);
+                let (controller, controller_core) =
+                    self.sim.entities().get_with_core(self.mind).unwrap();
+                assert!(controller_core.status().is_object_alive() && controller_core.is_alive());
                 assert!(
                     controller.rocking.as_ref().unwrap().angle_sideways().abs()
                         > SimFixed::lit("0.005"),

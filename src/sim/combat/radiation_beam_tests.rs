@@ -110,7 +110,7 @@ fn retail_cleg_first_attack_emits_a_copied_chrono_beam() {
     );
 
     let mut sim = crate::sim::arena_fixture::rival_arena(rules, 0xC30C_1E60);
-    *sim.fog = FogState::new(32, 32);
+    sim.fog = FogState::new(32, 32);
     let owner = sim.interner.intern("Americans");
     sim.session.set_current_house_for_test(Some(owner));
     intern_rule_type_ids(&mut sim.interner, rules);
@@ -122,8 +122,8 @@ fn retail_cleg_first_attack_emits_a_copied_chrono_beam() {
         .spawn_object("MTNK", "Russians", 20, 16, 192, rules)
         .unwrap();
     sim.fog.mark_visible_for_owner(owner, 20, 16);
-    let actor = sim.substrate.entities.get(source).unwrap();
-    assert_eq!(actor.health.current(), cleg.strength);
+    let (actor, actor_core) = sim.substrate.entities.get_with_core(source).unwrap();
+    assert_eq!(actor_core.health().current(), cleg.strength);
     assert_eq!(
         actor.temporal.warp_target(),
         None,
@@ -330,7 +330,7 @@ fn an_eruption_shot_creates_eight_kind2_beams_around_the_firer() {
     assert_eq!(warhead.cell_spread_f64, 10.0);
 
     let mut sim = crate::sim::arena_fixture::rival_arena(rules, 0xC29D_E500);
-    *sim.fog = FogState::new(32, 32);
+    sim.fog = FogState::new(32, 32);
     let owner = sim.interner.intern("Americans");
     sim.session.set_current_house_for_test(Some(owner));
     intern_rule_type_ids(&mut sim.interner, rules);
@@ -423,7 +423,7 @@ fn native_eruption_births_and_main_draws_match_the_original() {
             cell_mut.slope_type = cell["slope"].as_u64().unwrap() as u8;
         }
         let source = place_native_actor(&mut sim, rules, "DESO", "Americans", &input["source"]);
-        *sim.main_rng =
+        sim.main_rng =
             SimRng::from_native_state_hex_for_test(row["main_rng_before"].as_str().unwrap());
         sim.lifecycle_outputs.clear_for_test();
         super::radiation_beam::erupted(
@@ -551,8 +551,7 @@ fn ares_beam_keys_and_weapon_index_shape_the_copied_beam() {
 
 /// NPatch bug-fix item 14 (#2944): SpawnRadBeam's GetFLH reads FireAt's
 /// weapon index, not the hardcoded primary. Stock keeps index 0.
-#[test]
-fn npatch_radiation_beam_anchor_reads_the_firing_index() {
+fn npatch_radiation_beam_anchor_reads_the_firing_index_with(npatch: bool, fix: bool) {
     let ini = IniFile::from_str(
         "[VehicleTypes]\n0=SONIC\n\
          [SONIC]\nStrength=300\nPrimary=Ping\nSecondary=LoudPing\n\
@@ -563,7 +562,8 @@ fn npatch_radiation_beam_anchor_reads_the_firing_index() {
     let art = IniFile::from_str("[SONIC]\nPrimaryFireFLH=0,0,0\nSecondaryFireFLH=96,0,0\n");
     let mut rules = RuleSet::from_ini_with_fixed_art_for_test(&ini, &art).unwrap();
     rules.install_art_data(crate::rules::art_data::ArtRegistry::from_ini(&art));
-    rules.set_npatch_fixes_for_test(true);
+    rules.set_npatch_fixes_for_test(npatch);
+    rules.general.fix_original_bugs = fix;
     let mut sim = Simulation::new();
     crate::sim::arena_fixture::flat_arena(&mut sim, &rules);
     let house = sim.intern("Americans");
@@ -609,7 +609,11 @@ fn npatch_radiation_beam_anchor_reads_the_firing_index() {
         sim.map.resolved_terrain.as_ref(),
         sim.session.binary_frame(),
         &rules,
-        &crate::sim::combat::fire_coord::FireSource::of_entity(owner),
+        &crate::sim::combat::fire_coord::FireSource::of_entity(
+            owner,
+            sim.substrate.entities.body_facing(source).unwrap(),
+            sim.substrate.entities.attack_target_of(source),
+        ),
         object,
         1,
         0,
@@ -617,4 +621,15 @@ fn npatch_radiation_beam_anchor_reads_the_firing_index() {
     )
     .coord;
     assert_eq!(birth.from, expected, "the beam anchors at the firing slot");
+}
+
+#[test]
+fn npatch_radiation_beam_anchor_reads_the_firing_index() {
+    npatch_radiation_beam_anchor_reads_the_firing_index_with(true, false);
+}
+
+/// Fix Original Gameplay Bugs plays the same fix without NPatch.
+#[test]
+fn fix_original_bugs_radiation_beam_anchor_reads_the_firing_index() {
+    npatch_radiation_beam_anchor_reads_the_firing_index_with(false, true);
 }

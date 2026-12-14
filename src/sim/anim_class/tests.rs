@@ -30,6 +30,7 @@ use crate::sim::world::rebuild_logic_membership;
 use crate::sim::world::resubmit_entity_display_for_test;
 use crate::sim::world::retain_process_state_for_load;
 use crate::sim::world::rng_state;
+use serde::Serialize;
 #[path = "make_infantry_tests.rs"]
 mod make_infantry;
 #[path = "owner_attachment_tests.rs"]
@@ -38,8 +39,8 @@ mod owner_attachment;
 /// Phobos' `AnimClass_AI_Early @ 0x423B95` replacement of the stock
 /// `HideIfNoOre` test: the anim's cell `Get_Tiberium_Value @ 0x00485020`
 /// hides it at or below `abs(HideIfNoOre.Threshold=)`, not only at zero.
+/// Stock rules keep the equality, so the threshold is inert with Phobos off.
 #[test]
-#[cfg(feature = "phobos")]
 fn hide_if_no_ore_threshold_moves_the_value_cut_off() {
     use crate::sim::overlay_grid::OverlayGrid;
     use crate::sim::world::Simulation;
@@ -48,16 +49,19 @@ fn hide_if_no_ore_threshold_moves_the_value_cut_off() {
         "[InfantryTypes]\n[VehicleTypes]\n[AircraftTypes]\n[BuildingTypes]\n{}",
         crate::sim::tiberium::test_support::tiberium_rules_text(),
     ));
-    let mut rules = RuleSet::from_ini(&ini).expect("twinkle rules");
-    let mut art = ArtRegistry::from_ini(&IniFile::from_str(
-        "[TWNK1]\nLoopCount=-1\nDetailLevel=2\nHideIfNoOre=true\n\
-         HideIfNoOre.Threshold=-60\nRate=450\n",
-    ));
-    art.bind_anim_frame_count_for_test("TWNK1", 8);
-    rules.replace_art_registry_for_test(art);
     let overlays = crate::rules::overlay_types::OverlayTypeRegistry::from_ini(&ini, None);
+    let make_rules = || {
+        let mut rules = RuleSet::from_ini(&ini).expect("twinkle rules");
+        let mut art = ArtRegistry::from_ini(&IniFile::from_str(
+            "[TWNK1]\nLoopCount=-1\nDetailLevel=2\nHideIfNoOre=true\n\
+             HideIfNoOre.Threshold=-60\nRate=450\n",
+        ));
+        art.bind_anim_frame_count_for_test("TWNK1", 8);
+        rules.replace_art_registry_for_test(art);
+        rules
+    };
 
-    let hidden_over = |density: u8| {
+    let hidden_over = |rules: &RuleSet, density: u8| {
         let mut sim = Simulation::new();
         sim.session.set_map_width_for_test(16);
         sim.session.set_map_height_for_test(16);
@@ -85,7 +89,7 @@ fn hide_if_no_ore_threshold_moves_the_value_cut_off() {
             &mut sim.map.smudge_grid,
             &mut sim.dirty_cells,
             &mut sim.alpha_shapes,
-            &rules,
+            rules,
             AnimClassSpawnDescriptor {
                 loop_count: -1,
                 ..runtime_descriptor(type_id, 0)
@@ -99,7 +103,7 @@ fn hide_if_no_ore_threshold_moves_the_value_cut_off() {
         .expect("the twinkle constructs");
         sim.visit_anim(
             id,
-            &rules,
+            rules,
             Some(&overlays),
             &mut crate::sim::world::FrameEffects::default(),
         )
@@ -110,10 +114,28 @@ fn hide_if_no_ore_threshold_moves_the_value_cut_off() {
             .hidden
     };
 
+    // With Phobos off the threshold is read but not consulted: 50 draws.
+    let stock = make_rules();
+    assert_eq!(
+        stock
+            .art()
+            .anim_runtime_config("TWNK1")
+            .expect("the twinkle art")
+            .hide_if_no_ore_threshold,
+        -60,
+        "every build reads the threshold"
+    );
+    assert!(
+        !hidden_over(&stock, 1),
+        "the stock test hides only at zero, so 50 draws"
+    );
+
     // `TiberiumClass::Value` times `OverlayData + 1`, so 50 against the
     // threshold's 60 and 125 over it.
-    assert!(hidden_over(1), "50 <= abs(-60) hides the twinkle");
-    assert!(!hidden_over(4), "125 > 60 leaves it drawing");
+    let mut phobos = make_rules();
+    phobos.set_phobos_for_test(true);
+    assert!(hidden_over(&phobos, 1), "50 <= abs(-60) hides the twinkle");
+    assert!(!hidden_over(&phobos, 4), "125 > 60 leaves it drawing");
 }
 
 #[test]
@@ -246,9 +268,8 @@ fn building_uninit_expires_attached_fires_then_limbo_uninits_them_and_survives_s
     let (mut sim, rules, building_id) = damage_fire_fixture(false);
     sim.substrate
         .entities
-        .get_mut(building_id)
+        .health_mut_for_test(building_id)
         .unwrap()
-        .health
         .set_for_test(50);
     update_building_damage_fire(
         sim.object_placement_scope_depth(),
@@ -332,7 +353,7 @@ fn building_uninit_expires_attached_fires_then_limbo_uninits_them_and_survives_s
         assert!(sim.sound_events.iter().any(|event| matches!(event,
             SimSoundEvent::ObjectSoundReleased { owner } if *owner == *id)));
     }
-    *sim.scenario_rng = crate::sim::rng::SimRng::new(0);
+    sim.scenario_rng = crate::sim::rng::SimRng::new(0);
     let hash = sim.state_hash();
     let bytes = crate::sim::snapshot::GameSnapshot::save(&sim, 0, 0, "building-expiry", 0);
     sim = crate::sim::snapshot::GameSnapshot::load(&bytes)
@@ -379,7 +400,7 @@ fn animation_display_owner_histories_match_native_and_survive_save() {
         let owner_id = sim.substrate.allocate_stable_id();
         let owner_name = sim.interner.intern("HOUSE");
         let type_ref = sim.interner.intern("UNIT");
-        let mut owner = GameEntity::new_at_frame_zero_for_test(
+        let (mut owner, owner_hot) = GameEntity::new_at_frame_zero_for_test(
             owner_id,
             10,
             10,
@@ -396,7 +417,7 @@ fn animation_display_owner_histories_match_native_and_survive_save() {
         owner.position.set_sub_x_for_test(SimFixed::from_num(128));
         owner.position.set_sub_y_for_test(SimFixed::from_num(128));
         owner.position.set_exact_z_leptons_for_test(Some(0));
-        sim.substrate.entities.insert(owner);
+        sim.substrate.entities.insert_pair((owner, owner_hot));
         let type_id = sim.interner.intern("A");
         let id = spawn_anim_at_world(
             sim.object_placement_scope_depth(),
@@ -685,7 +706,7 @@ fn damage_fire_fixture_with_offsets(
         sim.interner.intern(name);
     }
     let id = sim.substrate.allocate_stable_id();
-    let mut building = GameEntity::new_at_frame_zero_for_test(
+    let (mut building, building_hot) = GameEntity::new_at_frame_zero_for_test(
         id,
         10,
         10,
@@ -703,7 +724,7 @@ fn damage_fire_fixture_with_offsets(
         .seldom
         .type_facts
         .set_foundation_for_test("4x4".to_string().into());
-    sim.substrate.entities.insert(building);
+    sim.substrate.entities.insert_pair((building, building_hot));
     sim.reveal(id);
     (sim, rules, id)
 }
@@ -974,7 +995,9 @@ fn anim_store_saves_as_before_and_notes_every_hand_out() {
     )
     .unwrap();
     let store = &mut sim.substrate.anims;
-    let former = Former(&store.anims);
+    let as_btree: BTreeMap<AnimId, AnimObject> =
+        store.iter().map(|(&id, a)| (id, a.clone())).collect();
+    let former = Former(&as_btree);
     assert_eq!(
         crate::util::save_codec::serialize(&*store).unwrap(),
         crate::util::save_codec::serialize(&former).unwrap()
@@ -1190,7 +1213,7 @@ fn bouncer_launch_int_min_axes_match_the_original() {
         let mut sim = Simulation::with_seed(0);
         // The recorded seed describes native setup, not this constrained
         // boundary. Import every logical RNG field without reseeding it.
-        *sim.scenario_rng = crate::sim::rng::SimRng::from_native_state_hex_for_test(
+        sim.scenario_rng = crate::sim::rng::SimRng::from_native_state_hex_for_test(
             row["rng_before"].as_str().unwrap(),
         );
         let type_id = sim.interner.intern(name);
@@ -1430,9 +1453,8 @@ fn anim_store_slots_scheduler_and_hash_roundtrip() {
     let (mut sim, rules, building_id) = damage_fire_fixture(false);
     sim.substrate
         .entities
-        .get_mut(building_id)
+        .health_mut_for_test(building_id)
         .unwrap()
-        .health
         .set_for_test(50);
     update_building_damage_fire(
         sim.object_placement_scope_depth(),
@@ -1464,7 +1486,7 @@ fn anim_store_slots_scheduler_and_hash_roundtrip() {
     assert!(sim.substrate.pending_delete.is_empty());
     // Native in-scenario load restarts Scenario RNG from Seed0; isolate
     // AnimStore/scheduler persistence on that same post-load cursor.
-    *sim.scenario_rng = crate::sim::rng::SimRng::new(0);
+    sim.scenario_rng = crate::sim::rng::SimRng::new(0);
     let expected_hash = sim.state_hash();
     let expected_order = sim.live_object_order_snapshot();
     let bytes = crate::util::save_codec::serialize(&sim).expect("serialize sim with AnimStore");

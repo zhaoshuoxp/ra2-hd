@@ -22,11 +22,11 @@
 /// launch already has a native folder chooser. Every gate on this dialog (the
 /// card's button, the body swap) uses this constant, so the desktop card cannot
 /// drift one branch at a time.
-pub(crate) const AVAILABLE: bool = cfg!(target_os = "android");
+pub const AVAILABLE: bool = cfg!(target_os = "android");
 
 /// Where the import flow stands.
 #[derive(Debug, Default, PartialEq, Eq)]
-pub(crate) enum ImportStep {
+pub enum ImportStep {
     /// The card is not showing the import dialog.
     #[default]
     Closed,
@@ -44,75 +44,68 @@ pub(crate) enum ImportStep {
 
 /// The import dialog's state.
 #[derive(Debug, Default)]
-pub(crate) struct AssetImport {
+pub struct AssetImport {
     step: ImportStep,
-    /// Where the finished copy landed. The running process still holds the
-    /// config it read at start-up, so this is the only way the card can name the
-    /// folder the next launch will use.
-    imported: Option<String>,
 }
 
 impl AssetImport {
-    pub(crate) fn step(&self) -> &ImportStep {
+    pub fn step(&self) -> &ImportStep {
         &self.step
     }
 
     /// Draw and take input for the dialog rather than the plain error card.
-    pub(crate) fn is_open(&self) -> bool {
+    pub fn is_open(&self) -> bool {
         self.step != ImportStep::Closed
     }
 
     /// The player asked to import: switch to explaining what to pick.
-    pub(crate) fn open(&mut self) {
+    pub fn open(&mut self) {
         if self.step == ImportStep::Closed {
             self.step = ImportStep::Choose;
         }
     }
 
     /// Back to the plain card, leaving the error text underneath untouched.
-    pub(crate) fn close(&mut self) {
+    pub fn close(&mut self) {
         self.step = ImportStep::Closed;
     }
 
     /// The platform handed a copy job its size (unknown for some sources,
     /// where `content://` reports no length).
-    pub(crate) fn start_copy(&mut self, total: Option<u64>) {
+    pub fn start_copy(&mut self, total: Option<u64>) {
         self.step = ImportStep::Copying { done: 0, total };
     }
 
-    pub(crate) fn cancel_copy(&mut self) {
+    pub fn cancel_copy(&mut self) {
         self.step = ImportStep::Cancelling;
     }
 
     /// Bytes copied so far, so the card can show how far along it is.
-    pub(crate) fn advance_copy(&mut self, done: u64) {
+    pub fn advance_copy(&mut self, done: u64) {
         if let ImportStep::Copying { total, .. } = self.step {
             self.step = ImportStep::Copying { done, total };
         }
     }
 
-    /// The copy finished, at [path]: the card names that folder from here on,
-    /// because the running process still holds the config it read at start-up.
-    pub(crate) fn finish_copy(&mut self, path: impl Into<String>) {
-        self.imported = Some(path.into());
+    /// The copy finished; the engine needs a restart to read the new folder.
+    pub fn finish_copy(&mut self) {
         self.step = ImportStep::Done;
     }
 
-    pub(crate) fn fail(&mut self, why: impl Into<String>) {
+    pub fn fail(&mut self, why: impl Into<String>) {
         self.step = ImportStep::Failed(why.into());
     }
 
-    pub(crate) fn title(&self) -> String {
+    pub fn title(&self) -> String {
         crate::i18n::tr("VERA:ImportGameFiles")
     }
 
     /// The card's body: what is missing, what to pick, and the current step.
-    pub(crate) fn body(&self, game_files: &str, config: &str) -> String {
+    pub fn body(&self, game_files: &str, config: &str) -> String {
         use crate::i18n::{tr, tr_fill};
         const MB: u64 = 1024 * 1024;
-        let mut text = tr("VERA:ImportExplain");
-        text.push_str("\n\n");
         let step = match &self.step {
+            ImportStep::Done => return tr("VERA:ImportCopied"),
             ImportStep::Closed | ImportStep::Choose => None,
             ImportStep::Copying {
                 done,
@@ -124,19 +117,16 @@ impl AssetImport {
             ImportStep::Copying { done, total: None } => {
                 Some(tr_fill("VERA:ImportCopying", &[("done", &(done / MB))]))
             }
-            ImportStep::Done => Some(tr("VERA:ImportCopied")),
             ImportStep::Cancelling => Some(tr("VERA:ImportCancelling")),
             ImportStep::Failed(why) => Some(tr_fill("VERA:ImportFailed", &[("reason", why)])),
         };
+        let mut text = tr("VERA:ImportExplain");
+        text.push_str("\n\n");
         if let Some(step) = step {
             text.push_str(&step);
             text.push_str("\n\n");
         }
-        // Once the copy exists, name it: the caller's `game_files` still holds
-        // the folder this process started with, which is exactly the stale value
-        // the copy just replaced.
-        let shown = self.imported.as_deref().unwrap_or(game_files);
-        text.push_str(&tr_fill("VERA:ImportGameFilesAt", &[("path", &shown)]));
+        text.push_str(&tr_fill("VERA:ImportGameFilesAt", &[("path", &game_files)]));
         if !config.is_empty() {
             text.push('\n');
             text.push_str(&tr_fill("VERA:ImportConfigAt", &[("path", &config)]));
@@ -146,7 +136,7 @@ impl AssetImport {
 
     /// The card's Cancel button. Cancellation keeps the dialog busy until the
     /// platform confirms that copying has stopped.
-    pub(crate) fn press_right(&mut self) -> ButtonPress {
+    pub fn press_right(&mut self) -> ButtonPress {
         match self.step {
             ImportStep::Choose | ImportStep::Failed(_) => self.close(),
             ImportStep::Copying { .. } => {
@@ -161,7 +151,7 @@ impl AssetImport {
 
 /// What the pressed button asks the caller to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ButtonPress {
+pub enum ButtonPress {
     CancelCopy,
     /// Handled inside the dialog.
     Ignored,
@@ -171,7 +161,7 @@ pub(crate) enum ButtonPress {
 ///
 /// `false` means this build has no such picker; `true` means the picker opened
 /// and the platform will deliver the choice through `folder_picker` later.
-pub(crate) fn choose(pick: crate::util::folder_picker::Pick) -> bool {
+pub fn choose(pick: crate::util::folder_picker::Pick) -> bool {
     if !crate::util::folder_picker::request(pick) {
         log::info!("asset import: this build has no {pick:?} picker wired yet");
         return false;

@@ -8,43 +8,45 @@
 //! glyphs on screen are drawn into it again.
 
 use std::collections::HashMap;
+use std::sync::{Arc, Weak};
 
 use crate::render::atlas_growth::ShelfCursor;
 use crate::render::batch::{BatchRenderer, BatchTexture};
 
 /// One glyph at one size and sub-pixel offset.
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(crate) struct GlyphKey {
-    pub(crate) font: u16,
-    pub(crate) coords: u16,
-    pub(crate) glyph: u16,
+pub struct GlyphKey {
+    pub font: u16,
+    pub coords: u16,
+    pub glyph: u16,
+    pub smooth: bool,
     /// Pixel size in 1/[`SIZE_STEPS`] px.
-    pub(crate) size: u32,
+    pub size: u32,
     /// Horizontal offset in 1/[`SUBPIXEL_STEPS`] px.
-    pub(crate) subpixel: u8,
+    pub subpixel: u8,
     /// The size its native pixels are drawn at, in 1/[`SIZE_STEPS`] px,
     /// before they scale to `size` (`super::pixels`).
-    pub(crate) native: u32,
+    pub native: u32,
     /// The pen's phase in its native pixel, x in the low four bits and y in
     /// the high four (`super::split_phase`).
-    pub(crate) phase: u8,
+    pub phase: u8,
 }
 
 /// Size steps per pixel: the text sizes ([`super::fonts`]) are whole steps,
 /// so GAME.FNT's glyphs draw on whole pixels at 1:1 ([`super::fnt_font`]).
 /// In 1/16 px, 12.6 px drew at 12.625, its pixels 0.2% wide.
-pub(crate) const SIZE_STEPS: f32 = 80.0;
-pub(crate) const SUBPIXEL_STEPS: u8 = 4;
+pub const SIZE_STEPS: f32 = 80.0;
+pub const SUBPIXEL_STEPS: u8 = 4;
 
 /// Where a rasterised glyph sits in the atlas and how it hangs from its pen
 /// position: `offset` is the bitmap's top-left relative to the pen on the
 /// baseline, in pixels, y down.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct AtlasGlyph {
-    pub(crate) uv_origin: [f32; 2],
-    pub(crate) uv_size: [f32; 2],
-    pub(crate) size: [f32; 2],
-    pub(crate) offset: [f32; 2],
+pub struct AtlasGlyph {
+    pub uv_origin: [f32; 2],
+    pub uv_size: [f32; 2],
+    pub size: [f32; 2],
+    pub offset: [f32; 2],
 }
 
 /// The GPU side; absent in GPU-free tests, which still pack and measure.
@@ -54,7 +56,7 @@ struct AtlasTexture {
     batch: BatchTexture,
 }
 
-pub(crate) struct GlyphAtlas {
+pub struct GlyphAtlas {
     width: u32,
     height: u32,
     max_dim: u32,
@@ -62,6 +64,10 @@ pub(crate) struct GlyphAtlas {
     /// `None` caches a glyph with no pixels, such as a space.
     glyphs: HashMap<GlyphKey, Option<AtlasGlyph>>,
     overflowed: bool,
+    /// Owner-scoped epoch token replaced whenever this atlas is created or
+    /// cleared on overflow, so retained glyph batches drop stale UVs without
+    /// global statics or pointer-reuse aliasing.
+    epoch: Arc<()>,
     gpu: Option<AtlasTexture>,
     /// The texture's alpha, kept so GPU-free tests can read drawn glyphs back.
     #[cfg(test)]
@@ -72,7 +78,7 @@ const INITIAL_DIM: u32 = 1024;
 const PADDING: u32 = 1;
 
 impl GlyphAtlas {
-    pub(crate) fn new(gpu: Option<(&wgpu::Device, &wgpu::Queue, &BatchRenderer)>) -> Self {
+    pub fn new(gpu: Option<(&wgpu::Device, &wgpu::Queue, &BatchRenderer)>) -> Self {
         let max_dim = gpu.map_or(4096, |(device, _, _)| {
             device.limits().max_texture_dimension_2d.min(4096)
         });
@@ -83,6 +89,7 @@ impl GlyphAtlas {
             shelf: ShelfCursor::with_padding(INITIAL_DIM, INITIAL_DIM, PADDING),
             glyphs: HashMap::new(),
             overflowed: false,
+            epoch: Arc::new(()),
             gpu: None,
             #[cfg(test)]
             alpha: vec![0; (INITIAL_DIM * INITIAL_DIM) as usize],
@@ -117,18 +124,25 @@ impl GlyphAtlas {
         }
     }
 
-    pub(crate) fn texture(&self) -> Option<&BatchTexture> {
+    pub fn texture(&self) -> Option<&BatchTexture> {
         self.gpu.as_ref().map(|gpu| &gpu.batch)
+    }
+
+    /// Weak identity token for the current atlas contents; invalidated when
+    /// this atlas is replaced or cleared on overflow.
+    pub fn epoch(&self) -> Weak<()> {
+        Arc::downgrade(&self.epoch)
     }
 
     /// Start a frame: after an overflow, empty the atlas, doubling it first
     /// while the device allows.
-    pub(crate) fn begin_frame(&mut self, gpu: Option<(&wgpu::Device, &BatchRenderer)>) {
+    pub fn begin_frame(&mut self, gpu: Option<(&wgpu::Device, &BatchRenderer)>) {
         if !self.overflowed {
             return;
         }
         self.overflowed = false;
         self.glyphs.clear();
+        self.epoch = Arc::new(());
         if self.width < self.max_dim {
             self.width = (self.width * 2).min(self.max_dim);
             self.height = self.width;
@@ -147,13 +161,13 @@ impl GlyphAtlas {
         }
     }
 
-    pub(crate) fn get(&self, key: &GlyphKey) -> Option<Option<AtlasGlyph>> {
+    pub fn get(&self, key: &GlyphKey) -> Option<Option<AtlasGlyph>> {
         self.glyphs.get(key).copied()
     }
 
     /// Place a rasterised glyph: `alpha` is `size[0] * size[1]` coverage
     /// bytes. Returns `None` when the atlas is full this frame.
-    pub(crate) fn insert(
+    pub fn insert(
         &mut self,
         key: GlyphKey,
         size: [u32; 2],
@@ -211,12 +225,12 @@ impl GlyphAtlas {
 
     /// The coverage at texel `x`, `y`.
     #[cfg(test)]
-    pub(crate) fn alpha_at(&self, x: u32, y: u32) -> u8 {
+    pub fn alpha_at(&self, x: u32, y: u32) -> u8 {
         self.alpha[(y * self.width + x) as usize]
     }
 
     #[cfg(test)]
-    pub(crate) fn size(&self) -> [u32; 2] {
+    pub fn size(&self) -> [u32; 2] {
         [self.width, self.height]
     }
 }
@@ -230,6 +244,7 @@ mod tests {
             font: 0,
             coords: 0,
             glyph,
+            smooth: false,
             size: 16 * 16,
             subpixel: 0,
             native: 0,

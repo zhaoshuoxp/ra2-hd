@@ -53,7 +53,7 @@ fn guard_pick(sim: &mut Simulation, rules: &RuleSet, scanner: u64) -> Option<u64
         &sim.fog,
         &sim.house_alliances,
         &sim.active_wave_links,
-        &sim.team_script_vm,
+        &*sim.team_script_vm,
         &sim.houses,
         sim.map.zone_grid.as_ref(),
         sim.map.path_grid.as_deref(),
@@ -134,7 +134,7 @@ fn campaign_discovery_prelude_admits_an_enemy_once_its_ground_is_revealed() {
     let (mut sim, tank, enemy) = rival_pair(rules, "MTNK", "HTNK");
     let player = sim.interner.get("Americans").unwrap();
     sim.session.set_current_house_for_test(Some(player));
-    *sim.fog = crate::sim::vision::FogState::new(32, 32);
+    sim.fog = crate::sim::vision::FogState::new(32, 32);
     let discovered = |sim: &Simulation| {
         sim.substrate
             .entities
@@ -218,7 +218,7 @@ fn retail_guard_scan_skips_a_harvester_while_scenario_bit_800_is_set() {
             &sim.fog,
             &sim.house_alliances,
             &sim.active_wave_links,
-            &sim.team_script_vm,
+            &*sim.team_script_vm,
             &sim.houses,
             sim.map.zone_grid.as_ref(),
             sim.map.path_grid.as_deref(),
@@ -262,7 +262,7 @@ fn retail_guard_scan_skips_a_harvester_while_scenario_bit_800_is_set() {
             &sim.fog,
             &sim.house_alliances,
             &sim.active_wave_links,
-            &sim.team_script_vm,
+            &*sim.team_script_vm,
             &sim.houses,
             sim.map.zone_grid.as_ref(),
             sim.map.path_grid.as_deref(),
@@ -358,7 +358,7 @@ fn guard_scan_refuses_a_candidate_strictly_below_minus_twenty_leptons() {
             &sim.fog,
             &sim.house_alliances,
             &sim.active_wave_links,
-            &sim.team_script_vm,
+            &*sim.team_script_vm,
             &sim.houses,
             sim.map.zone_grid.as_ref(),
             sim.map.path_grid.as_deref(),
@@ -435,7 +435,7 @@ fn npatch_passive_scan_refuses_an_invulnerable_candidate() {
             &sim.fog,
             &sim.house_alliances,
             &sim.active_wave_links,
-            &sim.team_script_vm,
+            &*sim.team_script_vm,
             &sim.houses,
             sim.map.zone_grid.as_ref(),
             sim.map.path_grid.as_deref(),
@@ -472,7 +472,7 @@ fn npatch_passive_scan_refuses_an_invulnerable_candidate() {
             &sim.fog,
             &sim.house_alliances,
             &sim.active_wave_links,
-            &sim.team_script_vm,
+            &*sim.team_script_vm,
             &sim.houses,
             sim.map.zone_grid.as_ref(),
             sim.map.path_grid.as_deref(),

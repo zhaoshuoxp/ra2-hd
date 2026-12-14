@@ -42,18 +42,18 @@ pub(crate) fn ares_surface_conversion(
     id: u64,
     rules: &RuleSet,
 ) -> Option<DeliveryType> {
-    let actor = entities.get(id)?;
+    let (actor, status) = entities.get_with_status(id)?;
     let source = entity_object_type(interner, actor, rules)?;
     if source.surface_conversion(true).is_none() && source.surface_conversion(false).is_none() {
         return None;
     }
-    let water = if actor.on_bridge() {
+    let water = if status.on_bridge() {
         false
     } else {
         // Map-less component scenes have no CellClass to sample.
         let terrain = map.resolved_terrain.as_ref()?;
         let cells = crate::map::resolved_terrain::NativeCellQuery::canonical(terrain);
-        let location = ground_pose::object_location(actor, Some(terrain));
+        let location = ground_pose::object_location(actor, status.on_bridge(), Some(terrain));
         let cell = ground_pose::query_object_cell(&cells, location);
         matches!(cells.land_type(cell), 2 | 6)
     };
@@ -93,6 +93,9 @@ fn replace_live_type<'w>(
     let new_type = interner.intern(&destination.id);
     // The new type is a new look for the presentation's atlas check.
     entities.note_look(id);
+    if let Some(mover_facts) = entities.mover_facts_mut(id) {
+        *mover_facts = crate::sim::world::MoverFacts::stamp(destination);
+    }
     let actor = entities.get_mut(id)?;
     actor.type_ref = new_type;
     actor.is_voxel = GameEntity::object_uses_voxel(&destination.id, destination, rules);
@@ -104,7 +107,9 @@ fn replace_live_type<'w>(
 }
 
 impl Simulation {
-    pub(crate) fn convert_techno_type(
+    /// Ares ConvertTechno: object `id` becomes `target` in place, keeping
+    /// its team, cargo and identity. Whether it converted.
+    pub fn convert_techno_type(
         &mut self,
         id: u64,
         target: &DeliveryType,
@@ -131,6 +136,8 @@ impl Simulation {
             return false;
         };
         let old_locomotor = source.locomotor;
+        let source_was_aircraft = source.category == ObjectCategory::Aircraft;
+        let source_was_infantry = source.category == ObjectCategory::Infantry;
         if actor.temporal.is_warping_someone() {
             temporal_clear_linked_list(&mut self.substrate, id, rules, effects);
             self.apply_call_follow_ups(rules, effects);
@@ -138,13 +145,14 @@ impl Simulation {
         if self
             .substrate
             .entities
-            .get(id)
-            .is_some_and(|actor| !actor.lifecycle.in_limbo())
+            .status(id)
+            .is_some_and(|status| !status.in_limbo())
             && let Some((owner, structure)) = begin_house_removed_from_game(
                 &mut self.substrate.entities,
                 &mut self.substrate.call_follow_ups,
                 &self.interner,
                 &mut self.houses,
+                &mut self.power_states,
                 id,
                 rules,
             )
@@ -162,10 +170,10 @@ impl Simulation {
         }
         HouseTracking::unregister_object(&mut self.substrate, &mut self.houses, id);
 
-        let Some(actor) = self.substrate.entities.get(id) else {
+        let Some(source_health) = self.substrate.entities.health(id) else {
             return false;
         };
-        let health = ConversionHealth::capture_in_place(actor, source, destination);
+        let health = ConversionHealth::capture_in_place(source_health, source, destination);
         replace_live_type(
             &mut self.substrate.entities,
             &mut self.interner,
@@ -174,27 +182,66 @@ impl Simulation {
             rules,
         )
         .expect("retained conversion actor");
+        // Phobos `FootExt::UpdateTypeData` (`Ext/Foot/Body.cpp:219-221`,
+        // called from `TechnoClass::ChangeType` at `Ext/Techno/Body.cpp:366`):
+        // a running countdown is dropped when the new type has no timed
+        // AutoDeath. The untimed type then never re-arms it.
+        if let Some(actor) = self.substrate.entities.get_mut(id) {
+            if actor.auto_death_timer().start_frame() != crate::sim::timer::PAUSED_START_FRAME
+                && destination.phobos_auto_death().after_delay <= 0
+            {
+                *actor.auto_death_timer_mut() = crate::sim::timer::CdTimer::default();
+            }
+        }
+        // `FootExt::UpdateTypeData` (`Ext/Foot/Body.cpp:227-232`) removes a
+        // converted object whose new type no longer sets `AutoDeath.Behavior=`.
+        if source.phobos_auto_death().behavior.is_some()
+            && destination.phobos_auto_death().behavior.is_none()
+        {
+            self.auto_death_objects.remove(id);
+        }
+        // Phobos `FootExt::UpdateTypeData` (`Ext/Foot/Body.cpp:223-225`): the
+        // passenger-deletion countdown stops when the new type configures a
+        // PassengerDeletion with `Rate <= 0`. A type with no config at all
+        // leaves the clock running, as native does.
+        if let Some(actor) = self.substrate.entities.get_mut(id) {
+            if actor.passenger_deletion_timer().start_frame()
+                != crate::sim::timer::PAUSED_START_FRAME
+                && destination
+                    .phobos_passenger_deletion()
+                    .is_some_and(|settings| settings.rate <= 0)
+            {
+                actor
+                    .passenger_deletion_timer_mut()
+                    .start(crate::sim::timer::PAUSED_START_FRAME, 0);
+            }
+        }
         // RESIDUAL: construction alone builds some Type-derived state, and
         // nothing here refreshes it: passenger capacity (PassengerCargo from
         // Passengers=/SizeLimit=), the SHP vehicle Animation component, the
-        // Phobos shield, the gunner weapon and voxel recoil. Trigger: an Ares
+        // gunner weapon and voxel recoil. Trigger: an Ares
         // Convert.Script, Convert.Water or Convert.Land between types that
         // differ in them (retail sets none); the surface keys fire on each
         // shoreline crossing. Effect: the object keeps the old type's values;
         // converting a transport is the visible case, keeping its old capacity.
         self.substrate.change_miner_type(id, destination);
-        let actor = self
-            .substrate
-            .entities
-            .get_mut(id)
-            .expect("retained conversion actor");
-        health.apply(actor);
+        health.apply_in_store(&mut self.substrate.entities, id);
+        let shield_idle_anim = crate::sim::shield::convert_shield_for_type_change(
+            &mut self.substrate.entities,
+            self.session.binary_frame() as i32,
+            id,
+            rules,
+            destination.shield_type(),
+        );
+        if let Some(anim) = shield_idle_anim {
+            self.scalar_delete_anim(anim);
+        }
         HouseTracking::register_object(&mut self.substrate, &mut self.houses, id);
         if self
             .substrate
             .entities
-            .get(id)
-            .is_some_and(|actor| !actor.lifecycle.in_limbo())
+            .status(id)
+            .is_some_and(|status| !status.in_limbo())
         {
             house_added_to_game(
                 &mut self.substrate.entities,
@@ -256,9 +303,15 @@ impl Simulation {
             id,
             destination.turret_rot,
         );
-        let Some(actor) = self.substrate.entities.get_mut(id) else {
+        let body_facing_dest = self
+            .substrate
+            .entities
+            .body_facing(id)
+            .map_or(0, |facing| facing.destination());
+        let Some((actor, actor_status)) = self.substrate.entities.get_mut_with_status(id) else {
             return false;
         };
+        let on_bridge = actor_status.on_bridge();
         if let Some(ammo) = actor.ammo_mut() {
             ammo.change_type_capacity(destination.ammo);
         }
@@ -266,7 +319,7 @@ impl Simulation {
         // an Aircraft reads its Secondary. Keep construction's rule so a
         // turretless destination aims its body, not a phantom turret.
         if GameEntity::type_has_secondary_facing(destination, actor.category()) {
-            let seed = actor.body_facing.destination();
+            let seed = body_facing_dest;
             actor
                 .barrel_facing
                 .get_or_insert_with(|| FacingClass::new(seed, 0))
@@ -281,11 +334,70 @@ impl Simulation {
             // Reuse the same constructor/link owner rather than fabricate one.
             actor.locomotor = Some(LocomotorState::from_object_type(destination, frame));
         }
-        let coords = ground_pose::object_get_coords(actor, self.map.resolved_terrain.as_ref());
+        let coords =
+            ground_pose::object_get_coords(actor, on_bridge, self.map.resolved_terrain.as_ref());
+        let rx = actor.position.rx();
+        let ry = actor.position.ry();
+        let in_air = actor.lift.source().is_none()
+            && crate::sim::movement::air_movement::current_fly_height(
+                actor,
+                on_bridge,
+                self.map.resolved_terrain.as_ref(),
+            ) > 0;
+        // Phobos `FootExt::UpdateTypeData` (`Ext/Foot/Body.cpp:722-792`):
+        // an in-air object converted to a type that is neither Fly nor Hover
+        // starts a free fall unless its locomotor is a jumpjet. `abs !=
+        // Aircraft` excludes an Aircraft source. The locomotor Phobos tests is
+        // the live one, which the conversion above has already bound to the
+        // destination: a jumpjet turned into a ground type falls, and a
+        // ground type turned into a jumpjet keeps flying.
+        let free_fall = rules.phobos()
+            && !source_was_aircraft
+            && destination.locomotor != LocomotorKind::Jumpjet
+            && !matches!(
+                destination.locomotor,
+                LocomotorKind::Fly | LocomotorKind::Hover
+            )
+            && in_air;
+        if free_fall {
+            let landing = crate::sim::movement::parachute_descent::falling_landing_cell_state(
+                &self.map,
+                &self.substrate.raw_cell_occupation,
+                rx,
+                ry,
+                destination.speed_type,
+                destination.movement_zone,
+            );
+            if let Some((actor, status)) = self.substrate.entities.get_mut_with_status(id) {
+                if landing.blocked {
+                    // Phobos `Foot/Body.cpp:774-779`: an impassable landing
+                    // cell grants the crash death instead of a parachute.
+                    actor.begin_bomb_fall();
+                } else {
+                    // `Foot/Body.cpp:770`: IsFallingDown, then
+                    // `Foot/Body.cpp:783-784`: OnBridge is the landing cell's
+                    // deck and OnParachuted suppresses the custom landing hit.
+                    actor.begin_free_fall();
+                    status.on_bridge_mut().store(landing.on_bridge);
+                    actor.mark_on_parachuted();
+                }
+            }
+            if source_was_infantry {
+                // `Foot/Body.cpp:787-791`: an Infantry source also plays the
+                // Paradrop sequence.
+                let _ = self.infantry_do_action(
+                    id,
+                    crate::sim::movement::infantry_action::DO_PARADROP,
+                    true,
+                    rules,
+                );
+            }
+        }
         if destination.balloon_hover
             && destination.deploy_to_land
             && destination.locomotor == LocomotorKind::Jumpjet
             && old_locomotor != LocomotorKind::Jumpjet
+            && !free_fall
         {
             jumpjet_move_to(
                 self.playfield_bounds(),

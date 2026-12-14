@@ -22,9 +22,29 @@
 use crate::app::diagnostics::thread_load::calling_thread_cpu;
 use crate::util::time::{Duration, Instant};
 
+/// Optional tactical viewpoint for the launcher's measured battle. Read
+/// once during map loading, before the first rendered sample.
+pub fn requested_view() -> Option<(u16, u16)> {
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    {
+        FrameCost::requested()?;
+        parse_view(&std::env::var("VERA20K_SPAWN_CAMERA_CELL").ok()?)
+    }
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    {
+        None
+    }
+}
+
+#[cfg(any(test, not(all(target_arch = "wasm32", target_os = "unknown"))))]
+fn parse_view(value: &str) -> Option<(u16, u16)> {
+    let (x, y) = value.split_once(',')?;
+    Some((x.trim().parse().ok()?, y.trim().parse().ok()?))
+}
+
 /// A launch's record. Empty until the match reaches its first frame to count.
 #[derive(Debug, Default)]
-pub(crate) struct FrameCost {
+pub struct FrameCost {
     /// The first simulation frame to count from.
     from_frame: u32,
     /// The simulation frame the last service pass saw, once counting.
@@ -61,7 +81,7 @@ pub(crate) struct FrameCost {
 /// The calling thread's CPU time at the start of a counted span; `None`
 /// while nothing counts, so an ordinary launch reads no clock.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Span(Option<Duration>);
+pub struct Span(Option<Duration>);
 
 impl Span {
     fn elapsed(self) -> Option<Duration> {
@@ -71,7 +91,7 @@ impl Span {
 
 impl FrameCost {
     /// The record a launch keeps, from `VERA20K_SPAWN_FRAME_COST`.
-    pub(crate) fn requested() -> Option<Self> {
+    pub fn requested() -> Option<Self> {
         #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
         {
             Self::from_value(std::env::var("VERA20K_SPAWN_FRAME_COST").ok().as_deref())
@@ -97,14 +117,14 @@ impl FrameCost {
     }
 
     /// Phase-0 benchmark: a GPU frame-time sample, once counting.
-    pub(crate) fn push_gpu(&mut self, ms: f32) {
+    pub fn push_gpu(&mut self, ms: f32) {
         if self.counting() {
             self.gpu_ms.push(f64::from(ms));
         }
     }
 
     /// The match is at simulation frame `frame`.
-    pub(crate) fn observe_frame(&mut self, frame: u32) {
+    pub fn observe_frame(&mut self, frame: u32) {
         if frame >= self.from_frame {
             let first = self.frames.map_or(frame, |(first, _)| first);
             self.frames = Some((first, frame));
@@ -112,7 +132,7 @@ impl FrameCost {
     }
 
     /// What a frame pass measured, once the record counts.
-    pub(crate) fn count(&mut self, sample: Sample<'_>) {
+    pub fn count(&mut self, sample: Sample<'_>) {
         if !self.counting() {
             return;
         }
@@ -150,7 +170,7 @@ impl FrameCost {
     fn battlefield_presented(
         &mut self,
         at: Instant,
-        motion: &crate::app::presentation::unit_motion::UnitMotion,
+        motion: IntermediateMotion,
         buffered: crate::render::unit_pose_cache::BufferedDraws,
         population: impl FnOnce() -> Option<usize>,
     ) {
@@ -164,15 +184,14 @@ impl FrameCost {
             self.present_intervals
                 .push(at.saturating_duration_since(last));
         }
-        if motion.intermediate_units() > 0 {
+        if motion.any {
             self.intermediate_pictures += 1;
-            let kinds = motion.intermediate_kinds();
-            self.jumpjet_pictures += usize::from(kinds.jumpjet);
-            self.fly_pictures += usize::from(kinds.fly);
-            self.infantry_pictures += usize::from(kinds.infantry);
-            self.shp_drive_pictures += usize::from(kinds.shp_drive);
-            self.hover_pictures += usize::from(kinds.hover);
-            self.ship_pictures += usize::from(kinds.ship);
+            self.jumpjet_pictures += usize::from(motion.jumpjet);
+            self.fly_pictures += usize::from(motion.fly);
+            self.infantry_pictures += usize::from(motion.infantry);
+            self.shp_drive_pictures += usize::from(motion.shp_drive);
+            self.hover_pictures += usize::from(motion.hover);
+            self.ship_pictures += usize::from(motion.ship);
         }
         let bucket = frame / 100;
         if self.last_population_bucket != Some(bucket)
@@ -190,7 +209,7 @@ impl FrameCost {
 
     /// What `spawn_result.json` carries; `None` before the first counted
     /// picture and simulation frame.
-    pub(crate) fn report(&self) -> Option<FrameCostReport> {
+    pub fn report(&self) -> Option<FrameCostReport> {
         let (first_frame, last_frame) = self.frames?;
         if self.pictures.is_empty() || self.ticks.is_empty() {
             return None;
@@ -245,51 +264,63 @@ impl FrameCost {
 /// `spawn_result.json`'s `frame_cost` (tools/spawn/README.md): milliseconds
 /// of the main thread's CPU time, but for the ticks' own wall time.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
-pub(crate) struct FrameCostReport {
+pub struct FrameCostReport {
     /// The simulation frames the record spans.
-    pub(crate) first_frame: u32,
-    pub(crate) last_frame: u32,
+    pub first_frame: u32,
+    pub last_frame: u32,
     /// One picture and one simulation frame's service: `draw_ms + service_ms`.
-    pub(crate) frame_ms: f64,
+    pub frame_ms: f64,
     /// The mean picture, its median and its 99th percentile.
-    pub(crate) draw_ms: f64,
-    pub(crate) draw_p50_ms: f64,
-    pub(crate) draw_p99_ms: f64,
+    pub draw_ms: f64,
+    pub draw_p50_ms: f64,
+    pub draw_p99_ms: f64,
     /// The mean simulation frame's service, without the frame's own tick.
-    pub(crate) service_ms: f64,
-    pub(crate) pictures: usize,
+    pub service_ms: f64,
+    pub pictures: usize,
     /// Wall time between battlefield hand-offs. This ends before display scanout.
-    pub(crate) present_p99_ms: Option<f64>,
+    pub present_p99_ms: Option<f64>,
     /// Battlefield pictures with a moving unit sampled between adjacent ticks.
-    pub(crate) intermediate_pictures: usize,
+    pub intermediate_pictures: usize,
     /// Hand-offs with a submitted infantry body origin strictly between its endpoints.
-    pub(crate) infantry_pictures: usize,
+    pub infantry_pictures: usize,
     /// Intermediate pictures containing motion from each flight locomotor.
-    pub(crate) jumpjet_pictures: usize,
-    pub(crate) fly_pictures: usize,
+    pub jumpjet_pictures: usize,
+    pub fly_pictures: usize,
     /// Intermediate translations of vessels, hover units and non-voxel Drive units.
-    pub(crate) ship_pictures: usize,
+    pub ship_pictures: usize,
     /// Uncached stable voxel draws with live native byte depth, by colour source.
-    pub(crate) buffered_voxels: crate::render::unit_pose_cache::BufferedDraws,
-    pub(crate) hover_pictures: usize,
-    pub(crate) shp_drive_pictures: usize,
+    pub buffered_voxels: crate::render::unit_pose_cache::BufferedDraws,
+    pub hover_pictures: usize,
+    pub shp_drive_pictures: usize,
     /// Lowest live, on-map mobile population among the sampled pictures.
-    pub(crate) fewest_mobile: Option<usize>,
+    pub fewest_mobile: Option<usize>,
     /// The mean simulation frame's own wall time and its 99th percentile.
-    pub(crate) tick_ms: f64,
-    pub(crate) tick_p99_ms: f64,
-    pub(crate) ticks: usize,
+    pub tick_ms: f64,
+    pub tick_p99_ms: f64,
+    pub ticks: usize,
     /// The simulation frames that ran on the simulation thread.
-    pub(crate) lent_ticks: u32,
+    pub lent_ticks: u32,
     /// Phase-0 benchmark: every present interval and tick wall time, in order.
-    pub(crate) trace_present_ms: Vec<f64>,
-    pub(crate) trace_tick_ms: Vec<f64>,
-    pub(crate) trace_gpu_ms: Vec<f64>,
-    pub(crate) trace_population: Vec<(u32, usize)>,
+    pub trace_present_ms: Vec<f64>,
+    pub trace_tick_ms: Vec<f64>,
+    pub trace_gpu_ms: Vec<f64>,
+    pub trace_population: Vec<(u32, usize)>,
+}
+
+/// Plain snapshot of intermediate-picture motion kinds from the presented frame.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct IntermediateMotion {
+    pub any: bool,
+    pub jumpjet: bool,
+    pub fly: bool,
+    pub infantry: bool,
+    pub shp_drive: bool,
+    pub hover: bool,
+    pub ship: bool,
 }
 
 /// What a frame pass measured, for [`FrameCost::count`].
-pub(crate) enum Sample<'a> {
+pub enum Sample<'a> {
     /// A `service_match_runtime` pass ended.
     Service(Span),
     /// A tick run inline by the service ended.
@@ -303,21 +334,29 @@ pub(crate) enum Sample<'a> {
     /// drew, its buffered voxel draws and the live mobile population.
     Battlefield {
         at: Instant,
-        motion: &'a crate::app::presentation::unit_motion::UnitMotion,
+        motion: IntermediateMotion,
         buffered: crate::render::unit_pose_cache::BufferedDraws,
         population: &'a dyn Fn() -> Option<usize>,
     },
 }
 
 /// Start a span on the calling thread; it counts only while `cost` does.
-pub(crate) fn begin(cost: Option<&FrameCost>) -> Span {
+pub fn begin(cost: Option<&FrameCost>) -> Span {
     let counting = cost.is_some_and(FrameCost::counting);
     Span(counting.then(calling_thread_cpu).flatten())
 }
 
-#[cfg(all(test, tests_app))]
+#[cfg(all(test, tests_app_leaf))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn measured_view_requires_a_pair_of_cell_coordinates() {
+        assert_eq!(parse_view(" 66, 232 "), Some((66, 232)));
+        for value in ["", "64", "1,2,3", "-1,1", "4,65536", "1,"] {
+            assert_eq!(parse_view(value), None);
+        }
+    }
 
     #[test]
     fn the_switch_reads_a_frame_and_counts_from_it() {

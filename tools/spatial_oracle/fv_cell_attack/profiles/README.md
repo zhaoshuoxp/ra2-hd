@@ -23,7 +23,7 @@ Materialize each profile in scratch with `launch.selected_map_file` set to the
 absolute authored map path. The production loader does not resolve these
 repository-relative strings against the profile's directory. Keep the runtime
 working directory separate from the retained output and use a fresh copy of
-`config.toml`; production quicksave/quickload then uses only scratch `saves/`.
+`VERA.INI`; production quicksave/quickload then uses only scratch `saves/`.
 Unset inherited `RA2_DIR` for the sealed capture wrapper; its retail path comes
 from that isolated configuration.
 
@@ -51,7 +51,7 @@ queue pulls, after the selected cue has produced nonzero output:
 
 ```sh
 VERA20K_SFX_PCM_TEST_OUTPUT=/absolute/new-scratch-device-control.json \
-python -m tools.cargo_run -- test -p vera20k --lib \
+python -m tools.cargo_run -- test -p vera20k-audio --lib \
   audio::sfx::tests::retail_squid_one_shot_device_release_detach_and_hard_stop \
   -- --ignored --nocapture
 ```

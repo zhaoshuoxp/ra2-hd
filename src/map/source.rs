@@ -21,7 +21,8 @@ use crate::util::sha256::sha256_hex;
 const MAP_EXTENSIONS: [&str; 5] = ["mmx", "yro", "map", "mpr", "yrm"];
 pub(super) const CUSTOM_MAP_EXTENSIONS: &[&str] = &["map", "yrm", "mpr"];
 pub const MAX_TRANSFER_MAP_BYTES: usize = 8 * 1024 * 1024;
-pub(crate) mod cache;
+pub mod cache;
+pub use cache::OfficialRulesetCache;
 mod saved_path;
 pub use cache::CacheLease;
 
@@ -618,9 +619,10 @@ fn expand_map_ini_with_options(
     assets: &AssetManager,
     strict: bool,
 ) -> Result<IniFile> {
-    if !(crate::rules::ares_switch::ares_way() || crate::rules::PHOBOS_ENABLED) {
-        return Ok(ini);
-    }
+    // A map expands the same directives every other INI does: Ares'
+    // `[#include]` in a game read the Ares way, Phobos' `[$Include]` and
+    // `$Inherits` from its own data in every build. A map with neither leaves
+    // the traversal on its first scan.
     let (expanded, _) = crate::rules::retail_sources::expand_ini_with_assets(
         assets,
         ini,
@@ -1107,6 +1109,92 @@ pub fn kept_map_file_name(host_file: &str) -> Result<String> {
     Ok(format!("{stem}.map"))
 }
 
+/// Pack files follow the existing top-level rows. Walk only inside the
+/// player's Maps directory, using the same relative name for discovery,
+/// lookup and reuse of identical downloads on every platform.
+pub(super) fn nested_map_entries(entries: &[PathBuf], higher: &[&Path]) -> Vec<(PathBuf, String)> {
+    use crate::util::case_insensitive_path::native_listing;
+    let mut files = Vec::new();
+    let mut pending = std::collections::VecDeque::new();
+    for path in entries {
+        if let Some((name, true)) = pack_member(path, "") {
+            pending.push_back((path.clone(), name));
+        }
+    }
+    while let Some((dir, prefix)) = pending.pop_front() {
+        let paths = match native_listing(&dir) {
+            Ok(paths) => paths,
+            Err(error) => {
+                log::warn!("Could not list {}: {error}", dir.display());
+                continue;
+            }
+        };
+        let Some(shadowed) = pack_overrides(higher, &prefix) else {
+            continue;
+        };
+        for path in paths {
+            let Some((name, directory)) = pack_member(&path, &prefix) else {
+                continue;
+            };
+            if directory {
+                pending.push_back((path, name));
+            } else if is_custom_map_name(&path) && !shadowed.contains(&name.to_ascii_lowercase()) {
+                files.push((path, name));
+            }
+        }
+    }
+    files
+}
+
+/// Return a portable relative name and whether to descend into this entry.
+/// In particular, never follow a directory symlink or a Windows junction.
+fn pack_member(path: &Path, prefix: &str) -> Option<(String, bool)> {
+    use crate::util::file_system as fs;
+    let leaf = path.file_name()?.to_str()?;
+    if leaf.starts_with('.') || leaf.contains('\\') {
+        return None;
+    }
+    #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
+    let meta = fs::symlink_metadata(path)
+        .ok()
+        .filter(|m| !fs::is_link(m))?;
+    #[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_dir() && (prefix.is_empty() || !meta.is_file()) {
+        return None;
+    }
+    let name = if prefix.is_empty() {
+        leaf.to_owned()
+    } else {
+        format!("{prefix}/{leaf}")
+    };
+    is_logical_name(&name).then_some((name, meta.is_dir()))
+}
+
+/// Lookup checks the same relative name (then appended map extensions)
+/// under the mod and game roots before trying the player's Maps folder.
+fn pack_overrides(higher: &[&Path], prefix: &str) -> Option<HashSet<String>> {
+    let mut names = HashSet::new();
+    for root in higher {
+        let dir = root.join(prefix);
+        #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
+        if std::fs::symlink_metadata(&dir).is_ok_and(|m| crate::util::file_system::is_link(&m)) {
+            return None;
+        }
+        for path in crate::util::case_insensitive_path::native_listing(&dir).unwrap_or_default() {
+            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                names.insert(format!("{prefix}/{name}").to_ascii_lowercase());
+            }
+            if is_loose_map_name(&path)
+                && let Some(stem) = path.file_stem().and_then(|n| n.to_str())
+            {
+                names.insert(format!("{prefix}/{stem}").to_ascii_lowercase());
+            }
+        }
+    }
+    Some(names)
+}
+
 /// File types that can hold an ordinary custom map in VERA's Maps folder.
 pub fn is_custom_map_name(path: &Path) -> bool {
     path.extension()
@@ -1155,22 +1243,34 @@ pub struct KeptMapFiles {
 }
 
 struct MapCopy {
+    name: String,
     path: PathBuf,
     digest: std::cell::OnceCell<Option<String>>,
 }
 
 impl KeptMapFiles {
+    /// The last folder is the writable Maps tree. Earlier roots are flat.
     pub fn scan(folders: &[&Path]) -> Self {
         let mut files = Self::default();
-        for folder in folders {
+        let Some((_, higher)) = folders.split_last() else {
+            return files;
+        };
+        for (i, folder) in folders.iter().enumerate() {
             let mut stems = Vec::new();
-            for path in
-                crate::util::case_insensitive_path::native_listing(folder).unwrap_or_default()
-            {
-                let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-                    continue;
-                };
-                if is_loose_map_name(&path)
+            let paths =
+                crate::util::case_insensitive_path::native_listing(folder).unwrap_or_default();
+            let packs = if i == higher.len() {
+                nested_map_entries(&paths, higher)
+            } else {
+                Vec::new()
+            };
+            let flat = paths.into_iter().filter_map(|path| {
+                let name = path.file_name()?.to_str()?.to_owned();
+                Some((path, name))
+            });
+            for (path, name) in flat.chain(packs) {
+                if !name.contains('/')
+                    && is_loose_map_name(&path)
                     && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
                 {
                     stems.push(stem.to_lowercase());
@@ -1178,7 +1278,7 @@ impl KeptMapFiles {
                 if files.names.insert(name.to_lowercase())
                     && is_custom_map_name(&path)
                     && !name.contains('\\')
-                    && kept_map_file_name(name).is_ok()
+                    && kept_map_file_name(&name).is_ok()
                     && let Ok(meta) = crate::util::file_system::metadata(&path)
                     && meta.is_file()
                 {
@@ -1188,6 +1288,7 @@ impl KeptMapFiles {
                         .or_default()
                         .push(MapCopy {
                             path,
+                            name,
                             digest: std::cell::OnceCell::new(),
                         });
                 }
@@ -1219,7 +1320,7 @@ impl KeptMapFiles {
             }
             Some(KeptMap {
                 path: copy.path.clone(),
-                name: copy.path.file_name()?.to_str()?.to_owned(),
+                name: copy.name.clone(),
             })
         })
     }
@@ -1362,38 +1463,9 @@ pub fn try_load_mmx(ra2_dir: &Path, names: &[&str]) -> Result<LoadedMap> {
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support {
     use super::*;
-    use crate::assets::mix_hash::mix_hash;
-    use std::sync::atomic::{AtomicU64, Ordering};
 
-    static TEST_SEQUENCE: AtomicU64 = AtomicU64::new(1);
-
-    pub struct TestDirectory(PathBuf);
-
-    impl TestDirectory {
-        pub fn new(label: &str) -> Self {
-            let sequence = TEST_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!(
-                "vera20k-map-source-{label}-{}-{sequence}",
-                std::process::id()
-            ));
-            std::fs::create_dir(&path).expect("create test directory");
-            Self(path)
-        }
-
-        pub fn path(&self) -> &Path {
-            &self.0
-        }
-
-        pub fn write(&self, name: &str, bytes: &[u8]) {
-            std::fs::write(self.0.join(name), bytes).expect("write test file");
-        }
-    }
-
-    impl Drop for TestDirectory {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
+    /// A fresh temporary directory, in `util::test_fixture`.
+    pub use crate::util::test_fixture::TestDirectory;
 
     /// [`install_received_asset`] for an authored map, with its INI.
     pub fn install_received_map(
@@ -1412,43 +1484,27 @@ pub mod test_support {
         Ok(LoadedMapIni { source, ini })
     }
 
-    pub fn make_new_format_mix_bytes(entries: &[(&str, &[u8])]) -> Vec<u8> {
-        let body_size: usize = entries.iter().map(|(_, body)| body.len()).sum();
-        let mut data = Vec::new();
-        data.extend_from_slice(&0u16.to_le_bytes());
-        data.extend_from_slice(&0u16.to_le_bytes());
-        data.extend_from_slice(
-            &u16::try_from(entries.len())
-                .expect("test MIX entry count")
-                .to_le_bytes(),
-        );
-        data.extend_from_slice(
-            &u32::try_from(body_size)
-                .expect("test MIX body size")
-                .to_le_bytes(),
-        );
-
-        let mut offset = 0u32;
-        for (name, body) in entries {
-            data.extend_from_slice(&mix_hash(name).to_le_bytes());
-            data.extend_from_slice(&offset.to_le_bytes());
-            data.extend_from_slice(
-                &u32::try_from(body.len())
-                    .expect("test MIX entry size")
-                    .to_le_bytes(),
-            );
-            offset += u32::try_from(body.len()).expect("test MIX entry offset");
-        }
-        for (_, body) in entries {
-            data.extend_from_slice(body);
-        }
-        data
-    }
+    /// A new-format MIX with these entries, in `assets::mix_archive`.
+    pub use crate::assets::mix_archive::test_support::make_new_format_mix_bytes;
 }
 
 #[cfg(all(test, tests_map))]
 mod tests {
     use super::test_support::{TestDirectory, make_new_format_mix_bytes};
+
+    #[cfg(all(unix, not(target_os = "horizon")))]
+    #[test]
+    fn map_readers_reject_symlinks_for_regular_files() {
+        let dir = TestDirectory::new("regular-file");
+        dir.write("real.map", b"map");
+        let file = dir.path().join("real.map");
+        let link = dir.path().join("link.map");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        assert!(super::cache::open_regular(&file, false, false).is_ok());
+        assert!(crate::util::file_system::regular_file(&file).is_ok());
+        assert!(super::cache::open_regular(&link, false, false).is_err());
+        assert!(crate::util::file_system::regular_file(&link).is_err());
+    }
 
     #[test]
     fn replay_finds_recorded_bytes_behind_a_mods_same_named_map() {
@@ -1547,6 +1603,28 @@ mod tests {
         "889a91e6c8652968c930f40cfe998f2c0f4152d3f4b10b6af1a8c8e9a7c6e814";
 
     #[test]
+    fn nested_map_lookup_loads_and_reuses_the_selected_pack_copy() {
+        let game = TestDirectory::new("pack-game");
+        let maps = TestDirectory::new("pack-maps");
+        let name = "Pack A/雪/Arena.YRM";
+        std::fs::create_dir_all(maps.path().join("Pack A/雪")).unwrap();
+        maps.write("Arena.YRM", b"unrelated root copy");
+        maps.write(name, SOURCE_TEST_MAP);
+
+        let path = local_map_path_in(None, game.path(), Some(maps.path()), name).unwrap();
+        let loaded = decode_map(read_loose_map_input(&path).unwrap()).unwrap();
+        assert_eq!(
+            loaded.source.physical_identity(),
+            Some((SOURCE_TEST_MAP.len(), SOURCE_TEST_MAP_SHA256))
+        );
+        let kept =
+            keep_received_map(maps.path(), game.path(), "renamed.map", SOURCE_TEST_MAP).unwrap();
+        assert_eq!(kept.name, name);
+        assert_eq!(kept.path, path);
+        assert!(!maps.path().join("renamed.map").exists());
+    }
+
+    #[test]
     fn transferred_named_retail_wrappers_keep_description_alignment_and_checksum() {
         let Some((_, assets)) = crate::rules::retail_ini_fixture::retail_assets() else {
             return;
@@ -1628,6 +1706,35 @@ mod tests {
                     resolve_network_map_ini(loaded, &assets, false, "Included.map").unwrap();
                 validate_network_map_content(&loaded.ini, false).unwrap();
             }
+        }
+    }
+
+    #[test]
+    fn a_loose_map_expands_phobos_directives_in_every_build() {
+        // A map's `[$Include]` and `$Inherits=` are data: they expand in a
+        // stock-way read and on every build, like the rules' own directives.
+        for ares_way in [false, true] {
+            let _ares = crate::rules::ares_switch::read_ares_way(ares_way);
+            let root = TestDirectory::new("map-phobos-directives");
+            let mut bytes = SOURCE_TEST_MAP.to_vec();
+            bytes.extend_from_slice(
+                b"\n[$Include]\n0=child.ini\n\
+                  [Child]\n$Inherits=Base\nOwn=map\n\
+                  [Base]\nInherited=parent\n",
+            );
+            root.write("Shared.map", &bytes);
+            root.write("child.ini", b"[Included]\nValue=child\n");
+            let assets = AssetManager::from_loose_root_for_test(root.path());
+            let ini = read_effective_loose_map_ini(&root.path().join("Shared.map"), &assets)
+                .expect("a loose map with directives");
+            let read = |section: &str, key: &str| {
+                ini.section(section)
+                    .and_then(|section| section.read_name(key, usize::MAX))
+                    .map(str::to_owned)
+            };
+            assert_eq!(read("Included", "Value").as_deref(), Some("child"));
+            assert_eq!(read("Child", "Inherited").as_deref(), Some("parent"));
+            assert_eq!(read("Child", "Own").as_deref(), Some("map"));
         }
     }
 

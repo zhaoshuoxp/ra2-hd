@@ -26,7 +26,7 @@ pub use sequenced::{
     MatchPauseChange, MatchSpeedChange, MatchSpeedStatus, MultiplayerPauseStatus, NarrativeHold,
     SequencedError, SequencedTiming,
 };
-pub use startup::{StartupAgreement, StartupError};
+pub use startup::{StartupAgreement, StartupError, build_part, part_hex, rules_part};
 /// The share of each second the relay lets a player's simulation take,
 /// which online render pacing leaves it.
 pub use vera20k_relay_protocol::SUSTAIN_PERCENT;
@@ -37,7 +37,7 @@ pub use vera20k_relay_protocol::turn_frames;
 /// The relay link measurements a match's network report reads.
 pub use vera20k_relay_protocol::{ClientLinkStats, LinkState};
 
-use crate::sim::world::{NetworkCommandQueues, NetworkQueueContext, NetworkQueuePass};
+use crate::sim::world::{NetworkQueueContext, NetworkQueuePass, NetworkQueues};
 
 use super::command_exchange::{
     CommandExchange, CommandExchangeError, CommandPeerProgress, FrameWait, RetainedSendProgress,
@@ -628,7 +628,7 @@ impl LiveCommandSession {
     /// keeps its existing post-Logic transfer boundary.
     pub fn service_pending_commands(
         &mut self,
-        queues: &mut NetworkCommandQueues<'_>,
+        queues: &mut impl NetworkQueues,
         now_wall_bucket: u32,
     ) {
         self.service_transport(now_wall_bucket);
@@ -864,7 +864,7 @@ impl LiveCommandSession {
     /// accidentally be replayed by polling it again.
     pub fn poll(
         &mut self,
-        queues: &mut NetworkCommandQueues<'_>,
+        queues: &mut impl NetworkQueues,
         context: NetworkQueueContext,
         max_ahead: i32,
         now_wall_bucket: u32,
@@ -906,7 +906,7 @@ impl LiveCommandSession {
 
     fn poll_inner(
         &mut self,
-        queues: &mut NetworkCommandQueues<'_>,
+        queues: &mut impl NetworkQueues,
         context: NetworkQueueContext,
         max_ahead: i32,
         now: u32,
@@ -1135,7 +1135,7 @@ impl LiveCommandSession {
 
     fn prepare_timing(
         &mut self,
-        queues: &mut NetworkCommandQueues<'_>,
+        queues: &mut impl NetworkQueues,
         frame: u32,
         max_ahead: i32,
         latency_fudge: i32,
@@ -1237,7 +1237,7 @@ impl LiveCommandSession {
     fn service_and_receive(
         &mut self,
         now: u32,
-        queues: &mut NetworkCommandQueues<'_>,
+        queues: &mut impl NetworkQueues,
     ) -> Result<(), LiveCommandError> {
         //648B94 and649518 ignore the manager's failure return and continue
         //receiving/checking progress. Neither retry exhaustion nor a socket

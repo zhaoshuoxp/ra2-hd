@@ -33,7 +33,7 @@ fn arena(rules: &RuleSet) -> Simulation {
     // Clear ground, Houses and non-short-game policy are scene priors. Units,
     // FOLLOWS, object Tag and Event13/Action14 all use production readers.
     crate::sim::arena_fixture::flat_arena(&mut sim, rules);
-    *sim.map.overlay_grid = Some(crate::sim::overlay_grid::OverlayGrid::new(32, 32));
+    sim.map.overlay_grid = Some(crate::sim::overlay_grid::OverlayGrid::new(32, 32));
     sim.session.set_game_mode(ScenarioGameMode::Skirmish);
     sim.session.game_options_mut_for_test().short_game = false;
     for (index, name) in ["Americans", "Russians"].into_iter().enumerate() {
@@ -201,7 +201,7 @@ fn authored_follows_peer_changes_house_with_only_head_tagged() {
             )
             .unwrap();
         assert!(output.tick.frame_committed);
-        let follower = sim.entities().get(peer).unwrap();
+        let (follower, follower_hot) = sim.entities().get_with_hot(peer).unwrap();
         if follower.navigation.nav_com() == Some(NavTargetRef::cell(19, 8)) {
             assert_eq!(
                 sim.entities().get(head).unwrap().navigation.nav_com(),
@@ -217,8 +217,8 @@ fn authored_follows_peer_changes_house_with_only_head_tagged() {
             );
             // A later peer visit in this same frame may already Commence it.
             assert!(
-                follower.mission.queued().known() == Some(MissionType::Move)
-                    || follower.mission.current().known() == Some(MissionType::Move)
+                follower_hot.mission().queued().known() == Some(MissionType::Move)
+                    || follower_hot.mission().current().known() == Some(MissionType::Move)
             );
             followed = true;
             break;

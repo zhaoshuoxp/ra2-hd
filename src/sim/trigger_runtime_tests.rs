@@ -3,7 +3,6 @@ use std::collections::HashMap;
 
 use crate::map::entities::EntityCategory;
 use crate::map::waypoints::Waypoint;
-use crate::rules::rule_policy::RulePolicy;
 use crate::sim::game_entity::GameEntity;
 use crate::sim::projectile::{
     ProjectileCollisionPolicy, ProjectileCoord, ProjectilePayload, ProjectileSpawn,
@@ -19,6 +18,11 @@ use crate::sim::trigger_runtime::lifecycle::shared_trigger_tag;
 use crate::sim::world::rebuild_zone_grid;
 use crate::sim::world::rng_state;
 use crate::sim::world::{FrameEffects, Simulation, TickLane};
+pub(super) use super::ingress_fixture::{
+    event_ingress_fixture, event_ingress_fixture_with_rules, install_event_ingress_map,
+    spawn_event_ingress_unit, trigger_fixture_map,
+};
+use super::ingress_fixture::{install_map_triggers, trigger_type_index};
 
 #[test]
 fn local_reload_matches_original_reader_histories() {
@@ -125,8 +129,6 @@ fn local_retention_reaches_incoming_trigger_and_saved_world() {
 
 #[path = "trigger_runtime_mind_control_callback_tests.rs"]
 mod mind_control_callbacks;
-#[path = "trigger_runtime_mind_control_tests.rs"]
-mod mind_control_campaign;
 #[path = "trigger_runtime_mind_control_native_tests.rs"]
 mod mind_control_native;
 #[path = "trigger_runtime_visible_map_area_tests.rs"]
@@ -272,8 +274,10 @@ fn action128_retail_foots_use_reverse_shared_sweep_and_finish_the_warp() {
     let source = trigger_type_index(&sim, "SHIFT");
     let action = sim.trigger_runtime.definitions.trigger_types[source].actions[0].clone();
     assert_eq!(action.entry.waypoint_index, Some(15));
+    let (other_entity, other_status) = sim.substrate.entities.get_with_status(other).unwrap();
     let before_other = crate::sim::movement::ground_pose::object_get_coords(
-        sim.substrate.entities.get(other).unwrap(),
+        other_entity,
+        other_status.on_bridge(),
         sim.map.resolved_terrain.as_ref(),
     );
     assert!(sim.apply_live_trigger_action(
@@ -316,20 +320,22 @@ fn action128_retail_foots_use_reverse_shared_sweep_and_finish_the_warp() {
         step(&mut sim, &rules);
     }
     for id in [first, infantry, last] {
-        let entity = sim
+        let (entity, status) = sim
             .substrate
             .entities
-            .get(id)
+            .get_with_status(id)
             .expect("survives ordinary ground warp");
         assert!(
-            !entity.chrono_warp_latch() && !entity.is_warped_out() && !entity.is_warping_in(),
+            !entity.chrono_warp_latch() && !status.is_warped_out() && !entity.is_warping_in(),
             "warp finishes for {id}"
         );
         assert!(entity.position.rx().abs_diff(75) <= 2 && entity.position.ry().abs_diff(50) <= 2);
     }
+    let (other_entity, other_status) = sim.substrate.entities.get_with_status(other).unwrap();
     assert_eq!(
         crate::sim::movement::ground_pose::object_get_coords(
-            sim.substrate.entities.get(other).unwrap(),
+            other_entity,
+            other_status.on_bridge(),
             sim.map.resolved_terrain.as_ref(),
         ),
         before_other
@@ -430,7 +436,7 @@ fn action128_skips_only_passengers_with_a_transporter() {
     ));
     let entity = |sim: &Simulation, id| sim.substrate.entities.get(id).unwrap().clone();
     assert!(entity(&sim, occupant).chrono_warp_latch());
-    assert!(entity(&sim, occupant).lifecycle.in_limbo());
+    assert!(sim.substrate.entities.in_limbo(occupant));
     assert!(entity(&sim, reinforcement).chrono_warp_latch());
     assert!(!entity(&sim, rider).chrono_warp_latch());
     // Reverse order: the occupant takes offset 0, the transport 1, the tank 2.
@@ -456,119 +462,12 @@ fn action128_skips_only_passengers_with_a_transporter() {
         step(&mut sim, &rules);
     }
     let soldier = entity(&sim, occupant);
-    assert!(!soldier.chrono_warp_latch() && !soldier.is_warped_out() && !soldier.is_warping_in());
+    assert!(
+        !soldier.chrono_warp_latch()
+            && !sim.substrate.entities.is_warped_out(occupant)
+            && !soldier.is_warping_in()
+    );
     assert!(soldier.position.rx().abs_diff(75) <= 2 && soldier.position.ry().abs_diff(50) <= 2);
-}
-
-/// The registry index of TriggerType `id`, without registering a missing one.
-fn trigger_type_index(sim: &Simulation, id: &str) -> usize {
-    sim.trigger_runtime
-        .definitions
-        .trigger_types
-        .iter()
-        .position(|typ| typ.id == id)
-        .unwrap()
-}
-
-/// The first live Trigger instance of TriggerType `type_index`.
-fn live_trigger_of_type(sim: &Simulation, type_index: usize) -> usize {
-    sim.trigger_runtime
-        .triggers
-        .iter()
-        .position(|trigger| {
-            trigger
-                .as_ref()
-                .is_some_and(|trigger| trigger.type_index == type_index)
-        })
-        .unwrap()
-}
-
-/// Shared native-shaped arena for synchronous Object and cell-entry consumers.
-/// Rules, object construction and owner tracking use production ingress; the
-/// three Houses deliberately include two different instances of Country0.
-pub(super) fn event_ingress_fixture() -> (
-    Simulation,
-    crate::rules::ruleset::RuleSet,
-    crate::rules::overlay_types::OverlayTypeRegistry,
-    [crate::sim::intern::InternedId; 3],
-) {
-    event_ingress_fixture_with_rules("")
-}
-
-pub(super) fn event_ingress_fixture_with_rules(
-    extra_rules: &str,
-) -> (
-    Simulation,
-    crate::rules::ruleset::RuleSet,
-    crate::rules::overlay_types::OverlayTypeRegistry,
-    [crate::sim::intern::InternedId; 3],
-) {
-    let mut countries = String::from("[Countries]\n");
-    for index in 0..8 {
-        countries.push_str(&format!("{index}=Country{index}\n"));
-    }
-    for index in 0..8 {
-        countries.push_str(&format!("[Country{index}]\n"));
-    }
-    countries.push_str(
-        "[VehicleTypes]\n0=TAGUNIT\n[TAGUNIT]\nStrength=100\nSpeed=5\nSpeedType=Track\nMovementZone=Normal\nLocomotor={4A582741-9839-11d1-B709-00A024DDAFD1}\n",
-    );
-    countries.push_str(extra_rules);
-    let (mut sim, rules, overlays) =
-        crate::sim::world::entry_test_fixture::fixture_with_rules(&countries);
-    let houses = std::array::from_fn(|index| {
-        let house = sim.interner.intern(&format!("House{index}"));
-        let country = sim
-            .interner
-            .intern(if index == 1 { "Country7" } else { "Country0" });
-        sim.houses
-            .register(crate::sim::house_state::HouseState::new(
-                house,
-                index as u8,
-                Some(country),
-                false,
-                0,
-                10,
-            ));
-        house
-    });
-    (sim, rules, overlays, houses)
-}
-
-pub(super) fn install_event_ingress_map(
-    sim: &mut Simulation,
-    rules: &crate::rules::ruleset::RuleSet,
-    body: &str,
-) -> crate::map::map_file::MapFile {
-    let map = trigger_fixture_map(body);
-    install_map_triggers(sim, &map);
-    install_authored_cell_trigger_tags(
-        &sim.session,
-        &mut sim.scenario_rng,
-        &sim.map.resolved_terrain,
-        &mut sim.trigger_runtime,
-        &map,
-    );
-    classify_map_triggers(
-        &sim.interner,
-        &sim.session,
-        &mut sim.scenario_rng,
-        &mut sim.houses,
-        &mut sim.trigger_runtime,
-        rules,
-    );
-    map
-}
-
-pub(super) fn spawn_event_ingress_unit(
-    sim: &mut Simulation,
-    rules: &crate::rules::ruleset::RuleSet,
-    house: crate::sim::intern::InternedId,
-    cell: (u16, u16),
-) -> u64 {
-    let owner = sim.interner.resolve(house).to_owned();
-    sim.spawn_object_at_height("TAGUNIT", &owner, cell.0, cell.1, 0, 0, rules)
-        .expect("fixture cell admits the normal production Unit constructor")
 }
 
 /// Native line controls supply a sparse 4x4 cell table and an actor at 3,4.
@@ -603,9 +502,8 @@ pub(super) fn sparse_line_ingress_fixture() -> (
     sim.session.set_map_height_for_test(5);
     sim.substrate
         .entities
-        .get_mut(actor)
+        .mission_mut_for_test(actor)
         .unwrap()
-        .mission
         .set_current_for_test(
             crate::sim::mission::MissionId::from_known(crate::sim::mission::MissionType::Retreat),
             0,
@@ -736,9 +634,8 @@ fn object_damage_tags_spring_before_techno_and_reread_the_source_house_index() {
     let source = spawn_event_ingress_unit(&mut sim, &rules, houses[0], (17, 15));
     sim.substrate
         .entities
-        .get_mut(victim)
+        .health_mut_for_test(victim)
         .unwrap()
-        .health
         .set_for_test(80);
     install_event_ingress_map(
         &mut sim,
@@ -773,7 +670,7 @@ fn object_damage_tags_spring_before_techno_and_reread_the_source_house_index() {
         &mut FrameEffects::default(),
     );
     assert_eq!(
-        sim.substrate.entities.get(victim).unwrap().health.current(),
+        sim.substrate.entities.health(victim).unwrap().current(),
         79
     );
     assert_eq!(
@@ -836,7 +733,7 @@ fn advance_trigger_frame(
     {
         // Supply native Cell storage for camera actions. Unset valid waypoints
         // retain the original(0,0) cell; no diagnostic waypoint shadow is used.
-        *sim.map.resolved_terrain = Some(flat_trigger_playfield_terrain(32, 32));
+        sim.map.resolved_terrain = Some(flat_trigger_playfield_terrain(32, 32));
     }
     sim.advance_triggers(
         rules.unwrap_or(crate::rules::ruleset::RuleSet::empty_for_test()),
@@ -854,36 +751,6 @@ fn flat_trigger_playfield_terrain(
         height,
         crate::map::resolved_terrain::test_clear_cell,
     )
-}
-
-/// One fixture INI body behind a minimal map header, read by the production
-/// map reader.
-pub(super) fn trigger_fixture_map(body: &str) -> crate::map::map_file::MapFile {
-    let text = format!(
-        "[Map]\nTheater=TEMPERATE\nSize=0,0,2,1\nLocalSize=0,0,2,1\n\
-         [IsoMapPack5]\n1=DwALABwBAAIA/////wAAABEAAA==\n\
-         [Basic]\nNewINIFormat=4\n{body}"
-    );
-    crate::map::map_file::MapFile::from_bytes(text.as_bytes()).unwrap()
-}
-
-/// Install the map's trigger definitions through the production scenario-init
-/// reader, including authored Teams but no fixed AIMD, EVA or sound tables.
-/// Fill (`classify_map_triggers`) stays the caller's next step.
-fn install_map_triggers(sim: &mut Simulation, map: &crate::map::map_file::MapFile) {
-    initialize_trigger_definitions(
-        &sim.session,
-        &mut sim.trigger_runtime,
-        map,
-        &crate::rules::team_ai_ini::TeamAiIniRegistry::from_sources(
-            &crate::rules::ini_parser::IniFile::empty(),
-            &map.ini,
-            RulePolicy::stock_multiplayer(),
-        ),
-        None,
-        None,
-        None,
-    );
 }
 
 /// One ordinary production master frame: no commands, the 67 ms tick and
@@ -917,7 +784,7 @@ fn spawn_type(sim: &mut Simulation, type_id: &str) -> u64 {
     let sid = sim.substrate.allocate_stable_id();
     let owner_id = sim.interner.intern("Neutral");
     let type_id_interned = sim.interner.intern(type_id);
-    let ge = GameEntity::new_at_frame_zero_for_test(
+    let pair = GameEntity::new_at_frame_zero_for_test(
         sid,
         0,
         0,
@@ -931,7 +798,7 @@ fn spawn_type(sim: &mut Simulation, type_id: &str) -> u64 {
         5,
         false,
     );
-    sim.substrate.entities.insert(ge);
+    sim.substrate.entities.insert_pair(pair);
     sid
 }
 
@@ -1023,7 +890,7 @@ fn destroyed_house_predicates_match_original_independent_signed_counters() {
                 &sim.substrate.entities,
                 &sim.interner,
                 &sim.session,
-                &sim.team_script_vm,
+                &*sim.team_script_vm,
                 &sim.houses,
                 sim.map.resolved_terrain.as_ref(),
                 &sim.power_states,
@@ -1125,7 +992,7 @@ fn parsed_event_records_match_native_list_and_production_predicates() {
                 &mut sim.trigger_runtime,
                 crate::rules::ruleset::RuleSet::empty_for_test(),
             );
-            *sim.map.resolved_terrain = Some(flat_trigger_playfield_terrain(32, 32));
+            sim.map.resolved_terrain = Some(flat_trigger_playfield_terrain(32, 32));
             sim.trigger_runtime.globals_set.insert(7);
             sim.trigger_runtime.locals_set.insert(9);
             let result = sim
@@ -1217,7 +1084,7 @@ fn parsed_variable_actions_match_native_reader_dispatch_and_restore() {
             );
         }
         assert_eq!(
-            *original.trigger_runtime, *restored.trigger_runtime,
+            original.trigger_runtime, restored.trigger_runtime,
             "{}",
             row.raw
         );
@@ -1251,7 +1118,7 @@ fn parsed_map_trigger_flags_gate_production_frames_and_survive_restore() {
     );
     let mut original = Simulation::new();
     install_map_triggers(&mut original, &map);
-    *original.map.resolved_terrain = Some(flat_trigger_playfield_terrain(32, 32));
+    original.map.resolved_terrain = Some(flat_trigger_playfield_terrain(32, 32));
     // Classify before saving.
     classify_map_triggers(
         &original.interner,
@@ -1278,7 +1145,7 @@ fn parsed_map_trigger_flags_gate_production_frames_and_survive_restore() {
     for sim in [&mut original, &mut restored] {
         // Terrain is a resource-derived authority restored separately from
         // GameSnapshot. Supply the same canonical fixture to both candidates.
-        *sim.map.resolved_terrain = Some(flat_trigger_playfield_terrain(32, 32));
+        sim.map.resolved_terrain = Some(flat_trigger_playfield_terrain(32, 32));
         let frame = sim
             .advance_app_frame(
                 &[],
@@ -1303,7 +1170,7 @@ fn parsed_map_trigger_flags_gate_production_frames_and_survive_restore() {
             ]
         );
     }
-    assert_eq!(*original.trigger_runtime, *restored.trigger_runtime);
+    assert_eq!(original.trigger_runtime, restored.trigger_runtime);
 }
 
 const ACTION40_GROWN: [i32; 4] = [2, 2, 76, 48];
@@ -1371,7 +1238,7 @@ fn master_frame_save_load_continues_trigger_projectile_and_delete_state() {
 
     // Native in-scenario load restarts Scenario RNG from Seed0. Continue both
     // branches from that cursor while testing unrelated trigger/lifecycle state.
-    *original.scenario_rng = crate::sim::rng::SimRng::new(0);
+    original.scenario_rng = crate::sim::rng::SimRng::new(0);
     let hash_before_save = original.state_hash();
     let bytes = GameSnapshot::save(&original, 0, 0, "test_map", 0);
     let mut restored = GameSnapshot::load(&bytes).expect("snapshot loads").sim;
@@ -1584,7 +1451,18 @@ fn all02_empty_team_only_notifies_logic_tags() {
             Some(&overlay),
             &mut FrameEffects::default(),
         );
-        sim.raise_team_left_map_tags(order, &rules, Some(&overlay), &mut FrameEffects::default());
+        assert!(sim.raise_team_left_map_tags(
+            order,
+            &rules,
+            Some(&overlay),
+            &mut FrameEffects::default(),
+        ));
+        assert!(!sim.raise_team_left_map_tags(
+            order,
+            &rules,
+            Some(&overlay),
+            &mut FrameEffects::default(),
+        ));
         assert!(
             global_variables(&sim.trigger_runtime)[9],
             "the registered Logic Tag must receive the broadcast"

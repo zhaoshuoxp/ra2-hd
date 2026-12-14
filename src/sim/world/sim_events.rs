@@ -11,6 +11,7 @@ use crate::sim::components::Position;
 use crate::sim::intern::InternedId;
 use crate::sim::radar::RadarEventRequest;
 use crate::util::fixed_math::SimFixed;
+use vera20k_sim_world::sim::world::TriggerSoundTarget;
 
 /// The alliance voices MakeAlly and MakeEnemy queue for the local House.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,21 +64,6 @@ pub struct AresUnitLostLine {
     pub eva: InternedId,
     /// A Foot creates the radar event; a building creates none.
     pub radar_event: bool,
-}
-
-/// The native playback destination for a map-authored sound reference.
-#[derive(Debug, Clone)]
-pub enum TriggerSoundTarget {
-    Centered,
-    Eva,
-    Coordinate {
-        coordinate: DriveCoord,
-        flags: u32,
-    },
-    Object {
-        owner: u64,
-        world: crate::sim::anim_class::AnimWorldCoord,
-    },
 }
 
 /// A sound event produced during simulation (combat, death, production).
@@ -287,13 +273,28 @@ pub enum SimSoundEvent {
     /// -1 or an unknown ordinal plays nothing (`0x0075093B`).
     VocCenteredIndex { index: i32 },
     /// `VocClass::PlayAt @ 0x007509E0` of a rules-named sound at an object's
-    /// Location: the mind-control capture, release and overload sounds.
-    /// `audible_to` names the houses a `HouseClass::IsHumanPlayer
-    /// @ 0x0050B6F0` gate admits (the local player must own one of them; the
-    /// app resolves it); `None` plays for everyone.
+    /// Location (building repair/sale, bombs, airstrike aborts, crate pickups,
+    /// overload deaths, etc.). `audible_to` names the houses a
+    /// `HouseClass::IsHumanPlayer @ 0x0050B6F0` gate admits; `None` plays for
+    /// everyone.
     VocAt {
         sound_id: SoundName,
         audible_to: Option<[InternedId; 2]>,
+        rx: u16,
+        ry: u16,
+        sub_x: SimFixed,
+        sub_y: SimFixed,
+        world_z_leptons: i32,
+    },
+    /// Combat/tactical `VocClass::PlayAt @ 0x007509E0` cue scoped to two
+    /// involved houses (`YuriMindControlSound`, NPatch `MindClearedSound`).
+    /// Plays for any involved local player (`HouseClass::IsHumanPlayer`),
+    /// delegated tactical co-op partner (`ControlProjection::can_order`), or
+    /// observer/spectator view without admitting owner-only UI clicks or global
+    /// crate voice lines to observers.
+    TacticalVocAt {
+        sound_id: SoundName,
+        audible_to: [InternedId; 2],
         rx: u16,
         ry: u16,
         sub_x: SimFixed,
@@ -734,6 +735,7 @@ impl SimSoundEvent {
     pub(crate) fn voc_at_location(
         sound_id: SoundName,
         entity: &crate::sim::game_entity::GameEntity,
+        on_bridge: bool,
         terrain: Option<&ResolvedTerrainGrid>,
     ) -> Self {
         Self::VocAt {
@@ -743,7 +745,10 @@ impl SimSoundEvent {
             ry: entity.position.ry(),
             sub_x: entity.position.sub_x(),
             sub_y: entity.position.sub_y(),
-            world_z_leptons: crate::sim::movement::ground_pose::object_location(entity, terrain).z,
+            world_z_leptons: crate::sim::movement::ground_pose::object_location(
+                entity, on_bridge, terrain,
+            )
+            .z,
         }
     }
 
@@ -779,6 +784,22 @@ impl SimSoundEvent {
         position: &Position,
     ) -> Self {
         Self::VocAt {
+            sound_id,
+            audible_to,
+            rx: position.rx(),
+            ry: position.ry(),
+            sub_x: position.sub_x(),
+            sub_y: position.sub_y(),
+            world_z_leptons: Self::world_z_leptons(position),
+        }
+    }
+
+    pub(crate) fn tactical_voc_at(
+        sound_id: SoundName,
+        audible_to: [InternedId; 2],
+        position: &Position,
+    ) -> Self {
+        Self::TacticalVocAt {
             sound_id,
             audible_to,
             rx: position.rx(),

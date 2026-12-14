@@ -14,14 +14,14 @@ use crate::render::gpu::GpuContext;
 use crate::ui::shell::geom::RectPx;
 
 /// The picture of one mission, or that it has none.
-pub(crate) struct MissionPreview {
+pub struct MissionPreview {
     name: String,
     texture: Option<BatchTexture>,
 }
 
 impl MissionPreview {
     /// `slot` holds the picture named `name` (`None`: no mission selected).
-    pub(crate) fn prepare(
+    pub fn prepare(
         slot: &mut Option<Self>,
         gpu: &GpuContext,
         batch: &BatchRenderer,
@@ -39,12 +39,12 @@ impl MissionPreview {
     }
 
     /// The picture's texture, when the pack has one.
-    pub(crate) fn texture(&self) -> Option<&BatchTexture> {
+    pub fn texture(&self) -> Option<&BatchTexture> {
         self.texture.as_ref()
     }
 
     /// The picture filling `window` (window pixels).
-    pub(crate) fn quad(window: RectPx, depth: f32) -> SpriteInstance {
+    pub fn quad(window: RectPx, depth: f32) -> SpriteInstance {
         SpriteInstance {
             position: [window.x as f32, window.y as f32],
             size: [window.w as f32, window.h as f32],

@@ -41,7 +41,6 @@ use crate::map::entities::EntityCategory;
 use crate::rules::ruleset::RuleSet;
 use crate::sim::combat::{ScanMission, TargetKind};
 use crate::sim::mission::MissionType;
-use crate::sim::team_script_vm::leave_team;
 use crate::sim::world::{ObjectAiCtx, Simulation};
 
 #[cfg(all(test, tests_sim_a_b))]
@@ -150,9 +149,8 @@ impl HuntHost for WorldHunt<'_> {
     type Threat = TargetKind;
 
     fn target(&mut self) -> bool {
-        let entity = self.sim.substrate.entities.get(self.id).unwrap();
         crate::sim::combat::target_present(
-            entity.attack_target.target(),
+            self.sim.substrate.entities.attack_target_of(self.id),
             &self.sim.substrate.entities,
             &self.sim.terrain_objects,
         )
@@ -179,13 +177,14 @@ impl HuntHost for WorldHunt<'_> {
             &self.sim.fog,
             &self.sim.house_alliances,
             &self.sim.active_wave_links,
-            &self.sim.team_script_vm,
+            &*self.sim.team_script_vm,
             &self.sim.houses,
             &mut self.sim.scan_batch,
             self.sim.map.zone_grid.as_ref(),
             self.sim.map.path_grid.as_deref(),
             self.sim.map.resolved_terrain.as_ref(),
             self.sim.map.overlay_grid.as_ref(),
+            self.sim.map.bridge_state.as_ref(),
             &self.sim.power_states,
             self.rules,
             self.ctx.overlay_registry,
@@ -218,12 +217,13 @@ impl HuntHost for WorldHunt<'_> {
     }
 
     fn leave_team(&mut self) {
-        leave_team(
-            self.sim.object_placement_scope_depth(),
+        let placement_scope_depth = self.sim.object_placement_scope_depth();
+        crate::sim::teams::leave_team(
+            placement_scope_depth,
             &mut self.sim.substrate.entities,
             &mut self.sim.substrate.call_follow_ups,
             &self.sim.session,
-            &mut self.sim.team_script_vm,
+            &mut *self.sim.team_script_vm,
             &self.sim.houses,
             &mut self.sim.trigger_runtime,
             self.id,

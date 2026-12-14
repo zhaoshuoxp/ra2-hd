@@ -1,3 +1,7 @@
+// Copyright (c) 2026 Halvor Nikolai Rusten and VERA20K contributors.
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional GPLv3 Section 7 terms apply where applicable; see LEGAL.md.
+
 // Native stored Z is an unsigned 16-bit word; lower is nearer, empty=65535.
 // The independent row seed is32768. Preserve the entire word in Depth32Float.
 // TREE leaves 4990E0/497390 compare signed candidate BEFORE this low16 store.
@@ -9,6 +13,13 @@ fn stored_native_depth(z: i32) -> f32 {
 
 fn decoded_native_z(depth: f32) -> i32 {
     return i32(round(depth * 65535.0));
+}
+
+// The scratch that snapshots Depth32Float stores its float bits in an R32Uint
+// attachment: swapchain-format device caps on OpenGL compatibility mode offer
+// no float colour target, and the bit pattern round-trips exactly.
+fn decoded_native_z_bits(depth_bits: u32) -> i32 {
+    return decoded_native_z(bitcast<f32>(depth_bits));
 }
 
 // The world row whose Z is the seed's 32768: the view's top row `view_top`

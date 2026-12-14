@@ -49,14 +49,14 @@ mod reveal_viewers;
 pub(crate) use reveal_viewers::RevealViewers;
 mod shroud_knowledge;
 pub use cell_reveal::SHROUD_EDGE_LUT;
-#[cfg(test)]
-pub(crate) use cell_reveal::tests::{
+#[cfg(any(test, feature = "test-support"))]
+pub use cell_reveal::cell_reveal_fixture::{
     assert_native_cell_history, discovery_corpus, native_map_cell_fixture,
 };
 use cell_reveal::{CellBounds, DummyVisibility, EdgeCells, MapCellEdgeCache, StaleFrames};
-pub(crate) use cell_reveal::{ListedEdgeCells, MapCellNotification, MapRevealProjection};
+pub use cell_reveal::{ListedEdgeCells, MapCellNotification, MapRevealProjection};
 use shroud_knowledge::ShroudKnowledge;
-pub(crate) use shroud_knowledge::SightAdmission;
+pub use shroud_knowledge::SightAdmission;
 pub(crate) use shroud_knowledge::{SightFacts, SightRefreshTimers, SightSource};
 
 use std::collections::BTreeMap;
@@ -119,6 +119,27 @@ const PUBLISHED_FLAGS: u8 = FLAG_REVEALED
 /// Map5678E0 clamps its visited disc to10. Native source cached260 retains
 /// the raw effective radius; the independent border traversal clamps to11.
 pub const MAX_SIGHT_RANGE: u16 = 10;
+
+/// Limit the map walk only. The source keeps its uncapped effective sight.
+pub fn sight_radius(radius: i32, ares: bool) -> u16 {
+    let limit = if ares {
+        crate::sim::cell_rect::MAX_CELL_SPREAD
+    } else {
+        MAX_SIGHT_RANGE
+    };
+    radius.clamp(0, i32::from(limit)) as u16
+}
+
+/// Moving sources refresh three rings on either side of the cached
+/// sight radius. Bound the extended walk before computing either edge.
+pub(crate) fn moving_sight_border(radius: i32, ares: bool) -> (i32, i32) {
+    if ares {
+        let radius = i32::from(sight_radius(radius, true));
+        (radius + 3, radius - 3)
+    } else {
+        (radius.wrapping_add(3), radius.wrapping_sub(3))
+    }
+}
 
 /// World height of one terrain level, in leptons. Same retail value the
 /// coordinate-Z evaluator uses (`util::lepton::LEPTONS_PER_LEVEL`); kept local
@@ -614,13 +635,13 @@ impl OwnerVisibility {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn shroud_knowledge_raw(&self) -> Vec<ShroudKnowledge> {
+    pub fn shroud_knowledge_raw(&self) -> Vec<ShroudKnowledge> {
         self.shroud_knowledge.to_vec()
     }
 
     /// Fold every per-cell grid and the Dummy's state into `hasher`, for the
     /// simulation state hash.
-    pub(crate) fn hash_cells(&self, hasher: &mut impl std::hash::Hasher) {
+    pub fn hash_cells(&self, hasher: &mut impl std::hash::Hasher) {
         use std::hash::Hash;
         self.cells.hash(hasher);
         crate::util::state_hasher::hash_record_iter(
@@ -740,7 +761,7 @@ pub(crate) struct GapGeneratorSource {
 /// (`Simulation::house_alliances`) and the sensor counts, borrowed live
 /// ([`FogState::fire_view`]).
 #[derive(Clone, Copy)]
-pub(crate) struct FireFog<'a> {
+pub struct FireFog<'a> {
     pub(crate) alliances: &'a HouseAlliances,
     sensors_by_house: &'a BTreeMap<InternedId, Vec<i16>>,
     width: u16,
@@ -910,6 +931,15 @@ pub struct FogState {
     /// re-admission allocate no footprint. Never saved or hashed.
     #[serde(skip)]
     spare_footprint: Vec<(u16, u16)>,
+    /// VERA-only: whether `sight_source_viewers_seen` is a complete superset of
+    /// every viewer currently present in `sight_sources`. Never saved or hashed.
+    #[serde(skip)]
+    sight_source_viewers_seeded: bool,
+    /// VERA-only: distinct viewer ids inserted into `sight_sources` since seeding,
+    /// allowing `release_viewers` to skip `sight_sources.range(source_keys(id))`
+    /// when every seen viewer is already in `clients`. Never saved or hashed.
+    #[serde(skip)]
+    sight_source_viewers_seen: Vec<InternedId>,
 }
 
 impl FogState {
@@ -1245,14 +1275,14 @@ impl FogState {
     }
 
     /// One logical client's native +0x250/+0x254/+0x260 cache.
-    pub(crate) fn source_sight(&self, id: u64, viewer: InternedId) -> Option<SightSource> {
+    pub fn source_sight(&self, id: u64, viewer: InternedId) -> Option<SightSource> {
         self.sight_sources.get(&(id, viewer)).copied()
     }
 
     /// Whether this logical client's native UpdateReveal +0x250 is set. This
     /// is separate from [`Self::sight_is_latched`], which asks whether the
     /// viewer currently owns an accepted derived map contribution.
-    pub(crate) fn source_sight_is_latched(&self, id: u64, viewer: InternedId) -> bool {
+    pub fn source_sight_is_latched(&self, id: u64, viewer: InternedId) -> bool {
         self.sight_sources
             .get(&(id, viewer))
             .is_some_and(|source| source.latched)
@@ -1269,17 +1299,47 @@ impl FogState {
         source_owner: InternedId,
         source: impl Into<SightSource>,
     ) -> bool {
-        if self.source_sight_is_latched(id, viewer) {
-            return false;
+        if !self.sight_source_viewers_seeded && self.sight_sources.is_empty() {
+            self.sight_source_viewers_seeded = true;
+            self.sight_source_viewers_seen.clear();
         }
-        // The native cache has source geometry; ordinary ReReveal takes its
-        // House gate from the source owner, even when UpdateReveal's explicit
-        // alternate House received the actual map contribution (70B0CB..B12C).
-        let mut source = source.into();
-        source.owner = source_owner;
-        self.note_sight(id, viewer);
-        self.sight_sources.insert((id, viewer), source);
-        true
+        if self.journal.is_some() {
+            if self.source_sight_is_latched(id, viewer) {
+                return false;
+            }
+            let mut source = source.into();
+            source.owner = source_owner;
+            self.note_sight(id, viewer);
+            if self.sight_source_viewers_seeded && !self.sight_source_viewers_seen.contains(&viewer)
+            {
+                self.sight_source_viewers_seen.push(viewer);
+            }
+            self.sight_sources.insert((id, viewer), source);
+            return true;
+        }
+        // Single BTreeMap search when not journaling (the hot path on cell arrival).
+        match self.sight_sources.entry((id, viewer)) {
+            std::collections::btree_map::Entry::Occupied(mut entry) => {
+                if entry.get().latched {
+                    return false;
+                }
+                let mut source = source.into();
+                source.owner = source_owner;
+                entry.insert(source);
+                true
+            }
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                if self.sight_source_viewers_seeded
+                    && !self.sight_source_viewers_seen.contains(&viewer)
+                {
+                    self.sight_source_viewers_seen.push(viewer);
+                }
+                let mut source = source.into();
+                source.owner = source_owner;
+                entry.insert(source);
+                true
+            }
+        }
     }
 
     /// Native ReReveal clears this logical client's +0x250 before its final
@@ -1342,6 +1402,9 @@ impl FogState {
         id: u64,
         viewer: InternedId,
     ) -> Option<SightAdmission> {
+        if self.journal.is_none() && self.sight_admissions.is_empty() {
+            return None;
+        }
         self.note_sight(id, viewer);
         self.sight_admissions.remove(&(id, viewer))
     }
@@ -1355,6 +1418,19 @@ impl FogState {
             &admission.cells,
             None,
         );
+    }
+
+    /// Whether every viewer currently holding any entry in `sight_sources` is
+    /// guaranteed to be in `clients`, letting `release_viewers` skip the
+    /// `BTreeMap::range` scan on `sight_sources`.
+    #[inline]
+    pub(crate) fn all_source_sight_viewers_in(&self, clients: &[InternedId]) -> bool {
+        self.sight_sources.is_empty()
+            || (self.sight_source_viewers_seeded
+                && self
+                    .sight_source_viewers_seen
+                    .iter()
+                    .all(|viewer| clients.contains(viewer)))
     }
 
     /// The logical clients holding a source cache for `id`, ascending.
@@ -1375,7 +1451,7 @@ impl FogState {
 
     /// Whether one viewer currently has an active derived cell contribution.
     /// This intentionally does not answer this client's native +250 latch.
-    pub(crate) fn sight_is_latched(&self, id: u64, viewer: InternedId) -> bool {
+    pub fn sight_is_latched(&self, id: u64, viewer: InternedId) -> bool {
         self.sight_admissions
             .get(&(id, viewer))
             .is_some_and(|source| source.latched)
@@ -1383,7 +1459,7 @@ impl FogState {
 
     /// Destructor cleanup of cached250/254/260 and per-viewer derived indexes.
     /// Native UnInit/Limbo must have released their live contributions first.
-    pub(crate) fn forget_sight_source(&mut self, id: u64) {
+    pub fn forget_sight_source(&mut self, id: u64) {
         self.note_shared_write();
         while let Some((&key, _)) = self.sight_sources.range(source_keys(id)).next() {
             self.sight_sources.remove(&key);
@@ -1442,7 +1518,7 @@ impl FogState {
     /// `viewer`'s accepted map contribution for source `id`. Native
     /// +0x250/+0x254/+0x260 metadata is kept by [`Self::source_sight`].
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn sight_admission(&self, id: u64, viewer: InternedId) -> Option<&SightAdmission> {
+    pub fn sight_admission(&self, id: u64, viewer: InternedId) -> Option<&SightAdmission> {
         self.sight_admissions.get(&(id, viewer))
     }
 
@@ -1470,14 +1546,14 @@ impl FogState {
 
     /// Every source cache, for fixtures that inspect them.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn sight_admissions_for_test(&self) -> &BTreeMap<(u64, InternedId), SightAdmission> {
+    pub fn sight_admissions_for_test(&self) -> &BTreeMap<(u64, InternedId), SightAdmission> {
         &self.sight_admissions
     }
 
     /// Every alternate (`RevealToAll=`) admission, for fixtures that inspect
     /// them.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn alternate_sight_admissions_for_test(
+    pub fn alternate_sight_admissions_for_test(
         &self,
     ) -> &BTreeMap<(u64, InternedId), SightAdmission> {
         &self.alternate_sight_admissions
@@ -1640,6 +1716,46 @@ impl FogState {
         self.note_shared_write();
         self.fogged_live_objects
             .retain(|(_, candidate)| *candidate != id);
+    }
+
+    /// Drop every picture `viewer`'s fog froze, and the cell stamps that go
+    /// with them. `MapClass::Reveal` (0x00577D90) leaves that whole map
+    /// visible, so no object under it may stay frozen in fog, and no cell may
+    /// keep claiming that a fogged picture stands on it. Another viewer's map
+    /// keeps its own records.
+    ///
+    /// The store writes cells as scalars and dispatches no occupied-object
+    /// callbacks, so `CellClass::CleanFog` (0x00486BF0) never runs on this
+    /// path; it is the only native code that clears either half, the live flag
+    /// through the FoggedObject destructor and Cell140 bit400000 at 0x486C25.
+    ///
+    /// VERA-only: clearing the stamp keeps `IsAllFogged` (0x00457A10) false for
+    /// the thawed buildings. `translucent_fog_conceals` reads it to build the
+    /// tactical draw plan, and `FogCell` reads it to admit a later freeze, so a
+    /// stamp left behind would hide the live picture the reveal just restored
+    /// and stop the returning fog from ever freezing the building again.
+    pub(crate) fn thaw_all_fogged_objects(&mut self, viewer: InternedId) {
+        self.note_shared_write();
+        self.fogged_live_objects
+            .retain(|(owner, _)| *owner != viewer);
+        self.fogged_object_cells
+            .retain(|(owner, _, _), _| *owner != viewer);
+        self.fogged_objects
+            .retain(|_, record| record.viewer != viewer);
+        if let Some(vis) = self.by_owner.get_mut(&viewer) {
+            vis.clear_objects_fogged();
+        }
+    }
+
+    /// The other half of [`Self::thaw_all_fogged_objects`], after a reset
+    /// store: every cell `viewer`'s map no longer knows carries the object
+    /// stamp again, so the fog that returns over a building freezes it once
+    /// its whole foundation is covered. VERA-only, as the thaw is.
+    pub(crate) fn stamp_unmapped_objects_fogged(&mut self, viewer: InternedId) {
+        self.note_shared_write();
+        if let Some(vis) = self.by_owner.get_mut(&viewer) {
+            vis.stamp_unmapped_objects_fogged();
+        }
     }
 
     /// Building4519A8..B2 copies its fog flag to a replacement slot Anim.
@@ -1845,7 +1961,7 @@ impl FogState {
     /// each native resident callback immediately after that cell's counter.
     /// The cells take no borrow of the fog, so the caller may change each
     /// cell's counters as it reaches it.
-    pub(crate) fn sensor_circle_cells(
+    pub fn sensor_circle_cells(
         &self,
         center: (u16, u16),
         radius: u16,
@@ -2068,7 +2184,7 @@ impl FogState {
     /// The ground-visible bit (`Cell+0x12C & 0x08`) as [`GROUND_VISIBLE`]
     /// holds it, for checking what the cell writers stored.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn is_ground_unshrouded(&self, owner: InternedId, rx: u16, ry: u16) -> bool {
+    pub fn is_ground_unshrouded(&self, owner: InternedId, rx: u16, ry: u16) -> bool {
         self.by_owner.get(&owner).is_some_and(|view| {
             view.index(rx, ry)
                 .and_then(|i| view.ground_flags.get(i))
@@ -2332,8 +2448,10 @@ impl FogState {
 /// The settings a reveal reads, from the rules, the map and the game
 /// ([`VisionConfig::new`]; production builds it in
 /// `Simulation::sight_reveal_config`).
-#[derive(PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct VisionConfig {
+    ares: bool,
+    only_outline: bool,
     /// When true, Techno reveal/update readers require the canonical stored
     /// TechnoClass+0x3D5 membership byte. Headless fixtures without live
     /// MapClass authority leave this false.
@@ -2364,7 +2482,7 @@ pub struct VisionConfig {
 /// The `MultiplayPassive=` houses, in house order. A config is read for every
 /// cell arrival, so the first [`Self::INLINE`] are held inline; only a map
 /// or mod with more passive houses than that puts the rest on the heap.
-#[derive(Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 struct PassiveOwners {
     inline: [Option<InternedId>; Self::INLINE],
     more: Vec<InternedId>,
@@ -2396,6 +2514,8 @@ impl FromIterator<InternedId> for PassiveOwners {
 impl Default for VisionConfig {
     fn default() -> Self {
         Self {
+            ares: false,
+            only_outline: false,
             require_playfield_membership: false,
             veteran_sight: 0.0,
             leptons_per_sight_increase: 0,
@@ -2417,6 +2537,8 @@ impl VisionConfig {
         passive_owners: impl IntoIterator<Item = InternedId>,
     ) -> Self {
         Self {
+            ares: rules.ares(),
+            only_outline: false,
             require_playfield_membership,
             veteran_sight: rules.general.veteran_sight,
             leptons_per_sight_increase: rules.general.leptons_per_sight_increase,
@@ -2458,6 +2580,25 @@ impl VisionConfig {
         self.require_playfield_membership
     }
 
+    pub(crate) fn walk_radius(&self, radius: i32) -> u16 {
+        sight_radius(radius, self.ares)
+    }
+
+    pub(crate) fn with_outline(mut self, incremental: bool) -> Self {
+        self.only_outline = self.ares && incremental && !self.reveal_by_height;
+        self
+    }
+
+    /// The direct reveal updates shroud at the original radius in Ares.
+    /// The separate moving-object refresh still adds three cells.
+    pub(crate) fn area_border_radius(&self, radius: i32) -> i32 {
+        if self.ares {
+            radius
+        } else {
+            radius.wrapping_add(3)
+        }
+    }
+
     /// The admitted local XYZ of the MapClass area route; `None` for a
     /// rejected zero/Size call, which differs from an admitted empty LOS walk.
     pub(crate) fn area_origin(
@@ -2466,6 +2607,10 @@ impl VisionConfig {
         radius: u16,
         z: i32,
     ) -> Option<(u16, u16, i32)> {
+        // The Ares shroud walk translates the original location only once.
+        if self.ares {
+            return Some((cell.0, cell.1, z));
+        }
         reveal_area_origin((cell.0, cell.1, z), radius, self.map_size)
             .map(|(x, y)| (x as u16, y as u16, z))
     }
@@ -2488,10 +2633,12 @@ impl VisionConfig {
             cell.1,
             radius,
             z,
-            line_of_sight.is_some(),
+            self.reveal_by_height,
             line_of_sight,
             dimensions,
             self.map_size,
+            self.ares,
+            self.only_outline,
         );
     }
 }
@@ -2563,6 +2710,8 @@ impl FogState {
             self.gap_sources.clear();
             self.sight_admissions.clear();
             self.sight_sources.clear();
+            self.sight_source_viewers_seeded = true;
+            self.sight_source_viewers_seen.clear();
             self.alternate_sight_admissions.clear();
             self.whole_map_revealed_owners.clear();
             self.fogged_object_cells.clear();
@@ -2573,6 +2722,15 @@ impl FogState {
             self.width = width;
             self.height = height;
         } else {
+            if !self.sight_source_viewers_seeded {
+                self.sight_source_viewers_seen.clear();
+                for &(_, viewer) in self.sight_sources.keys() {
+                    if !self.sight_source_viewers_seen.contains(&viewer) {
+                        self.sight_source_viewers_seen.push(viewer);
+                    }
+                }
+                self.sight_source_viewers_seeded = true;
+            }
             // Hot path: clear visible flags, preserve revealed.
             for (&viewer, vis) in self.by_owner.iter_mut() {
                 if !vis.clear_frame_sight() {
@@ -2598,11 +2756,12 @@ impl FogState {
 /// that native's UnInit would.
 pub(crate) fn holds_sight(
     entity: &crate::sim::game_entity::GameEntity,
+    status: crate::sim::entity_store::HotStatus,
     config: &VisionConfig,
 ) -> bool {
-    !entity.death.is_dying()
-        && !entity.lifecycle.in_limbo()
-        && (!config.require_playfield_membership || entity.in_playfield())
+    !status.is_dying()
+        && !status.in_limbo()
+        && (!config.require_playfield_membership || status.in_playfield())
         && !entity.passenger_role().is_inside_transport()
         && !config.passive_owner(entity.owner())
 }
@@ -2612,6 +2771,7 @@ pub(crate) fn holds_sight(
 pub(crate) fn entity_sight_admission(
     fog: &FogState,
     entity: &crate::sim::game_entity::GameEntity,
+    on_bridge: bool,
     revealer: InternedId,
     config: &VisionConfig,
     height_grid: Option<CellLevels<'_>>,
@@ -2624,6 +2784,7 @@ pub(crate) fn entity_sight_admission(
     }
     let geometry = entity_sight_geometry(
         entity,
+        on_bridge,
         revealer,
         config,
         terrain,
@@ -2652,16 +2813,13 @@ pub(crate) fn sight_admission(
     }
     let (rx, ry, height_leptons) = geometry.origin;
     cells.clear();
-    extend_reveal_cells(
+    config.extend_area_cells(
         &mut cells,
-        rx,
-        ry,
-        geometry.radius.clamp(0, i32::from(MAX_SIGHT_RANGE)) as u16,
+        (rx, ry),
+        config.walk_radius(geometry.radius),
         height_leptons,
-        config.reveal_by_height,
         height_grid,
         (width, height),
-        config.map_size,
     );
     // This vector indexes derived real-cell sight counts, not native receiver
     // calls. Map5678E0 still visits every geometry target (including the shared
@@ -2715,6 +2873,7 @@ impl From<SightGeometry> for SightSource {
 /// [`entity_sight_admission`] without its footprint.
 pub(crate) fn entity_sight_geometry(
     entity: &crate::sim::game_entity::GameEntity,
+    on_bridge: bool,
     revealer: InternedId,
     config: &VisionConfig,
     terrain: Option<&crate::map::resolved_terrain::ResolvedTerrainGrid>,
@@ -2724,7 +2883,7 @@ pub(crate) fn entity_sight_geometry(
     // `0x0070AF9D..0x0070AFB8` copies the object's Location (`+0x9C..+0xA4`):
     // its world Z, a Hover's lift, a slope, a deck and a flight altitude
     // included ([`ground_pose::object_world_z_leptons`]).
-    let height_leptons: i32 = ground_pose::object_world_z_leptons(entity, terrain);
+    let height_leptons: i32 = ground_pose::object_world_z_leptons(entity, on_bridge, terrain);
 
     // Elevation raises sight MULTIPLICATIVELY, off the object's world Z in
     // leptons, not additively off its terrain level:
@@ -2776,8 +2935,8 @@ fn resolve_bounds(entities: &EntityStore, path_grid: Option<&PathGrid>) -> (u16,
     let mut max_x = 0u16;
     let mut max_y = 0u16;
     let mut found = false;
-    for entity in entities.values() {
-        if entity.lifecycle.in_limbo() {
+    for (entity, status) in entities.values_with_status() {
+        if status.in_limbo() {
             continue;
         }
         found = true;
@@ -2912,6 +3071,8 @@ pub(crate) fn collect_reveal_cells(
         height_grid,
         (width, height),
         map_size,
+        false,
+        false,
     );
     cells
 }
@@ -2928,6 +3089,8 @@ pub(crate) fn extend_reveal_cells(
     height_grid: Option<CellLevels<'_>>,
     (width, height): (u16, u16),
     map_size: Option<(i32, i32)>,
+    ares: bool,
+    only_outline: bool,
 ) {
     let Some((cx, cy)) = reveal_area_origin(
         (center_rx, center_ry, viewer_height_leptons),
@@ -2937,10 +3100,6 @@ pub(crate) fn extend_reveal_cells(
         return;
     };
 
-    // Clamp range to MAX_SIGHT_RANGE (the original also clamps to 10).
-    let clamped = (range as usize).min(MAX_SIGHT_RANGE as usize);
-    let spiral_end = REVEAL_RING_SIZES[clamped];
-    cells.reserve(spiral_end);
     let viewer_level = viewer_height_leptons / LEPTONS_PER_HEIGHT_LEVEL;
     let z_shift = iso_height_shift_cells(viewer_height_leptons);
     let w = i32::from(width);
@@ -2951,10 +3110,13 @@ pub(crate) fn extend_reveal_cells(
         })
     };
 
-    for i in 0..spiral_end {
-        let (dx, dy) = REVEAL_SPIRAL[i];
-        let rx = cx + dx as i32;
-        let ry = cy + dy as i32;
+    let stock_count = REVEAL_RING_SIZES[usize::from(range.min(MAX_SIGHT_RANGE))];
+    if !ares {
+        cells.reserve(stock_count);
+    }
+    let mut visit = |dx: i32, dy: i32, mdx: i32, mdy: i32| {
+        let rx = cx + dx;
+        let ry = cy + dy;
         if on_map(rx, ry) && rx >= 0 && rx < w && ry >= 0 && ry < h {
             // Height-based LOS: check whether terrain at the obstruction cell
             // blocks sight. The original engine samples the cell at
@@ -2965,19 +3127,39 @@ pub(crate) fn extend_reveal_cells(
             // (in the original this cancellation is implicit). If that cell's Level
             // exceeds viewer_level + 3, the target is not revealed (LOS blocked).
             if reveal_by_height && let Some(levels) = height_grid {
-                let (mdx, mdy) = REVEAL_MIRROR[i];
-                let obs_x = rx + mdx as i32 + 2 + z_shift;
-                let obs_y = ry + mdy as i32 + 2 + z_shift;
+                let obs_x = rx + mdx + 2 + z_shift;
+                let obs_y = ry + mdy + 2 + z_shift;
                 if obs_x >= 0 && obs_x < w && obs_y >= 0 && obs_y < h {
                     // Original567CB5 MOVSX reads Cell+11B as a signed byte.
                     let obs_level =
                         i32::from(levels.level(obs_x as u16, obs_y as u16, width) as i8);
                     if viewer_level + 3 < obs_level {
-                        continue; // terrain blocks LOS
+                        return; // terrain blocks LOS
                     }
                 }
             }
             cells.push((rx as u16, ry as u16));
+        }
+    };
+    if ares {
+        let spread = range.min(crate::sim::cell_rect::MAX_CELL_SPREAD);
+        let limit = (i32::from(spread) + 1).pow(2);
+        let start = if only_outline {
+            spread.saturating_sub(3)
+        } else {
+            0
+        };
+        for (x, y) in crate::sim::cell_rect::cell_spread_from_ring(spread.into(), start.into()) {
+            let (dx, dy) = (i32::from(x), i32::from(y));
+            if dx.abs() <= i32::from(spread) && dx * dx + dy * dy < limit {
+                visit(dx, dy, -dx.signum(), -dy.signum());
+            }
+        }
+    } else {
+        for i in 0..stock_count {
+            let (dx, dy) = REVEAL_SPIRAL[i];
+            let (mdx, mdy) = REVEAL_MIRROR[i];
+            visit(dx.into(), dy.into(), mdx.into(), mdy.into());
         }
     }
 }
@@ -2988,34 +3170,92 @@ pub(crate) fn extend_reveal_cells(
 /// original561910, tools' consumed reveal spiral corpus (Steam gamemd).
 /// Its independent inner-height argument selects an inner ring; the ordinary
 /// Unlimbo caller passes0 even when source XYZ.Z is nonzero.
-pub(crate) fn sight_border_cells(
+pub fn sight_border_cells(
     origin: (u16, u16, i32),
     radius: i32,
     inner_height: i32,
 ) -> Vec<(u16, u16)> {
-    let center = height_shifted_cell_origin(origin);
-    let center = (center.0 as i16, center.1 as i16);
-    let end = REVEAL_RING_SIZES[radius.clamp(3, 11) as usize];
-    let start = if inner_height <= 0 {
-        0
-    } else {
-        REVEAL_RING_SIZES[inner_height.min(8) as usize - 1]
-    };
-    REVEAL_SPIRAL[start..end]
-        .iter()
-        .map(|&(x, y)| {
-            (
-                center.0.wrapping_add(i16::from(x)) as u16,
-                center.1.wrapping_add(i16::from(y)) as u16,
-            )
-        })
-        .collect()
+    let mut cells = Vec::new();
+    sight_border_into(origin, radius, inner_height, &mut cells);
+    cells
 }
 
-/// One Map567DA0 disc, in its original spiral order (duplicates included).
+/// [`sight_border_cells`] written over `cells`, and their bounds
+/// ([`CellBounds::of`]). The bounds come from the rings' extents
+/// ([`REVEAL_RING_EXTENTS`]) when no cell wraps round the coordinates,
+/// which keeps each cell at its centre plus its offset.
+fn sight_border_into(
+    origin: (u16, u16, i32),
+    radius: i32,
+    inner_height: i32,
+    cells: &mut Vec<(u16, u16)>,
+) -> Option<CellBounds> {
+    let center = height_shifted_cell_origin(origin);
+    let center = (center.0 as i16, center.1 as i16);
+    let last_ring = radius.clamp(3, 11) as usize;
+    let first_ring = if inner_height <= 0 {
+        0
+    } else {
+        inner_height.min(8) as usize
+    };
+    let start = first_ring
+        .checked_sub(1)
+        .map_or(0, |ring| REVEAL_RING_SIZES[ring]);
+    let entries = &REVEAL_SPIRAL[start..REVEAL_RING_SIZES[last_ring]];
+    cells.clear();
+    cells.extend(entries.iter().map(|&(x, y)| {
+        (
+            center.0.wrapping_add(i16::from(x)) as u16,
+            center.1.wrapping_add(i16::from(y)) as u16,
+        )
+    }));
+    if entries.is_empty() {
+        return None;
+    }
+    let (min, max) = REVEAL_RING_EXTENTS[first_ring..=last_ring].iter().fold(
+        ((i8::MAX, i8::MAX), (i8::MIN, i8::MIN)),
+        |(min, max), &(ring_min, ring_max)| {
+            (
+                (min.0.min(ring_min.0), min.1.min(ring_min.1)),
+                (max.0.max(ring_max.0), max.1.max(ring_max.1)),
+            )
+        },
+    );
+    let span = |at: i16, low: i8, high: i8| {
+        let (low, high) = (
+            i32::from(at) + i32::from(low),
+            i32::from(at) + i32::from(high),
+        );
+        (low >= 0 && high <= i32::from(i16::MAX)).then_some((low as u16, high as u16))
+    };
+    match (span(center.0, min.0, max.0), span(center.1, min.1, max.1)) {
+        (Some(x), Some(y)) => Some(CellBounds::from_corners((x.0, y.0), (x.1, y.1))),
+        _ => CellBounds::of(cells),
+    }
+}
+
+/// Ares refreshes the entire spread, including the outermost ring,
+/// independently of the height and distance gates for revealing cells.
+fn ares_border_into(
+    origin: (u16, u16, i32),
+    radius: i32,
+    inner: i32,
+    cells: &mut Vec<(u16, u16)>,
+) -> Option<CellBounds> {
+    let (x, y) = height_shifted_cell_origin(origin);
+    let start = inner.clamp(0, i32::from(crate::sim::cell_rect::MAX_CELL_SPREAD) - 3);
+    cells.clear();
+    cells.extend(
+        crate::sim::cell_rect::cell_spread_from_ring(radius.max(0) as usize, start as usize)
+            .map(|(dx, dy)| ((x + i32::from(dx)) as u16, (y + i32::from(dy)) as u16)),
+    );
+    CellBounds::of(cells)
+}
+
+/// One cached border walk, in the selected game's offset order.
 #[derive(Debug, Clone, Default)]
 struct BorderGeometry {
-    inputs: Option<((u16, u16, i32), i32, i32)>,
+    inputs: Option<((u16, u16, i32), i32, i32, bool)>,
     cells: Vec<(u16, u16)>,
     /// The bounds of `cells`; `None` when there are none.
     bounds: Option<CellBounds>,
@@ -3107,6 +3347,39 @@ const REVEAL_SPIRAL: [(i8, i8); 369] = [
 ///
 /// RevealArea clamps at10; the shared Border567DA0 traversal reaches11.
 const REVEAL_RING_SIZES: [usize; 12] = [1, 9, 21, 37, 61, 89, 121, 161, 205, 253, 309, 369];
+
+/// Each ring's extent in [`REVEAL_SPIRAL`]: the least and the greatest
+/// `(dx, dy)` of its entries, ring 0 being the centre.
+const REVEAL_RING_EXTENTS: [((i8, i8), (i8, i8)); 12] = reveal_ring_extents();
+
+const fn reveal_ring_extents() -> [((i8, i8), (i8, i8)); 12] {
+    let mut extents = [((0, 0), (0, 0)); 12];
+    let (mut ring, mut start) = (0, 0);
+    while ring < REVEAL_RING_SIZES.len() {
+        let (mut min, mut max) = (REVEAL_SPIRAL[start], REVEAL_SPIRAL[start]);
+        let mut entry = start;
+        while entry < REVEAL_RING_SIZES[ring] {
+            let (x, y) = REVEAL_SPIRAL[entry];
+            if x < min.0 {
+                min.0 = x;
+            }
+            if y < min.1 {
+                min.1 = y;
+            }
+            if x > max.0 {
+                max.0 = x;
+            }
+            if y > max.1 {
+                max.1 = y;
+            }
+            entry += 1;
+        }
+        extents[ring] = (min, max);
+        start = REVEAL_RING_SIZES[ring];
+        ring += 1;
+    }
+    extents
+}
 
 /// Mirror/direction table for height-based LOS checks (RevealByHeight).
 ///

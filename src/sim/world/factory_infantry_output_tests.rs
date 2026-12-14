@@ -310,25 +310,30 @@ fn ground_command_fixture(
         sim.substrate
             .mission_commence_exact(target, sim.session.binary_frame())
             .unwrap();
-        let target_actor = sim.substrate.entities.get(target).unwrap();
+        let (target_actor, target_hot) = sim
+            .substrate
+            .entities
+            .get_with_hot(target)
+            .unwrap();
+        let target_status = target_hot.status();
         assert_ne!(target_actor.owner(), owner);
         assert_eq!(
-            target_actor.health.current(),
+            target_hot.health().current(),
             prior["health"].as_i64().unwrap() as i32
         );
-        assert_eq!(target_actor.is_object_alive(), prior["alive"] != 0);
-        assert_eq!(target_actor.lifecycle.in_limbo(), prior["limbo"] != 0);
-        assert_eq!(target_actor.lifecycle.cell_marked(), prior["marked"] != 0);
+        assert_eq!(target_status.is_object_alive(), prior["alive"] != 0);
+        assert_eq!(target_status.in_limbo(), prior["limbo"] != 0);
+        assert_eq!(target_status.cell_marked(), prior["marked"] != 0);
         assert_eq!(
             ground_pose::position_world_coord(&target_actor.position),
             target_location
         );
         assert_eq!(
-            target_actor.mission.current().raw(),
+            target_hot.mission().current().raw(),
             prior["mission"].as_i64().unwrap() as i32
         );
         assert_eq!(
-            target_actor.mission.queued().raw(),
+            target_hot.mission().queued().raw(),
             prior["queued"].as_i64().unwrap() as i32
         );
         sim.assign_target_represented(
@@ -367,7 +372,8 @@ fn ground_command_fixture(
             value[2].as_i64().unwrap().try_into().unwrap(),
         )
     };
-    let actor = sim.substrate.entities.get_mut(id).unwrap();
+    let (actor, mut actor_hot) = sim.substrate.entities.hot_slot_mut_for_test(id).unwrap();
+    let actor_status = actor_hot.status();
     assert_eq!(
         actor.locomotor.as_ref().unwrap().active_kind(),
         if unit {
@@ -376,7 +382,7 @@ fn ground_command_fixture(
             LocomotorKind::Walk
         }
     );
-    actor.mission.apply_test_fixture(MissionTestFixture {
+    actor_hot.mission_mut().apply_test_fixture(MissionTestFixture {
         current: MissionId::from_raw(state["mission"].as_i64().unwrap() as i32),
         suspended: state
             .get("suspended_mission")
@@ -408,11 +414,11 @@ fn ground_command_fixture(
             "stock MTNK has no producer for Foot+6AC"
         );
         assert_eq!(
-            actor.health.current(),
+            actor_hot.health().current(),
             state["health"].as_i64().unwrap() as i32
         );
-        assert_eq!(actor.lifecycle.object_alive(), state["alive"] != 0);
-        assert_eq!(actor.lifecycle.in_limbo(), state["limbo"] != 0);
+        assert_eq!(actor_status.is_object_alive(), state["alive"] != 0);
+        assert_eq!(actor_status.in_limbo(), state["limbo"] != 0);
     } else {
         actor
             .mission_leaf
@@ -432,7 +438,7 @@ fn ground_command_fixture(
     if let Some(context) = context {
         actor.berserk.set_active_for_test(context["berserk"] != 0);
     }
-    actor.install_native_stage_fixture(StageClass::from_native_fixture(
+    *actor_hot.stage_mut() = StageClass::from_native_fixture(
         state["stage_words"][0].as_i64().unwrap() as i32,
         state["stage_words"][1].as_u64().unwrap() as u8,
         timer(&state["sequence_timer"]),
@@ -440,7 +446,7 @@ fn ground_command_fixture(
         // The shared Stage constructor6F2B5E retains +110=1. The original
         // initialized GI and these input histories contain no increment write.
         1,
-    ));
+    );
     actor
         .navigation
         .set_nav_com_for_test(ground_command_nav_target(state));
@@ -557,30 +563,35 @@ fn ground_command_fixture(
         sim.substrate
             .mission_commence_exact(target, sim.session.binary_frame())
             .unwrap();
-        let target_actor = sim.substrate.entities.get(target).unwrap();
+        let (target_actor, target_hot) = sim
+            .substrate
+            .entities
+            .get_with_hot(target)
+            .unwrap();
+        let target_status = target_hot.status();
         let ambient = occupant
             .get("ambient")
             .expect("refreshed original redirect exports its live target inputs");
         assert_eq!(ambient["owner"], ambient["gi_owner"]);
         assert_eq!(target_actor.owner(), owner);
         assert_eq!(
-            target_actor.health.current(),
+            target_hot.health().current(),
             ambient["health"].as_i64().unwrap() as i32
         );
-        assert_eq!(target_actor.is_object_alive(), ambient["alive"] != 0);
-        assert_eq!(target_actor.lifecycle.in_limbo(), ambient["limbo"] != 0);
-        assert_eq!(target_actor.lifecycle.cell_marked(), ambient["marked"] != 0);
-        assert_eq!(target_actor.on_bridge(), ambient["on_bridge"] != 0);
+        assert_eq!(target_status.is_object_alive(), ambient["alive"] != 0);
+        assert_eq!(target_status.in_limbo(), ambient["limbo"] != 0);
+        assert_eq!(target_status.cell_marked(), ambient["marked"] != 0);
+        assert_eq!(target_status.on_bridge(), ambient["on_bridge"] != 0);
         assert_eq!(
             target_actor.seldom.in_logic_vector.is_member(),
             ambient["logic_registered"] != 0
         );
         assert_eq!(
-            target_actor.mission.current().raw(),
+            target_hot.mission().current().raw(),
             ambient["mission"].as_i64().unwrap() as i32
         );
         assert_eq!(
-            target_actor.mission.queued().raw(),
+            target_hot.mission().queued().raw(),
             ambient["queued"].as_i64().unwrap() as i32
         );
         assert_eq!(
@@ -650,10 +661,10 @@ fn ground_command_fixture(
                 sim.map.path_grid.as_deref().unwrap(),
                 sim.map.resolved_terrain.as_ref().unwrap(),
                 &[],
-                *sim.playfield_bounds,
+                sim.playfield_bounds,
             )
             .expect("the existing load owner binds the supplied flat map");
-        *sim.map.zone_grid = Some(zones.into());
+        sim.map.zone_grid = Some(zones.into());
         let terrain = sim.map.resolved_terrain.as_ref().unwrap();
         for cell in map["cells"].as_array().unwrap() {
             let (rx, ry) = fixture_cell(&cell["xy"]);
@@ -682,17 +693,17 @@ fn ground_command_fixture(
             }
         }
     }
-    *sim.main_rng =
+    sim.main_rng =
         SimRng::from_native_state_hex_for_test(ground_command_rng_hex(row, state, "main"));
-    *sim.mapgen_rng =
+    sim.mapgen_rng =
         SimRng::from_native_state_hex_for_test(ground_command_rng_hex(row, state, "mapgen"));
-    *sim.scenario_rng =
+    sim.scenario_rng =
         SimRng::from_native_state_hex_for_test(ground_command_rng_hex(row, state, "scenario"));
     Some((sim, rules, registry, id))
 }
 
 fn assert_ground_command_fields(sim: &Simulation, id: u64, row: &Value, state: &Value) {
-    let actor = sim.substrate.entities.get(id).unwrap();
+    let (actor, actor_hot) = sim.substrate.entities.get_with_hot(id).unwrap();
     let walk = actor.locomotor.as_ref().unwrap();
     let context = row["name"].as_str().unwrap();
     assert_eq!(
@@ -701,12 +712,12 @@ fn assert_ground_command_fields(sim: &Simulation, id: u64, row: &Value, state: &
         "{context}: Location"
     );
     assert_eq!(
-        actor.mission.current().raw(),
+        actor_hot.mission().current().raw(),
         state["mission"].as_i64().unwrap() as i32,
         "{context}: current mission"
     );
     assert_eq!(
-        actor.mission.queued().raw(),
+        actor_hot.mission().queued().raw(),
         state["queued"].as_i64().unwrap() as i32,
         "{context}: queued mission"
     );
@@ -729,7 +740,7 @@ fn assert_ground_command_fields(sim: &Simulation, id: u64, row: &Value, state: &
             "{context}: force reassign"
         );
         assert_eq!(
-            actor.mission.suspended().raw(),
+            actor_hot.mission().suspended().raw(),
             state["suspended_mission"].as_i64().unwrap() as i32,
             "{context}: suspended mission"
         );
@@ -738,7 +749,7 @@ fn assert_ground_command_fields(sim: &Simulation, id: u64, row: &Value, state: &
             ground_command_cell_reference(state, state["aux_nav"].as_u64().unwrap()),
             "{context}: auxiliary NavCom"
         );
-        match actor.attack_target.target() {
+        match sim.substrate.entities.attack_target_of(id) {
             None => assert_eq!(
                 state["target"], 0,
                 "{context}: Target cleared before destination"
@@ -914,17 +925,17 @@ fn assert_ground_command_fields(sim: &Simulation, id: u64, row: &Value, state: &
         state["retry"].as_u64().unwrap() as u32
     );
     assert_eq!(
-        actor.mission.handler_state(),
+        actor_hot.mission().handler_state(),
         state["mission_status"].as_u64().unwrap() as u32,
         "{context}: mission status"
     );
-    let mission_timer = actor.mission.dispatch_timer();
+    let mission_timer = actor_hot.mission().dispatch_timer();
     assert_eq!(
         json!([mission_timer.start_frame(), mission_timer.delay()]),
         json!([state["mission_timer"][0], state["mission_timer"][2]]),
         "{context}: mission timer"
     );
-    let stage = actor.native_stage();
+    let stage = sim.substrate.entities.stage(actor.stable_id()).unwrap();
     assert_eq!(
         stage.value(),
         state["stage_words"][0].as_i64().unwrap() as i32,
@@ -1164,6 +1175,7 @@ pub fn check_initialized_unit_paid_reissues(produce: GroundCommandProducer) {
 /// The original input emitted this Move before the explicit Unit6E0 prior
 /// changed. Decoded commands retain the Event prefix and reach the void
 /// Unit setter's refusal without re-running physical input admission.
+#[cfg(tests_sim_world_c_o)]
 #[test]
 fn initialized_unit_delayed_move_reaches_original_class_refusal() {
     let corpus = ground_command_corpus();
@@ -1214,6 +1226,7 @@ fn initialized_unit_delayed_move_reaches_original_class_refusal() {
 /// An actual70C610(Cell) call supplies the retained Archive prior. Real
 /// ordinary input/Event then clears it at4C7448 before the class destination.
 /// This is a free-GI component prior, not replay of the early factory rally.
+#[cfg(tests_sim_world_c_o)]
 #[test]
 fn initialized_gi_move_clears_original_archive_before_destination() {
     let corpus = ground_command_corpus();
@@ -1243,14 +1256,14 @@ fn initialized_gi_move_clears_original_archive_before_destination() {
         sim.object_placement_scope_depth(),
         &sim.substrate.occupancy,
         &sim.substrate.raw_cell_occupation,
-        &sim.substrate.entities,
+        &sim.substrate.entities, &sim.substrate.slave_managers,
         &sim.interner,
         &sim.terrain_objects,
         &sim.session,
         &sim.debug_tools,
         &sim.fog,
         &sim.house_alliances,
-        &sim.team_script_vm,
+        &*sim.team_script_vm,
         &sim.houses,
         sim.map.zone_grid.as_ref(),
         sim.map.resolved_terrain.as_ref(),
@@ -1285,6 +1298,7 @@ fn initialized_gi_move_clears_original_archive_before_destination() {
 /// Actual4D3CC7/4D3DF9 redirects from the initialized original GI. Compare
 /// the real target CanEnter, FNPC selection and class return. The subsequent
 /// AStar path and the unrelated factory map objects are not replayed here.
+#[cfg(tests_sim_world_c_o)]
 #[test]
 #[ignore = "slow; run when changing what it covers"]
 fn initialized_gi_findpath_redirects_match_original_class_returns() {
@@ -1320,14 +1334,14 @@ fn initialized_gi_findpath_redirects_match_original_class_returns() {
             sim.object_placement_scope_depth(),
             &sim.substrate.occupancy,
             &sim.substrate.raw_cell_occupation,
-            &sim.substrate.entities,
+            &sim.substrate.entities, &sim.substrate.slave_managers,
             &sim.interner,
             &sim.terrain_objects,
             &sim.session,
             &sim.debug_tools,
             &sim.fog,
             &sim.house_alliances,
-            &sim.team_script_vm,
+            &*sim.team_script_vm,
             &sim.houses,
             sim.map.resolved_terrain.as_ref(),
             sim.map.overlay_grid.as_ref(),
@@ -1370,6 +1384,7 @@ fn initialized_gi_findpath_redirects_match_original_class_returns() {
 /// Original Type+EC8=0 is a component contrast after retail initialization.
 /// With Doing27, the input query can emit Move while the independent human
 /// destination-class guard refuses. Compare the actual Event/class outcome.
+#[cfg(tests_sim_world_c_o)]
 #[test]
 #[ignore = "slow; CI runs it"]
 fn initialized_gi_non_deployer_input_reaches_original_class_refusal() {
@@ -1392,14 +1407,14 @@ fn initialized_gi_non_deployer_input_reaches_original_class_refusal() {
         sim.object_placement_scope_depth(),
         &sim.substrate.occupancy,
         &sim.substrate.raw_cell_occupation,
-        &sim.substrate.entities,
+        &sim.substrate.entities, &sim.substrate.slave_managers,
         &sim.interner,
         &sim.terrain_objects,
         &sim.session,
         &sim.debug_tools,
         &sim.fog,
         &sim.house_alliances,
-        &sim.team_script_vm,
+        &*sim.team_script_vm,
         &sim.houses,
         sim.map.zone_grid.as_ref(),
         sim.map.resolved_terrain.as_ref(),
@@ -1434,6 +1449,7 @@ fn initialized_gi_non_deployer_input_reaches_original_class_refusal() {
 /// The same original DoAction-produced prior at the class boundary has no
 /// Event prelude. House50B730 decides the class's independent human guard.
 /// The setter is void; compare true-RET8 state rather than incidental EAX.
+#[cfg(tests_sim_world_c_o)]
 #[test]
 #[ignore = "slow; run when changing what it covers"]
 fn initialized_gi_deploy_class_contexts_match_original_returns() {
@@ -1544,16 +1560,16 @@ pub(super) fn install_ground(
     let local = observed_map.map_or([0, 0, 16, 16], |map| {
         std::array::from_fn(|index| map["local_size"][index].as_i64().unwrap() as i32)
     });
-    *sim.playfield_bounds = Some(
+    sim.playfield_bounds = Some(
         crate::map::playfield::PlayfieldBounds::from_normalized_local_size(
             size.0, local[0], local[1], local[2], local[3],
         ),
     );
-    *sim.playfield_size_height = Some(size.1);
+    sim.playfield_size_height = Some(size.1);
     sim.session.set_map_width_for_test(side);
     sim.session.set_map_height_for_test(side);
-    *sim.map.overlay_grid = Some(OverlayGrid::new(side, side));
-    *sim.map.bridge_state = Some(BridgeRuntimeState::from_resolved_terrain_with_map_size(
+    sim.map.overlay_grid = Some(OverlayGrid::new(side, side));
+    sim.map.bridge_state = Some(BridgeRuntimeState::from_resolved_terrain_with_map_size(
         &terrain,
         true,
         rules.bridge_rules.strength,
@@ -1585,15 +1601,15 @@ pub(super) fn install_ground(
 }
 
 fn local_state(sim: &Simulation, id: u64) -> Value {
-    let entity = sim.substrate.entities.get(id).unwrap();
+    let (entity, hot) = sim.substrate.entities.get_with_hot(id).unwrap();
     let p = ground_pose::position_world_coord(&entity.position);
     let walk = entity.locomotor.as_ref().unwrap();
     json!({
         "location": [p.x, p.y, p.z],
         "cell": [entity.position.rx(), entity.position.ry()],
-        "health": entity.health.current(),
-        "mission": entity.mission.current().raw(),
-        "queued": entity.mission.queued().raw(),
+        "health": hot.health().current(),
+        "mission": hot.mission().current().raw(),
+        "queued": hot.mission().queued().raw(),
         "nav_is_set": entity.navigation.nav_com().is_some(),
         "archive_is_set": entity.archive_target().is_some(),
         "tether": entity.seldom.tether.partner().is_some(),
@@ -1607,8 +1623,8 @@ fn local_state(sim: &Simulation, id: u64) -> Value {
         "walk_destination": walk.walk_destination().map(|c| [c.x, c.y, c.z]),
         "nav_target": entity.navigation.nav_com(),
         "archive_target": entity.archive_target(),
-        "stage": entity.native_stage().value(),
-        "stage_rate": entity.native_stage().rate(),
+        "stage": sim.substrate.entities.stage(id).unwrap().value(),
+        "stage_rate": sim.substrate.entities.stage(id).unwrap().rate(),
     })
 }
 
@@ -1662,6 +1678,7 @@ enum OutputRoute {
 /// appends PLACE: the already admitted player event must reach the tail
 /// first, and Exit443C60 copies the new Archive to the retained GI instead of
 /// its previous value.
+#[cfg(tests_sim_world_c_o)]
 #[test]
 #[ignore = "slow; CI runs it"]
 fn two_paid_gi_walk_out_without_a_rally_or_with_one_set_before_place() {
@@ -1673,6 +1690,7 @@ fn two_paid_gi_walk_out_without_a_rally_or_with_one_set_before_place() {
     }
 }
 
+#[cfg(tests_sim_world_c_o)]
 #[test]
 #[ignore = "slow; run when changing what it covers"]
 fn rally_two_paid_gi_consume_archive_walk_to_rally_and_settle() {
@@ -1730,9 +1748,8 @@ fn joined_two_paid_gi(route: OutputRoute) {
         json!(
             sim.substrate
                 .entities
-                .get(producer)
+                .health(producer)
                 .unwrap()
-                .health
                 .current()
         ),
         native["producer_prior"]["health"]
@@ -1765,7 +1782,7 @@ fn joined_two_paid_gi(route: OutputRoute) {
             &mut sim.local_commands,
             &sim.dispatch_reserved_slots,
             &mut sim.frame_command_admissions,
-            *sim.replaying_recorded_commands,
+            sim.replaying_recorded_commands,
             command
         ));
         sim.advance_tick(&[], Some(&rules), None, Some(&registry), TICK_MS);
@@ -1904,22 +1921,10 @@ fn joined_two_paid_gi(route: OutputRoute) {
             if !products.iter().any(|p| p.id == held) {
                 assert_eq!(products.len(), 1, "exactly two identities are constructed");
                 assert!(
-                    !sim.substrate
-                        .entities
-                        .get(first)
-                        .unwrap()
-                        .lifecycle
-                        .in_limbo(),
+                    !sim.substrate.entities.in_limbo(first),
                     "the FIFO successor constructs only after the first PLACE admits"
                 );
-                assert!(
-                    sim.substrate
-                        .entities
-                        .get(held)
-                        .unwrap()
-                        .lifecycle
-                        .in_limbo()
-                );
+                assert!(sim.substrate.entities.in_limbo(held));
                 assert_eq!(view.progress, 0);
                 assert!(view.queue.is_empty());
                 products.push(ProductProgress {
@@ -1930,8 +1935,8 @@ fn joined_two_paid_gi(route: OutputRoute) {
             let progress = products.iter_mut().find(|p| p.id == held).unwrap();
             if view.complete_object().is_some() && progress.completed_frame.is_none() {
                 progress.completed_frame = Some(frame);
-                let entity = sim.substrate.entities.get(held).unwrap();
-                assert!(entity.lifecycle.in_limbo() && !entity.seldom.in_logic_vector.is_member());
+                let (entity, status) = sim.substrate.entities.get_with_status(held).unwrap();
+                assert!(status.in_limbo() && !entity.seldom.in_logic_vector.is_member());
                 assert!(
                     !pending_command_snapshot(&sim.substrate.entities, &sim.session, &sim.houses, &sim.pending_commands, &sim.local_commands).iter().any(|command| {
                         matches!(&command.payload, Command::SynchronizedRecord { record } if crate::sim::command::PlaceRecord::decode(record).is_some())
@@ -1941,17 +1946,16 @@ fn joined_two_paid_gi(route: OutputRoute) {
             }
         }
         for (index, progress) in products.iter_mut().enumerate() {
-            let entity = sim.substrate.entities.get(progress.id).unwrap();
-            if entity.lifecycle.in_limbo() {
-                assert!(
-                    !entity.seldom.in_logic_vector.is_member() && !entity.lifecycle.cell_marked()
-                );
+            let (entity, entity_hot) = sim.substrate.entities.get_with_hot(progress.id).unwrap();
+            let status = entity_hot.status();
+            if status.in_limbo() {
+                assert!(!entity.seldom.in_logic_vector.is_member() && !status.cell_marked());
                 continue;
             }
             let golden = &native_products[index];
             let state = local_state(&sim, progress.id);
             let context = format!("{route:?} GI[{index}]={} frame={frame}", progress.id);
-            assert!(entity.lifecycle.cell_marked() && entity.seldom.in_logic_vector.is_member());
+            assert!(status.cell_marked() && entity.seldom.in_logic_vector.is_member());
             assert!(sim.substrate.occupancy.contains_entity(
                 entity.position.rx(),
                 entity.position.ry(),
@@ -1962,7 +1966,12 @@ fn joined_two_paid_gi(route: OutputRoute) {
                 assert_eq!(frame, progress.completed_frame.unwrap() + 1);
                 assert_native_fields(&state, &golden["placed"], &format!("{context} PLACE"));
                 assert_eq!(
-                    json!(entity.body_facing_byte(frame)),
+                    json!(
+                        sim.substrate
+                            .entities
+                            .body_facing_byte(progress.id, frame)
+                            .unwrap()
+                    ),
                     golden["unlimbo_facing"]
                 );
                 assert_eq!(json!(transmissions), golden["delivery_radio"]);
@@ -2118,7 +2127,7 @@ fn joined_two_paid_gi(route: OutputRoute) {
                 && entity.navigation.nav_com().is_none()
                 && entity.archive_target().is_none()
                 && entity.locomotor.as_ref().unwrap().walk_is_moving() == Some(false)
-                && json!(entity.mission.current().raw()) == golden["terminal"]["mission"]
+                && json!(entity_hot.mission().current().raw()) == golden["terminal"]["mission"]
             {
                 if rally_cell.is_some() {
                     assert!(

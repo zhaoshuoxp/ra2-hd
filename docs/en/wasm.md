@@ -205,9 +205,9 @@ still hold the browser event loop; runtime/performance validation is outstanding
 
 ```sh
 python3 -m unittest tools.tests.test_cargo_run
-python3 -m tools.cargo_run -- test -p vera20k-core --lib --features wasm util::file_system::tests
-python3 -m tools.cargo_run -- test -p vera20k-core --lib --features wasm assets::mix_archive::external::tests
-python3 -m tools.cargo_run -- test -p vera20k-core --lib --features wasm rules::voxel_asset_catalog::lazy_model::tests
+python3 -m tools.cargo_run -- test -p vera20k-util --lib --features wasm util::file_system::tests
+python3 -m tools.cargo_run -- test -p vera20k-assets --lib --features wasm assets::mix_archive::external::tests
+python3 -m tools.cargo_run -- test -p vera20k-rules --lib --features wasm rules::voxel_asset_catalog::lazy_model::tests
 python3 -m tools.cargo_run -- test -p vera20k-core --lib --features wasm sim::parallel_web_tests
 python3 -m tools.cargo_run -- check -p vera20k --lib --bins
 python3 -m tools.cargo_run -- check -p vera20k --lib --bins --features wasm
@@ -353,7 +353,7 @@ of the player's own, so it brings the mod a launch plays:
 - `import_mod_file(folder, name, bytes)` puts one file of a mod at
   `/mods/<folder>/<name>`. Between launches, as `import_spawn_file`.
 - `set_mod(folder)` chooses the mod the next `start_spawn`, `start_game` or
-  `probe` plays (`null` for none). It is config.toml's `[paths] mod` on the
+  `probe` plays (`null` for none). It is VERA.INI's `[Paths] Mod` on the
   desktop, so a missing folder or a `Needs=` above this version starts the
   original game and says why. `probe` then reports the mod's rules digest and
   campaigns.
@@ -369,6 +369,19 @@ aside in engine memory, with `kind` `"spawn"` or `"mod:<folder>"`
 under the same rules as the two import calls; `import_part(bytes)` fills them in
 order and returns `true` once the last part has stored the file. A page can yield
 between parts, so its own progress display keeps drawing.
+
+### Bots
+
+The browser's Bots folder ([bot seats](spawn.md#bot-seats), RFC 0001 6j) is `/bots` in engine
+memory. The page has no folder of the player's own, so it imports the bots it keeps:
+
+- `import_bot_file(name, bytes)` puts a bot at `/bots/<name>`. `name` is a name a launch may give
+  a bot (letters, digits, `-`, `_`, `.`, spaces, at most 64 bytes, ending in `.wasm`), and a bot
+  holds at most 8 MiB. Between launches, as `import_spawn_file`.
+- `remove_bot_file(name)` drops it, and returns whether the folder held it.
+- `probe` lists the folder in `bots` (each file's `file` and `sha256`), the Skirmish page offers
+  its bots, and a launch's `[HouseBots]` reads them from it. Nothing reaches the page's storage:
+  after a reload, the page imports its bots again.
 
 Calling Start from a lifecycle callback is rejected. Callback exceptions do
 not prevent shutdown; returned Promises are not awaited by Rust.

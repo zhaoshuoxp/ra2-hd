@@ -65,7 +65,7 @@ impl Scene {
         sim.session
             .set_map_name_for_test("Temporal Cargo clear arena".into());
         sim.session.game_options_mut_for_test().short_game = short_game;
-        *sim.fog = crate::sim::vision::FogState::new(32, 32);
+        sim.fog = crate::sim::vision::FogState::new(32, 32);
         for name in ["Americans", "Russians"] {
             sim.fog
                 .reveal_all_for_owner(sim.interner.get(name).unwrap());
@@ -167,8 +167,8 @@ impl Scene {
         self.until(900, |scene| {
             scene.actor(child).passenger_role().inside_transport_id() == Some(reactor)
         });
+        assert!(self.0.simulation.entities().in_limbo(child));
         let child = self.actor(child);
-        assert!(child.lifecycle.in_limbo());
         assert!(!child.seldom.in_logic_vector.is_member());
     }
 
@@ -458,7 +458,7 @@ fn pending_reactor_warp_restores_cargo_and_scalar_disposes_without_child_kill_ta
             scene.actor(id).passenger_role().inside_transport_id(),
             Some(reactor)
         );
-        assert!(scene.actor(id).lifecycle.in_limbo());
+        assert!(scene.0.simulation.entities().in_limbo(id));
         assert!(object_has_trigger_tag(
             &scene.0.simulation.trigger_runtime,
             id

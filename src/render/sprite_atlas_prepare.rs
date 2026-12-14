@@ -51,9 +51,10 @@ mod chunk_tests {
     }
 }
 
-pub(crate) fn prepare_sprite_atlas(
+pub fn prepare_sprite_atlas(
     max_texture_dimension_2d: u32,
     entities: &crate::sim::entity_store::EntityStore,
+    has_miners: bool,
     asset_manager: &AssetManager,
     palette: &Palette,
     theater_ext: &str,
@@ -855,7 +856,6 @@ pub(crate) fn prepare_sprite_atlas(
 
     // Rules and theater bindings are fixed for this atlas's lifetime; a
     // refresh retains its registered files and resident custom gather frames.
-    #[cfg(feature = "phobos")]
     if previous_atlas.is_none()
         && let Some(rules) = rules
     {
@@ -1296,8 +1296,8 @@ pub(crate) fn prepare_sprite_atlas(
 
     // Step 2b: Render the harvest overlay frames once harvesters exist. Uses
     // anim.pal (effect palette) — no house color remap.
-    let load_harvest_overlay = !previous_atlas.is_some_and(|atlas| atlas.harvest_overlay_loaded)
-        && entities.values().any(|e| e.miner().is_some());
+    let load_harvest_overlay =
+        !previous_atlas.is_some_and(|atlas| atlas.harvest_overlay_loaded) && has_miners;
     if load_harvest_overlay {
         raster.harvest_overlay = harvest_overlay_source(asset_manager);
     }

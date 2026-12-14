@@ -9,6 +9,7 @@ use crate::sim::combat::{Health, TargetKind};
 use crate::sim::command::Command;
 use crate::sim::game_entity::GameEntity;
 use crate::sim::mission::authority::mission_host_promote;
+use crate::sim::shield::ShieldState;
 use crate::sim::world::can_undeploy_building_runtime;
 use crate::sim::world::{SimSoundEvent, Simulation};
 
@@ -21,7 +22,39 @@ const MCV_ART: &str = "[GACNST]\nFoundation=4x3\n\
     [GAWEAP]\nFoundation=3x2\n[GAAIRC]\nFoundation=2x2\n[GATECH]\nFoundation=2x2\n";
 
 fn make_recalc_mcv_rules(vector_values: &str) -> RuleSet {
+    RuleSet::from_ini_with_fixed_art_for_test(
+        &IniFile::from_str(&recalc_mcv_text(vector_values)),
+        &IniFile::from_str(MCV_ART),
+    )
+    .expect("Recalc deploy fixture")
+}
+
+/// An MCV and its construction yard both bind `TestShield`; the deploy must
+/// carry the MCV's shield points to the building (`SyncShieldToAnother`).
+fn make_shield_mcv_rules() -> RuleSet {
     let text = format!(
+        "{}\n\
+         [ShieldTypes]\n0=TestShield\n\
+         [TestShield]\nStrength=100\nInitialStrength=100\n",
+        recalc_mcv_text("0,0,0")
+            .replace(
+                "[AMCV]\nStrength=450\nSpeed=5\nDeploysInto=GACNST\n",
+                "[AMCV]\nStrength=450\nSpeed=5\nDeploysInto=GACNST\nShieldType=TestShield\n",
+            )
+            .replace(
+                "[GACNST]\nOwner=Americans\n",
+                "[GACNST]\nOwner=Americans\nShieldType=TestShield\n",
+            )
+    );
+    RuleSet::from_ini_with_fixed_art_for_test(
+        &IniFile::from_str(&text),
+        &IniFile::from_str(MCV_ART),
+    )
+    .expect("Shield deploy fixture")
+}
+
+fn recalc_mcv_text(vector_values: &str) -> String {
+    format!(
         "[General]\n\
          HarvesterUnit=HARV\n\
          AISlaveMinerNumber={vector_values}\n\
@@ -49,12 +82,7 @@ fn make_recalc_mcv_rules(vector_values: &str) -> RuleSet {
          [GATECH]\nOwner=Americans\nAIBuildThis=no\nStrength=500\n\
          [YAREFN]\nOwner=Americans\nStrength=1000\n\
          [Clear]\nBuildable=yes\n"
-    );
-    RuleSet::from_ini_with_fixed_art_for_test(
-        &IniFile::from_str(&text),
-        &IniFile::from_str(MCV_ART),
     )
-    .expect("Recalc deploy fixture")
 }
 
 fn spawn_infantry(sim: &mut Simulation, type_str: &str, owner: &str, rx: u16, ry: u16) -> u64 {
@@ -62,7 +90,7 @@ fn spawn_infantry(sim: &mut Simulation, type_str: &str, owner: &str, rx: u16, ry
     let type_id = sim.interner.intern(type_str);
     let id = sim.next_stable_object_id();
     sim.set_next_stable_object_id_for_test(sim.next_stable_object_id() + 1);
-    let mut e = GameEntity::new_at_frame_zero_for_test(
+    let e = GameEntity::new_at_frame_zero_for_test(
         id,
         rx,
         ry,
@@ -78,8 +106,13 @@ fn spawn_infantry(sim: &mut Simulation, type_str: &str, owner: &str, rx: u16, ry
     );
     // A directly-inserted GameEntity keeps the constructed `in_limbo` byte;
     // production spawns clear it through Reveal, and order admission reads it.
-    e.lifecycle.set_in_limbo_for_test(false);
-    sim.substrate.entities.insert(e);
+    sim.substrate.entities.insert_pair(e);
+    sim.substrate
+        .entities
+        .status_mut_for_test(id)
+        .unwrap()
+        .lifecycle_mut_for_test()
+        .set_in_limbo_for_test(false);
     id
 }
 
@@ -136,6 +169,162 @@ fn a_computer_mcv_deploy_turns_the_computers_paranoid() {
         let id = sim.interner.get(computer).unwrap();
         assert_eq!(sim.houses[&id].enemy_house(), Some(player), "{computer}");
     }
+}
+
+/// Phobos `[General] GatherWhenMCVDeploy=no` skips only the native call at
+/// `0x00739926`: the yard still deploys and every earlier write stays.
+#[test]
+fn gather_when_mcv_deploy_no_leaves_the_ground_force_alone() {
+    use crate::sim::mission::{MissionId, MissionType};
+
+    for (general, gathers) in [("", true), ("GatherWhenMCVDeploy=no\n", false)] {
+        let text = recalc_mcv_text("0,0,0")
+            .replacen("[General]\n", &format!("[General]\n{general}"), 1)
+            .replace("[InfantryTypes]\n", "[InfantryTypes]\n0=E1\n")
+            + "[E1]\nStrength=125\nSpeed=4\nLocomotor={4A582744-9839-11d1-B709-00A024DDAFD1}\n";
+        let rules = RuleSet::from_ini_with_fixed_art_for_test(
+            &IniFile::from_str(&text),
+            &IniFile::from_str(MCV_ART),
+        )
+        .expect("deploy regroup fixture");
+        assert_eq!(rules.phobos(), !gathers, "{general}");
+        let mut sim = deploy_sim(&rules);
+        sim.session.set_game_mode(
+            crate::sim::scenario_session::ScenarioGameMode::from_legacy_nonzero(true),
+        );
+        add_house(&mut sim, "Americans", false);
+        let mcv = sim
+            .spawn_object("AMCV", "Americans", 20, 22, 128, &rules)
+            .expect("spawn MCV");
+        let forces = [
+            sim.spawn_object("HARV", "Americans", 8, 26, 0, &rules)
+                .expect("spawn tank"),
+            sim.spawn_object("E1", "Americans", 9, 27, 0, &rules)
+                .expect("spawn infantry"),
+        ];
+        for id in forces {
+            sim.substrate
+                .entities
+                .get_mut(id)
+                .expect("ground force")
+                .set_archive_target(Some(TargetKind::Cell(8, 26)));
+        }
+        assert!(sim.deploy_mcv(
+            mcv,
+            &rules,
+            None,
+            &mut crate::sim::world::FrameEffects::default()
+        ));
+        let ordered = |id| {
+            let mission = sim
+                .substrate
+                .entities
+                .mission(id)
+                .expect("ground force");
+            mission.current() == MissionId::from_known(MissionType::Move)
+                || mission.queued() == MissionId::from_known(MissionType::Move)
+        };
+        for id in forces {
+            let entity = sim.substrate.entities.get(id).expect("ground force");
+            if gathers {
+                assert!(
+                    entity.navigation.nav_com().is_some(),
+                    "{general}: destination"
+                );
+                assert_eq!(entity.archive_target(), None, "{general}: archive");
+                assert!(ordered(id), "{general}: Move");
+            } else {
+                assert_eq!(
+                    entity.archive_target(),
+                    Some(TargetKind::Cell(8, 26)),
+                    "{general}: archive kept"
+                );
+                assert!(entity.navigation.nav_com().is_none(), "{general}: nav_com");
+                assert!(!ordered(id), "{general}: no Move");
+            }
+        }
+    }
+}
+
+/// Phobos `AISetBaseCenter=no` (`0x7398D9..0x73992B`): a computer MCV deploy
+/// that leaves the house with more than one Construction Yard skips the
+/// base-center write, the `RefreshBuildOptionsAfterDeploy` rerun and the
+/// `GatherWhenMCVDeploy` hook. The default writes the deployed yard's cell.
+#[test]
+fn ai_set_base_center_no_keeps_the_old_center_after_a_second_yard() {
+    for (set_center, writes) in [(false, false), (true, true)] {
+        let mut rules = make_recalc_mcv_rules("0,0,0");
+        rules.set_phobos_for_test(true);
+        rules.general.ai_set_base_center = set_center;
+        let mut sim = deploy_sim(&rules);
+        sim.session.set_game_mode(
+            crate::sim::scenario_session::ScenarioGameMode::from_legacy_nonzero(true),
+        );
+        add_house(&mut sim, "Americans", false);
+        let owner = sim.interner.intern("Americans");
+        let first_yard = sim
+            .spawn_object("GACNST", "Americans", 10, 10, 0, &rules)
+            .expect("spawn the first yard");
+        let mcv = sim
+            .spawn_object("AMCV", "Americans", 20, 22, 128, &rules)
+            .expect("spawn MCV");
+        assert!(sim.deploy_mcv(
+            mcv,
+            &rules,
+            None,
+            &mut crate::sim::world::FrameEffects::default()
+        ));
+        let gacnst = sim.interner.intern("GACNST");
+        let deployed = sim
+            .substrate
+            .entities
+            .iter_sorted()
+            .find(|(id, entity)| {
+                *id != first_yard && entity.owner() == owner && entity.type_ref() == gacnst
+            })
+            .map(|(id, _)| id)
+            .expect("the deployed yard");
+        let yard = sim.substrate.entities.get(deployed).expect("deployed yard");
+        let yard_cell = (yard.position.rx(), yard.position.ry());
+        if writes {
+            assert_eq!(sim.houses[&owner].base_center(), Some(yard_cell));
+        } else {
+            assert_ne!(sim.houses[&owner].base_center(), Some(yard_cell));
+        }
+    }
+}
+
+#[test]
+fn an_mcv_deploy_moves_the_shield_onto_the_building() {
+    let rules = make_shield_mcv_rules();
+    let mut sim = deploy_sim(&rules);
+    add_house(&mut sim, "Player", true);
+    let mcv = sim
+        .spawn_object("AMCV", "Player", 20, 22, 128, &rules)
+        .expect("spawn MCV");
+    sim.substrate
+        .entities
+        .get_mut(mcv)
+        .expect("MCV")
+        .seldom
+        .shield = Some(Box::new(ShieldState::new("TestShield".to_owned(), 40, 100)));
+    assert!(sim.deploy_mcv(
+        mcv,
+        &rules,
+        None,
+        &mut crate::sim::world::FrameEffects::default()
+    ));
+    let building = sim
+        .substrate
+        .entities
+        .values_of_category(EntityCategory::Structure)
+        .next()
+        .expect("deployed construction yard");
+    assert_eq!(
+        building.seldom.shield.as_ref().map(|shield| shield.hp()),
+        Some(40),
+        "the constructor's full shield must be replaced by the MCV's points"
+    );
 }
 
 fn add_house(sim: &mut Simulation, owner: &str, is_human: bool) {
@@ -298,7 +487,7 @@ pub(crate) fn native_deploy_fixture(row: &serde_json::Value) -> (Simulation, Rul
     let before = &row["before"];
     let rules = native_deploy_rules(input);
     let mut sim = Simulation::with_seed(31);
-    *sim.mapgen_rng = crate::sim::rng::SimRng::new(31);
+    sim.mapgen_rng = crate::sim::rng::SimRng::new(31);
     sim.session
         .set_binary_frame_for_test(input["now"].as_i64().unwrap_or(100) as u32);
     sim.session.game_options_mut_for_test().game_speed =
@@ -325,7 +514,7 @@ pub(crate) fn native_deploy_fixture(row: &serde_json::Value) -> (Simulation, Rul
         0,
         0,
     );
-    *sim.map.resolved_terrain = Some(crate::map::resolved_terrain::test_grid(32, 32, |x, y| {
+    sim.map.resolved_terrain = Some(crate::map::resolved_terrain::test_grid(32, 32, |x, y| {
         crate::map::resolved_terrain::test_tiberium_cell(x, y)
     }));
     let id = spawn_infantry(
@@ -342,10 +531,8 @@ pub(crate) fn native_deploy_fixture(row: &serde_json::Value) -> (Simulation, Rul
             input["mission_start"].as_i64().unwrap_or(0) as u32,
         )
         .unwrap();
-    let actor = sim.substrate.entities.get_mut(id).unwrap();
-    actor
-        .health
-        .set_for_test(input["health"].as_i64().unwrap_or(100) as i32);
+    let (actor, health) = sim.substrate.entities.get_mut_with_health(id).unwrap();
+    health.set_for_test(input["health"].as_i64().unwrap_or(100) as i32);
     actor.position.set_sub_x_for_test(SimFixed::from_num(128));
     actor.position.set_sub_y_for_test(SimFixed::from_num(128));
     actor.position.set_exact_z_leptons_for_test(Some(0));
@@ -379,22 +566,6 @@ pub(crate) fn native_deploy_fixture(row: &serde_json::Value) -> (Simulation, Rul
         .mission_leaf
         .set_foot_firing_sequence(before["firing"].as_u64().unwrap_or(0) as u8);
     actor.set_infantry_deploy_crush_immunity(before["crush"].as_u64().unwrap() as u8);
-    actor.install_native_stage_fixture(crate::sim::stage::StageClass::from_native_fixture(
-        before["frame"].as_i64().unwrap() as i32,
-        before["changed"].as_u64().unwrap() as u8,
-        crate::sim::timer::CdTimer::from_raw(
-            before["stage"][0].as_i64().unwrap() as i32,
-            before["stage"][1].as_i64().unwrap() as i32,
-        ),
-        before["stage"][2].as_i64().unwrap() as i32,
-        before["stage"][3].as_i64().unwrap() as i32,
-    ));
-    actor
-        .passive_scan
-        .set_passive_scan_timer_for_test(crate::sim::mission::MissionTimer::armed(
-            before["reload"][0].as_i64().unwrap() as u32,
-            before["reload"][1].as_i64().unwrap() as u32,
-        ));
     let mut loco = crate::sim::movement::locomotor::LocomotorState::from_object_type(
         rules
             .object(input["type_id"].as_str().unwrap_or("E1"))
@@ -421,10 +592,33 @@ pub(crate) fn native_deploy_fixture(row: &serde_json::Value) -> (Simulation, Rul
             .set_nav_com_for_test(Some(crate::sim::components::NavTargetRef::cell(11, 10)));
     }
     if before["target"].as_i64().unwrap_or(0) != 0 {
-        actor
-            .attack_target
+        sim.substrate
+            .entities
+            .attack_target_mut_for_test(id)
+            .unwrap()
             .set_for_test(Some(TargetKind::Cell(10, 10)));
     }
+    sim.substrate.entities.install_native_stage_fixture(
+        id,
+        crate::sim::stage::StageClass::from_native_fixture(
+            before["frame"].as_i64().unwrap() as i32,
+            before["changed"].as_u64().unwrap() as u8,
+            crate::sim::timer::CdTimer::from_raw(
+                before["stage"][0].as_i64().unwrap() as i32,
+                before["stage"][1].as_i64().unwrap() as i32,
+            ),
+            before["stage"][2].as_i64().unwrap() as i32,
+            before["stage"][3].as_i64().unwrap() as i32,
+        ),
+    );
+    sim.substrate
+        .entities
+        .passive_scan_mut_for_test(id)
+        .unwrap()
+        .set_passive_scan_timer_for_test(crate::sim::mission::MissionTimer::armed(
+            before["reload"][0].as_i64().unwrap() as u32,
+            before["reload"][1].as_i64().unwrap() as u32,
+        ));
     if input["archive"].is_array() {
         let post = spawn_infantry(&mut sim, "E1", "Americans", 0, 0);
         let entity = sim.substrate.entities.get_mut(post).unwrap();
@@ -469,7 +663,7 @@ pub(crate) fn assert_native_deploy_state(sim: &Simulation, id: u64, row: &serde_
         expected["prone"] != 0,
         "{name}: prone6DB"
     );
-    let stage = actor.native_stage();
+    let stage = sim.substrate.entities.stage(id).unwrap();
     if expected["idle_timer"].is_array() {
         let timer = actor.infantry.as_ref().unwrap().idle_action_timer();
         assert_eq!(
@@ -498,10 +692,11 @@ pub(crate) fn assert_native_deploy_state(sim: &Simulation, id: u64, row: &serde_
         expected["stage"],
         "{name}: retained clock",
     );
+    let passive_scan = sim.substrate.entities.passive_scan(id).unwrap();
     assert_eq!(
         serde_json::json!([
-            actor.passive_scan.timer().start_frame() as i32,
-            actor.passive_scan.timer().duration() as i32
+            passive_scan.timer().start_frame() as i32,
+            passive_scan.timer().duration() as i32
         ]),
         expected["reload"],
         "{name}: passive targeting timer180/188",
@@ -545,28 +740,29 @@ pub(crate) fn assert_native_deploy_state(sim: &Simulation, id: u64, row: &serde_
         );
     }
     if expected["mission"].is_number() {
+        let actor_mission = sim.substrate.entities.mission(actor.stable_id()).unwrap();
         assert_eq!(
-            actor.mission.current().raw(),
+            actor_mission.current().raw(),
             expected["mission"].as_i64().unwrap() as i32,
             "{name}: Assign Guard"
         );
         assert_eq!(
-            actor.mission.queued().raw(),
+            actor_mission.queued().raw(),
             expected["queued"].as_i64().unwrap() as i32,
             "{name}: queued mission"
         );
         assert_eq!(
-            actor.mission.suspended().raw(),
+            actor_mission.suspended().raw(),
             expected["suspended"].as_i64().unwrap() as i32,
             "{name}: suspended mission"
         );
         assert_eq!(
-            actor.mission.handler_state(),
+            actor_mission.handler_state(),
             expected["handler_state"].as_u64().unwrap() as u32,
             "{name}: handler state"
         );
         assert_eq!(
-            actor.mission.mission_start_frame() as i32,
+            actor_mission.mission_start_frame() as i32,
             expected["mission_start"].as_i64().unwrap() as i32,
             "{name}: assignment frame"
         );
@@ -580,7 +776,7 @@ pub(crate) fn assert_native_deploy_state(sim: &Simulation, id: u64, row: &serde_
             expected["archive"] != 0,
             "{name}: archive identity retained"
         );
-        let target = actor.attack_target.target();
+        let target = sim.substrate.entities.attack_target_of(id);
         assert_eq!(
             target,
             (expected["target"] != 0).then_some(TargetKind::Cell(10, 10)),
@@ -748,8 +944,14 @@ fn infantry_unload_full_original_handler_matches52_supplied_controls() {
         "tools/spatial_oracle/infantry_mission_unload.json",
     ))
     .unwrap();
-    for row in corpus.as_array().unwrap() {
-        let (mut sim, rules, id) = native_deploy_fixture(row);
+    // The second pass plays Fix Original Gameplay Bugs, which returns 1 on
+    // the deployed arm without Ares.
+    for (fix, row) in [false, true]
+        .into_iter()
+        .flat_map(|fix| corpus.as_array().unwrap().iter().map(move |row| (fix, row)))
+    {
+        let (mut sim, mut rules, id) = native_deploy_fixture(row);
+        rules.general.fix_original_bugs = fix;
         assert_eq!(
             sim.main_rng.native_state_hex(),
             row["rng_streams_before"]["main"].as_str().unwrap()
@@ -767,7 +969,7 @@ fn infantry_unload_full_original_handler_matches52_supplied_controls() {
         let deployed_arm = input["kind"] == "unload"
             && input["deployer"].as_i64().unwrap_or(1) != 0
             && (27..=30).contains(&input["doing"].as_i64().unwrap_or(-1));
-        let expected = if rules.ares() && deployed_arm {
+        let expected = if rules.undeploy_resumes_promptly() && deployed_arm {
             1
         } else {
             row["return_eax"].as_u64().unwrap() as u32
@@ -787,36 +989,36 @@ fn synchronized_deploy_queues_unload_before_handler_action_and_sound() {
     ))
     .unwrap();
     let (mut sim, rules, id) = native_deploy_fixture(&row[0]);
-    let actor = sim.substrate.entities.get(id).unwrap();
-    let before_mission = actor.mission.clone();
-    let before_stage = serde_json::to_value(actor.native_stage()).unwrap();
+    let before_mission = sim.substrate.entities.mission(id).unwrap();
+    let before_stage = serde_json::to_value(sim.substrate.entities.stage(id).unwrap()).unwrap();
     assert_eq!(before_mission.current().known(), Some(MissionType::Enter));
     assert!(sim.apply_command(
         "Americans",
         &Command::ToggleInfantryDeploy { entity_id: id },
         Some(&rules),
     ));
-    let actor = sim.substrate.entities.get(id).unwrap();
+    let (actor, actor_hot) = sim.substrate.entities.get_with_hot(id).unwrap();
+    let actor_mission = actor_hot.mission();
     // Event4C73B4 pushes commenceNow0 before Queue4C73B9. This fixture
     // starts on Enter; publication queues Unload without promoting it.
-    assert_eq!(actor.mission.current(), before_mission.current());
-    assert_eq!(actor.mission.queued().known(), Some(MissionType::Unload));
-    assert_eq!(actor.mission.effective().known(), Some(MissionType::Enter));
+    assert_eq!(actor_mission.current(), before_mission.current());
+    assert_eq!(actor_mission.queued().known(), Some(MissionType::Unload));
+    assert_eq!(actor_mission.effective().known(), Some(MissionType::Enter));
     assert_eq!(
-        actor.mission.handler_state(),
+        actor_mission.handler_state(),
         before_mission.handler_state()
     );
     assert_eq!(
-        actor.mission.mission_start_frame(),
+        actor_mission.mission_start_frame(),
         before_mission.mission_start_frame()
     );
     assert_eq!(
-        actor.mission.dispatch_timer(),
+        actor_mission.dispatch_timer(),
         before_mission.dispatch_timer()
     );
     assert_eq!(actor.mission_leaf.as_infantry().unwrap().doing(), 0);
     assert_eq!(
-        serde_json::to_value(actor.native_stage()).unwrap(),
+        serde_json::to_value(sim.substrate.entities.stage(id).unwrap()).unwrap(),
         before_stage
     );
     assert!(actor.navigation.nav_com().is_none());
@@ -831,6 +1033,7 @@ fn synchronized_deploy_queues_unload_before_handler_action_and_sound() {
     mission_host_promote(
         &sim.substrate.occupancy,
         &mut sim.substrate.entities,
+        &sim.substrate.miners,
         &sim.interner,
         &sim.houses,
         sim.map.resolved_terrain.as_ref(),
@@ -839,9 +1042,9 @@ fn synchronized_deploy_queues_unload_before_handler_action_and_sound() {
         now,
         &rules,
     );
-    let actor = sim.substrate.entities.get(id).unwrap();
-    assert_eq!(actor.mission.current().known(), Some(MissionType::Unload));
-    assert_eq!(actor.mission.queued(), MissionId::NONE);
+    let (actor, actor_hot) = sim.substrate.entities.get_with_hot(id).unwrap();
+    assert_eq!(actor_hot.mission().current().known(), Some(MissionType::Unload));
+    assert_eq!(actor_hot.mission().queued(), MissionId::NONE);
     assert_eq!(actor.mission_leaf.as_infantry().unwrap().doing(), 0);
     assert!(sim.sound_events.is_empty());
     // The supplied native-body fixture is directly inserted. Register it

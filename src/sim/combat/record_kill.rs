@@ -100,7 +100,7 @@ fn award_kill_experience(
         // NPATCH (#2982, NPExt changelog item 66): FireAt already advanced the
         // index past the shooter, so stock pays the NEXT one in line. The
         // shooter is the rotation slot one step back.
-        let occupant = if rules.npatch_fixes() {
+        let occupant = if rules.credits_garrison_shooter() {
             combat_weapon::garrison_shooter_id(killer, killer_type)
         } else {
             combat_weapon::firing_occupant_id(killer, killer_type)
@@ -368,7 +368,7 @@ fn award_ares_kill_experience(
 /// RecordKill always books immediately; this controls only whether the
 /// callback closes VERA's [`KillRecord`] guard.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum KillCallback {
+pub enum KillCallback {
     Terminal,
     OwnerChange,
 }
@@ -377,7 +377,7 @@ pub(crate) enum KillCallback {
 /// This is the actual incoming pointer kind, not a guessed source-owner
 /// projection. Both native Tag prefixes forward a NULL source argument.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum KillSource {
+pub enum KillSource {
     Techno(Option<u64>),
     House(Option<InternedId>),
 }
@@ -512,10 +512,11 @@ fn record_kill_and_award(
         None
     };
     // 702FF0 awards experience before 703003..7031DC book the House fields.
-    if let Some(victim) = entities.get_mut(victim_id) {
+    if let Some((victim, victim_health)) = entities.get_mut_with_health(victim_id) {
         let count_killer = !victim.tracking_facts().dont_score();
         record_kill_credit(
             victim,
+            *victim_health,
             houses,
             killer_owner,
             points,
@@ -537,13 +538,13 @@ fn module_fatal_without_damage(
     victim_id: u64,
     source: KillSource,
 ) -> Option<ModuleEvent> {
-    use vera20k_wasm_ext::triggers::EVENT_FATAL_DAMAGE;
+    use vera20k_wasm_ext_abi::triggers::EVENT_FATAL_DAMAGE;
     if !trigger_runtime.module_listens(EVENT_FATAL_DAMAGE) {
         return None;
     }
     let health = entities
-        .get(victim_id)
-        .map(|victim| victim.health.current())
+        .health(victim_id)
+        .map(super::Health::current)
         .filter(|&health| health > 0)?;
     let killer = match source {
         KillSource::Techno(Some(killer)) => killer,
@@ -569,11 +570,11 @@ impl crate::sim::world::Simulation {
     /// crush, a Temporal erase, a crash's live prefix, a passenger or slave
     /// dying inside, a Magnetron drop, a warp sink) or a callback that
     /// leaves the victim alive; the receiver's kill takes
-    /// [`Self::record_the_kill_by_warhead`] and a sale passes it as well,
+    /// `Self::record_the_kill_by_warhead` and a sale passes it as well,
     /// as a sale is no death. A terminal one first raises the Wasm module
     /// `FatalDamage` (RFC 0001 appendix 4.3) on a victim that still has
     /// Strength: `value` that Strength, `id` −1, `other` the killer.
-    pub(crate) fn record_the_kill(
+    pub fn record_the_kill(
         &mut self,
         victim_id: u64,
         source: KillSource,
@@ -605,6 +606,18 @@ impl crate::sim::world::Simulation {
         mut context: crate::sim::world::UninitContext<'_>,
     ) {
         let rules = context.rules();
+        if let KillSource::Techno(Some(killer)) = source {
+            // Phobos `TechnoExt::ObjectKilledBy`: a spawned child or missile
+            // credits its SpawnOwner when that owner belongs to the team.
+            let credited = self
+                .substrate
+                .entities
+                .get(killer)
+                .and_then(|entity| entity.seldom.spawn_owner_id.owner())
+                .unwrap_or(killer);
+            self.team_script_vm
+                .record_phobos_team_target_kill(credited, victim_id);
+        }
         if matches!(source, KillSource::Techno(_))
             && self
                 .substrate
@@ -670,11 +683,17 @@ impl crate::sim::world::Simulation {
             .object_type(victim.type_ref(), rules)
             .map_or(0, |object| rules.cost_of(object, victim_house.as_ref()));
         self.record_kill_tag_prefix(victim_id, source, context.reborrow());
+        let witness_terminal = matches!(callback, KillCallback::Terminal)
+            && self
+                .substrate
+                .entities
+                .get(victim_id)
+                .is_some_and(|victim| !victim.seldom.kill_record.is_recorded());
         // The experience each recipient gained, for the Wasm module
         // `ExperienceGained`; nothing is collected without a listener.
         let mut gained = self
             .trigger_runtime
-            .module_listens(vera20k_wasm_ext::triggers::EVENT_EXPERIENCE_GAINED)
+            .module_listens(vera20k_wasm_ext_abi::triggers::EVENT_EXPERIENCE_GAINED)
             .then(Vec::new);
         let promote_now = record_kill_and_award(
             &mut self.substrate.entities,
@@ -688,6 +707,45 @@ impl crate::sim::world::Simulation {
             rules,
             gained.as_mut(),
         );
+        // The commanders that see the death as itself are found now; inside
+        // the object pass, which of them have it in sight is asked at its
+        // end (`vera_commander::KillWitnesses`), where a commander's object
+        // that dies now still sees the deaths before its own.
+        if witness_terminal {
+            self.kill_witnesses.fall(
+                &self.substrate.entities,
+                &self.interner,
+                &self.houses,
+                rules,
+                victim_id,
+            );
+        }
+        if witness_terminal
+            && let Some(kill) = crate::sim::commander_bridge::kill_seen_by_commanders(
+                &self.substrate.entities,
+                &self.interner,
+                &self.house_alliances,
+                &self.session,
+                &self.fog,
+                &self.houses,
+                rules,
+                victim_id,
+            )
+            && let Some(kill) = self.kill_witnesses.keep(kill)
+        {
+            crate::sim::commander_bridge::credit_witnessed_kills(
+                &self.substrate.entities,
+                &self.interner,
+                &self.house_alliances,
+                &self.session,
+                &mut self.houses,
+                self.map.resolved_terrain.as_ref(),
+                &self.power_states,
+                rules,
+                std::slice::from_ref(&kill),
+                &[],
+            );
+        }
         // Wasm module `ExperienceGained` on each recipient, `other` the
         // victim, `value` the gain in hundredths of a rank (the
         // `Experience` property's unit), after the award and before the
@@ -700,7 +758,7 @@ impl crate::sim::world::Simulation {
                     other: victim_id,
                     value: gain,
                     ..crate::sim::ext_modules::ModuleEvent::new(
-                        vera20k_wasm_ext::triggers::EVENT_EXPERIENCE_GAINED,
+                        vera20k_wasm_ext_abi::triggers::EVENT_EXPERIENCE_GAINED,
                         recipient,
                     )
                 },
@@ -717,7 +775,7 @@ impl crate::sim::world::Simulation {
         if matches!(callback, KillCallback::Terminal)
             && self
                 .trigger_runtime
-                .module_listens(vera20k_wasm_ext::triggers::EVENT_KILLED)
+                .module_listens(vera20k_wasm_ext_abi::triggers::EVENT_KILLED)
         {
             let killer = match source {
                 KillSource::Techno(Some(killer)) => killer,
@@ -731,7 +789,7 @@ impl crate::sim::world::Simulation {
                     id: lethal_warhead,
                     at_subject: true,
                     ..crate::sim::ext_modules::ModuleEvent::new(
-                        vera20k_wasm_ext::triggers::EVENT_KILLED,
+                        vera20k_wasm_ext_abi::triggers::EVENT_KILLED,
                         victim_id,
                     )
                 },
@@ -757,12 +815,7 @@ impl crate::sim::world::Simulation {
     ) {
         if source.is_present() {
             for kind in [6, 4] {
-                if self
-                    .substrate
-                    .entities
-                    .get(victim)
-                    .is_some_and(|victim| victim.lifecycle.object_alive())
-                {
+                if self.substrate.entities.is_object_alive(victim) {
                     self.dispatch_object_tag_event(
                         victim,
                         kind,
@@ -778,11 +831,7 @@ impl crate::sim::world::Simulation {
         // test below, so for every class, while the object is alive.
         if context.rules().ares()
             && let KillSource::House(Some(house)) = source
-            && self
-                .substrate
-                .entities
-                .get(victim)
-                .is_some_and(|victim| victim.lifecycle.object_alive())
+            && self.substrate.entities.is_object_alive(victim)
         {
             self.dispatch_object_ares_event(
                 victim,
@@ -795,10 +844,10 @@ impl crate::sim::world::Simulation {
         //after its earlier6/4 callbacks have already returned. Original
         //Unit vt7F5C70+2C ->746E20 returns1; Aircraft vt7E22A4+2C
         //->41C180 returns2 (the shared multiplayer_checksum RTTI mapping).
-        let Some(entity) = self.substrate.entities.get(victim) else {
+        let Some((entity, status)) = self.substrate.entities.get_with_status(victim) else {
             return;
         };
-        if !entity.lifecycle.object_alive() || entity.category() == EntityCategory::Unit {
+        if !status.is_object_alive() || entity.category() == EntityCategory::Unit {
             return;
         }
         // Ares 3.0 TechnoClass_RegisterDestruction_Trigger (10050650, hook
@@ -819,12 +868,7 @@ impl crate::sim::world::Simulation {
             if kind == 7 && !source.is_present() {
                 continue;
             }
-            if self
-                .substrate
-                .entities
-                .get(victim)
-                .is_some_and(|victim| victim.lifecycle.object_alive())
-            {
+            if self.substrate.entities.is_object_alive(victim) {
                 self.dispatch_object_tag_event(
                     victim,
                     kind,
@@ -871,56 +915,7 @@ fn raise_ares_destroyed_by_house(
 /// next exact-zero callback and a PostMortem restore clear both
 /// ([`Self::clear`]); the construction boundary clears the guard
 /// ([`Self::reset_constructed`]).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct KillRecord {
-    #[serde(skip)]
-    killed_by: Option<InternedId>,
-    #[serde(default)]
-    destruction_recorded: bool,
-}
-
-impl KillRecord {
-    /// The house credited with the kill.
-    #[cfg(test)]
-    pub(crate) const fn killer(self) -> Option<InternedId> {
-        self.killed_by
-    }
-
-    /// The object's destruction is closed: credited or removed.
-    pub(crate) const fn is_recorded(self) -> bool {
-        self.destruction_recorded
-    }
-
-    /// UnInit or Destroy closed the record, booking nothing.
-    pub(crate) fn close(&mut self) {
-        self.destruction_recorded = true;
-    }
-
-    /// Drop the credit and the guard: a retained hull's next exact-zero
-    /// callback must capture its own credit
-    /// (`ObjectSubstrate::begin_receiver_kill_record`), and a PostMortem restore
-    /// keeps no killer.
-    pub(crate) fn clear(&mut self) {
-        *self = Self::default();
-    }
-
-    /// The construction boundary's fact: no loss booked.
-    pub(crate) fn reset_constructed(&mut self) {
-        self.destruction_recorded = false;
-    }
-
-    /// Install a fixture's killer.
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn set_killed_by_for_test(&mut self, killer: Option<InternedId>) {
-        self.killed_by = killer;
-    }
-
-    /// Install a fixture's guard.
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn set_destruction_recorded_for_test(&mut self, recorded: bool) {
-        self.destruction_recorded = recorded;
-    }
-}
+pub use vera20k_sim_world::sim::combat::KillRecord;
 
 /// The immediate House-accounting half of RecordKill70300F..7031DC.
 /// MatchStatistics owns all mutations; retained fatal attribution is an
@@ -936,6 +931,7 @@ impl KillRecord {
 /// remains a separate presentation residual.
 fn record_kill_credit(
     victim: &mut crate::sim::game_entity::GameEntity,
+    victim_health: super::Health,
     houses: &mut crate::sim::houses::Houses,
     killer_owner: Option<InternedId>,
     points: i32,
@@ -943,14 +939,14 @@ fn record_kill_credit(
     count_killer: bool,
     callback: KillCallback,
 ) {
-    victim.seldom.kill_record.killed_by = killer_owner;
-    if callback == KillCallback::Terminal
-        || victim.health.current() == 0
+    let mark_recorded = callback == KillCallback::Terminal
+        || victim_health.current() == 0
         || killer_owner.is_some()
-        || victim.crash.is_crashing()
-    {
-        victim.seldom.kill_record.destruction_recorded = true;
-    }
+        || victim.crash.is_crashing();
+    victim
+        .seldom
+        .kill_record
+        .record_credit(killer_owner, mark_recorded);
     // Score is added before the Building Insignificant branch703045.
     if let Some(killer) = killer_owner
         && let Some(house) = houses.get_mut(&killer)

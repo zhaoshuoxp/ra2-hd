@@ -41,10 +41,10 @@ fn xyz(value: &Value) -> [i32; 3] {
 }
 
 fn install_rng(sim: &mut Simulation, expected: &Value) {
-    *sim.main_rng = SimRng::from_native_state_hex_for_test(expected["main"].as_str().unwrap());
-    *sim.scenario_rng =
+    sim.main_rng = SimRng::from_native_state_hex_for_test(expected["main"].as_str().unwrap());
+    sim.scenario_rng =
         SimRng::from_native_state_hex_for_test(expected["scenario"].as_str().unwrap());
-    *sim.mapgen_rng = SimRng::from_native_state_hex_for_test(expected["mapgen"].as_str().unwrap());
+    sim.mapgen_rng = SimRng::from_native_state_hex_for_test(expected["mapgen"].as_str().unwrap());
 }
 
 fn rng(sim: &Simulation) -> Value {
@@ -78,7 +78,7 @@ impl Scene {
     fn new(rules: &RuleSet, row: &Value) -> Self {
         let input = &row["input"];
         let mut sim = crate::sim::arena_fixture::rival_arena(rules, 31);
-        *sim.map.overlay_grid = Some(crate::sim::overlay_grid::OverlayGrid::new(32, 32));
+        sim.map.overlay_grid = Some(crate::sim::overlay_grid::OverlayGrid::new(32, 32));
         let mut actors = Vec::new();
         for (kind, owner, at) in [
             ("DISK", "Americans", input["source"].clone()),
@@ -91,21 +91,28 @@ impl Scene {
                 .unwrap();
             position(&mut sim, id, &at);
             assert_eq!(
-                sim.substrate.entities.get(id).unwrap().health.current(),
+                sim.substrate.entities.health(id).unwrap().current(),
                 rules.object(kind).unwrap().strength
             );
             actors.push(id);
         }
         let [source, target, different] = actors.try_into().unwrap();
-        let entity = sim.substrate.entities.get_mut(source).unwrap();
-        entity.body_facing =
+        *sim.substrate
+            .entities
+            .body_facing_mut_for_test(source)
+            .unwrap() =
             FacingClass::new(input["primary_facing"].as_u64().unwrap() as u16, 100);
+        let (entity, status) = sim
+            .substrate
+            .entities
+            .get_mut_with_status_for_test(source)
+            .unwrap();
         entity.barrel_facing = Some(FacingClass::new(
             input["secondary_facing"].as_u64().unwrap() as u16,
             100,
         ));
-        entity
-            .lifecycle
+        status
+            .lifecycle_mut_for_test()
             .set_cell_marked_for_test(input["marked"].as_bool().unwrap());
         entity.set_techno_ctor_random_word_for_test(int(
             &native()["lifecycle_priors"]["source_report_selector"],
@@ -115,7 +122,7 @@ impl Scene {
         resolve_type_handles(&mut sim.interner, &mut sim.rule_handles, rules);
         sim.session
             .set_binary_frame_for_test(int(&input["frame"]) as u32);
-        let session = &mut *sim.session;
+        let session = &mut sim.session;
         session.set_tick_for_test(u64::from(session.binary_frame()));
         install_rng(&mut sim, &row["rng_before"]);
         let cursor = native_identity_cursor(sim.native_unique_ids.as_ref()).unwrap();
@@ -281,6 +288,10 @@ impl Scene {
 
 fn assert_laser(actual: LaserBirth, expected: &Value, context: &str) {
     let state = &expected["laser"];
+    assert!(
+        actual.follow.is_none(),
+        "{context}: stock rules build no Phobos tracking data"
+    );
     assert_eq!(
         actual.frame,
         int(&expected["frame"]),
@@ -642,7 +653,7 @@ fn disk_snapshot_resumes_active_and_duplicate_pending_shots() {
         // This is a Rust save/resume regression, not native RNG persistence:
         // retail's existing load owner resets Scenario to Seed0. Main/MapGen
         // are retained through that owner's process-state seam.
-        *scene.sim.scenario_rng = SimRng::new(0);
+        scene.sim.scenario_rng = SimRng::new(0);
         let mut resumed = snapshot_copy(&scene.sim);
         retain_process_state_for_load(
             &mut resumed.substrate.raw_cell_occupation,
@@ -653,7 +664,7 @@ fn disk_snapshot_resumes_active_and_duplicate_pending_shots() {
             &mut resumed.map.shared_cell_dummy,
             super::SnapshotProcessState::Live(&scene.sim),
         );
-        *resumed.map.resolved_terrain = (*scene.sim.map.resolved_terrain).clone();
+        resumed.map.resolved_terrain = scene.sim.map.resolved_terrain.clone();
         resumed.restore_after_snapshot_load().unwrap();
         resolve_type_handles(&mut resumed.interner, &mut resumed.rule_handles, rules);
         resumed
@@ -711,9 +722,8 @@ fn disk_snapshot_resumes_active_and_duplicate_pending_shots() {
                         rng(sim),
                         sim.substrate
                             .entities
-                            .get(target_id)
+                            .health(target_id)
                             .unwrap()
-                            .health
                             .current(),
                         native_identity_cursor(sim.native_unique_ids.as_ref()),
                     )
@@ -738,7 +748,7 @@ fn retail_disk_attack_delivers_without_ordinary_bullet_fire() {
     };
     let rules = retail.rules;
     let mut sim = crate::sim::arena_fixture::rival_arena(&rules, 31);
-    *sim.map.overlay_grid = Some(crate::sim::overlay_grid::OverlayGrid::new(32, 32));
+    sim.map.overlay_grid = Some(crate::sim::overlay_grid::OverlayGrid::new(32, 32));
     let source = sim
         .spawn_object_with_map_overlays("DISK", "Americans", 10, 10, 64, &rules)
         .expect("stock DISK enters through the ordinary constructor");
@@ -748,7 +758,7 @@ fn retail_disk_attack_delivers_without_ordinary_bullet_fire() {
         .spawn_object_with_map_overlays("MTNK", "Russians", 16, 10, 0, &rules)
         .expect("full-health stock MTNK");
     resolve_type_handles(&mut sim.interner, &mut sim.rule_handles, &rules);
-    let health = sim.substrate.entities.get(target).unwrap().health.current();
+    let health = sim.substrate.entities.health(target).unwrap().current();
     assert_eq!(health, rules.object("MTNK").unwrap().strength);
     let command = CommandEnvelope::new(
         sim.substrate.entities.get(source).unwrap().owner(),
@@ -783,9 +793,8 @@ fn retail_disk_attack_delivers_without_ordinary_bullet_fire() {
             .simulation
             .substrate
             .entities
-            .get(target)
+            .health(target)
             .unwrap()
-            .health
             .current();
         if remaining < health {
             assert!(remaining > 0, "the first stock discharge is nonfatal");
@@ -819,7 +828,7 @@ fn ares_disk_hit_flashes_and_plays_the_enabled_damage_anim() {
         // The anim's SHP binding comes from the asset loader in the game.
         rules.bind_anim_frame_count_for_test("XGRYMED1", 10);
         let mut sim = crate::sim::arena_fixture::rival_arena(&rules, 31);
-        *sim.map.overlay_grid = Some(crate::sim::overlay_grid::OverlayGrid::new(32, 32));
+        sim.map.overlay_grid = Some(crate::sim::overlay_grid::OverlayGrid::new(32, 32));
         let source = sim
             .spawn_object_with_map_overlays("DISK", "Americans", 10, 10, 64, &rules)
             .unwrap();
@@ -827,7 +836,7 @@ fn ares_disk_hit_flashes_and_plays_the_enabled_damage_anim() {
             .spawn_object_with_map_overlays("MTNK", "Russians", 16, 10, 0, &rules)
             .unwrap();
         resolve_type_handles(&mut sim.interner, &mut sim.rule_handles, &rules);
-        let health = sim.substrate.entities.get(target).unwrap().health.current();
+        let health = sim.substrate.entities.health(target).unwrap().current();
         let warhead = sim.interner.intern("DiskWH");
         let command = CommandEnvelope::new(
             sim.substrate.entities.get(source).unwrap().owner(),
@@ -858,7 +867,7 @@ fn ares_disk_hit_flashes_and_plays_the_enabled_damage_anim() {
                         if *warhead_ref == warhead)
             });
             let sim = &runtime.simulation;
-            if sim.substrate.entities.get(target).unwrap().health.current() < health {
+            if sim.substrate.entities.health(target).unwrap().current() < health {
                 break;
             }
         }

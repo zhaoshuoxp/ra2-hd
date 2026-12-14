@@ -197,11 +197,25 @@ fn fixture(row: &Value, rules: &RuleSet, type_name: &str) -> (Simulation, u64) {
             &mut crate::sim::world::FrameEffects::default(),
         )
         .expect("water action constructor");
-    let actor = sim.substrate.entities.get_mut(id).unwrap();
-    assert_eq!(actor.mission_leaf.as_infantry().unwrap().water_state(), 2);
+    let status = sim.substrate.entities.status_mut_for_test(id).unwrap();
     // Synthetic rows supply +74=false; physical rows retain the constructor
     // in limbo. Neither premise claims wet/deck Unlimbo or occupation.
-    actor.lifecycle.set_cell_marked_for_test(false);
+    status
+        .lifecycle_mut_for_test()
+        .set_cell_marked_for_test(false);
+    status.set_on_bridge_for_test(input["bridge"].as_bool().unwrap_or(false));
+    sim.substrate
+        .entities
+        .health_mut_for_test(id)
+        .unwrap()
+        .set_for_test(
+            row["before"]["health"]
+                .as_i64()
+                .or_else(|| input["health"].as_i64())
+                .unwrap_or(100) as i32,
+        );
+    let (actor, stage) = sim.substrate.entities.get_mut_with_stage(id).unwrap();
+    assert_eq!(actor.mission_leaf.as_infantry().unwrap().water_state(), 2);
     // These action controls supply Location after construction. Constructor
     // arguments do not place the fresh Object at this native cell/pose.
     actor.position.put_location(DriveCoord {
@@ -209,13 +223,6 @@ fn fixture(row: &Value, rules: &RuleSet, type_name: &str) -> (Simulation, u64) {
         y: xyz[1],
         z: xyz[2],
     });
-    actor.set_on_bridge(input["bridge"].as_bool().unwrap_or(false));
-    actor.health.set_for_test(
-        row["before"]["health"]
-            .as_i64()
-            .or_else(|| input["health"].as_i64())
-            .unwrap_or(100) as i32,
-    );
     actor
         .mission_leaf
         .set_infantry_doing_verified(input["current"].as_i64().unwrap_or(-1) as i32)
@@ -226,20 +233,13 @@ fn fixture(row: &Value, rules: &RuleSet, type_name: &str) -> (Simulation, u64) {
     let infantry = actor.infantry.as_mut().unwrap();
     infantry.set_fear_level_for_test(input["fear"].as_u64().unwrap_or(0) as u16);
     infantry.set_is_prone_for_test(false);
-    actor.install_native_stage_fixture(StageClass::from_native_fixture(
-        7,
-        0,
-        CdTimer::from_raw(17, 91),
-        92,
-        1,
-    ));
+    *stage = StageClass::from_native_fixture(7, 0, CdTimer::from_raw(17, 91), 92, 1);
     sim.sound_events.clear_for_test();
     if row["rng_before"].is_object() {
-        *sim.main_rng =
-            serde_json::from_value::<SimRng>(row["rng_before"]["main"].clone()).unwrap();
-        *sim.scenario_rng =
+        sim.main_rng = serde_json::from_value::<SimRng>(row["rng_before"]["main"].clone()).unwrap();
+        sim.scenario_rng =
             serde_json::from_value::<SimRng>(row["rng_before"]["scenario"].clone()).unwrap();
-        *sim.mapgen_rng =
+        sim.mapgen_rng =
             serde_json::from_value::<SimRng>(row["rng_before"]["mapgen"].clone()).unwrap();
     }
     (sim, id)
@@ -294,7 +294,7 @@ fn compare(row: &Value, rules: &RuleSet, type_name: &str) -> (Simulation, u64) {
             "{input}: remapped action retains the actual prone byte"
         );
     }
-    let stage = actor.native_stage();
+    let stage = sim.substrate.entities.stage(id).unwrap();
     assert_eq!(
         stage.value(),
         signed(&out["frame"]),
@@ -478,22 +478,13 @@ fn native_physical_ghost_tanya_wet_death_uses_raw_doing_and_stage() {
         // The native520AE0 switch's WetDie20/21 arm owns eventual UnInit.
         // Supply its completed signed Stage through the clock owner; this
         // does not claim a full original wet AI/occupancy/audio replay.
-        sim.substrate
-            .entities
-            .get_mut(id)
-            .unwrap()
-            .set_native_stage_value(frames);
+        sim.substrate.entities.set_native_stage_value(id, frames);
         assert!(sim.infantry_sequencer(
             id,
             &rules,
             &mut crate::sim::world::FrameEffects::default()
         ));
-        assert!(
-            sim.substrate
-                .entities
-                .get(id)
-                .is_none_or(|actor| !actor.lifecycle.object_alive())
-        );
+        assert!(!sim.substrate.entities.is_object_alive(id));
         count += 1;
     }
     assert_eq!(count, 4);
@@ -519,14 +510,7 @@ fn physical_wet_death_advances_in_logic_and_uninitializes_without_animation() {
             sim.reveal_entity_with_rules(id, &rules),
             crate::sim::world::RevealOutcome::Revealed { .. }
         ));
-        assert!(
-            sim.substrate
-                .entities
-                .get(id)
-                .unwrap()
-                .cached_spatial_threat()
-                .is_some()
-        );
+        assert!(sim.substrate.entities.cached_spatial_threat(id).is_some());
         set_logic_order_for_test(
             &mut sim.substrate,
             &mut sim.terrain_objects,
@@ -554,7 +538,7 @@ fn physical_wet_death_advances_in_logic_and_uninitializes_without_animation() {
         let mut progressed = false;
         for _ in 0..frames + 2 {
             sim.advance_tick(&[], Some(&rules), None, None, 67);
-            let Some(actor) = sim.substrate.entities.get(id) else {
+            let Some((actor, hot)) = sim.substrate.entities.get_with_hot(id) else {
                 break;
             };
             assert_eq!(
@@ -563,7 +547,7 @@ fn physical_wet_death_advances_in_logic_and_uninitializes_without_animation() {
                 "{name}: wet death retained"
             );
             assert_eq!(
-                actor.health.current(),
+                hot.health().current(),
                 0,
                 "{name}: retained native death Health0"
             );
@@ -571,7 +555,7 @@ fn physical_wet_death_advances_in_logic_and_uninitializes_without_animation() {
                 actor.animation.is_none(),
                 "{name}: the sole Stage drives Infantry"
             );
-            progressed |= actor.native_stage().value() > 0;
+            progressed |= hot.stage().value() > 0;
         }
         assert!(
             progressed,

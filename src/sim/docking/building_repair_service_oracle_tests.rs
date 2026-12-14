@@ -175,8 +175,11 @@ impl Scene {
     }
 
     fn snapshot(&self) -> Value {
-        let unit = self.sim.substrate.entities.get(self.tank).unwrap();
-        let building = self.sim.substrate.entities.get(self.depot).unwrap();
+        let (unit, unit_hot) = self.sim.substrate.entities.get_with_hot(self.tank).unwrap();
+        let (building, building_hot) = self.sim.substrate.entities.get_with_hot(self.depot).unwrap();
+        let unit_status = unit_hot.status();
+        let unit_mission = unit_hot.mission();
+        let building_mission = building_hot.mission();
         let house = &self.sim.houses[&unit.owner()];
         let stage = building
             .mission_leaf
@@ -188,6 +191,7 @@ impl Scene {
         let archive = unit.archive_target().map(NavTargetRef::from);
         let at = crate::sim::movement::ground_pose::object_get_coords(
             unit,
+            unit_status.on_bridge(),
             self.sim.map.resolved_terrain.as_ref(),
         );
         let destination = unit
@@ -200,12 +204,12 @@ impl Scene {
         json!({
             "frame": self.sim.session.binary_frame(),
             "unit_coordinate": [at.x,at.y,at.z],
-            "health": unit.health.current(),
-            "estimate": unit.estimated_health.get(),
+            "health": unit_hot.health().current(),
+            "estimate": self.sim.substrate.entities.estimated_health(unit.stable_id()).unwrap().get(),
             "balance": house.economy().credits(),
             "spent": house.economy().spent_credits(),
-            "unit_mission": unit.mission.current().raw(),
-            "unit_queued": unit.mission.queued().raw(),
+            "unit_mission": unit_mission.current().raw(),
+            "unit_queued": unit_mission.queued().raw(),
             "unit_nav": self.nav(unit.navigation.nav_com()),
             "unit_nav_aux": self.nav(unit.navigation.nav_com_aux()),
             "unit_archive": self.nav(archive),
@@ -214,10 +218,10 @@ impl Scene {
             "building_contacts": (0..building.seldom.radio_contacts.capacity()).map(|n| self.name(building.seldom.radio_contacts.slot(n))).collect::<Vec<_>>(),
             "unit_tether": u8::from(unit.seldom.tether.partner().is_some()),
             "building_tether": u8::from(building.seldom.tether.partner().is_some()),
-            "building_mission": building.mission.current().raw(),
-            "building_queued": building.mission.queued().raw(),
-            "status": building.mission.handler_state(),
-            "dispatch_words": [building.mission.dispatch_timer().start_frame(),building.mission.dispatch_timer().delay()],
+            "building_mission": building_mission.current().raw(),
+            "building_queued": building_mission.queued().raw(),
+            "status": building_mission.handler_state(),
+            "dispatch_words": [building_mission.dispatch_timer().start_frame(),building_mission.dispatch_timer().delay()],
             "stage": [json!(stage.value()),raw_stage["changed"].clone(),json!(stage.timer().start_frame()),json!(stage.timer().duration()),json!(stage.rate()),raw_stage["increment"].clone()],
             "repairing": building.building_ready_latch(),
             "locomotor_powered": u8::from(unit.locomotor.as_ref().unwrap().is_powered()),
@@ -271,8 +275,8 @@ fn scene(golden: &Value, row: &Value) -> Scene {
     let bounds = crate::map::playfield::PlayfieldBounds::from_normalized_local_size(
         16, local[0], local[1], local[2], local[3],
     );
-    *sim.playfield_bounds = Some(bounds);
-    *sim.playfield_size_height = Some(16);
+    sim.playfield_bounds = Some(bounds);
+    sim.playfield_size_height = Some(16);
     sim.session.set_map_width_for_test(16);
     sim.session.set_map_height_for_test(16);
     let mut terrain = test_flat_ground_grid(32);
@@ -284,7 +288,7 @@ fn scene(golden: &Value, row: &Value) -> Scene {
         }
     }
     let path = PathGrid::from_resolved_terrain(&terrain);
-    *sim.map.zone_grid = Some(
+    sim.map.zone_grid = Some(
         crate::sim::pathfinding::zone_map::ZoneGrid::build_with_native_map_context(
             &path,
             &terrain,
@@ -294,8 +298,8 @@ fn scene(golden: &Value, row: &Value) -> Scene {
         )
         .into(),
     );
-    *sim.map.path_grid = Some(Arc::new(path));
-    *sim.map.overlay_grid = Some(crate::sim::overlay_grid::OverlayGrid::new(32, 32));
+    sim.map.path_grid = Some(Arc::new(path));
+    sim.map.overlay_grid = Some(crate::sim::overlay_grid::OverlayGrid::new(32, 32));
     install_resolved_terrain_for_new_map(
         &mut sim.terrain_objects,
         &mut sim.houses,
@@ -395,8 +399,8 @@ fn scene(golden: &Value, row: &Value) -> Scene {
             int(&before["status"]),
         ),
     ] {
-        let entity = sim.substrate.entities.get_mut(id).unwrap();
-        entity.mission.apply_test_fixture(MissionTestFixture {
+        let mission = sim.substrate.entities.mission_mut_for_test(id).unwrap();
+        mission.apply_test_fixture(MissionTestFixture {
             current: MissionId::from_raw(int(&before[current])),
             suspended: MissionId::NONE,
             queued: MissionId::from_raw(int(&before[queued])),
@@ -442,10 +446,14 @@ fn scene(golden: &Value, row: &Value) -> Scene {
             .set_for_test((int(&before[tether]) != 0).then_some(peer));
     }
     {
-        let unit = sim.substrate.entities.get_mut(tank).unwrap();
+        let (unit, mut unit_hot) = sim
+            .substrate
+            .entities
+            .hot_slot_mut_for_test(tank)
+            .unwrap();
         if let Some(in_playfield) = case["unit_in_playfield"].as_bool() {
             assert_eq!(
-                unit.in_playfield(),
+                unit_hot.status().in_playfield(),
                 in_playfield,
                 "admitted native membership"
             );
@@ -463,7 +471,10 @@ fn scene(golden: &Value, row: &Value) -> Scene {
             ));
             path.set_retries_left_for_test(foot["retries_left"].as_u64().unwrap() as u32);
             path.set_path_blocked_for_test(foot["path_blocked"].as_bool().unwrap());
-            assert_eq!(unit.in_playfield(), foot["in_playfield"].as_bool().unwrap());
+            assert_eq!(
+                unit_hot.status().in_playfield(),
+                foot["in_playfield"].as_bool().unwrap()
+            );
             assert_eq!(
                 unit.is_mission_only(),
                 foot["mission_only"].as_bool().unwrap()
@@ -473,8 +484,7 @@ fn scene(golden: &Value, row: &Value) -> Scene {
                 int(&foot["nav_queue_count"]) as usize
             );
         }
-        unit.health.set_for_test(int(&before["health"]));
-        unit.estimated_health = EstimatedHealth::from_raw(int(&before["estimate"]));
+        unit_hot.health_mut().set_for_test(int(&before["health"]));
         let at = &before["unit_coordinate"];
         unit.position.set_rx_for_test((int(&at[0]) / 256) as u16);
         unit.position.set_ry_for_test((int(&at[1]) / 256) as u16);
@@ -525,6 +535,10 @@ fn scene(golden: &Value, row: &Value) -> Scene {
             unit.locomotor.as_mut().unwrap().power_on();
         }
     }
+    *sim.substrate
+        .entities
+        .estimated_health_mut_for_test(tank)
+        .unwrap() = EstimatedHealth::from_raw(int(&before["estimate"]));
     {
         let building = sim.substrate.entities.get_mut(depot).unwrap();
         building
@@ -555,7 +569,7 @@ fn scene(golden: &Value, row: &Value) -> Scene {
     house
         .economy_mut()
         .set_spent_for_test(int(&before["spent"]));
-    *sim.scenario_rng = if let Some(hex) = row["rng_before"]["scenario"].as_str() {
+    sim.scenario_rng = if let Some(hex) = row["rng_before"]["scenario"].as_str() {
         SimRng::from_native_state_hex_for_test(hex)
     } else {
         SimRng::new(case["seed"].as_u64().unwrap_or(1))

@@ -7,9 +7,6 @@ use crate::sim::world::sim_object_admission::emit_debris_voxel;
 use crate::util::native_x87::{NativeF32Bits, NativeF64Bits};
 use serde_json::Value;
 
-#[path = "bounce_cliff_tests.rs"]
-mod cliff_tests;
-
 fn terrain_cell(rx: u16, ry: u16) -> ResolvedTerrainCell {
     ResolvedTerrainCell {
         tileset_index: None,
@@ -84,8 +81,8 @@ fn fixture(case: &Value) -> Simulation {
         .set_bridge_flags_0x1180(case["dummy_flags"].as_u64().unwrap() as u32);
     grid.shared_cell_dummy().stamp_coord(1234, -2345);
     let mut sim = Simulation::new();
-    *sim.map.resolved_terrain = Some(grid);
-    *sim.map.overlay_grid = Some(overlays);
+    sim.map.resolved_terrain = Some(grid);
+    sim.map.overlay_grid = Some(overlays);
     if let Some(objects) = case["objects"].as_array() {
         for kind in objects {
             let name = kind.as_str().unwrap();
@@ -111,7 +108,7 @@ fn fixture(case: &Value) -> Simulation {
                 0,
                 false,
             );
-            sim.substrate.entities.insert(entity);
+            sim.substrate.entities.insert_pair(entity);
             sim.occupancy_mut().add(
                 0,
                 0,
@@ -464,8 +461,8 @@ fn flight_sim(terrain_name: &str, center: i32) -> Simulation {
     grid.test_set_native_allocated_cells(&allocated);
     grid.test_set_dummy_cell_level_slope(0, 0);
     let mut sim = Simulation::new();
-    *sim.map.resolved_terrain = Some(grid);
-    *sim.map.overlay_grid = Some(OverlayGrid::new(size, size));
+    sim.map.resolved_terrain = Some(grid);
+    sim.map.overlay_grid = Some(OverlayGrid::new(size, size));
     sim
 }
 

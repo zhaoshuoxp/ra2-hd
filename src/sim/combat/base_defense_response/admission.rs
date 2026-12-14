@@ -19,7 +19,7 @@ use crate::sim::occupancy::OccupancyGrid;
 use crate::sim::overlay_grid::OverlayGrid;
 use crate::sim::power_system::PowerStates;
 use crate::sim::scenario_session::ScenarioSession;
-use crate::sim::team_script_vm::TeamScriptVm;
+use crate::sim::teams::TeamRoster;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::vision::FogState;
 use crate::sim::voxel_anim::VoxelAnimStore;
@@ -62,7 +62,7 @@ pub(super) fn current_target_disposition(
     rules: &RuleSet,
     interner: &StringInterner,
 ) -> ExistingTargetDisposition {
-    match candidate.attack_target.target() {
+    match entities.attack_target_of(candidate.stable_id()) {
         Some(TargetKind::Entity(id)) if id == attacker_id => {
             ExistingTargetDisposition::RequestedAttacker
         }
@@ -119,28 +119,29 @@ pub(super) fn candidate_admitted(
     fog: &FogState,
     alliances: &HouseAlliances,
     active_wave_links: &ActiveWaveLinks,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     terrain: Option<&ResolvedTerrainGrid>,
     overlays: Option<&OverlayGrid>,
     power_states: &PowerStates,
     rules: &RuleSet,
     candidate: &GameEntity,
+    candidate_mission: crate::sim::mission::MissionCom,
     candidate_object: &ObjectType,
     victim: &GameEntity,
     attacker_id: u64,
     requires_recruitable_mission: bool,
 ) -> bool {
-    if !candidate.is_object_alive()
+    if !entities.is_object_alive(candidate.stable_id())
         || candidate.owner() != victim.owner()
         || teams
             .team_for_member(candidate.stable_id())
             .is_some_and(|(_, is_base_defense)| !is_base_defense)
-        || !candidate.seldom.base_defense_response.recruitable_a
-        || !candidate.seldom.base_defense_response.recruitable_b
+        || !candidate.seldom.base_defense_response.recruitable_a()
+        || !candidate.seldom.base_defense_response.recruitable_b()
         || !is_armed(candidate, candidate_object, entities, rules, interner)
         || (requires_recruitable_mission
-            && !crate::sim::mission::control::current_control(rules, &candidate.mission)
+            && !crate::sim::mission::control::current_control(rules, &candidate_mission)
                 .is_some_and(|entry| entry.recruitable))
     {
         return false;

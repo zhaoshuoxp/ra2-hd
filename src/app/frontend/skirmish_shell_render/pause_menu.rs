@@ -4,23 +4,25 @@
 use super::gui_paint::{ButtonArt, FrameArt, GuiStyle};
 use super::in_game_shell::{self, InGamePaint};
 use super::launcher_options;
-use crate::app::frontend::fullscreen_movie::MoviePlayer;
-use crate::app::frontend::movies_page::MoviesPage;
 use crate::app::frontend::shell_art::ShellArt;
+use crate::app::frontend::shell_cursor::ShellCursorContext;
 use crate::app::frontend::shell_layout::ShellLayout;
-use crate::app::frontend::state::FrontendState;
-use crate::app::match_runtime::state::MatchState;
+use crate::app::input::menus_state::MatchMenusState;
+use crate::app::input::state::MatchInputState;
+use crate::app::match_runtime::sim_host::SimHost;
 use crate::app::persistence::options_profile::RetailOptionsProfile;
+use crate::app::presentation::state::MatchPresentationState;
 use crate::app::renderer_state::RendererState;
-use crate::app::saved_games_page::SavedGamesPage;
 use crate::app::state::PlatformState;
 use crate::app::strings::Strings;
+use crate::net::live_commands::LiveCommandSession;
 use crate::render::hud_paint::Material;
+use crate::ui::game_screen::GameScreen;
 use crate::ui::shell::controller::DialogController;
 use crate::ui::shell::pause_menu::{
     FOOTER, INTERNET_CAPTIONS, INTERNET_GROUP, INTERNET_GROUP_LABEL, INTERNET_VALUES,
-    InternetSlider, KEYBOARD_LABEL, PAUSE_MENU_FOOTER, PauseMenuButton, PauseMenuButtonState,
-    PauseMenuTemplate, TITLE,
+    InternetSlider, PAUSE_MENU_FOOTER, PauseMenuButton, PauseMenuButtonStates, PauseMenuTemplate,
+    TITLE,
 };
 
 /// The app supplies every button state, including Load/Delete eligibility.
@@ -31,32 +33,35 @@ use crate::ui::shell::pause_menu::{
 /// statics paint from its `vera20k-gui` nodes ([`super::gui_paint`]), made
 /// current first every frame. The Options page's column buttons are its
 /// own dialog's nodes, painted as the menu's on the side's art.
-pub(crate) fn render_pause_menu_shell<R>(
+pub fn render_pause_menu_shell(
     platform: &mut PlatformState,
     renderer: &mut RendererState,
     shell_art: &ShellArt,
-    frontend: &FrontendState,
-    movie_player: &MoviePlayer<R>,
-    movies: &MoviesPage,
+    screen: &GameScreen,
     dialogs: &DialogController,
     shell_layout: &ShellLayout,
-    match_state: &mut MatchState,
-    rules_source: crate::app::shell_rules::RulesSource,
-    shell_rules: &crate::app::shell_rules::ShellRules,
+    sim_runtime: &SimHost,
+    input: &mut MatchInputState,
+    match_presentation: &mut MatchPresentationState,
+    live_network: Option<&LiveCommandSession>,
+    menus: &mut MatchMenusState,
+    rules: Option<&crate::rules::ruleset::RuleSet>,
     strings: &Strings,
     settings: &RetailOptionsProfile,
-    saved_games: &SavedGamesPage,
+    cursor_ctx: ShellCursorContext,
     encoder: &mut wgpu::CommandEncoder,
     destination: &wgpu::Texture,
-    buttons: [PauseMenuButtonState; 8],
+    buttons: PauseMenuButtonStates,
 ) -> anyhow::Result<()> {
     let (layout, page_layout) = crate::app::input::pause_menu::sync(
         platform,
         renderer,
-        frontend,
-        match_state,
-        rules_source,
-        shell_rules,
+        screen,
+        sim_runtime,
+        match_presentation,
+        live_network,
+        menus,
+        rules,
         settings,
         &buttons,
     )
@@ -73,21 +78,20 @@ pub(crate) fn render_pause_menu_shell<R>(
             platform,
             renderer,
             shell_art,
-            frontend,
+            screen,
             shell_layout,
-            match_state,
-            crate::app::shell_rules::active_rules(
-                rules_source,
-                shell_rules,
-                &match_state.sim_runtime,
-            ),
+            sim_runtime,
+            match_presentation,
+            menus,
+            rules,
             settings,
         );
         let (ime, bit_font) = (&platform.ime, &renderer.bit_font);
-        let ui = &match_state.match_presentation.dialog_ui;
-        let pause = &match_state.match_presentation.internet_pause;
-        let shared_pause = crate::app::input::pause_menu::multiplayer_control(match_state)
-            .map(|control| control.caption);
+        let ui = match_presentation.dialog_ui();
+        let pause = menus.internet_pause();
+        let shared_pause =
+            crate::app::input::pause_menu::multiplayer_control(sim_runtime, live_network)
+                .map(|control| control.caption);
         let slot = |ids: [u16; 2], id: u16| -> Option<InternetSlider> {
             let index = ids.iter().position(|of| *of == id)?;
             Some(InternetSlider::ALL[index])
@@ -103,7 +107,6 @@ pub(crate) fn render_pause_menu_shell<R>(
                     PauseMenuButton::Resume if shared_pause.is_some() => {
                         crate::i18n::tr("VERA:ReturnToGame")
                     }
-                    PauseMenuButton::Keyboard => caption(KEYBOARD_LABEL),
                     _ => caption(template.control(button)?.caption()),
                 });
             }
@@ -114,13 +117,14 @@ pub(crate) fn render_pause_menu_shell<R>(
                 return Some(caption(pause.value_caption(slider)));
             }
             match id {
-                TITLE => Some(caption(template.title().caption())),
+                TITLE => Some(match &page_layout {
+                    Some(layout) => caption((layout.page_heading(layout.category), "Game Controls")),
+                    None => caption(template.title().caption()),
+                }),
                 // The common handler shows the hovered control's 6040B0 help
                 // in 0x695.
                 FOOTER => Some(
-                    match crate::app::input::pause_menu::hovered_help(
-                        &match_state.match_presentation,
-                    ) {
+                    match crate::app::input::pause_menu::hovered_help(match_presentation, menus) {
                         Some(key) => caption((key, "")),
                         None => caption(PAUSE_MENU_FOOTER.caption()),
                     },
@@ -145,11 +149,7 @@ pub(crate) fn render_pause_menu_shell<R>(
             bit_font,
             shell_art,
             dialogs,
-            crate::app::shell_rules::active_rules(
-                rules_source,
-                shell_rules,
-                &match_state.sim_runtime,
-            ),
+            rules,
             strings,
             ui,
             &PauseMenuButton::ALL.map(|button| template.id(button)),
@@ -160,38 +160,26 @@ pub(crate) fn render_pause_menu_shell<R>(
             bit_font,
             shell_art,
             dialogs,
-            crate::app::shell_rules::active_rules(
-                rules_source,
-                shell_rules,
-                &match_state.sim_runtime,
-            ),
+            rules,
             strings,
             ui,
             &[TITLE, FOOTER],
             style,
         );
-        let page = match_state.match_presentation.options_page.as_ref();
+        let page = menus.options_page();
         if let (Some(page_layout), Some(page)) = (&page_layout, page) {
-            // The page's sidebar buttons, Options or the Options column, are the
-            // menu's own buttons, on this side's art; the page that shows is
-            // lit. Its own controls paint only with the control art
-            // (switching YR Original Style failed to rebuild it); the menu's
-            // own buttons still work. The open list paints after every
-            // control and text.
+            // The settings column uses the match sidebar art, with a popup
+            // list drawn above the other controls.
             let column = launcher_options::ColumnArt::Side(paint.side_buttons());
             let mut widgets = launcher_options::paint_page(
                 ime,
                 bit_font,
                 shell_art,
                 dialogs,
-                crate::app::shell_rules::active_rules(
-                    rules_source,
-                    shell_rules,
-                    &match_state.sim_runtime,
-                ),
+                rules,
                 strings,
                 &page.dialog,
-                page_layout.scale,
+                page_layout,
                 column,
                 &[],
             );
@@ -215,21 +203,7 @@ pub(crate) fn render_pause_menu_shell<R>(
                 INTERNET_CAPTIONS[1],
                 INTERNET_VALUES[1],
             ];
-            paint.nodes(
-                ime,
-                bit_font,
-                shell_art,
-                dialogs,
-                crate::app::shell_rules::active_rules(
-                    rules_source,
-                    shell_rules,
-                    &match_state.sim_runtime,
-                ),
-                strings,
-                ui,
-                &internet,
-                style,
-            );
+            paint.nodes(ime, bit_font, shell_art, dialogs, rules, strings, ui, &internet, style);
         }
         paint.finish(label)
     };
@@ -237,20 +211,20 @@ pub(crate) fn render_pause_menu_shell<R>(
         platform,
         renderer,
         shell_art,
-        frontend,
-        movie_player,
-        movies,
+        screen,
+        None,
         shell_layout,
-        match_state,
-        rules_source,
-        shell_rules,
+        sim_runtime,
+        input,
+        match_presentation,
+        menus,
+        rules,
         settings,
-        saved_games,
         encoder,
         destination,
         frame,
         in_game_shell::ShellFrameArt::Sidebar,
         overlay,
-        in_game_shell::ShellFrameCursor::Visible,
+        in_game_shell::ShellFrameCursor::Visible(cursor_ctx),
     )
 }

@@ -95,7 +95,7 @@ use crate::sim::overlay_grid::OverlayGrid;
 use crate::sim::pathfinding::PathGrid;
 use crate::sim::pathfinding::terrain_speed::TerrainSpeedConfig;
 use crate::sim::scenario_session::ScenarioSession;
-use crate::sim::team_script_vm::TeamScriptVm;
+use crate::sim::teams::TeamRoster;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::vision::FogState;
 use crate::sim::voxel_anim::VoxelAnimStore;
@@ -131,9 +131,10 @@ impl ProcessMovementArgs {
         force_single: false,
     };
 
-    /// The request a batched no-queue arm with these arguments waits as: the
+    /// The request a batched no-queue arm with these arguments makes: the
     /// outer call's (1, 0), a retry recursion's (0, 0), or the second stage's
-    /// code-4/5 re-entry (argument 2, 1); see `path_batch`.
+    /// code-4/5 re-entry's (argument 2, 1), all of which wait in the next
+    /// frame's batch unless heading for the Foot's own cell; see `path_batch`.
     fn waiting_request(self) -> WaitingRequest {
         match self {
             Self {
@@ -171,13 +172,94 @@ struct FreshCall<'a> {
     frame_effects: FrameEffects<'a>,
 }
 
+#[inline]
 fn path_word(entity: &GameEntity, index: usize) -> Option<u8> {
-    entity
-        .navigation
-        .path_replay()
-        .remaining_directions()
-        .get(index)
-        .copied()
+    let queue = entity.navigation.path_replay();
+    if index == 0 {
+        queue.first_direction()
+    } else {
+        queue.remaining_directions().get(index).copied()
+    }
+}
+
+/// A short wait behind a friendly vehicle already leaving along this
+/// line costs less than braking, turning and driving out of the lane.
+/// Never change entry permission or the deadline for an urgent retry.
+pub(super) fn clearing_lane(
+    grid: Option<&PathGrid>,
+    occupancy: &OccupancyGrid,
+    entities: &EntityStore,
+    driver: &GameEntity,
+    cell: (i16, i16),
+    direction: u8,
+    frame: u32,
+) -> bool {
+    if direction >= 8
+        || driver.unit_follower().is_some()
+        || !super::path_batch::corridor_move(entities, driver)
+    {
+        return false;
+    }
+    let deck = entities.on_bridge(driver.stable_id());
+    if (deck && direction % 2 != 0) || (!deck && path_word(driver, 1) != Some(direction)) {
+        return false;
+    }
+    let Some(peers) = occupancy.get(cell.0 as u16, cell.1 as u16) else {
+        return false;
+    };
+    let layer = if deck {
+        MovementLayer::Bridge
+    } else {
+        MovementLayer::Ground
+    };
+    peers.iter_layer(layer).any(|p| {
+        if p.entity_id == driver.stable_id() || p.is_building {
+            return false;
+        }
+        let Some((other, other_core)) = entities.get_with_core(p.entity_id) else {
+            return false;
+        };
+        if driver.owner() != other.owner()
+            || other.category() != EntityCategory::Unit
+            || other_core.status().on_bridge() != deck
+        {
+            return false;
+        }
+        let headed =
+            crate::util::direction_tables::dir_from_facing16(other_core.body_facing().current(frame))
+                == direction;
+        let continuing = path_word(other, 0) == Some(direction);
+        let rolling = other
+            .locomotor
+            .as_ref()
+            .and_then(|l| l.track_progress(TrackFamily::Drive))
+            .is_some_and(|p| p.turn_index() >= 0);
+        if deck {
+            return continuing || (rolling && headed);
+        }
+        // On the ground keep the queue only while the driver ahead
+        // is heading the same way, the orders are still parallel and
+        // the next stretch has space on both sides.
+        let route = |e: &GameEntity| {
+            let NavTargetRef::Cell { rx, ry } = e.navigation.nav_com()? else {
+                return None;
+            };
+            Some(((e.position.rx(), e.position.ry()), (rx, ry)))
+        };
+        headed
+            && (continuing || rolling)
+            && route(driver)
+                .zip(route(other))
+                .is_some_and(|(mine, theirs)| {
+                    grid.is_some_and(|g| {
+                        g.can_follow_on_ground(
+                            mine,
+                            theirs,
+                            crate::sim::components::FIND_PATH_WINDOW_WORDS as u16,
+                        )
+                    })
+                })
+    })
 }
 
 impl Simulation {
@@ -205,17 +287,18 @@ impl Simulation {
 
     fn track_process_movement(&mut self, call: &mut FreshCall<'_>) -> Result<bool, String> {
         let id = call.id;
-        let actor = self
+        let (actor, hot) = self
             .substrate
             .entities
-            .get(id)
+            .get_with_hot(id)
             .ok_or("retired Drive/Ship Process_Movement owner")?;
+        let status = hot.status();
         let head = path_word(actor, 0);
         let (moving, _) = super::track_head::motion_state(actor, call.family);
         //4B264D..4B26CD: not moving and no path word: clear the head; an
         //idle Move enters idle mode and its AL becomes the out byte.
         if !moving && head.is_none() {
-            let mission = actor.mission.effective().known();
+            let mission = hot.mission().effective().known();
             let actor = self
                 .substrate
                 .entities
@@ -238,7 +321,7 @@ impl Simulation {
             return Ok(false);
         }
         //4B26F9..4B2719: the warp bytes (+270/+271 via vt+1D4/+1D8).
-        if super::locomotor_owner::owner_is_warping(actor) {
+        if super::locomotor_owner::owner_is_warping(actor, status) {
             return Ok(false);
         }
         //4B271F..4B273E: launched missiles out (+2D0, 0x6B7D80).
@@ -268,56 +351,20 @@ impl Simulation {
         } else {
             None
         };
-        match head {
-            //4B281C: the no-queue arm and its continuations (track_path).
-            None => self.track_no_queue_arm(call),
-            Some(direction) => self.track_fresh_arm(call, direction),
+        if let Some(direction) = head {
+            return self.track_fresh_arm(call, direction);
         }
-    }
-
-    /// 0x4B281C..0x4B2845 then track_path's request and continuations. A found
-    /// route resumes head selection in the same call (0x4B3282..0x4B3298).
-    fn track_no_queue_arm(&mut self, call: &mut FreshCall<'_>) -> Result<bool, String> {
-        let id = call.id;
-        let frame = self.session.binary_frame() as i32;
-        let actor = self
-            .substrate
-            .entities
-            .get(id)
-            .ok_or("retired Drive/Ship no-queue owner")?;
-        //4B281C..4B2845: the Foot+640 exact-zero wait.
-        if !actor
-            .navigation
-            .path_runtime()
-            .movement_timer()
-            .expired(frame)
-        {
-            return Ok(false);
-        }
-        let destination = track_destination(actor).ok_or("no-queue arm without destination")?;
-        // A batched request waits for the next frame's batch as if the timer
-        // still ran (`path_batch`, a sim-scale deviation). So does a
-        // recursion's, unless it is the Foot's first request in a frame the
-        // batch answered: a retry's (Drive 0x4B397F, 0x4B4480 and the 0x4B4541
-        // tail at 0x4B4552; Ship 0x6A2FCE, 0x6A3AAC, 0x6A3B7E) and the second
-        // stage's code-4/5 re-entry, which clears the path (Drive 0x4B41F7,
-        // Ship 0x6A3823). A recursion's request registers as that recursion,
-        // and the request that takes its answer resumes with the recursion's
-        // arguments, as the recursion runs. A request for the Foot's own cell
-        // never waits.
-        let resumed = answered_recursion(self.path_batch.as_ref(), id)
-            .and_then(ProcessMovementArgs::of_recursion);
-        if Self::defer_path_search(
+        let Some((destination, args)) = track_no_queue_arm(
             &mut self.path_batch,
-            &self.map.resolved_terrain,
-            &self.map.overlay_grid,
             &self.substrate.entities,
+            &self.map,
+            self.session.binary_frame() as i32,
             id,
-            call.args.waiting_request(),
-        ) {
+            call.args,
+        )?
+        else {
             return Ok(false);
-        }
-        let args = resumed.unwrap_or(call.args);
+        };
         let call = &mut call.with_args(args);
         let request = track_path_request(
             self.playfield_bounds(),
@@ -349,6 +396,50 @@ impl Simulation {
     }
 }
 
+/// A driver with no directions can wait, register a search, or resume
+/// with the arguments saved when its request was deferred.
+fn track_no_queue_arm(
+    batch: &mut Option<super::path_batch::PathBatch>,
+    entities: &EntityStore,
+    map: &WorldMap,
+    frame: i32,
+    id: u64,
+    args: ProcessMovementArgs,
+) -> Result<Option<(DriveCoord, ProcessMovementArgs)>, String> {
+    let actor = entities
+        .get(id)
+        .ok_or("retired Drive/Ship no-queue owner")?;
+    //4B281C..4B2845: the Foot+640 exact-zero wait.
+    if !actor
+        .navigation
+        .path_runtime()
+        .movement_timer()
+        .expired(frame)
+    {
+        return Ok(None);
+    }
+    let destination = track_destination(actor).ok_or("no-queue arm without destination")?;
+    // A batched request (outer no-queue, retry recursion, or second-stage
+    // code-4/5 re-entry) waits for the next frame's batch as if the timer
+    // still ran (`path_batch`, a sim-scale deviation), unless it heads for
+    // the Foot's own cell. A recursion registers as that recursion, and
+    // the request that takes its answer resumes with the recursion's
+    // arguments.
+    let resumed =
+        answered_recursion(batch.as_ref(), id).and_then(ProcessMovementArgs::of_recursion);
+    if super::path_batch::defer_path_search_in(
+        batch,
+        map.resolved_terrain.as_ref(),
+        map.overlay_grid.as_ref(),
+        entities,
+        id,
+        args.waiting_request(),
+    ) {
+        return Ok(None);
+    }
+    Ok(Some((destination, resumed.unwrap_or(args))))
+}
+
 fn track_path_request(
     playfield_bounds: Option<PlayfieldBounds>,
     entities: &EntityStore,
@@ -375,10 +466,10 @@ impl Simulation {
             .resolved_terrain
             .as_ref()
             .ok_or("Drive/Ship fresh arm requires map cells")?;
-        let actor = self
+        let (actor, status) = self
             .substrate
             .entities
-            .get(id)
+            .get_with_status(id)
             .ok_or("retired Drive/Ship fresh owner")?;
         //4B32A1..4B32D5: the candidate is Foot XY plus the direction delta,
         //Z unchanged.
@@ -387,9 +478,9 @@ impl Simulation {
         let cell = coord_cell(candidate);
         //4B32F0..4B3332: the current Cell's level, +4 on a bridge.
         let cells = crate::map::resolved_terrain::NativeCellQuery::canonical(terrain);
-        let height = ground_pose::query_object_cell_height(&cells, location, actor.on_bridge());
+        let height = ground_pose::query_object_cell_height(&cells, location, status.on_bridge());
         //4B3376..4B3391: the candidate Cell's bridge bit against OnBridge.
-        let bridge_mismatch = (cells.flags(cells.lookup(cell)) & 0x100 != 0) != actor.on_bridge();
+        let bridge_mismatch = (cells.flags(cells.lookup(cell)) & 0x100 != 0) != status.on_bridge();
         let door_closed = actor.door_phase() == crate::sim::door::DoorPhase::ClosedStable;
         if bridge_mismatch {
             self.substrate.latch_foot_68b(id);
@@ -415,18 +506,29 @@ impl Simulation {
         }
         //4B3408..4B3458: the exact body facing gate; a mismatch turns
         //(Do_Turn 0x4B0EF0 -> Facing Set 0x4C9220) and returns.
-        let actor = self
+        let body_facing_current = self
             .substrate
             .entities
-            .get(id)
+            .body_facing_current(id, frame)
             .ok_or("retired Drive/Ship fresh owner")?;
-        if !fresh_heading_ready(actor.body_facing_current(frame), direction) {
+        if !fresh_heading_ready(body_facing_current, direction) {
             Self::track_do_turn(
                 &self.session,
                 &mut self.substrate,
                 id,
                 u16::from(direction) << 13,
             );
+            return Ok(false);
+        }
+        if self
+            .path_batch
+            .as_ref()
+            .is_some_and(|batch| {
+                self.substrate.entities.get(id).is_some_and(|actor| {
+                    batch.file_waiting(&self.substrate.entities, actor, frame)
+                })
+            })
+        {
             return Ok(false);
         }
         //4B345B..4B34D1: Mark0, Unit+1AC(cell, dir, height, 0, 1), Mark1.
@@ -454,14 +556,14 @@ impl Simulation {
                 self.object_placement_scope_depth(),
                 &self.substrate.occupancy,
                 &self.substrate.raw_cell_occupation,
-                &self.substrate.entities,
+                &self.substrate.entities, &self.substrate.slave_managers,
                 &self.interner,
                 &self.terrain_objects,
                 &self.session,
                 &self.debug_tools,
                 &self.fog,
                 &self.house_alliances,
-                &self.team_script_vm,
+                &*self.team_script_vm,
                 &self.houses,
                 self.map.resolved_terrain.as_ref(),
                 self.map.overlay_grid.as_ref(),
@@ -514,14 +616,14 @@ impl Simulation {
                 self.object_placement_scope_depth(),
                 &self.substrate.occupancy,
                 &self.substrate.raw_cell_occupation,
-                &self.substrate.entities,
+                &self.substrate.entities, &self.substrate.slave_managers,
                 &self.interner,
                 &self.terrain_objects,
                 &self.session,
                 &self.debug_tools,
                 &self.fog,
                 &self.house_alliances,
-                &self.team_script_vm,
+                &*self.team_script_vm,
                 &self.houses,
                 self.map.resolved_terrain.as_ref(),
                 self.map.overlay_grid.as_ref(),
@@ -609,7 +711,23 @@ impl Simulation {
                 self.stop_or_take_next_waypoint(id, rules, &mut call.frame_effects);
                 Ok(false)
             }
-            FreshDispatch::BlockedDelay => self.track_blocked_delay(call),
+            FreshDispatch::BlockedDelay => {
+                let following = rules.general.astar_corridor
+                    && !object.is_train
+                    && call.family == TrackFamily::Drive
+                    && self.substrate.entities.get(id).is_some_and(|driver| {
+                        clearing_lane(
+                            self.map.path_grid.as_deref(),
+                            &self.substrate.occupancy,
+                            &self.substrate.entities,
+                            driver,
+                            cell,
+                            direction,
+                            frame,
+                        )
+                    });
+                self.track_blocked_delay(call, following)
+            }
             FreshDispatch::Gate { .. } => {
                 //4B35EC..4B3602: the gate question, answer discarded.
                 let _ = crate::sim::gate_runtime::request_gate_open_for_cell(
@@ -726,7 +844,11 @@ impl Simulation {
     }
 
     /// 0x4B3607..0x4B3A94: the first candidate's code-2 ladder.
-    fn track_blocked_delay(&mut self, call: &mut FreshCall<'_>) -> Result<bool, String> {
+    fn track_blocked_delay(
+        &mut self,
+        call: &mut FreshCall<'_>,
+        following: bool,
+    ) -> Result<bool, String> {
         let id = call.id;
         let rules = call.rules;
         let frame = self.session.binary_frame();
@@ -747,6 +869,23 @@ impl Simulation {
         //4B36BC..4B36EF / 4B39D1..4B3A0E: urgency 2 once the latched
         //blockage timer expired, else 1; Find_Path(cell(destination), 0, u).
         let urgency = runtime.code2_urgency(frame);
+        let actor = self
+            .substrate
+            .entities
+            .get(id)
+            .ok_or("retired Drive/Ship code-2 owner")?;
+        // Keep the queued directions while the file is moving. A sustained
+        // blockage still escalates to the normal urgent re-path.
+        if urgency == 1
+            && (following
+                || self
+                    .path_batch
+                    .as_ref()
+                    .is_some_and(|batch| batch.follows_file(&self.substrate.entities, actor)))
+        {
+            self.substrate.track_first_rejected_tail(id);
+            return Ok(false);
+        }
         let destination = super::path_batch::code2_ladder_destination(actor)
             .ok_or("Drive/Ship code-2 ladder without a track locomotor")?;
         // A batched re-path waits for the next frame's batch as if the timer
@@ -791,7 +930,7 @@ impl Simulation {
                 &self.substrate.entities,
                 &self.interner,
                 &self.session,
-                &self.team_script_vm,
+                &*self.team_script_vm,
                 self.map.zone_grid.as_ref(),
                 self.map.resolved_terrain.as_ref(),
                 id,
@@ -823,7 +962,7 @@ impl Simulation {
             &self.house_alliances,
             &mut self.lifecycle_test_events,
             &mut self.sound_events,
-            &self.team_script_vm,
+            &*self.team_script_vm,
             &self.houses,
             self.map.zone_grid.as_ref(),
             &self.map.path_grid,
@@ -935,7 +1074,7 @@ impl Simulation {
                         &self.substrate.entities,
                         &self.interner,
                         &self.session,
-                        &self.team_script_vm,
+                        &*self.team_script_vm,
                         self.map.zone_grid.as_ref(),
                         self.map.resolved_terrain.as_ref(),
                         id,
@@ -956,7 +1095,7 @@ impl Simulation {
                             &self.house_alliances,
                             &mut self.lifecycle_test_events,
                             &mut self.sound_events,
-                            &self.team_script_vm,
+                            &*self.team_script_vm,
                             &self.houses,
                             self.map.zone_grid.as_ref(),
                             &self.map.path_grid,
@@ -1083,9 +1222,9 @@ impl Simulation {
             let (in_limbo, alive) = self
                 .substrate
                 .entities
-                .get(id)
-                .map_or((false, false), |actor| {
-                    (actor.lifecycle.in_limbo(), actor.lifecycle.object_alive())
+                .status(id)
+                .map_or((false, false), |status| {
+                    (status.in_limbo(), status.is_object_alive())
                 });
             if !in_limbo {
                 if !alive {
@@ -1109,14 +1248,14 @@ impl Simulation {
                     self.object_placement_scope_depth(),
                     &self.substrate.occupancy,
                     &self.substrate.raw_cell_occupation,
-                    &self.substrate.entities,
+                    &self.substrate.entities, &self.substrate.slave_managers,
                     &self.interner,
                     &self.terrain_objects,
                     &self.session,
                     &self.debug_tools,
                     &self.fog,
                     &self.house_alliances,
-                    &self.team_script_vm,
+                    &*self.team_script_vm,
                     &self.houses,
                     self.map.resolved_terrain.as_ref(),
                     self.map.overlay_grid.as_ref(),
@@ -1380,11 +1519,12 @@ fn track_fresh_finalize(
         reference,
         Some(call.rules.overlay_registry()),
     );
-    let actor = substrate
+    let (actor, status) = substrate
         .entities
-        .get_mut(id)
+        .get_mut_with_status(id)
         .ok_or("retired Drive/Ship finalize owner")?;
-    if !actor.lifecycle.in_limbo() {
+    let (in_limbo, alive) = (status.in_limbo(), status.is_object_alive());
+    if !in_limbo {
         //4B46FC..4B4705: Apply_Track_Occupation_Mode(head, 1).
         Simulation::track_apply_occupation(
             &mut *substrate,
@@ -1398,26 +1538,27 @@ fn track_fresh_finalize(
         return Ok(false);
     }
     //4B4716..4B473C: a limbo owner: a live owner drops the head again.
-    if actor.lifecycle.object_alive() {
+    if alive {
         clear_track_head(actor);
     }
     substrate.track_finalize_stop(id)
 }
 
 /// The live Unit+1AC answer for one candidate, arguments (cell, dir, h, 0, 1).
-fn track_can_enter(
+pub(super) fn track_can_enter(
     playfield_bounds: Option<PlayfieldBounds>,
     object_placement_scope_depth: u32,
     occupancy: &OccupancyGrid,
     raw_occupation: &RawCellOccupationGrid,
     entities: &EntityStore,
+    slave_managers: &crate::sim::slave_manager::SlaveManagerStore,
     interner: &StringInterner,
     terrain_objects: &TerrainObjectStore,
     session: &ScenarioSession,
     debug_tools: &DebugTools,
     fog: &FogState,
     alliances: &HouseAlliances,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     resolved_terrain: Option<&ResolvedTerrainGrid>,
     overlays: Option<&OverlayGrid>,
@@ -1430,12 +1571,12 @@ fn track_can_enter(
 ) -> Result<u8, String> {
     let terrain = resolved_terrain.ok_or("Drive/Ship candidate query requires map cells")?;
     let native_cell = terrain.native_cell_identity(cell);
-    foot_can_enter(
+    let code = foot_can_enter(
         playfield_bounds,
         object_placement_scope_depth,
         occupancy,
         raw_occupation,
-        entities,
+        entities, slave_managers,
         interner,
         terrain_objects,
         session,
@@ -1455,10 +1596,83 @@ fn track_can_enter(
             previous_cell: None,
         },
         rules,
-    )
+    )?;
+    Ok(crossing_priority(
+        occupancy, entities, id, rules, cell, direction, code,
+    ))
 }
 
-fn track_object<'r>(
+#[inline]
+pub(super) fn crossing_priority(
+    occupancy: &OccupancyGrid,
+    entities: &EntityStore,
+    id: u64,
+    rules: &RuleSet,
+    cell: (i16, i16),
+    direction: u8,
+    code: u8,
+) -> u8 {
+    // Two diagonals can intersect even if neither destination is
+    // occupied. Give the driver already on the crossing priority.
+    if code == 0
+        && rules.general.astar_corridor
+        && direction < 8
+        && direction % 2 != 0
+        && entities.get(id).is_some_and(|a| {
+            !entities.on_bridge(id)
+                && a.unit_follower().is_none()
+                && a.locomotor.as_ref().is_some_and(|l| {
+                    l.active_kind() == crate::rules::locomotor_type::LocomotorKind::Drive
+                })
+        })
+        && crossing_in_use(occupancy, entities, id, cell, direction)
+    {
+        return 2;
+    }
+    code
+}
+
+fn crossing_in_use(
+    occupancy: &OccupancyGrid,
+    entities: &EntityStore,
+    id: u64,
+    cell: (i16, i16),
+    direction: u8,
+) -> bool {
+    let (dx, dy) = crate::util::direction::DIRECTION_DELTAS[usize::from(direction)];
+    let a = (cell.0.wrapping_sub(dx as i16), cell.1);
+    let b = (cell.0, cell.1.wrapping_sub(dy as i16));
+    let crossing = |from: (i16, i16), to: (i16, i16)| {
+        let Some(list) = occupancy.get(from.0 as u16, from.1 as u16) else {
+            return false;
+        };
+        list.iter_layer(MovementLayer::Ground).any(|p| {
+            if p.entity_id == id || p.is_building {
+                return false;
+            }
+            let Some(actor) = entities.get(p.entity_id) else {
+                return false;
+            };
+            let Some(loco) = actor.locomotor.as_ref() else {
+                return false;
+            };
+            let family = TrackFamily::Drive;
+            let (Some(track), Some(head)) = (loco.track_progress(family), loco.track_head(family))
+            else {
+                return false;
+            };
+            if track.turn_index() < 0 || entities.on_bridge(actor.stable_id()) {
+                return false;
+            }
+            coord_cell(head) == to
+                || super::track_host::track_handoff_coord(family, &track, head, head.z)
+                    .is_some_and(|via| coord_cell(via) == to)
+        })
+    };
+    crossing(a, b) || crossing(b, a)
+}
+
+pub(super) fn track_object<'r>(
     entities: &EntityStore,
     interner: &StringInterner,
     id: u64,
@@ -1471,7 +1685,7 @@ fn track_object<'r>(
 }
 
 /// Cell+44, the overlay index of a Cell (the shared dummy has its own).
-fn track_overlay(
+pub(super) fn track_overlay(
     resolved_terrain: Option<&ResolvedTerrainGrid>,
     overlays: Option<&OverlayGrid>,
     cell: (i16, i16),
@@ -1486,7 +1700,10 @@ fn track_overlay(
 }
 
 /// OverlayType +22D (Crushable) and +2A8 (Wall).
-fn overlay_flags(registry: Option<&OverlayTypeRegistry>, overlay: u8) -> Option<(bool, bool)> {
+pub(super) fn overlay_flags(
+    registry: Option<&OverlayTypeRegistry>,
+    overlay: u8,
+) -> Option<(bool, bool)> {
     registry
         .and_then(|registry| registry.flags(overlay))
         .map(|flags| (flags.crushable, flags.wall))
@@ -1524,19 +1741,23 @@ fn publish_fresh_speed(
     let Some(terrain) = resolved_terrain else {
         return;
     };
-    let Some(strength) = entities
+    let Some((strength, damaged_speed)) = entities
         .get(id)
         .and_then(|actor| interner.object_type(actor.type_ref(), rules))
-        .map(|object| object.strength)
+        .map(|object| (object.strength, rules.damaged_speed_for(object)))
     else {
         return;
     };
     let terrain_speed = *&terrain_speed_config;
-    let Some(actor) = entities.get_mut(id) else {
+    let Some((actor, hot)) = entities.hot_slot_mut(id) else {
         return;
     };
+    let on_bridge = hot.status().on_bridge();
+    let health = hot.health();
     super::track_speed::publish_fresh_track_target(
         actor,
+        health,
+        on_bridge,
         strength,
         rules,
         terrain,
@@ -1544,6 +1765,7 @@ fn publish_fresh_speed(
         &terrain_speed,
         (cell.0 as u16, cell.1 as u16),
         road,
+        damaged_speed,
     );
 }
 
@@ -1575,10 +1797,10 @@ impl Simulation {
         desired: u16,
     ) {
         let frame = session.binary_frame();
-        let Some(actor) = substrate.entities.get_mut(id) else {
+        let Some(body_facing) = substrate.entities.body_facing_mut(id) else {
             return;
         };
-        super::drive_do_turn(actor, desired, frame);
+        super::drive_do_turn(body_facing, desired, frame);
     }
 }
 
@@ -1762,7 +1984,7 @@ fn track_crusher_pre_scatter(
     let Some(terrain) = resolved_terrain else {
         return Ok(());
     };
-    let Some(actor) = entities.get(call.id) else {
+    let Some((actor, status)) = entities.get_with_status(call.id) else {
         return Ok(());
     };
     let Some(object) = interner.object_type(actor.type_ref(), call.rules) else {
@@ -1779,7 +2001,7 @@ fn track_crusher_pre_scatter(
         let deck_level = terrain
             .corrected_high_bridge_deck_at(native)
             .map_or(level + BRIDGE_DECK_HEIGHT_LEVELS, i32::from);
-        actor.on_bridge() || i32::from(cells.ground_fields(here).0 as i8) == deck_level
+        status.on_bridge() || i32::from(cells.ground_fields(here).0 as i8) == deck_level
     };
     if !crusher {
         return Ok(());
@@ -1954,7 +2176,7 @@ fn track_override(
 /// CoordinateAttack6EB56F use ground; Script1 at6EC9F7 selects the
 /// bridge list from Cell140 bit100, as Script59 at6ECAC7 also does.
 /// This is their shared native owner.
-pub(crate) fn find_blocking_object(
+pub fn find_blocking_object(
     occupancy: &OccupancyGrid,
     entities: &EntityStore,
     terrain_objects: &TerrainObjectStore,
@@ -2024,10 +2246,36 @@ impl crate::sim::world::ObjectSubstrate {
         queue.terminate_at(slot);
         true
     }
+    /// Read-only check matching [`ObjectSubstrate::trim_path_for_object_navcom`].
+    pub(super) fn trim_path_for_object_navcom_needed(
+        entities: &EntityStore,
+        actor: &GameEntity,
+        destination: DriveCoord,
+    ) -> bool {
+        let object = match actor.navigation.nav_com() {
+            Some(NavTargetRef::Object { id: object }) => object,
+            _ => return false,
+        };
+        if !entities.get(object).is_some_and(|nav| {
+            matches!(
+                nav.category(),
+                EntityCategory::Unit | EntityCategory::Infantry
+            )
+        }) {
+            return false;
+        }
+        let location = ground_pose::position_world_coord(&actor.position);
+        let distance = crate::util::native_x87::distance_3d_leptons(
+            [location.x, location.y, location.z],
+            [destination.x, destination.y, destination.z],
+        );
+        crate::util::lepton::lepton_to_cell(distance) < 24
+    }
+
     /// 0x4B3607 then 0x4B3AA1..0x4B3C81 for a code other than 2/4/5/7: clear
     /// the head; Foot+68A = 0 and the selector retires. This is a silent
     /// exit, distinct from the code7 sound/retry corridor.
-    fn track_first_rejected_tail(&mut self, id: u64) {
+    pub(super) fn track_first_rejected_tail(&mut self, id: u64) {
         self.clear_track_head_of(id);
         if let Some(actor) = self.entities.get_mut(id) {
             actor.navigation.path_runtime_mut().clear_scold_latch();
@@ -2082,7 +2330,7 @@ impl crate::sim::world::ObjectSubstrate {
 }
 
 /// What `Find_Blocking_Object` returned.
-pub(crate) enum BlockingObject {
+pub enum BlockingObject {
     Entity(u64),
     Terrain(u64),
 }
@@ -2117,6 +2365,121 @@ mod tests {
     use crate::sim::mission::MissionId;
 
     #[test]
+    fn only_a_driver_continuing_on_the_same_deck_keeps_a_follower_in_lane() {
+        use crate::sim::occupancy::CellListInsertion;
+        let (mut sim, rules, _) = crate::sim::world::entry_test_fixture::fixture_with_rules(
+            "[VehicleTypes]\n0=CAR\n[CAR]\nStrength=400\nSpeed=5\nSpeedType=Track\nMovementZone=Normal\nLocomotor={4A582741-9839-11D1-B709-00A024DDAFD1}\n",
+        );
+        let driver = sim
+            .spawn_object("CAR", "Americans", 10, 10, 0, &rules)
+            .unwrap();
+        let other = sim
+            .spawn_object("CAR", "Americans", 11, 10, 0, &rules)
+            .unwrap();
+        let frame = sim.session.binary_frame();
+        sim.substrate
+            .entities
+            .status_mut_for_test(driver)
+            .unwrap()
+            .set_on_bridge_for_test(true);
+        sim.substrate
+            .entities
+            .mission_mut_for_test(driver)
+            .unwrap()
+            .assign_transition(MissionId::from_known(MissionType::Move), frame);
+        let follows = |sim: &Simulation| {
+            clearing_lane(
+                None,
+                &sim.substrate.occupancy,
+                &sim.substrate.entities,
+                sim.substrate.entities.get(driver).unwrap(),
+                (11, 10),
+                2,
+                frame,
+            )
+        };
+        let route = |sim: &mut Simulation, dirs| {
+            sim.substrate
+                .entities
+                .get_mut(other)
+                .unwrap()
+                .navigation
+                .path_replay_mut()
+                .set_directions_for_test(dirs);
+        };
+        route(&mut sim, vec![2; 3]);
+        assert!(!follows(&sim));
+        sim.substrate.occupancy.remove(11, 10, other);
+        sim.substrate
+            .entities
+            .status_mut_for_test(other)
+            .unwrap()
+            .set_on_bridge_for_test(true);
+        sim.substrate.occupancy.add(
+            11,
+            10,
+            other,
+            MovementLayer::Bridge,
+            None,
+            CellListInsertion::PrependNonBuilding,
+        );
+        assert!(follows(&sim));
+        route(&mut sim, vec![6; 3]);
+        assert!(!follows(&sim));
+        route(&mut sim, Vec::new());
+        assert!(!follows(&sim));
+    }
+
+    #[test]
+    fn a_crossing_diagonal_waits_only_for_a_committed_step() {
+        let (mut sim, rules, _) = crate::sim::world::entry_test_fixture::fixture_with_rules(
+            "[VehicleTypes]\n0=CAR\n[CAR]\nStrength=400\nSpeed=5\nSpeedType=Track\nMovementZone=Normal\nLocomotor={4A582741-9839-11D1-B709-00A024DDAFD1}\n",
+        );
+        let other = sim
+            .spawn_object("CAR", "Americans", 10, 11, 0, &rules)
+            .unwrap();
+        let crossing = |sim: &Simulation| {
+            crossing_in_use(
+                &sim.substrate.occupancy,
+                &sim.substrate.entities,
+                0,
+                (11, 11),
+                3,
+            )
+        };
+        assert!(!crossing(&sim));
+        let set = |sim: &mut Simulation, turn, cell: (i32, i32)| {
+            let loco = sim
+                .substrate
+                .entities
+                .get_mut(other)
+                .unwrap()
+                .locomotor
+                .as_mut()
+                .unwrap();
+            assert!(loco.ensure_installed_track_state());
+            assert!(loco.store_track_head(
+                TrackFamily::Drive,
+                Some(DriveCoord {
+                    x: cell.0 * 256 + 128,
+                    y: cell.1 * 256 + 128,
+                    z: 0
+                })
+            ));
+            loco.store_track_progress(
+                TrackFamily::Drive,
+                crate::sim::components::TrackProgress::for_test(turn, 1, false, 0),
+            );
+        };
+        set(&mut sim, 9, (11, 10));
+        assert!(crossing(&sim));
+        set(&mut sim, -1, (11, 10));
+        assert!(!crossing(&sim));
+        set(&mut sim, 18, (11, 11));
+        assert!(!crossing(&sim));
+    }
+
+    #[test]
     fn train_extends_its_remaining_head_toward_the_original_destination() {
         let (mut sim, rules, _) = crate::sim::world::entry_test_fixture::fixture_with_rules(
             "[VehicleTypes]\n0=TRAIN\n[TRAIN]\nStrength=400\nSpeed=5\nSpeedType=Track\n\
@@ -2136,8 +2499,12 @@ mod tests {
             &mut effects
         ));
         let frame = sim.session.binary_frame();
-        let actor = sim.substrate.entities.get_mut(id).unwrap();
-        actor.body_facing.snap(0x4000, frame);
+        let (actor, body_facing) = sim
+            .substrate
+            .entities
+            .get_mut_with_body_facing(id)
+            .unwrap();
+        body_facing.snap(0x4000, frame);
         actor
             .navigation
             .path_replay_mut()
@@ -2194,14 +2561,14 @@ mod tests {
                 sim.object_placement_scope_depth(),
                 &sim.substrate.occupancy,
                 &sim.substrate.raw_cell_occupation,
-                &sim.substrate.entities,
+                &sim.substrate.entities, &sim.substrate.slave_managers,
                 &sim.interner,
                 &sim.terrain_objects,
                 &sim.session,
                 &sim.debug_tools,
                 &sim.fog,
                 &sim.house_alliances,
-                &sim.team_script_vm,
+                &*sim.team_script_vm,
                 &sim.houses,
                 sim.map.zone_grid.as_ref(),
                 sim.map.resolved_terrain.as_ref(),
@@ -2221,7 +2588,7 @@ mod tests {
                 &sim.substrate.entities,
                 &sim.interner,
                 &sim.terrain_objects,
-                &sim.team_script_vm,
+                &*sim.team_script_vm,
                 &sim.houses,
                 sim.map.zone_grid.as_ref(),
                 sim.map.path_grid.as_deref(),
@@ -2286,14 +2653,14 @@ mod tests {
                 sim.object_placement_scope_depth(),
                 &sim.substrate.occupancy,
                 &sim.substrate.raw_cell_occupation,
-                &sim.substrate.entities,
+                &sim.substrate.entities, &sim.substrate.slave_managers,
                 &sim.interner,
                 &sim.terrain_objects,
                 &sim.session,
                 &sim.debug_tools,
                 &sim.fog,
                 &sim.house_alliances,
-                &sim.team_script_vm,
+                &*sim.team_script_vm,
                 &sim.houses,
                 sim.map.resolved_terrain.as_ref(),
                 sim.map.overlay_grid.as_ref(),
@@ -2325,9 +2692,8 @@ mod tests {
         assert_eq!(
             sim.substrate
                 .entities
-                .get(tank)
+                .mission(tank)
                 .unwrap()
-                .mission
                 .effective()
                 .known(),
             Some(MissionType::Move)
@@ -2351,10 +2717,13 @@ mod tests {
         );
         sim.apply_call_follow_ups_for_test(&rules);
 
-        let actor = sim.substrate.entities.get(tank).unwrap();
-        assert_eq!(actor.mission.effective().known(), Some(MissionType::Attack));
-        assert_eq!(actor.attack_target.target(), Some(TargetKind::Entity(tree)));
-        assert_eq!(actor.mission.suspended().known(), Some(MissionType::Move));
+        let (actor, hot) = sim.substrate.entities.get_with_hot(tank).unwrap();
+        assert_eq!(hot.mission().effective().known(), Some(MissionType::Attack));
+        assert_eq!(
+            hot.attack_target().target(),
+            Some(TargetKind::Entity(tree))
+        );
+        assert_eq!(hot.mission().suspended().known(), Some(MissionType::Move));
         assert_eq!(actor.navigation.suspended_nav_com(), Some(destination));
         assert_eq!(actor.navigation.nav_com(), None);
 
@@ -2376,9 +2745,12 @@ mod tests {
         restored.resolve_type_handles(&rules);
         restored.rebuild_caches_after_load(terrain, speed_config, &rules);
         assert!(restored.rebuild_dynamic_navigation(&rules));
-        let actor = restored.substrate.entities.get(tank).unwrap();
-        assert_eq!(actor.attack_target.target(), Some(TargetKind::Entity(tree)));
-        assert_eq!(actor.mission.suspended().known(), Some(MissionType::Move));
+        let (actor, hot) = restored.substrate.entities.get_with_hot(tank).unwrap();
+        assert_eq!(
+            hot.attack_target().target(),
+            Some(TargetKind::Entity(tree))
+        );
+        assert_eq!(hot.mission().suspended().known(), Some(MissionType::Move));
         assert_eq!(actor.navigation.suspended_nav_com(), Some(destination));
 
         for sim in [&mut sim, &mut restored] {
@@ -2401,14 +2773,14 @@ mod tests {
                 !sim.terrain_objects.cell_index().contains_key(&(11, 10)),
                 "the existing Terrain receiver takes the cannon's Wood damage"
             );
-            let actor = sim.substrate.entities.get(tank).unwrap();
-            assert_eq!(actor.attack_target.target(), None);
-            assert_eq!(actor.mission.suspended(), MissionId::NONE);
+            let (actor, hot) = sim.substrate.entities.get_with_hot(tank).unwrap();
+            assert_eq!(hot.attack_target().target(), None);
+            assert_eq!(hot.mission().suspended(), MissionId::NONE);
             // Foot Restore4D8F80..4D8FA6 reads +5A8 into the destination
             // setter without clearing the retained archive.
             assert_eq!(actor.navigation.suspended_nav_com(), Some(destination));
             assert_eq!(actor.navigation.nav_com(), Some(destination));
-            assert_eq!(actor.mission.effective().known(), Some(MissionType::Move));
+            assert_eq!(hot.mission().effective().known(), Some(MissionType::Move));
             assert_eq!(
                 sim.lifecycle_test_events_for_test()
                     .iter()
@@ -2422,5 +2794,102 @@ mod tests {
                 "all four lethal callbacks precede Terrain unlink"
             );
         }
+    }
+
+    #[test]
+    fn fixed_vehicle_refuses_a_destination_and_holds_its_hull() {
+        let (mut sim, rules, _) = crate::sim::world::entry_test_fixture::fixture_with_rules(
+            "[General]\nPhobos=yes\n[VehicleTypes]\n0=FIXED\n1=MOVING\n\
+             [FIXED]\nStrength=100\nSpeed=0\nSpeedType=Track\nMovementZone=Normal\n\
+             [MOVING]\nStrength=100\nSpeed=5\nSpeedType=Track\nMovementZone=Normal\n",
+        );
+        let fixed = sim
+            .spawn_object("FIXED", "Americans", 15, 15, 64, &rules)
+            .unwrap();
+        let moving = sim
+            .spawn_object("MOVING", "Americans", 16, 15, 64, &rules)
+            .unwrap();
+        let frame = sim.session.binary_frame();
+
+        let mut effects = FrameEffects::default();
+        let accepted = sim.set_unit_destination(
+            fixed,
+            NavTargetRef::cell(18, 15),
+            &rules,
+            true,
+            &mut effects,
+        );
+        assert!(!accepted, "a fixed Vehicle refuses the destination");
+        assert!(
+            sim.substrate
+                .entities
+                .get(fixed)
+                .unwrap()
+                .navigation
+                .nav_com()
+                .is_none(),
+            "the refused destination never reaches the NavCom"
+        );
+
+        sim.substrate
+            .entities
+            .body_facing_mut_for_test(fixed)
+            .unwrap()
+            .snap(0, frame);
+        let update = crate::sim::combat::UnitFacingUpdate {
+            entity_id: fixed,
+            turret_destination: None,
+            turret_spins: false,
+            hull_destination: Some(0x4000),
+            turret_destination_is_idle_return: false,
+        };
+        crate::sim::world::unit_post::apply_unit_facing(
+            &mut sim.substrate.entities,
+            &[update],
+            &rules,
+            &sim.interner,
+            frame,
+        );
+        assert_eq!(
+            sim.substrate
+                .entities
+                .body_facing_current(fixed, frame + 100)
+                .unwrap(),
+            0,
+            "the fixed hull ignores its facing write"
+        );
+
+        sim.substrate
+            .entities
+            .body_facing_mut_for_test(moving)
+            .unwrap()
+            .snap(0, frame);
+        let moving_before = sim
+            .substrate
+            .entities
+            .body_facing_current(moving, frame)
+            .unwrap();
+        let moving_update = crate::sim::combat::UnitFacingUpdate {
+            entity_id: moving,
+            turret_destination: None,
+            turret_spins: false,
+            hull_destination: Some(0x4000),
+            turret_destination_is_idle_return: false,
+        };
+        crate::sim::world::unit_post::apply_unit_facing(
+            &mut sim.substrate.entities,
+            &[moving_update],
+            &rules,
+            &sim.interner,
+            frame,
+        );
+        assert_ne!(
+            sim.substrate
+                .entities
+                .body_facing_current(moving, frame + 100)
+                .unwrap(),
+            moving_before,
+            "a moving Vehicle still accepts the same facing write"
+        );
     }
 }

@@ -1,6 +1,7 @@
-//! Presentation-facing simulation state: water wakes for Drive, Ship, Hover and
-//! Jumpjet movers, art-model (SHP or voxel) selection at spawn, move-sound start
-//! and its RNG draw, and voxel anims with their attached particle systems.
+//! Presentation-facing simulation state: water wakes for Drive, Ship, Hover,
+//! Walk and Jumpjet movers, art-model (SHP or voxel) selection at spawn,
+//! move-sound start and its RNG draw, and voxel anims with their attached
+//! particle systems.
 
 use super::*;
 use crate::sim::native_identity::native_identity_cursor;
@@ -27,7 +28,7 @@ fn a_jumpjet_cruising_over_water_leaves_no_wake() {
     for cell in terrain.cells_mut_for_test() {
         cell.land_type = crate::rules::terrain_rules::LandType::Water.as_index();
     }
-    *sim.map.resolved_terrain = Some(terrain);
+    sim.map.resolved_terrain = Some(terrain);
     let runtime = sim
         .substrate
         .entities
@@ -43,21 +44,49 @@ fn a_jumpjet_cruising_over_water_leaves_no_wake() {
         .with_moving_for_test(true);
     let speed = crate::sim::movement::SpeedRules::new(&rules, &sim.interner, &sim.houses);
     let jumpjet = sim.substrate.entities.get(id).expect("Jumpjet");
+    let jumpjet_facing = sim.substrate.entities.body_facing(id).expect("Jumpjet facing");
+    let object = rules.object("JJV").expect("Jumpjet type");
     assert!(crate::sim::movement::motion_query::is_moving_now(
-        jumpjet, speed, 10
+        jumpjet,
+        jumpjet_facing,
+        speed,
+        10
     ));
     assert_eq!(
-        super::wake_anchor_for(jumpjet, speed, false, sim.map.resolved_terrain.as_ref(), 10),
+        super::wake_anchor_for(
+            jumpjet,
+            jumpjet_facing,
+            sim.substrate.entities.on_bridge(id),
+            object,
+            &rules,
+            speed,
+            false,
+            sim.map.resolved_terrain.as_ref(),
+            10
+        ),
         None
     );
 }
 
 fn moving_drive_boat() -> (Simulation, RuleSet, u64) {
+    moving_drive_boat_with("", "")
+}
+
+/// A Drive boat whose fixture can add `[AudioVisual]` wake switches and
+/// `[BOAT]` wake keys. The stock wake stays first so a test can prove the
+/// type's `Wake=` replaced it rather than the producer vanishing.
+fn moving_drive_boat_with(
+    audio_visual_lines: &str,
+    boat_lines: &str,
+) -> (Simulation, RuleSet, u64) {
     // A drive-family boat: the native wake gate is the drive locomotor's
     // `Is_Moving_Now` slot, so the fixture names the Drive locomotor.
-    let ini: IniFile = IniFile::from_str(
+    let ini = IniFile::from_str(&format!(
         "[General]
 Wake=WAKE1
+
+         [AudioVisual]
+{audio_visual_lines}
 
          [InfantryTypes]
 
@@ -75,12 +104,19 @@ Speed=6
 MovementZone=Water
 SpeedType=Float
 Naval=yes
-         Locomotor={4A582741-9839-11d1-B709-00A024DDAFD1}
-",
-    );
+         Locomotor={{4A582741-9839-11d1-B709-00A024DDAFD1}}
+{boat_lines}
+"
+    ));
     // Stock artmd.ini [WAKE1]: ground layer, sorted under the hull.
     let art = IniFile::from_str(
         "[WAKE1]
+Layer=ground
+YSortAdjust=-288
+Translucent=yes
+Rate=120
+
+[MYWAKE]
 Layer=ground
 YSortAdjust=-288
 Translucent=yes
@@ -91,6 +127,7 @@ Rate=120
         .expect("drive boat rules should parse");
     rules.install_art_data(ArtRegistry::from_ini(&art));
     rules.bind_anim_frame_count_for_test("WAKE1", 15);
+    rules.bind_anim_frame_count_for_test("MYWAKE", 15);
     let mut sim = Simulation::new();
     let boat_id = sim
         .spawn_object("BOAT", "Americans", 0, 0, 64, &rules)
@@ -102,7 +139,7 @@ Rate=120
     for cell in terrain.cells_mut_for_test() {
         cell.land_type = crate::rules::terrain_rules::LandType::Water.as_index();
     }
-    *sim.map.resolved_terrain = Some(terrain);
+    sim.map.resolved_terrain = Some(terrain);
     {
         let boat = sim
             .substrate
@@ -135,6 +172,119 @@ Rate=120
 }
 
 #[test]
+fn a_drive_wake_default_produces_the_stock_anim() {
+    let (mut sim, rules, _) = moving_drive_boat_with("", "");
+    crate::sim::arena_fixture::supply_native_map(&mut sim);
+    sim.session.set_binary_frame_for_test(10);
+    sim.advance_tick(&[], Some(&rules), None, Some(rules.overlay_registry()), 33);
+    assert!(
+        sim.anims()
+            .any(|(_, anim)| sim.interner.resolve(anim.type_id()) == "WAKE1"),
+        "the stock drive wake must still appear when no switch turns it off"
+    );
+}
+
+#[test]
+fn a_drive_wake_switch_off_omits_the_stock_wake() {
+    let (mut sim, rules, _) = moving_drive_boat_with("DriveLocomotorMakesWake=no", "");
+    crate::sim::arena_fixture::supply_native_map(&mut sim);
+    sim.session.set_binary_frame_for_test(10);
+    sim.advance_tick(&[], Some(&rules), None, Some(rules.overlay_registry()), 33);
+    assert!(
+        sim.anims()
+            .all(|(_, anim)| sim.interner.resolve(anim.type_id()) != "WAKE1"),
+        "DriveLocomotorMakesWake=no must suppress the stock drive wake"
+    );
+}
+
+#[test]
+fn a_drive_type_makes_wake_override_replaces_the_stock_anim() {
+    let (mut sim, rules, _) =
+        moving_drive_boat_with("DriveLocomotorMakesWake=no", "MakesWake=yes\nWake=MYWAKE");
+    crate::sim::arena_fixture::supply_native_map(&mut sim);
+    sim.session.set_binary_frame_for_test(10);
+    sim.advance_tick(&[], Some(&rules), None, Some(rules.overlay_registry()), 33);
+    assert!(
+        sim.anims()
+            .any(|(_, anim)| sim.interner.resolve(anim.type_id()) == "MYWAKE"),
+        "MakesWake=yes must override the global switch and Wake= must replace the anim"
+    );
+    assert!(
+        sim.anims()
+            .all(|(_, anim)| sim.interner.resolve(anim.type_id()) != "WAKE1"),
+        "the type Wake= must replace, not accompany, the stock wake"
+    );
+}
+
+#[test]
+fn walk_wake_uses_the_global_switch_and_the_type_wake() {
+    let rules = RuleSet::from_ini(&IniFile::from_str(
+        "[General]
+Wake=WAKE1
+
+[AudioVisual]
+WalkLocomotorMakesWake=yes
+
+[InfantryTypes]
+0=WALKER
+
+[VehicleTypes]
+
+[AircraftTypes]
+
+[BuildingTypes]
+
+[WALKER]
+Strength=125
+Speed=4
+Image=GI
+Locomotor={4A582744-9839-11d1-B709-00A024DDAFD1}
+MovementZone=Infantry
+Wake=MYWAKE
+",
+    ))
+    .expect("walker rules");
+    let mut sim = Simulation::new();
+    let id = sim
+        .spawn_object("WALKER", "Americans", 0, 0, 64, &rules)
+        .expect("spawn walker");
+    let mut terrain = water_terrain(2, 1);
+    for cell in terrain.cells_mut_for_test() {
+        cell.land_type = crate::rules::terrain_rules::LandType::Water.as_index();
+    }
+    sim.map.resolved_terrain = Some(terrain);
+    sim.substrate
+        .entities
+        .get_mut(id)
+        .and_then(|entity| entity.locomotor.as_mut())
+        .expect("walk locomotor")
+        .set_step_head_for_test(Some(crate::sim::components::DriveCoord::cell(1, 0, 0)));
+    sim.substrate
+        .entities
+        .get_mut(id)
+        .and_then(|entity| entity.locomotor.as_mut())
+        .expect("walk locomotor")
+        .begin_walk_motion();
+    let speed = crate::sim::movement::SpeedRules::new(&rules, &sim.interner, &sim.houses);
+    let object = rules.object("WALKER").expect("walker type");
+    let walker = sim.substrate.entities.get(id).expect("walker entity");
+    let walker_facing = sim.substrate.entities.body_facing(id).expect("walker facing");
+    let (_, name) = super::wake_anchor_for(
+        walker,
+        walker_facing,
+        sim.substrate.entities.on_bridge(id),
+        object,
+        &rules,
+        speed,
+        false,
+        sim.map.resolved_terrain.as_ref(),
+        10,
+    )
+    .expect("WalkLocomotorMakesWake=yes should admit the wake");
+    assert_eq!(name, "MYWAKE");
+}
+
+#[test]
 fn a_drive_tube_turn_omits_the_wake_even_when_it_finishes_on_water() {
     use crate::map::tube_facts::{TubeFact, TubeId};
     use crate::sim::components::DriveCoord;
@@ -151,7 +301,7 @@ fn a_drive_tube_turn_omits_the_wake_even_when_it_finishes_on_water() {
         .cloned()
         .collect();
     let tube = TubeFact::explicit((0, 0), (1, 0), 2, vec![2]);
-    *sim.map.resolved_terrain = Some(ResolvedTerrainGrid::from_cells_with_tubes(
+    sim.map.resolved_terrain = Some(ResolvedTerrainGrid::from_cells_with_tubes(
         2,
         1,
         cells,
@@ -161,11 +311,11 @@ fn a_drive_tube_turn_omits_the_wake_even_when_it_finishes_on_water() {
     sim.remove_entity_occupancy(id);
     let actor = sim.substrate.entities.get_mut(id).unwrap();
     actor.position.put_location(DriveCoord::cell(1, 0, 0));
-    actor.low_bridge_tube_state = Some(LowBridgeTubeMovementState::for_test(
+    actor.low_bridge_tube_state = Some(Box::new(LowBridgeTubeMovementState::for_test(
         TubeId(0),
         1,
         DriveCoord::cell(1, 0, 0),
-    ));
+    )));
     sim.session.set_binary_frame_for_test(10);
     sim.advance_tick(&[], Some(&rules), None, Some(rules.overlay_registry()), 33);
     assert!(
@@ -208,10 +358,16 @@ fn move_sound_test_sim() -> Simulation {
 }
 
 fn trigger_move_sound_tail(sim: &mut Simulation, rules: &RuleSet) {
-    let entity = sim.substrate.entities.get_mut(1).expect("test Foot exists");
-    let before = entity.body_frame_counter.get();
-    entity
-        .body_frame_counter
+    let before = sim
+        .substrate
+        .entities
+        .body_frame_counter(1)
+        .expect("test Foot exists")
+        .get();
+    sim.substrate
+        .entities
+        .body_frame_counter_mut_for_test(1)
+        .expect("test Foot exists")
         .set_for_test(before.wrapping_add(1));
     Simulation::tick_move_sound_after_process(
         &sim.interner,
@@ -241,23 +397,8 @@ fn move_sound_start_consumes_exactly_one_main_draw() {
     assert_eq!(sim.main_rng.state(), expected_main.state());
     assert_eq!(sim.scenario_rng.state(), scenario_before);
     assert_eq!(sim.mapgen_rng.state(), mapgen_before);
-    assert!(
-        sim.substrate
-            .entities
-            .get(1)
-            .unwrap()
-            .move_sound
-            .is_active()
-    );
-    assert_eq!(
-        sim.substrate
-            .entities
-            .get(1)
-            .unwrap()
-            .move_sound
-            .countdown(),
-        3
-    );
+    assert!(sim.substrate.entities.move_sound(1).unwrap().is_active());
+    assert_eq!(sim.substrate.entities.move_sound(1).unwrap().countdown(), 3);
     assert!(matches!(
         sim.sound_events.last(),
         Some(SimSoundEvent::AnimationStarted { anim_id: 1, .. })
@@ -271,7 +412,7 @@ fn move_sound_start_consumes_exactly_one_main_draw() {
     // A fresh start after stop chooses again and therefore draws once again.
     let entity = sim.substrate.entities.get_mut(1).unwrap();
     entity.set_falling_down_for_test(true);
-    let before = entity.body_frame_counter.get();
+    let before = sim.substrate.entities.body_frame_counter(1).unwrap().get();
     Simulation::tick_move_sound_after_process(
         &sim.interner,
         &sim.session,
@@ -304,15 +445,7 @@ fn move_sound_start_consumes_exactly_one_main_draw() {
     assert_eq!(silent.scenario_rng.state(), silent_scenario);
     assert_eq!(silent.main_rng.state(), silent_main);
     assert_eq!(silent.mapgen_rng.state(), silent_mapgen);
-    assert!(
-        !silent
-            .substrate
-            .entities
-            .get(1)
-            .unwrap()
-            .move_sound
-            .is_active()
-    );
+    assert!(!silent.substrate.entities.move_sound(1).unwrap().is_active());
 }
 
 /// VoxelAnim ctor `0x00749864..0x007498BD` builds the type's AttachedSystem

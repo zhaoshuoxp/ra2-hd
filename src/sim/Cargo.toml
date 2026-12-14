@@ -1,0 +1,29 @@
+[package]
+name = "vera20k-sim"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+description = "Simulation, saves and replay API for VERA20k clients"
+publish = false
+
+[lib]
+path = "lib.rs"
+test = false
+doctest = false
+
+[features]
+wasm = ["vera20k-sim-snapshot/wasm"]
+wasm-threads = ["vera20k-sim-snapshot/wasm-threads"]
+dev-overlays = ["vera20k-sim-snapshot/dev-overlays"]
+phobos = ["vera20k-sim-snapshot/phobos"]
+verax = ["vera20k-sim-snapshot/verax"]
+telemetry = ["vera20k-sim-snapshot/telemetry"]
+unit-ai-split = ["vera20k-sim-snapshot/unit-ai-split"]
+debug-tools = ["vera20k-sim-snapshot/debug-tools"]
+test-support = ["vera20k-sim-snapshot/test-support"]
+
+[dependencies]
+vera20k-sim-snapshot = { path = "snapshot_crate" }
+
+[lints]
+workspace = true

@@ -129,6 +129,17 @@ pub struct DeathAnimSpawn {
     pub draws: Option<crate::sim::anim_class::AnimConstructorDraws>,
     /// What the producer writes on the anim right after its constructor.
     pub follow_up: Option<DeathAnimFollowUp>,
+    /// Phobos `ProcessDestroyAnims` (`Ext/AnimType/Body.cpp:52-70`): the
+    /// destroyed Techno whose owner/facing the anim stores. `Some` only for the
+    /// Unit `DestroyAnim=` producer.
+    pub invoker: Option<(u64, InternedId)>,
+    /// The victim House the anim's `CreateUnit.Owner` selector reads.
+    pub victim_house: Option<InternedId>,
+    /// The destroyed unit's body `DirType` (`Raw >> 8`).
+    pub death_facing: Option<u8>,
+    /// Whether the destroyed unit had a turret, and its secondary facing.
+    pub death_has_turret: bool,
+    pub death_turret_facing: Option<u16>,
 }
 
 impl DeathAnimSpawn {
@@ -139,6 +150,11 @@ impl DeathAnimSpawn {
             delay,
             draws: None,
             follow_up: None,
+            invoker: None,
+            victim_house: None,
+            death_facing: None,
+            death_has_turret: false,
+            death_turret_facing: None,
         }
     }
 }
@@ -467,6 +483,69 @@ pub(crate) fn admit_death_anim(
             }
         }
     }
+    // Phobos `AnimTypeExt::ProcessDestroyAnims` (`Ext/AnimType/Body.cpp:52-70`)
+    // gives the Unit `DestroyAnim` its owner, invoker and death-unit facts.
+    // `SetAnimOwnerHouseKind(pAnim, pInvoker, pThis->Owner, true)` defaults
+    // to the victim House; a `CreateUnit=` type overrides the owner kind, and
+    // a `MakeInfantry=` type without it uses `MakeInfantryOwner`.
+    if let Some((invoker, invoker_house)) = spawn.invoker {
+        let victim = spawn.victim_house.or(Some(invoker_house));
+        let config = interner.anim_type_config(type_id, rules);
+        let create_unit = config.and_then(|config| config.phobos_create_unit);
+        // `SetAnimOwnerHouseKind` (Ext/Anim/Body.cpp:112-126) picks
+        // `CreateUnit.Owner` when present, else `MakeInfantryOwner` for a
+        // `MakeInfantry=` type, and prefers the remap each implies.
+        let (selector, remap) = if let Some((selector, remap)) = create_unit {
+            (selector, remap)
+        } else if let Some(config) = config.filter(|config| config.make_infantry > -1) {
+            (config.phobos_make_infantry_owner, true)
+        } else {
+            (crate::rules::ares_warhead::HouseSelector::Default, false)
+        };
+        let inherit_death_facings =
+            config.is_some_and(|config| config.phobos_create_unit_inherit_facings);
+        let inherit_turret_facings =
+            config.is_some_and(|config| config.phobos_create_unit_inherit_turret_facings);
+        let order = houses.order();
+        let random_house = (selector == crate::rules::ares_warhead::HouseSelector::Random
+            && !order.is_empty())
+        .then(|| {
+            let last = order.len() as i32 - 1;
+            let index = rng.next_range_i32_inclusive(0, last);
+            order.get(index as usize).copied()
+        });
+        let owner = house_kind(
+            &*interner,
+            &*houses,
+            selector,
+            victim,
+            None,
+            None,
+            victim,
+            rules,
+            random_house.flatten(),
+        )
+        .or(victim);
+        if let Some(owner) = owner {
+            substrate.set_anim_owner_house(anim, owner);
+            let defeated = houses.get(&owner).is_some_and(|state| state.is_defeated());
+            if remap && !defeated {
+                substrate.anims.set_anim_house_remap(anim, owner);
+            }
+        }
+        substrate.set_anim_invoker(anim, Some(invoker), Some(invoker_house));
+        substrate.set_anim_death_facts(
+            anim,
+            true,
+            inherit_death_facings
+                .then_some(spawn.death_facing)
+                .flatten(),
+            inherit_turret_facings && spawn.death_has_turret,
+            inherit_turret_facings
+                .then_some(spawn.death_turret_facing)
+                .flatten(),
+        );
+    }
     Some(anim)
 }
 
@@ -535,8 +614,9 @@ pub(crate) fn dropped_bomb_water_death_location(
     shared_cell_dummy: &SharedCellDummy,
     id: u64,
 ) -> Option<AnimWorldCoord> {
-    let entity = entities.get(id)?;
-    if crate::sim::movement::air_movement::current_fly_height(entity, terrain) > 10
+    let (entity, status) = entities.get_with_status(id)?;
+    if crate::sim::movement::air_movement::current_fly_height(entity, status.on_bridge(), terrain)
+        > 10
         || !entity.was_dropped_as_bomb()
     {
         return None;
@@ -669,6 +749,13 @@ pub(crate) fn unit_dropped_bomb_water_splash(
 /// `0x00719579`/`0x007198DA`). Such a unit sinks and never reaches
 /// `Death_Explosion`; `world::sinking` owns its retained lifetime. The shared
 /// warp-in accessor reads both the Teleport and ChronoWarp state owners.
+///
+/// Phobos `0x737DE2` replaces only the stock type gate with
+/// `UnitTypeExt::Sinkable` (per type, then `[General] Sinkable=`). Its
+/// `GoOtherChecks` still requires the Water cell and a non-warping unit, so
+/// those two remain here after the override. `Sinkable=no` suppresses a stock
+/// deep-draught ship; `Sinkable=yes` lets a non-Naval or under-weight vehicle
+/// sink.
 pub(crate) fn unit_sinks_on_death(
     entities: &EntityStore,
     interner: &StringInterner,
@@ -682,10 +769,23 @@ pub(crate) fn unit_sinks_on_death(
     let Some(object) = interner.object_type(entity.type_ref(), rules) else {
         return false;
     };
-    object.naval
-        && !object.underwater
-        && !object.organic
-        && object.weight >= rules.general.ship_sinking_weight
+    let type_gate = object.naval && !object.underwater && !object.organic;
+    let stock_sinks = type_gate && object.weight >= rules.general.ship_sinking_weight;
+    // Phobos `UnitClass_ReceiveDamage_Sinkable` (0x737DE2) computes its
+    // default with a strict `Weight >` comparison; the retail FCOMP gate
+    // keeps `>=`. Choose the default per switch so a Phobos game matches the
+    // extension without changing stock play.
+    let phobos_default_sinks =
+        type_gate && object.weight > rules.general.ship_sinking_weight;
+    let sinks = if rules.phobos() {
+        object
+            .sinkable()
+            .or(rules.general.sinkable)
+            .unwrap_or(phobos_default_sinks)
+    } else {
+        stock_sinks
+    };
+    sinks
         && resolved_terrain.is_some_and(|terrain| {
             terrain
                 .cell(entity.position.rx(), entity.position.ry())
@@ -713,6 +813,23 @@ impl Simulation {
         let Some(object) = self.object_type(entity.type_ref(), rules) else {
             return;
         };
+        let owner_house = entity.owner();
+        let death_facing = rules
+            .phobos()
+            .then(|| {
+                self.substrate
+                    .entities
+                    .body_facing_byte(unit_id, self.session.binary_frame())
+            })
+            .flatten();
+        let death_turret_facing = (rules.phobos() && object.has_turret)
+            .then(|| {
+                entity
+                    .barrel_facing
+                    .as_ref()
+                    .map(|facing| facing.current(self.session.binary_frame()))
+            })
+            .flatten();
         let location = position_world_coord(&entity.position);
         let coord = AnimWorldCoord {
             x: location.x,
@@ -776,6 +893,7 @@ impl Simulation {
             if rules.ares()
                 && let Some(blast) = ares_unit_tiberium_explosive(
                     &self.substrate.entities,
+                    &self.substrate.miners,
                     &mut self.interner,
                     &self.session,
                     &self.map,
@@ -821,7 +939,49 @@ impl Simulation {
             }
         }
         if !object.destroy_anims.is_empty() {
-            let anim = pick_death_anim(&mut self.scenario_rng, &object.destroy_anims);
+            // Phobos `UnitClass_Destroy_DestroyAnim` (`0x738807`,
+            // `Ext/Anim/Hooks.AnimCreateUnit.cpp:22-29`) replaces the stock
+            // `Next() % count` pick with `AnimTypeExt::ProcessDestroyAnims`
+            // (`Ext/AnimType/Body.cpp:15-43`).
+            let anim = if rules.phobos() {
+                let list = object.destroy_anims.as_slice();
+                let random = object
+                    .phobos_destroy_anim_random
+                    .unwrap_or(rules.phobos_globals.destroy_anim_random);
+                let index = if random {
+                    if list.len() == 1 {
+                        0
+                    } else {
+                        self.scenario_rng
+                            .next_range_i32_inclusive(0, list.len() as i32 - 1)
+                            as usize
+                    }
+                } else if list.len() >= 8 {
+                    let last = list.len() - 1;
+                    if list.len() % 2 == 0 {
+                        (f64::from(death_facing.unwrap_or(0)) / 256.0 * last as f64) as usize
+                    } else {
+                        last
+                    }
+                } else {
+                    0
+                };
+                &list[index]
+            } else {
+                pick_death_anim(&mut self.scenario_rng, &object.destroy_anims)
+            };
+            let spawn = if rules.phobos() {
+                DeathAnimSpawn {
+                    invoker: Some((unit_id, owner_house)),
+                    victim_house: Some(owner_house),
+                    death_facing,
+                    death_has_turret: object.has_turret,
+                    death_turret_facing,
+                    ..DeathAnimSpawn::at(coord, 0)
+                }
+            } else {
+                DeathAnimSpawn::at(coord, 0)
+            };
             emit_death_anim(
                 self.object_placement_scope_depth(),
                 &mut self.substrate,
@@ -848,7 +1008,7 @@ impl Simulation {
                 rules,
                 anims,
                 anim,
-                DeathAnimSpawn::at(coord, 0),
+                spawn,
             );
         }
     }
@@ -858,7 +1018,7 @@ impl Simulation {
 /// allocation, one Scenario `Next()` (`0x00416649`) picks an `Explosion=`
 /// anim at the aircraft's coordinate (vt+0xA4 `0x0041BDD0` returns
 /// GetCoords), then its constructor runs inline. Aircraft play no `DestroyAnim=`.
-pub(crate) fn aircraft_death_explosion(
+pub fn aircraft_death_explosion(
     object_placement_scope_depth: u32,
     substrate: &mut ObjectSubstrate,
     interner: &mut StringInterner,
@@ -1004,7 +1164,7 @@ impl Simulation {
             );
             self.apply_call_follow_ups(rules, effects);
         }
-        let Some(entity) = self.substrate.entities.get(building_id) else {
+        let Some((entity, hot)) = self.substrate.entities.get_with_hot(building_id) else {
             return;
         };
         if entity.category() != EntityCategory::Structure {
@@ -1021,7 +1181,7 @@ impl Simulation {
         let location = position_world_coord(&entity.position);
         let owner = entity.owner();
         let selling =
-            entity.mission.effective().known() == Some(crate::sim::mission::MissionType::Selling);
+            hot.mission().effective().known() == Some(crate::sim::mission::MissionType::Selling);
 
         // 5. `0x00441702..0x0044172F`: a computer house's `RevealToAll=`
         // building releases its sight for the current house
@@ -1274,14 +1434,14 @@ impl Simulation {
         // and a zero timer from the frame, Value kept (`0x00441C8F..0x00441CA9`).
         let outlives = object.explodes || selling;
         let frame = self.session.binary_frame() as i32;
-        if let Some(building) = self.substrate.entities.get_mut(building_id) {
+        if let Some((building, stage)) = self.substrate.entities.get_mut_with_stage(building_id) {
             building
                 .building
                 .pending_c4_detonation
                 .arm_destruction(frame, if outlives { 0 } else { 8 });
             if outlives {
-                let value = building.native_stage().value();
-                building.restart_native_stage(value, frame, 0);
+                let value = stage.value();
+                stage.restart(value, frame, 0);
             }
         }
 
@@ -1381,10 +1541,6 @@ pub(crate) fn pick_death_anim<'r>(rng: &mut SimRng, list: &'r [String]) -> &'r s
     let index = (rng.next_u32() % list.len() as u32) as usize;
     &list[index]
 }
-
-#[cfg(all(test, tests_sim_combat_d_z))]
-#[path = "destruction_effects_tests.rs"]
-mod tests;
 
 /// `BuildingClass::DestructionEffects`' centre mark for a destroyed building.
 pub(super) fn building_center_smudge_request(

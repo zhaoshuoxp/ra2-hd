@@ -77,7 +77,7 @@ fn arena() -> (Simulation, RuleSet, Grid) {
     let americans = sim.interner.intern("Americans");
     sim.session.set_current_house_for_test(Some(americans));
     let grid = crate::sim::arena_fixture::flat_arena(&mut sim, &rules);
-    *sim.fog = crate::sim::vision::FogState::new(32, 32);
+    sim.fog = crate::sim::vision::FogState::new(32, 32);
     (sim, rules, grid)
 }
 
@@ -98,12 +98,7 @@ fn limpeted() -> (Simulation, RuleSet, Grid, u64, InternedId) {
     // The player has seen the enemy: a human player's scan takes nothing
     // else (`sim::arena_fixture::discover`).
     crate::sim::arena_fixture::discover(&mut sim, tank);
-    let alive = |sim: &Simulation| {
-        sim.substrate
-            .entities
-            .get(mine)
-            .is_some_and(|entity| entity.lifecycle.object_alive())
-    };
+    let alive = |sim: &Simulation| sim.substrate.entities.is_object_alive(mine);
     for _ in 0..200 {
         if !alive(&sim) {
             break;
@@ -140,8 +135,8 @@ fn type_speed(sim: &Simulation, rules: &RuleSet, tank: u64) -> i32 {
 #[test]
 fn a_limpet_mine_limpets_a_vehicle_instead_of_shooting_it() {
     let (mut sim, rules, _, tank, americans) = limpeted();
-    let entity = sim.substrate.entities.get(tank).unwrap();
-    assert_eq!(entity.health.current(), 1000, "no damage");
+    let (entity, core) = sim.substrate.entities.get_with_core(tank).unwrap();
+    assert_eq!(core.health().current(), 1000, "no damage");
     assert!(entity.seldom.limpets.attached_by(americans));
     assert_eq!(type_speed(&sim, &rules, tank), 12);
     assert!(sim.fog.sight_is_latched(tank, americans));
@@ -266,8 +261,7 @@ fn a_limpet_drone_loops_its_stage_through_ten_frames() {
     let stages: Vec<i32> = (0..25)
         .map(|_| {
             tick(&mut sim, &rules, &grid);
-            let entity = sim.substrate.entities.get(drone).unwrap();
-            entity.native_stage().value()
+            sim.substrate.entities.stage(drone).unwrap().value()
         })
         .collect();
     assert!(

@@ -24,7 +24,7 @@ struct Beam {
 mod tests;
 
 #[derive(Debug, serde::Serialize)]
-pub(crate) struct BeamObservation {
+pub struct BeamObservation {
     birth_frame: i32,
     from: [i32; 3],
     to: [i32; 3],
@@ -38,7 +38,7 @@ pub(crate) struct BeamObservation {
 }
 
 #[derive(Debug, serde::Serialize)]
-pub(crate) struct BeamCompositeObservation {
+pub struct BeamCompositeObservation {
     birth_frame: i32,
     progress_before: i32,
     progress_after: i32,
@@ -47,7 +47,7 @@ pub(crate) struct BeamCompositeObservation {
 }
 
 #[derive(Default)]
-pub(crate) struct RadiationBeams {
+pub struct RadiationBeams {
     live: Vec<Beam>,
     /// Derived last-composite work, rebuilt exactly once per composite.
     draws: Vec<SurfaceDraw>,
@@ -59,7 +59,7 @@ pub(crate) struct RadiationBeams {
 impl RadiationBeams {
     /// `house_rgb` resolves Phobos and Ares `Beam.IsHouseColor` to the firing
     /// House's laser or House colour before the copied birth is stored.
-    pub(crate) fn create(
+    pub fn create(
         &mut self,
         mut birth: RadiationBeamBirth,
         house_rgb: impl FnOnce(crate::sim::intern::InternedId, BeamHouseColor) -> [u8; 3],
@@ -80,7 +80,7 @@ impl RadiationBeams {
     }
 
     /// `main` is process Main886B88: the kind2 cull draws from it.
-    pub(crate) fn composite(
+    pub fn composite(
         &mut self,
         frame_rate: u32,
         viewport: SurfaceLineViewport,
@@ -103,6 +103,13 @@ impl RadiationBeams {
         let total = eruptions.clone().count() as i32;
         let active = eruptions.filter(|beam| beam.active).count() as i32;
         let cull = (active > 0).then(|| eruption_cull_percent(frame_rate, 30, total, active));
+        // `viewport.camera` is the battlefield top-left corner, so beam
+        // projection is client-relative; clip against `[0, 0, w, h]` here and
+        // let the shared line rasterizer apply the docked frame offset once.
+        let client_viewport = SurfaceLineViewport {
+            clip: [0, 0, viewport.clip[2], viewport.clip[3]],
+            ..viewport
+        };
         for beam in self.live.iter_mut().rev() {
             let geometry = *beam
                 .geometry
@@ -112,7 +119,7 @@ impl RadiationBeams {
             if !beam.birth.eruption {
                 beam.spacing = spacing;
                 if visible(&beam.birth) {
-                    geometry.lines(beam.birth, beam.progress, spacing, viewport, &mut push);
+                    geometry.lines(beam.birth, beam.progress, spacing, client_viewport, &mut push);
                 }
             } else {
                 //6592D6..659301: one Main draw per active kind2 beam.
@@ -124,7 +131,7 @@ impl RadiationBeams {
                         beam.birth,
                         beam.progress,
                         beam.spacing,
-                        viewport,
+                        client_viewport,
                         &mut push,
                     );
                 }
@@ -142,7 +149,7 @@ impl RadiationBeams {
         self.live.retain(|beam| beam.progress < beam.birth.duration);
     }
 
-    pub(crate) fn draws(&self) -> &[SurfaceDraw] {
+    pub fn draws(&self) -> &[SurfaceDraw] {
         &self.draws
     }
     pub(crate) fn is_empty(&self) -> bool {
@@ -160,10 +167,10 @@ impl RadiationBeams {
         }
         &self.draws
     }
-    pub(crate) fn composites(&self) -> &[BeamCompositeObservation] {
+    pub fn composites(&self) -> &[BeamCompositeObservation] {
         &self.composites
     }
-    pub(crate) fn observation(&self) -> Vec<BeamObservation> {
+    pub fn observation(&self) -> Vec<BeamObservation> {
         self.live
             .iter()
             .map(|beam| BeamObservation {

@@ -19,7 +19,7 @@ fn scene() -> Option<(Simulation, crate::rules::ruleset::RuleSet, InternedId)> {
     let mut sim = crate::sim::arena_fixture::rival_arena_with_size(&rules, 638120, 64);
     intern_rule_type_ids(&mut sim.interner, &rules);
     resolve_type_handles(&mut sim.interner, &mut sim.rule_handles, &rules);
-    *sim.input_delay_ticks = 0;
+    sim.input_delay_ticks = 0;
     sim.session.game_options_mut_for_test().short_game = false;
     sim.session.game_options_mut_for_test().multi_engineer = false;
     let owner = sim.interner.get("Americans").unwrap();
@@ -55,10 +55,10 @@ fn retail_parked_jumpjet_planning_blocks_scanning_until_player_load_drops_the_qu
     let mut parked = false;
     for _ in 0..600 {
         step(&mut sim, &rules);
-        let entity = sim.entities().get(actor).unwrap();
+        let (entity, entity_hot) = sim.entities().get_with_hot(actor).unwrap();
         if (entity.position.rx(), entity.position.ry()) == (15, 12)
             && entity.navigation.nav_com() == Some(NavTargetRef::cell(15, 12))
-            && entity.mission.current().known() == Some(MissionType::Move)
+            && entity_hot.mission().current().known() == Some(MissionType::Move)
         {
             parked = true;
             break;
@@ -79,22 +79,24 @@ fn retail_parked_jumpjet_planning_blocks_scanning_until_player_load_drops_the_qu
         },
     );
     assert_eq!(sim.planning.paths[&actor].nodes.len(), 1);
-    let entity = sim.entities().get(actor).unwrap();
+    let (entity, entity_hot) = sim.entities().get_with_hot(actor).unwrap();
     assert_eq!(
         entity.navigation.nav_com(),
         Some(NavTargetRef::cell(15, 12))
     );
-    assert_eq!(entity.mission.current().known(), Some(MissionType::Move));
+    assert_eq!(entity_hot.mission().current().known(), Some(MissionType::Move));
     let now = sim.session.binary_frame();
-    let entity = sim.substrate.entities.get_mut(actor).unwrap();
-    entity.passive_scan.arm_timer(now, 0);
-    entity
-        .passive_scan
-        .set_last_target_scan_frame_for_test(now.wrapping_sub(1));
-    let before = entity.passive_scan;
+    let scan = sim
+        .substrate
+        .entities
+        .passive_scan_mut_for_test(actor)
+        .unwrap();
+    scan.arm_timer(now, 0);
+    scan.set_last_target_scan_frame_for_test(now.wrapping_sub(1));
+    let before = *scan;
     step(&mut sim, &rules);
     assert_eq!(
-        sim.entities().get(actor).unwrap().passive_scan,
+        sim.entities().passive_scan(actor).unwrap(),
         before,
         "production mission dispatch must retain the suppression count"
     );
@@ -107,7 +109,7 @@ fn retail_parked_jumpjet_planning_blocks_scanning_until_player_load_drops_the_qu
         &rules,
         &mut Default::default(),
     );
-    assert_eq!(sim.entities().get(actor).unwrap().passive_scan, before);
+    assert_eq!(sim.entities().passive_scan(actor).unwrap(), before);
     assert_eq!(sim.scenario_rng.native_state_hex(), rng);
     let bytes = crate::sim::snapshot::GameSnapshot::save_validated(&sim, 0, 0, "planning", 0);
     let mut restored =
@@ -129,7 +131,7 @@ fn retail_parked_jumpjet_planning_blocks_scanning_until_player_load_drops_the_qu
         &rules,
         &mut Default::default(),
     );
-    let scan = restored.entities().get(actor).unwrap().passive_scan;
+    let scan = restored.entities().passive_scan(actor).unwrap();
     assert_eq!(scan.last_scan_frame(), now);
     assert_ne!(scan.timer(), before.timer());
     assert_ne!(restored.scenario_rng.native_state_hex(), rng);
@@ -258,7 +260,7 @@ fn retail_plan_publication_uses_final_timing_and_yields_to_an_existing_player_mo
         &sim.local_commands,
         &sim.dispatch_reserved_slots,
         &mut sim.frame_command_admissions,
-        *sim.replaying_recorded_commands,
+        sim.replaying_recorded_commands,
         [player_move, commit, timing].map(|record| CommandEnvelope::synchronized(record, 0)),
     );
     let advance = |sim: &mut Simulation| {
@@ -338,7 +340,7 @@ fn retail_rate_one_plans_replay_with_the_same_publication_order_and_state() {
             &mut sim.local_commands,
             &sim.dispatch_reserved_slots,
             &mut sim.frame_command_admissions,
-            *sim.replaying_recorded_commands,
+            sim.replaying_recorded_commands,
         )
         .configure_sequenced_clock(30);
         hash_state_every(&mut sim.state_hash_interval, std::num::NonZeroU64::MIN);
@@ -401,7 +403,7 @@ fn retail_rate_one_plans_replay_with_the_same_publication_order_and_state() {
         &mut live.simulation.local_commands,
         &live.simulation.dispatch_reserved_slots,
         &mut live.simulation.frame_command_admissions,
-        *live.simulation.replaying_recorded_commands,
+        live.simulation.replaying_recorded_commands,
         CommandEnvelope::synchronized(commit, 0)
     ));
     for frame in 0..13 {
@@ -431,7 +433,7 @@ fn retail_rate_one_plans_replay_with_the_same_publication_order_and_state() {
         // The gameplay hash does not include DoList, so compare its full
         // retained order, processed bits and retiming state explicitly too.
         assert_eq!(
-            *live.simulation.pending_commands, *replay.simulation.pending_commands,
+            live.simulation.pending_commands, replay.simulation.pending_commands,
             "publication queue at frame {frame}"
         );
         assert_eq!(
@@ -522,11 +524,7 @@ fn retail_planned_capture_consumes_engineer_and_clears_its_path() {
         }
     }
     assert_eq!(sim.entities().get(target).unwrap().owner(), owner);
-    assert!(
-        sim.entities()
-            .get(engineer)
-            .is_none_or(|entity| !entity.lifecycle.object_alive())
-    );
+    assert!(!sim.entities().is_object_alive(engineer));
     assert!(!sim.planning.paths.contains_key(&engineer));
 }
 
@@ -611,7 +609,7 @@ fn retail_planned_and_ordinary_harvest_extracts_ore_after_walking() {
                 &overlays,
                 (17, 12),
             );
-            *sim.map.overlay_grid = Some(grid);
+            sim.map.overlay_grid = Some(grid);
             assert!(rebuild_dynamic_navigation(
                 sim.playfield_bounds(),
                 &sim.substrate.entities,
@@ -648,9 +646,8 @@ fn retail_planned_and_ordinary_harvest_extracts_ore_after_walking() {
             }
             assert_eq!(
                 sim.entities()
-                    .get(actor)
+                    .mission(actor)
                     .unwrap()
-                    .mission
                     .effective()
                     .known(),
                 Some(crate::sim::mission::MissionType::Guard)
@@ -681,41 +678,32 @@ fn retail_planned_and_ordinary_harvest_extracts_ore_after_walking() {
             for _ in 0..1000 {
                 harvest_dispatched |= sim
                     .entities()
-                    .get(actor)
+                    .mission(actor)
                     .unwrap()
-                    .mission
                     .effective()
                     .known()
                     == Some(crate::sim::mission::MissionType::Harvest);
                 step(&mut sim, &rules);
-                let mission = &sim.entities().get(actor).unwrap().mission;
+                let mission = sim.entities().mission(actor).unwrap();
                 guard_after_harvest |= harvest_dispatched
                     && (mission.current().known() == Some(crate::sim::mission::MissionType::Guard)
                         || mission.queued().known()
                             == Some(crate::sim::mission::MissionType::Guard));
-                if !sim
-                    .entities()
-                    .get(actor)
-                    .unwrap()
-                    .miner()
-                    .unwrap()
-                    .cargo()
-                    .is_empty()
-                {
+                if !sim.miner(actor).unwrap().cargo().is_empty() {
                     break;
                 }
             }
-            let actor = sim.entities().get(actor).unwrap();
+            let (actor, actor_hot) = sim.entities().get_with_hot(actor).unwrap();
             assert!(
                 harvest_dispatched,
                 "Harvest must reach the mission owner, planning={planning}"
             );
             let harvests = dock_owner == Some("Americans") || rules.ares();
             assert_eq!(
-                !actor.miner().unwrap().cargo().is_empty(),
+                !sim.miner_of(actor).unwrap().cargo().is_empty(),
                 harvests,
                 "planning={planning}, dock_owner={dock_owner:?}, mission={:?}",
-                actor.mission
+                actor_hot.mission()
             );
             if harvests {
                 assert_eq!((actor.position.rx(), actor.position.ry()), (17, 12));

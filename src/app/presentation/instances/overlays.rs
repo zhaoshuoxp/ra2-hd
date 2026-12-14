@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use crate::app::match_runtime::state::MatchState;
+use crate::app::presentation::world::PresentationMatch;
 use crate::map::terrain::{self, TILE_HEIGHT, TILE_WIDTH};
 use crate::render::batch::SpriteInstance;
 use crate::render::bridge_atlas::is_high_bridge_body_identity;
@@ -369,6 +369,7 @@ fn plan_effect_body(
     objects: &mut crate::app::presentation::render::draw_plan_lowering::PlannedObjects,
     order: &crate::app::presentation::render::draw_plan_lowering::NativeDisplayOrder,
     observations: &mut Option<Vec<super::particles::ParticleDrawObservation>>,
+    mut stats: Option<&mut super::particles::ParticleBuildStats>,
 ) {
     use crate::app::presentation::display_members::EffectKind;
     let (sim, id) = (input.sim, member.id);
@@ -382,13 +383,23 @@ fn plan_effect_body(
             }
         }
         EffectKind::ParticleSystem(_) => {
+            #[cfg(any(test, feature = "perf"))]
+            let started = stats.is_some().then(crate::util::time::Instant::now);
             if let Some(system) = sim.particle_systems().get(id) {
                 super::particles::build_particle_system_instance(
                     input, system, context, objects, order,
                 );
             }
+            #[cfg(any(test, feature = "perf"))]
+            if let (Some(stats), Some(started)) = (stats, started) {
+                stats.build_time += started.elapsed();
+            }
+            #[cfg(not(any(test, feature = "perf")))]
+            let _ = &mut stats;
         }
         EffectKind::Particle(place, _) => {
+            #[cfg(any(test, feature = "perf"))]
+            let started = stats.is_some().then(crate::util::time::Instant::now);
             if let Some((system, particle)) = sim.particle_systems().display_particle_at(id, place)
             {
                 super::particles::build_particle_instance(
@@ -399,7 +410,12 @@ fn plan_effect_body(
                     objects,
                     order,
                     observations,
+                    stats.as_deref_mut(),
                 );
+            }
+            #[cfg(any(test, feature = "perf"))]
+            if let (Some(stats), Some(started)) = (stats, started) {
+                stats.build_time += started.elapsed();
             }
         }
     }
@@ -428,8 +444,36 @@ fn passed_by_effect_plans_nothing(
     }
     let mut scratch =
         crate::app::presentation::render::draw_plan_lowering::PlannedObjects::default();
-    plan_effect_body(input, member, context, &mut scratch, order, &mut None);
+    plan_effect_body(input, member, context, &mut scratch, order, &mut None, None);
     scratch.is_empty()
+}
+
+/// Under NPatch bug fixes, hide a mind-control ring while its owner is
+/// cloaked so the ring does not reveal stealth; the animation itself stays
+/// active and reappears when the owner decloaks.
+fn npatch_control_ring_hidden(
+    anim: &crate::sim::anim_class::AnimObject,
+    type_name: &str,
+    frame: &crate::app::presentation::frame::PresentationFrame,
+    rules: &crate::rules::ruleset::RuleSet,
+) -> bool {
+    if !rules.npatch_fixes() {
+        return false;
+    }
+    let is_control_ring = [
+        rules.mind_control.controlled_anim.as_deref(),
+        rules.mind_control.perma_controlled_anim.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|ring| ring.eq_ignore_ascii_case(type_name));
+    is_control_ring
+        && anim.owner_entity().is_some_and(|owner| {
+            frame
+                .object(owner)
+                .and_then(|entity| entity.cloak.as_ref())
+                .is_some_and(|cloak| cloak.state() != 0)
+        })
 }
 
 /// Traverse dynamic effect bodies in actual Display order. Anim and particle
@@ -437,11 +481,28 @@ fn passed_by_effect_plans_nothing(
 /// native admission when the unsigned minimum/buffer arithmetic wraps.
 /// Prepared building slots keep their binding/light owner, but query and append
 /// only at their own encounter, even when preparation produced no visible piece.
+#[cfg(test)]
 pub(crate) fn build_display_effect_instances(
     input: &DisplayEffectInputs<'_>,
     ground_objects: &mut crate::app::presentation::render::draw_plan_lowering::PlannedObjects,
     ground_order: &crate::app::presentation::render::draw_plan_lowering::NativeDisplayOrder,
     prepared_building_anims: crate::app::presentation::render::draw_plan_lowering::PlannedObjects,
+) -> Option<Vec<super::particles::ParticleDrawObservation>> {
+    build_display_effect_instances_with_stats(
+        input,
+        ground_objects,
+        ground_order,
+        prepared_building_anims,
+        None,
+    )
+}
+
+pub(crate) fn build_display_effect_instances_with_stats(
+    input: &DisplayEffectInputs<'_>,
+    ground_objects: &mut crate::app::presentation::render::draw_plan_lowering::PlannedObjects,
+    ground_order: &crate::app::presentation::render::draw_plan_lowering::NativeDisplayOrder,
+    prepared_building_anims: crate::app::presentation::render::draw_plan_lowering::PlannedObjects,
+    mut particle_stats: Option<&mut super::particles::ParticleBuildStats>,
 ) -> Option<Vec<super::particles::ParticleDrawObservation>> {
     // The building slot anims planned ahead, each taken at its own encounter.
     let (prepared, prepared_sprites) = prepared_building_anims.into_parts();
@@ -512,6 +573,7 @@ pub(crate) fn build_display_effect_instances(
                 ground_objects,
                 ground_order,
                 &mut observations,
+                particle_stats.as_deref_mut(),
             );
             continue;
         };
@@ -532,19 +594,7 @@ pub(crate) fn build_display_effect_instances(
         // NPatch (NPExt item 64, #2976): a control ring must not reveal a
         // cloaked victim. The ring anim itself stays; only its draw is gated,
         // so it reappears when the victim decloaks.
-        let is_control_ring = [
-            input.rules.mind_control.controlled_anim.as_deref(),
-            input.rules.mind_control.perma_controlled_anim.as_deref(),
-        ]
-        .into_iter()
-        .flatten()
-        .any(|ring| ring.eq_ignore_ascii_case(type_name));
-        if input.rules.npatch_fixes()
-            && is_control_ring
-            && anim
-                .owner_entity()
-                .is_some_and(|owner| sim.is_object_cloaked(owner))
-        {
+        if npatch_control_ring_hidden(anim, type_name, input.frame, input.rules) {
             continue;
         }
         let AnimTypeArt {
@@ -589,8 +639,10 @@ pub(crate) fn build_display_effect_instances(
             continue;
         }
         // AnimDrawIt423014..423026 applies the fog byte after its detail
-        // queries, and only when AnimType.ShouldFogRemove is set.
+        // queries, and only when AnimType.ShouldFogRemove is set. Defeated
+        // viewers and seated observers drop FogOfWar and draw live building anims.
         if config.is_none_or(|config| config.should_fog_remove)
+            && !sim.viewer_is_defeated(local_owner)
             && local_owner.is_some_and(|viewer| sim.fog().is_object_fogged(viewer, stable_id))
         {
             continue;
@@ -664,16 +716,24 @@ pub(crate) fn build_display_effect_instances(
         let deploy_unit = crate::app::presentation::lighting::phobos_deploying_anim_unit(
             anim,
             input.frame,
-            sim,
             input.rules,
         );
         let palette_light = match deploy_unit {
-            Some(unit) => palette_light.with_colour_word(
-                crate::app::presentation::lighting::shp_colour_word(unit, sim, input.rules, || {
-                    false
-                }),
-            ),
-            None => palette_light,
+            // Phobos `DeployingAnim.UseUnitDrawer=no` leaves the animation's
+            // own palette in place; `GetDeployingAnimIntensity` still runs.
+            Some(unit)
+                if sim
+                    .interner()
+                    .object_type(unit.type_ref(), input.rules)
+                    .is_none_or(|object| object.deploying_anim_use_unit_drawer) =>
+            {
+                palette_light.with_colour_word(
+                    crate::app::presentation::lighting::shp_colour_word(unit, sim, input.rules, || {
+                        false
+                    }),
+                )
+            }
+            _ => palette_light,
         };
         let (tint, palette_light) = match deploy_unit {
             Some(unit) if config.is_none_or(|config| !config.use_normal_light) => {
@@ -726,7 +786,6 @@ pub(crate) fn build_display_effect_instances(
         // DrawIt's location takes the effect's accumulated
         // `Animation.DrawOffsetN` after admission, so the sort row and the
         // admission point keep the anim's own coordinate.
-        #[cfg(feature = "phobos")]
         let (center_x, center_y) = {
             let offset = attach_effect_draw_offset(input.frame, input.rules, anim);
             (center_x + offset[0], center_y + offset[1])
@@ -787,7 +846,20 @@ pub(crate) fn build_display_effect_instances(
         }
     }
     // Ares hook 0x6D9427: its particle records after the Air layer.
-    super::particles::build_ares_particle_draws(input, &context, ground_objects);
+    #[cfg(any(test, feature = "perf"))]
+    let ares_started = particle_stats
+        .is_some()
+        .then(crate::util::time::Instant::now);
+    super::particles::build_ares_particle_draws(
+        input,
+        &context,
+        ground_objects,
+        particle_stats.as_deref_mut(),
+    );
+    #[cfg(any(test, feature = "perf"))]
+    if let (Some(stats), Some(started)) = (particle_stats, ares_started) {
+        stats.build_time += started.elapsed();
+    }
     observations
 }
 
@@ -924,7 +996,6 @@ pub(super) fn presentation_anim_frame_count(
 /// animation: identify the effect instance that owns the anim, then sum every
 /// `Animation.DrawOffsetN` rule whose `RequiredTypes` set is satisfied. Zero
 /// for every other animation. Read only.
-#[cfg(feature = "phobos")]
 fn attach_effect_draw_offset(
     frame: &crate::app::presentation::frame::PresentationFrame,
     rules: &crate::rules::ruleset::RuleSet,
@@ -1307,7 +1378,7 @@ fn terrain_object_window(
 /// Low bridges (LOBRDG*) are ordinary bodies on the regular overlay atlas.
 pub(crate) fn build_overlay_instances(
     config: &crate::app::config::Config,
-    match_state: &MatchState,
+    match_state: PresentationMatch<'_>,
     rules: Option<&crate::rules::ruleset::RuleSet>,
     overlay_registry: Option<&crate::rules::overlay_types::OverlayTypeRegistry>,
     sw: f32,
@@ -1316,15 +1387,14 @@ pub(crate) fn build_overlay_instances(
     ground_objects: &mut crate::app::presentation::render::draw_plan_lowering::PlannedObjects,
     ground_order: &crate::app::presentation::render::draw_plan_lowering::NativeDisplayOrder,
 ) {
-    let atlas = match &match_state.match_presentation.overlay_atlas {
+    let atlas = match match_state.match_presentation.atlases().overlay_atlas() {
         Some(a) => a,
         None => return,
     };
-    let (cam_x, cam_y) = (match_state.input.camera_x, match_state.input.camera_y);
+    let (cam_x, cam_y) = (match_state.input.camera_x(), match_state.input.camera_y());
     let (origin_y, world_height) = match_state
         .match_presentation
-        .terrain_grid
-        .as_ref()
+        .map_view().terrain_grid()
         .map(|g| (g.origin_y, g.world_height))
         .unwrap_or((0.0, 1.0));
 
@@ -1334,15 +1404,15 @@ pub(crate) fn build_overlay_instances(
             .presentation()
             .map_or((None, None, false), |runtime| {
                 let sim = &runtime.simulation;
-                let viewer = crate::app::input::commands::preferred_local_owner_name(match_state)
+                let viewer = crate::app::input::commands::preferred_local_owner_name(&match_state.sim_runtime)
                     .as_deref()
                     .and_then(|name| sim.interner().get(name));
                 (
                     viewer.filter(|_| {
-                        config.translucent_fog_enabled() && !match_state.sandbox_full_visibility
+                        config.translucent_fog_enabled() && !match_state.sandbox_full_visibility()
                     }),
                     Some(sim.fog()),
-                    sim.session().game_options().fog_of_war,
+                    super::helpers::effective_fog_of_war(sim, viewer),
                 )
             });
     let terrain = match_state
@@ -1353,13 +1423,13 @@ pub(crate) fn build_overlay_instances(
     // the opaque leaf keeps the first pixel on equal Z (0x004991EA..0x004991EC),
     // so the bodies' order is part of the image.
     let window = overlay_body_window(terrain, atlas.art_extent(), [cam_x, cam_y], [sw, sh]);
-    let overlays = &match_state.match_presentation.overlays;
+    let overlays = match_state.match_presentation.map_view().overlays();
     let window_entries: Vec<_> = overlays.entries_in(window).copied().collect();
     let start = bodies.len();
     let input = CellOverlayInputs {
         entries: &window_entries,
         atlas,
-        names: &match_state.match_presentation.overlay_names,
+        names: match_state.match_presentation.map_view().overlay_names(),
         live_grid: match_state
             .sim_runtime
             .presentation()
@@ -1372,7 +1442,7 @@ pub(crate) fn build_overlay_instances(
             .map(|runtime| runtime.simulation.interner()),
         tiberium_types: rules.map(|rules| &rules.tiberium_types),
         terrain,
-        lighting: match_state.match_presentation.lighting.grid(),
+        lighting: match_state.match_presentation.effects().lighting().grid(),
         camera: [cam_x, cam_y],
         viewport: [sw, sh],
         origin_y,
@@ -1432,6 +1502,11 @@ pub(crate) fn build_overlay_instances(
         if !obj.is_live() {
             continue;
         }
+        if obj.veinhole().is_some_and(|runtime| runtime.dead) {
+            // `Draw_It` returns while IsDead, even though the shrinking body
+            // still owns vein cells.
+            continue;
+        }
         let (rx, ry) = obj.cell();
         if !tree_window.contains(rx, ry) {
             debug_assert!(
@@ -1449,6 +1524,17 @@ pub(crate) fn build_overlay_instances(
         // Original call-chain outputs: tools/spatial_oracle/terrain_render.json.
         // a later map/deck change must not move a stationary tree's artwork.
         let (screen_x, screen_y, lift_px) = terrain_object_draw_point(obj);
+        let (screen_x, screen_y) = if obj.veinhole().is_some() {
+            // `VeinholeMonsterClass::Draw_It`: the cell centre lifted 49 px,
+            // with `SHAPE_CENTER`; an ordinary Terrain uses its retained
+            // Ground6D97D0 anchor instead.
+            (
+                screen_x,
+                screen_y - crate::sim::veinhole::VEINHOLE_DRAW_LIFT_PX,
+            )
+        } else {
+            (screen_x, screen_y)
+        };
         // `TerrainClass::Get_Render_Rect @ 0x0071D160` unions frame0 and the
         // shadow frame for Render71CC50's cull and Take_Damage's dirty rect.
         // VERA redraws every frame; this box spans -150..+210 px across and
@@ -1478,10 +1564,35 @@ pub(crate) fn build_overlay_instances(
                 .get(&obj.stable_id())
                 .map_or(0, |animation| animation.current_frame())
         });
-        let frame = terrain_draw_frame(stage, obj.health());
-        let (body, shadow) = *type_pieces
-            .entry((type_ref, frame))
-            .or_insert_with(|| atlas.terrain_pieces(name, frame));
+        let frame = if let Some(runtime) = obj.veinhole() {
+            // `VeinholeMonsterClass::Draw_It`: the AI-selected ShapeFrame.
+            // Native forces frame 0 while its cell is fogged.
+            let mut frame = runtime.shape_frame().max(0);
+            if let (Some(viewer), Some(fog)) = (viewer, fog)
+                && fog.is_object_fogged(viewer, obj.stable_id())
+            {
+                frame = 0;
+            }
+            frame
+        } else {
+            terrain_draw_frame(stage, obj.health())
+        };
+        let (body, shadow) = if obj.veinhole().is_some() {
+            // `VeinholeMonsterClass` loads `VEINHOLE.<theater>` at 0x4AD097 and
+            // draws it with its own shape frame; it never uses the TerrainType
+            // image.
+            (
+                atlas
+                    .terrain_pieces("VEINHOLE", frame)
+                    .0
+                    .or_else(|| atlas.terrain_pieces("VEINHOLE", 0).0),
+                None,
+            )
+        } else {
+            *type_pieces
+                .entry((type_ref, frame))
+                .or_insert_with(|| atlas.terrain_pieces(name, frame))
+        };
         if body.is_none() && shadow.is_none() {
             continue;
         }
@@ -1494,12 +1605,12 @@ pub(crate) fn build_overlay_instances(
         );
         let tint: [f32; 3] = match_state
             .match_presentation
-            .lighting
+            .effects().lighting()
             .grid()
             .terrain_object_tint_for_type(obj.cell(), spawns_tiberium);
         // Terrain DrawIt 0071C286..0071C304: SpawnsTiberium selects the
         // global ordinary Convert/top; ordinary trees select cell Convert/common.
-        let light_grid = match_state.match_presentation.lighting.grid();
+        let light_grid = match_state.match_presentation.effects().lighting().grid();
         let palette_light = if spawns_tiberium {
             crate::render::palette_light::PaletteLight::plain(
                 53,
@@ -1602,7 +1713,7 @@ fn native_terrain_instance(
 
 /// Attach native Sonic/magnetic destination edits to retained Display parents.
 pub(crate) fn build_weapon_wave_instances(
-    match_state: &MatchState,
+    match_state: PresentationMatch<'_>,
     objects: &mut crate::app::presentation::render::draw_plan_lowering::PlannedObjects,
     order: &crate::app::presentation::render::draw_plan_lowering::NativeDisplayOrder,
 ) {
@@ -1613,11 +1724,11 @@ pub(crate) fn build_weapon_wave_instances(
     else {
         return;
     };
-    let observer = crate::app::input::commands::preferred_local_owner(match_state)
+    let observer = crate::app::input::commands::preferred_local_owner(&match_state.sim_runtime)
         .as_deref()
         .and_then(|owner| sim.interner().get(owner));
     let camera =
-        [match_state.input.camera_x, match_state.input.camera_y].map(|value| value.floor() as i32);
+        [match_state.input.camera_x(), match_state.input.camera_y()].map(|value| value.floor() as i32);
     let rules = &match_state
         .sim_runtime
         .presentation()
@@ -1628,15 +1739,18 @@ pub(crate) fn build_weapon_wave_instances(
     // registers a wave's weapon (`Wave::with_ares_weapon`).
     let ares = rules.ares();
     let ares_frame = if ares {
-        let Some(frame) = match_state.sim_runtime.frame() else {
+        let Some(frame) = match_state
+            .match_presentation
+            .frame(&match_state.sim_runtime)
+        else {
             return;
         };
         Some(frame)
     } else {
         None
     };
-    let colors = &match_state.match_presentation.house_color_map;
-    let blend = move |wave: &crate::sim::wave::Wave| match ares_frame {
+    let colors = match_state.match_presentation.house_color_map();
+    let blend = move |wave: &crate::sim::wave::Wave| match &ares_frame {
         Some(frame) => {
             crate::app::presentation::fire_effects::ares_wave_blend(sim, frame, rules, colors, wave)
         }
@@ -1676,7 +1790,6 @@ mod tests {
     /// Phobos `UpdateConditionalAnimDrawingLogic` accumulates every
     /// `Animation.DrawOffsetN` rule whose `RequiredTypes` is satisfied; the
     /// renderer adds that offset only to an attach-effect animation.
-    #[cfg(feature = "phobos")]
     #[test]
     fn attach_effect_draw_offset_accumulates_the_matching_rules() {
         use crate::rules::art_data::ArtRegistry;
@@ -1993,5 +2106,339 @@ mod tests {
             300.0
         ));
         assert!(super::overlay_body_window(None, art, camera, viewport).contains(rx, ry));
+    }
+
+    fn test_anim_atlas(names: &[&str]) -> crate::render::sprite_atlas::SpriteAtlas {
+        use crate::render::sprite_atlas::{
+            ShpPaletteContext, ShpSpriteEntry, ShpSpriteKey, SpriteAtlas,
+        };
+        use crate::rules::house_colors::HouseColorIndex;
+
+        SpriteAtlas::from_test_entries(
+            names
+                .iter()
+                .flat_map(|&name| {
+                    (0..4).map(move |frame| {
+                        (
+                            ShpSpriteKey {
+                                palette_context: ShpPaletteContext::GlobalAnim,
+                                type_id: name.into(),
+                                facing: 0,
+                                frame,
+                                house_color: HouseColorIndex(0),
+                            },
+                            ShpSpriteEntry {
+                                uv_origin: [0.0, 0.0],
+                                uv_size: [1.0, 1.0],
+                                pixel_size: [8.0, 8.0],
+                                offset_x: -4.0,
+                                offset_y: -4.0,
+                                canvas_rect: [-4.0, -4.0, 8.0, 8.0],
+                                extended: false,
+                                page: 0,
+                                source_palette: 1,
+                            },
+                        )
+                    })
+                })
+                .collect(),
+        )
+    }
+
+    fn draw_effects_on_presentation_copy(
+        sim: &mut crate::sim::world::Simulation,
+        rules: &RuleSet,
+        atlas: &crate::render::sprite_atlas::SpriteAtlas,
+        focus_anim: u64,
+    ) -> Vec<crate::app::presentation::render::draw_plan_lowering::OwnedPlannedObject> {
+        use crate::app::presentation::detail::DetailState;
+        use crate::app::presentation::frame::PresentationFrame;
+        use crate::app::presentation::render::draw_plan_lowering::PlannedObjects;
+        use std::cell::RefCell;
+
+        let coord = sim.anim_absolute_coord(focus_anim).unwrap();
+        let center = crate::util::lepton::absolute_leptons_to_screen(coord.x, coord.y, coord.z);
+        let frame = PresentationFrame::of_test(sim, rules);
+        frame.display_members(sim);
+        let viewer = sim.session().current_house();
+        let presentation = sim.presentation_copy(viewer, None);
+        let lighting = crate::map::lighting::CellLightGrid::new();
+        let colors = Default::default();
+        let hidden = Default::default();
+        let detail = RefCell::new(DetailState::new());
+        let mut parents = PlannedObjects::default();
+        super::build_display_effect_instances(
+            &super::DisplayEffectInputs {
+                unit_motion: None,
+                sim: &presentation,
+                frame: &frame,
+                rules,
+                camera: [center.0 - 80.0, center.1 - 60.0],
+                render_size: [160, 120],
+                tactical: [0, 0, 160, 120],
+                zoom: 1.0,
+                axis: crate::render::batch::DepthAxis::NONE,
+                z_seed: crate::render::native_z::DEFAULT_Z,
+                atlas: Some(atlas),
+                detail: &detail,
+                detail_level: 2,
+                lighting: &lighting,
+                retained_anim_intensities: None,
+                house_colors: &colors,
+                hidden_super_anims: &hidden,
+                show_hidden: false,
+                local_owner: viewer,
+                observe_particles: false,
+            },
+            &mut parents,
+            frame.display_order(),
+            Default::default(),
+        );
+        parents.into_owned()
+    }
+
+    /// Under NPatch bug fixes, drawing a mind-control ring on a presentation
+    /// copy reads the owner's cloak state from the presentation frame without
+    /// touching detached entities, hiding both regular and permanent rings
+    /// while cloaked and showing them again after decloak.
+    #[test]
+    fn npatch_control_ring_hidden_on_cloaked_owner_reads_presentation_frame() {
+        use crate::map::entities::EntityCategory;
+        use crate::sim::anim_class::AnimWorldCoord;
+        use crate::sim::cloak_disguise::CloakRuntime;
+        use crate::sim::components::AnimClassSpawnDescriptor;
+        use crate::sim::game_entity::GameEntity;
+        use crate::sim::world::Simulation;
+        use crate::util::fixed_math::SIM_ZERO;
+
+        let art = IniFile::from_str(
+            "[MINDANIM]\nEnd=2\nDetailLevel=0\n\
+             [PERMANIM]\nEnd=2\nDetailLevel=0\n\
+             [PLAIN]\nEnd=2\nDetailLevel=0\n",
+        );
+        let build_rules = |npatch: bool| {
+            let switch = if npatch { "NPatch=yes\n" } else { "" };
+            let mut rules = RuleSet::from_ini_with_fixed_art_and_sounds_for_test(
+                &IniFile::from_str(&format!(
+                    "[General]\n{switch}\
+                     [CombatDamage]\n\
+                     ControlledAnimationType=MINDANIM\n\
+                     PermaControlledAnimationType=PERMANIM\n\
+                     [Animations]\n0=MINDANIM\n1=PERMANIM\n2=PLAIN\n"
+                )),
+                &art,
+                &[],
+            )
+            .unwrap();
+            assert_eq!(rules.mind_control.controlled_anim.as_deref(), Some("MINDANIM"));
+            assert_eq!(
+                rules.mind_control.perma_controlled_anim.as_deref(),
+                Some("PERMANIM")
+            );
+            let mut art_registry = ArtRegistry::from_ini(&art);
+            for name in ["MINDANIM", "PERMANIM", "PLAIN"] {
+                art_registry.bind_anim_frame_count_for_test(name, 4);
+            }
+            rules.install_art_fixture(art_registry);
+            rules
+        };
+        let npatch_rules = build_rules(true);
+        assert!(npatch_rules.npatch_fixes());
+        let stock_rules = build_rules(false);
+        assert!(!stock_rules.npatch_fixes());
+
+        let mut sim = Simulation::new();
+        let mut victim =
+            GameEntity::test_default_of_category(1, "MTNK", "Americans", 10, 10, EntityCategory::Unit);
+        let mut cloak = CloakRuntime::new(0);
+        cloak.set_state_for_test(2);
+        victim.set_cloak_for_test(Some(Box::new(cloak)));
+        sim.entities_mut_for_test().insert(victim);
+
+        let world = AnimWorldCoord {
+            x: 10 * 256 + 128,
+            y: 10 * 256 + 128,
+            z: 0,
+        };
+        let spawn = |sim: &mut Simulation, name: &str| {
+            let type_id = sim.interner_mut_for_test().intern(name);
+            let mut descriptor = AnimClassSpawnDescriptor {
+                owner: Some(1),
+                ..AnimClassSpawnDescriptor::new(type_id, 10, 10, SIM_ZERO, SIM_ZERO, 0)
+            };
+            descriptor.draw_flags = 0x600;
+            sim.spawn_anim_at_world(&npatch_rules, descriptor, world)
+                .unwrap()
+        };
+        let ring = spawn(&mut sim, "MINDANIM");
+        let perma = spawn(&mut sim, "PERMANIM");
+        let plain = spawn(&mut sim, "PLAIN");
+        let atlas = test_anim_atlas(&["MINDANIM", "PERMANIM", "PLAIN"]);
+
+        let ids = |drawn: Vec<crate::app::presentation::render::draw_plan_lowering::OwnedPlannedObject>| {
+            let mut ids: Vec<u64> = drawn.into_iter().map(|entry| entry.parent.id).collect();
+            ids.sort_unstable();
+            ids
+        };
+
+        assert_eq!(
+            ids(draw_effects_on_presentation_copy(&mut sim, &npatch_rules, &atlas, plain)),
+            vec![plain],
+            "NPatch hides both control rings on a cloaked victim on a presentation copy"
+        );
+        assert_eq!(
+            ids(draw_effects_on_presentation_copy(&mut sim, &stock_rules, &atlas, plain)),
+            vec![ring, perma, plain],
+            "stock rules still draw control rings on a cloaked victim"
+        );
+
+        sim.entities_mut_for_test()
+            .get_mut_for_test(1)
+            .unwrap()
+            .cloak_mut_for_test()
+            .unwrap()
+            .set_state_for_test(1);
+        assert_eq!(
+            ids(draw_effects_on_presentation_copy(&mut sim, &npatch_rules, &atlas, plain)),
+            vec![plain],
+            "NPatch also hides control rings during a cloak transition"
+        );
+
+        sim.entities_mut_for_test()
+            .get_mut_for_test(1)
+            .unwrap()
+            .cloak_mut_for_test()
+            .unwrap()
+            .set_state_for_test(0);
+        assert_eq!(
+            ids(draw_effects_on_presentation_copy(&mut sim, &npatch_rules, &atlas, plain)),
+            vec![ring, perma, plain],
+            "control rings reappear once the owner decloaks"
+        );
+    }
+
+    /// Under Phobos, a vehicle's retained deployment animation keeps the
+    /// vehicle's tint colour word when drawn against a presentation copy,
+    /// while an ordinary owned animation on the same vehicle does not.
+    #[test]
+    fn phobos_deploy_anim_takes_unit_tint_on_presentation_copy() {
+        use crate::map::entities::EntityCategory;
+        use crate::sim::anim_class::AnimWorldCoord;
+        use crate::sim::components::AnimClassSpawnDescriptor;
+        use crate::sim::game_entity::GameEntity;
+        use crate::sim::superweapon::invulnerability::{InvulnKind, InvulnerabilityState};
+        use crate::sim::timer::CdTimer;
+        use crate::sim::world::Simulation;
+        use crate::util::fixed_math::SIM_ZERO;
+
+        let art = IniFile::from_str(
+            "[DEPLOY]\nEnd=2\nDetailLevel=0\n\
+             [DEPLOYNORM]\nEnd=2\nDetailLevel=0\nUseNormalLight=yes\n\
+             [OTHER]\nEnd=2\nDetailLevel=0\n",
+        );
+        let mut rules = RuleSet::from_ini_with_fixed_art_and_sounds_for_test(
+            &IniFile::from_str(
+                "[General]\nPhobos=yes\n\
+                 [AudioVisual]\nIronCurtainColor=1\nBerserkColor=4\n\
+                 [ColorAdd]\n0=0,0,0\n1=31,0,0\n4=0,15,0\n\
+                 [Animations]\n0=DEPLOY\n1=DEPLOYNORM\n2=OTHER\n",
+            ),
+            &art,
+            &[],
+        )
+        .unwrap();
+        let mut art_registry = ArtRegistry::from_ini(&art);
+        art_registry.bind_anim_frame_count_for_test("DEPLOY", 4);
+        art_registry.bind_anim_frame_count_for_test("DEPLOYNORM", 4);
+        art_registry.bind_anim_frame_count_for_test("OTHER", 4);
+        rules.install_art_fixture(art_registry);
+        assert!(rules.phobos());
+
+        let mut sim = Simulation::new();
+        sim.session_mut_for_test().set_binary_frame_for_test(1050);
+        let mut unit =
+            GameEntity::test_default_of_category(1, "MTNK", "Americans", 10, 10, EntityCategory::Unit);
+        unit.invulnerability = Some(InvulnerabilityState::with_tint(
+            CdTimer::from_raw(1050, 1000),
+            InvulnKind::IronCurtain,
+            2,
+            CdTimer::from_raw(1050, 10),
+        ));
+        unit.berserk.set_active_for_test(true);
+        sim.entities_mut_for_test().insert(unit);
+
+        let world = AnimWorldCoord {
+            x: 10 * 256 + 128,
+            y: 10 * 256 + 128,
+            z: 0,
+        };
+        let deploy_type = sim.interner_mut_for_test().intern("DEPLOY");
+        let deploy_norm_type = sim.interner_mut_for_test().intern("DEPLOYNORM");
+        let other_type = sim.interner_mut_for_test().intern("OTHER");
+        let spawn = |sim: &mut Simulation, type_id| {
+            let mut descriptor = AnimClassSpawnDescriptor {
+                owner: Some(1),
+                ..AnimClassSpawnDescriptor::new(type_id, 10, 10, SIM_ZERO, SIM_ZERO, 0)
+            };
+            descriptor.draw_flags = 0x600;
+            sim.spawn_anim_at_world(&rules, descriptor, world).unwrap()
+        };
+        let deploy = spawn(&mut sim, deploy_type);
+        let other = spawn(&mut sim, other_type);
+        sim.entities_mut_for_test()
+            .get_mut_for_test(1)
+            .unwrap()
+            .retain_deploy_anim_for_test(deploy);
+
+        let atlas = test_anim_atlas(&["DEPLOY", "DEPLOYNORM", "OTHER"]);
+        let drawn = draw_effects_on_presentation_copy(&mut sim, &rules, &atlas, deploy);
+        let deploy_piece = drawn
+            .iter()
+            .find(|entry| entry.parent.id == deploy)
+            .expect("deploy anim draws");
+        let other_piece = drawn
+            .iter()
+            .find(|entry| entry.parent.id == other)
+            .expect("other owned anim draws");
+        let expected_word =
+            rules.color_add.phobos_word(1, false) | rules.color_add.phobos_word(4, false);
+        assert_eq!(
+            deploy_piece.pieces[0].instance.palette_light.colour_word(),
+            expected_word
+        );
+        assert_eq!(
+            deploy_piece.pieces[0].instance.palette_light.brightness(),
+            2000,
+            "UseNormalLight=no deploy anim applies the deploying unit's Iron Curtain lighting"
+        );
+        assert_eq!(
+            other_piece.pieces[0].instance.palette_light.brightness(),
+            1000
+        );
+        assert_eq!(
+            other_piece.pieces[0].instance.palette_light.colour_word(),
+            0
+        );
+
+        let deploy_norm = spawn(&mut sim, deploy_norm_type);
+        sim.entities_mut_for_test()
+            .get_mut_for_test(1)
+            .unwrap()
+            .retain_deploy_anim_for_test(deploy_norm);
+        let drawn_norm = draw_effects_on_presentation_copy(&mut sim, &rules, &atlas, deploy_norm);
+        let norm_piece = drawn_norm
+            .iter()
+            .find(|entry| entry.parent.id == deploy_norm)
+            .expect("UseNormalLight=yes deploy anim draws");
+        assert_eq!(
+            norm_piece.pieces[0].instance.palette_light.colour_word(),
+            expected_word,
+            "UseNormalLight=yes deploy anim still takes the vehicle tint colour word"
+        );
+        assert_eq!(
+            norm_piece.pieces[0].instance.palette_light.brightness(),
+            other_piece.pieces[0].instance.palette_light.brightness(),
+            "UseNormalLight=yes keeps ordinary animation brightness"
+        );
     }
 }

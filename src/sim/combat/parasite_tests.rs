@@ -78,6 +78,42 @@ fn rules_with_ini(ini: &IniFile) -> RuleSet {
     rules
 }
 
+/// A Squid-versus-Dolphin fixture with a custom `Wake.Grapple` on the victim.
+/// The base fixture is `RULES`; these replacements keep one section per key so
+/// the ordered reader sees the same physical layout as a hand-written INI.
+fn rules_with_grapple_wake() -> RuleSet {
+    let text = RULES
+        .replace(
+            "[VehicleTypes]\n0=DRON\n1=MTNK\n2=DLPH\n3=MCV\n4=TRAN\n",
+            "[VehicleTypes]\n0=DRON\n1=MTNK\n2=DLPH\n3=MCV\n4=TRAN\n5=SQD\n",
+        )
+        .replace(
+            "[DLPH]\nStrength=200",
+            "[DLPH]\nWake.Grapple=GRAPPLE_WAKE\nStrength=200",
+        )
+        + "\n[SQD]\nStrength=300\nArmor=heavy\nSpeed=8\nSight=4\nNaval=yes\nOrganic=yes\n\
+           MovementZone=Water\nLocomotor={4A582741-9839-11d1-B709-00A024DDAFD1}\n\
+           Primary=SquidGrab\n\
+           [SquidGrab]\nDamage=50\nROF=60\nRange=1.5\nProjectile=Invisible\nSpeed=30\n\
+           Warhead=Parasite\nLimboLaunch=yes\n\
+           Anim=SQDG_N\n[Animations]\n0=GRAPPLE_WAKE\n1=SQDG_N\n2=SQDG\n";
+    let art = "[DRON]\nPrimaryFireFLH=0,0,30\n[GRAPPLE_WAKE]\nEnd=10\nRate=100\n\
+               [SQDG_N]\nEnd=30\nRate=600\nLoopStart=9\nLoopEnd=19\nLoopCount=8\n\
+               [SQDG]\nEnd=240\nRate=100\nAltPalette=yes\n";
+    let mut rules = RuleSet::from_ini_with_fixed_art_for_test(
+        &IniFile::from_str(&text),
+        &IniFile::from_str(art),
+    )
+    .expect("grapple wake rules");
+    rules.replace_art_registry_for_test(crate::rules::art_data::ArtRegistry::from_ini(
+        &IniFile::from_str(art),
+    ));
+    rules.bind_anim_frame_count_for_test("GRAPPLE_WAKE", 10);
+    rules.bind_anim_frame_count_for_test("SQDG_N", 30);
+    rules.bind_anim_frame_count_for_test("SQDG", 240);
+    rules
+}
+
 struct Arena {
     sim: Simulation,
     grid: PathGrid,
@@ -180,15 +216,11 @@ impl Arena {
             .substrate
             .entities
             .get(victim)
-            .and_then(|v| v.parasite.eater)
+            .and_then(|v| v.parasite.eater())
     }
 
     fn in_limbo(&self, id: u64) -> bool {
-        self.sim
-            .substrate
-            .entities
-            .get(id)
-            .is_some_and(|e| e.lifecycle.in_limbo())
+        self.sim.substrate.entities.in_limbo(id)
     }
 
     /// One direct ReceiveDamage call at distance zero.
@@ -236,9 +268,69 @@ impl Arena {
             sim.substrate
                 .entities
                 .get(victim)
-                .is_some_and(|v| v.parasite.eater == Some(owner))
+                .is_some_and(|v| v.parasite.eater() == Some(owner))
         });
     }
+}
+
+fn squid_arena(rules: &RuleSet) -> Arena {
+    let mut arena = Arena::new(rules);
+    for (x, y) in [(10, 10), (11, 10)] {
+        let cell = arena
+            .sim
+            .map
+            .resolved_terrain
+            .as_mut()
+            .unwrap()
+            .cell_mut_for_test(x, y)
+            .expect("water cell");
+        cell.land_type = crate::rules::terrain_rules::LandType::Water.as_index();
+        cell.base_land_type = crate::rules::terrain_rules::LandType::Water.as_index();
+        cell.zone_type = crate::map::resolved_terrain::zone_class::WATER;
+        cell.ground_walk_blocked = true;
+        cell.base_ground_walk_blocked = true;
+        cell.final_tile_index = 0;
+    }
+
+    arena
+}
+
+#[test]
+fn squid_launch_art_ends_when_the_squid_leaves_the_map_for_its_grapple() {
+    let rules = rules_with_grapple_wake();
+    assert_eq!(rules.weapon("SquidGrab").unwrap().anim, ["SQDG_N"]);
+    assert!(rules.art().anim_presentation_only("SQDG_N"));
+    let mut arena = squid_arena(&rules);
+    arena.sim.present_effect_anims();
+    let squid = arena.spawn(&rules, "SQD", "Russians", (10, 10));
+    let target = arena.spawn(&rules, "DLPH", "Americans", (11, 10));
+    arena.infect(&rules, squid, target);
+    assert!(arena.in_limbo(squid));
+    arena.until(&rules, 10, |sim| {
+        sim.anims().any(|(_, anim)| {
+            sim.interner.resolve(anim.type_id()) == "SQDG" && anim.owner_entity() == Some(target)
+        })
+    });
+    assert!(arena.sim.presentation_anims().all(|(id, _)| {
+        arena
+            .sim
+            .interner
+            .resolve(arena.sim.anim(id).unwrap().type_id())
+            != "SQDG_N"
+    }));
+}
+
+#[test]
+fn squid_grapple_wake_uses_the_victim_type_animation() {
+    let rules = rules_with_grapple_wake();
+    let mut arena = squid_arena(&rules);
+    let squid = arena.spawn(&rules, "SQD", "Russians", (10, 10));
+    let dolphin = arena.spawn(&rules, "DLPH", "Americans", (11, 10));
+    arena.infect(&rules, squid, dolphin);
+    arena.until(&rules, 300, |sim| {
+        sim.anims()
+            .any(|(_, anim)| sim.interner.resolve(anim.type_id()) == "GRAPPLE_WAKE")
+    });
 }
 
 #[test]
@@ -249,38 +341,33 @@ fn dog_bite_kills_the_infantry_and_releases_the_dog_where_it_stood() {
     let gi = arena.spawn(&rules, "E1", "Americans", (11, 10));
     arena.attack(dog, gi);
 
-    arena.until(&rules, 100, |sim| {
-        sim.substrate
-            .entities
-            .get(dog)
-            .is_some_and(|d| d.lifecycle.in_limbo())
-    });
+    arena.until(&rules, 100, |sim| sim.substrate.entities.in_limbo(dog));
     // TechnoClass::Fire LimboLaunch: the dog rides its bullet.
     assert!(arena.in_limbo(dog));
 
     arena.until(&rules, 100, |sim| {
         sim.substrate
             .entities
-            .get(gi)
-            .is_none_or(|v| v.health.current() == 0)
+            .health(gi)
+            .is_none_or(|h| h.current() == 0)
     });
     let death_frame = arena.frame();
 
     arena.until(&rules, 100, |sim| {
         sim.substrate
             .entities
-            .get(dog)
-            .is_some_and(|d| !d.lifecycle.in_limbo())
+            .status(dog)
+            .is_some_and(|s| !s.in_limbo())
     });
-    let dog_entity = arena.sim.substrate.entities.get(dog).unwrap();
-    assert!(dog_entity.health.current() > 0, "the dog survives its kill");
+    let (dog_entity, dog_core) = arena.sim.substrate.entities.get_with_core(dog).unwrap();
+    assert!(dog_core.health().current() > 0, "the dog survives its kill");
     assert_eq!(
         (dog_entity.position.rx(), dog_entity.position.ry()),
         (11, 10),
         "PointerExpired unlimboes the dog at the victim's cell"
     );
     assert!(
-        dog_entity.parasite.class().unwrap().victim.is_none(),
+        dog_entity.parasite.class().unwrap().victim().is_none(),
         "the ParasiteClass forgets its victim"
     );
     assert!(
@@ -313,9 +400,8 @@ fn retail_drone_fire_frames_survive_launch_parasitism_and_release() {
         arena
             .sim
             .entities()
-            .get(drone)
+            .unit_firing_counter(drone)
             .unwrap()
-            .unit_firing_counter
             .get(),
         7
     );
@@ -327,16 +413,20 @@ fn retail_drone_fire_frames_survive_launch_parasitism_and_release() {
         arena
             .sim
             .entities()
-            .get(drone)
+            .unit_firing_counter(drone)
             .unwrap()
-            .unit_firing_counter
             .get(),
         7
     );
     arena.hit(&rules, tank, None, 4, "SonicWarhead");
-    let actor = arena.sim.substrate.entities.get(drone).unwrap();
-    assert!(actor.lifecycle.object_alive() && !actor.lifecycle.in_limbo());
-    let facing = actor.body_facing_byte(arena.frame());
+    let (actor, actor_status) = arena.sim.substrate.entities.get_with_status(drone).unwrap();
+    assert!(actor_status.is_object_alive() && !actor_status.in_limbo());
+    let facing = arena
+        .sim
+        .substrate
+        .entities
+        .body_facing_byte(drone, arena.frame())
+        .unwrap();
     let native = crate::test_fixture::json("tools/spatial_oracle/unit_shp_fire_frames.json");
     let expected = u16::try_from(
         native["first_by_facing"][usize::from(facing)]
@@ -344,14 +434,15 @@ fn retail_drone_fire_frames_survive_launch_parasitism_and_release() {
             .unwrap(),
     )
     .unwrap();
+    let hot = arena.sim.substrate.entities.hot_of(drone).unwrap();
     let frame = crate::sim::animation::resolve_shp_vehicle_body_frame(
         rules.animation_sequence("DRON").unwrap(),
         crate::sim::animation::shp_vehicle_facing_slot(8, u16::from(facing) << 8, false, false),
-        actor.body_frame_counter.get(),
-        actor.unit_firing_counter.get(),
-        actor.unit_death_counter.get(),
+        hot.body_frame_counter().get(),
+        hot.unit_firing_counter().get(),
+        hot.unit_death_counter().get(),
         crate::sim::movement::motion_query::is_moving(actor) == Some(true),
-        actor.foot_occupation_enabled(),
+        hot.foot_occupation_enabled().get(),
     );
     // Original Unit741340 -> Bullet4666E0 -> Attach62A980 -> Exit62A4A0
     // retains +6C0=7 through limbo. Draw73C62B..73C725 selects the fire
@@ -371,7 +462,8 @@ fn retail_drone_fire_frames_survive_launch_parasitism_and_release() {
     for row in history["history"]["recovery"].as_array().unwrap() {
         arena.step(&rules);
         let actor = arena.sim.entities().get(drone).unwrap();
-        let counter = actor.unit_firing_counter.get();
+        let hot = arena.sim.entities().hot_of(drone).unwrap();
+        let counter = hot.unit_firing_counter().get();
         assert_eq!(
             i64::from(counter),
             row["source"]["counter"].as_i64().unwrap()
@@ -380,15 +472,15 @@ fn retail_drone_fire_frames_survive_launch_parasitism_and_release() {
             rules.animation_sequence("DRON").unwrap(),
             crate::sim::animation::shp_vehicle_facing_slot(
                 8,
-                u16::from(actor.body_facing_byte(arena.frame())) << 8,
+                u16::from(hot.body_facing_byte(arena.frame())) << 8,
                 false,
                 false,
             ),
-            actor.body_frame_counter.get(),
+            hot.body_frame_counter().get(),
             counter,
             -1,
             crate::sim::movement::motion_query::is_moving(actor) == Some(true),
-            actor.foot_occupation_enabled(),
+            hot.foot_occupation_enabled().get(),
         )
         .unwrap();
         assert_eq!((56..88).contains(&image), counter >= 0);
@@ -413,7 +505,7 @@ fn a_teleport_warp_drops_the_drone_onto_ore() {
     let tank = arena.spawn(&rules, "MTNK", "Americans", (11, 10));
     arena.infect(&rules, drone, tank);
     // The overlay grid matches the arena's 32x32 map.
-    *arena.sim.map.overlay_grid = Some(crate::sim::overlay_grid::OverlayGrid::new(32, 32));
+    arena.sim.map.overlay_grid = Some(crate::sim::overlay_grid::OverlayGrid::new(32, 32));
     for y in 9..=11 {
         for x in 10..=12 {
             place_tiberium_on_map(
@@ -450,8 +542,8 @@ fn a_teleport_warp_drops_the_drone_onto_ore() {
     );
 
     assert_eq!(arena.cell(tank), (20, 20));
-    let released = arena.sim.substrate.entities.get(drone).unwrap();
-    assert!(!released.lifecycle.in_limbo() && released.lifecycle.object_alive());
+    let released_status = arena.sim.substrate.entities.status(drone).unwrap();
+    assert!(!released_status.in_limbo() && released_status.is_object_alive());
     let (rx, ry) = arena.cell(drone);
     assert!(
         bales_at(&arena.sim, rx, ry) > 0,
@@ -502,12 +594,7 @@ fn the_reselect_memo_stays_out_of_the_peer_hash() {
             .selection
             .set_selected_for_test(selected);
         arena.attack(dog, gi);
-        arena.until(&rules, 100, |sim| {
-            sim.substrate
-                .entities
-                .get(dog)
-                .is_some_and(|d| d.lifecycle.in_limbo())
-        });
+        arena.until(&rules, 100, |sim| sim.substrate.entities.in_limbo(dog));
         let memo = arena
             .sim
             .substrate
@@ -515,7 +602,7 @@ fn the_reselect_memo_stays_out_of_the_peer_hash() {
             .get(dog)
             .unwrap()
             .parasite
-            .limbo_reselect;
+            .limbo_reselect();
         (memo, arena.sim.state_hash())
     };
     let (local_memo, local_hash) = run("Russians", true);
@@ -638,10 +725,13 @@ fn ares_a_cloaking_host_keeps_its_drone() {
 /// NPatch NPExt item 26 (#2957): a drone whose aircraft host is killed in
 /// flight releases at the host's air coordinate and crashes there; stock
 /// snaps it to the ground cell under the kill.
-#[test]
-fn npatch_a_drone_ejected_in_flight_stays_at_the_air_position_and_crashes() {
+fn npatch_a_drone_ejected_in_flight_stays_at_the_air_position_and_crashes_with(
+    npatch: bool,
+    fix: bool,
+) {
     let mut rules = rules();
-    rules.set_npatch_fixes_for_test(true);
+    rules.set_npatch_fixes_for_test(npatch);
+    rules.general.fix_original_bugs = fix;
     let mut arena = Arena::new(&rules);
     let drone = arena.spawn(&rules, "DRON", "Russians", (10, 10));
     // The fixture has no AircraftTypes entry: a flier reclassified as an
@@ -654,9 +744,11 @@ fn npatch_a_drone_ejected_in_flight_stays_at_the_air_position_and_crashes() {
     }
     // The drone rides inside the victim: limboed, like the native host ride.
     {
-        let entity = arena.sim.substrate.entities.get_mut(drone).unwrap();
-        entity.lifecycle.set_in_limbo_for_test(true);
-        entity.lifecycle.set_cell_marked_for_test(false);
+        let status = arena.sim.substrate.entities.status_mut_for_test(drone).unwrap();
+        status.lifecycle_mut_for_test().set_in_limbo_for_test(true);
+        status
+            .lifecycle_mut_for_test()
+            .set_cell_marked_for_test(false);
     }
     // Attach the drone by hand: the eject (PointerExpired) path is what the
     // fix changes, not the capture admission.
@@ -677,14 +769,13 @@ fn npatch_a_drone_ejected_in_flight_stays_at_the_air_position_and_crashes() {
         .get_mut(plane)
         .unwrap()
         .parasite
-        .eater = Some(drone);
+        .set_eater_for_test(Some(drone));
     arena
         .sim
         .substrate
         .entities
-        .get_mut(plane)
+        .health_mut_for_test(plane)
         .unwrap()
-        .health
         .set_for_test(0);
     arena.sim.parasite_pointer_expired(
         drone,
@@ -693,9 +784,9 @@ fn npatch_a_drone_ejected_in_flight_stays_at_the_air_position_and_crashes() {
         &mut crate::sim::world::FrameEffects::default(),
     );
 
-    let released = arena.sim.substrate.entities.get(drone).unwrap();
+    let (released, released_status) = arena.sim.substrate.entities.get_with_status(drone).unwrap();
     assert!(
-        !released.lifecycle.in_limbo() && released.lifecycle.object_alive(),
+        !released_status.in_limbo() && released_status.is_object_alive(),
         "the drone ejected alive"
     );
     assert!(
@@ -705,6 +796,17 @@ fn npatch_a_drone_ejected_in_flight_stays_at_the_air_position_and_crashes() {
     assert_eq!(arena.cell(drone), (20, 20), "at the victim's cell");
     let z = crate::sim::movement::ground_pose::position_world_coord(&released.position).z;
     assert!(z > 1000, "kept the victim's air height, got Z {z}");
+}
+
+#[test]
+fn npatch_a_drone_ejected_in_flight_stays_at_the_air_position_and_crashes() {
+    npatch_a_drone_ejected_in_flight_stays_at_the_air_position_and_crashes_with(true, false);
+}
+
+/// Fix Original Gameplay Bugs plays the same fix without NPatch.
+#[test]
+fn fix_original_bugs_a_drone_ejected_in_flight_stays_at_the_air_position_and_crashes() {
+    npatch_a_drone_ejected_in_flight_stays_at_the_air_position_and_crashes_with(false, true);
 }
 
 #[test]
@@ -719,9 +821,11 @@ fn stock_keeps_the_in_flight_eject_on_the_ground() {
         entity.position.set_exact_z_leptons_for_test(Some(3000));
     }
     {
-        let entity = arena.sim.substrate.entities.get_mut(drone).unwrap();
-        entity.lifecycle.set_in_limbo_for_test(true);
-        entity.lifecycle.set_cell_marked_for_test(false);
+        let status = arena.sim.substrate.entities.status_mut_for_test(drone).unwrap();
+        status.lifecycle_mut_for_test().set_in_limbo_for_test(true);
+        status
+            .lifecycle_mut_for_test()
+            .set_cell_marked_for_test(false);
     }
     let frame = arena.frame();
     {
@@ -740,14 +844,13 @@ fn stock_keeps_the_in_flight_eject_on_the_ground() {
         .get_mut(plane)
         .unwrap()
         .parasite
-        .eater = Some(drone);
+        .set_eater_for_test(Some(drone));
     arena
         .sim
         .substrate
         .entities
-        .get_mut(plane)
+        .health_mut_for_test(plane)
         .unwrap()
-        .health
         .set_for_test(0);
     arena.sim.parasite_pointer_expired(
         drone,
@@ -756,9 +859,9 @@ fn stock_keeps_the_in_flight_eject_on_the_ground() {
         &mut crate::sim::world::FrameEffects::default(),
     );
 
-    let released = arena.sim.substrate.entities.get(drone).unwrap();
+    let (released, released_status) = arena.sim.substrate.entities.get_with_status(drone).unwrap();
     assert!(
-        !released.lifecycle.in_limbo() && released.lifecycle.object_alive(),
+        !released_status.in_limbo() && released_status.is_object_alive(),
         "the drone ejected alive"
     );
     assert!(
@@ -767,4 +870,196 @@ fn stock_keeps_the_in_flight_eject_on_the_ground() {
     );
     let z = crate::sim::movement::ground_pose::position_world_coord(&released.position).z;
     assert!(z < 1000, "stock snaps to the ground, got Z {z}");
+}
+
+/// Turn the given cells into open water, as the retail theater's WaterSet
+/// tiles do for a ship.
+fn water_cells(arena: &mut Arena, cells: &[(u16, u16)]) {
+    for &(x, y) in cells {
+        let cell = arena
+            .sim
+            .map
+            .resolved_terrain
+            .as_mut()
+            .unwrap()
+            .cell_mut_for_test(x, y)
+            .expect("water cell");
+        cell.land_type = crate::rules::terrain_rules::LandType::Water.as_index();
+        cell.base_land_type = crate::rules::terrain_rules::LandType::Water.as_index();
+        cell.zone_type = crate::map::resolved_terrain::zone_class::WATER;
+        cell.ground_walk_blocked = true;
+        cell.base_ground_walk_blocked = true;
+        cell.final_tile_index = 0;
+    }
+}
+
+/// The base fixture with the Phobos master keys in `[General]` and an optional
+/// `[DRON]` key.
+fn rules_with_water_exit(general: &str, drone_key: &str) -> RuleSet {
+    let text = RULES
+        .replace(
+            "[General]\nRepairPercent=15%",
+            &format!("[General]\n{general}RepairPercent=15%"),
+        )
+        .replace(
+            "[DRON]\nPrimary=DroneJump",
+            &format!("[DRON]\n{drone_key}Primary=DroneJump"),
+        );
+    rules_with_ini(&IniFile::from_str(&text))
+}
+
+/// The Squid fixture, which carries a Naval+Organic parasite (`[SQD]`).
+fn rules_with_squid_water_exit(general: &str) -> RuleSet {
+    let text = RULES
+        .replace(
+            "[VehicleTypes]\n0=DRON\n1=MTNK\n2=DLPH\n3=MCV\n4=TRAN\n",
+            "[VehicleTypes]\n0=DRON\n1=MTNK\n2=DLPH\n3=MCV\n4=TRAN\n5=SQD\n",
+        )
+        .replace(
+            "[General]\nRepairPercent=15%",
+            &format!("[General]\n{general}RepairPercent=15%"),
+        )
+        + "\n[SQD]\nStrength=300\nArmor=heavy\nSpeed=8\nSight=4\nNaval=yes\nOrganic=yes\n\
+           MovementZone=Water\nLocomotor={4A582741-9839-11d1-B709-00A024DDAFD1}\n\
+           Primary=SquidGrab\n\
+           [SquidGrab]\nDamage=50\nROF=60\nRange=1.5\nProjectile=Invisible\nSpeed=30\n\
+           Warhead=Parasite\nLimboLaunch=yes\n";
+    rules_with_ini(&IniFile::from_str(&text))
+}
+
+/// A 5x3 block of open water around the release cell, so every adjacent fallback cell is water too.
+fn open_water(arena: &mut Arena) {
+    let cells: Vec<(u16, u16)> = (9..=13)
+        .flat_map(|x| (9..=11).map(move |y| (x, y)))
+        .collect();
+    water_cells(arena, &cells);
+}
+
+fn owner_is_gone(arena: &Arena, owner: u64) -> bool {
+    arena
+        .sim
+        .substrate
+        .entities
+        .get_with_core(owner)
+        .is_none_or(|(_, core)| !core.status().is_object_alive() || core.health().current() == 0)
+}
+
+#[test]
+fn water_kill_without_the_key_keeps_the_original_naval_rule() {
+    let rules = rules();
+    let mut arena = Arena::new(&rules);
+    open_water(&mut arena);
+    let drone = arena.spawn(&rules, "DRON", "Russians", (10, 10));
+    let dolphin = arena.spawn(&rules, "DLPH", "Americans", (11, 10));
+    arena.infect(&rules, drone, dolphin);
+    arena.hit(&rules, dolphin, Some(drone), 1000, "Super");
+    assert!(
+        owner_is_gone(&arena, drone),
+        "a Naval=no parasite cannot exit over open water"
+    );
+}
+
+#[test]
+fn the_global_yes_releases_a_land_parasite_in_water() {
+    let rules = rules_with_water_exit("Phobos=yes\nParasite.AllowWaterExit=yes\n", "");
+    assert!(rules.phobos());
+    let mut arena = Arena::new(&rules);
+    open_water(&mut arena);
+    let drone = arena.spawn(&rules, "DRON", "Russians", (10, 10));
+    let dolphin = arena.spawn(&rules, "DLPH", "Americans", (11, 10));
+    arena.infect(&rules, drone, dolphin);
+    arena.hit(&rules, dolphin, Some(drone), 1000, "Super");
+
+    let (released, status) = arena.sim.substrate.entities.get_with_status(drone).unwrap();
+    assert!(status.is_object_alive());
+    assert!(!status.in_limbo());
+    assert_eq!(
+        (released.position.rx(), released.position.ry()),
+        (11, 10),
+        "the release keeps the victim's cell over water"
+    );
+}
+
+#[test]
+fn a_type_no_overrides_the_global_yes() {
+    let rules = rules_with_water_exit(
+        "Phobos=yes\nParasite.AllowWaterExit=yes\n",
+        "Parasite.AllowWaterExit=no\n",
+    );
+    let mut arena = Arena::new(&rules);
+    open_water(&mut arena);
+    let drone = arena.spawn(&rules, "DRON", "Russians", (10, 10));
+    let dolphin = arena.spawn(&rules, "DLPH", "Americans", (11, 10));
+    arena.infect(&rules, drone, dolphin);
+    arena.hit(&rules, dolphin, Some(drone), 1000, "Super");
+    assert!(owner_is_gone(&arena, drone));
+}
+
+#[test]
+fn a_type_yes_overrides_the_global_no() {
+    let rules = rules_with_water_exit(
+        "Phobos=yes\nParasite.AllowWaterExit=no\n",
+        "Parasite.AllowWaterExit=yes\n",
+    );
+    let mut arena = Arena::new(&rules);
+    open_water(&mut arena);
+    let drone = arena.spawn(&rules, "DRON", "Russians", (10, 10));
+    let dolphin = arena.spawn(&rules, "DLPH", "Americans", (11, 10));
+    arena.infect(&rules, drone, dolphin);
+    arena.hit(&rules, dolphin, Some(drone), 1000, "Super");
+    let (released, status) = arena.sim.substrate.entities.get_with_status(drone).unwrap();
+    assert!(status.is_object_alive());
+    assert!(!status.in_limbo());
+    assert_eq!((released.position.rx(), released.position.ry()), (11, 10));
+}
+
+#[test]
+fn a_naval_parasite_honours_the_no_answer() {
+    let rules = rules_with_squid_water_exit("Phobos=yes\nParasite.AllowWaterExit=no\n");
+    let mut arena = Arena::new(&rules);
+    open_water(&mut arena);
+    let squid = arena.spawn(&rules, "SQD", "Russians", (10, 10));
+    let dolphin = arena.spawn(&rules, "DLPH", "Americans", (11, 10));
+    arena.infect(&rules, squid, dolphin);
+    arena.hit(&rules, dolphin, Some(squid), 1000, "Super");
+    assert!(
+        owner_is_gone(&arena, squid),
+        "Naval=yes cannot exit over water when the key says no"
+    );
+}
+
+#[test]
+fn allow_water_exit_keeps_the_building_check() {
+    let rules = rules_with_water_exit("Phobos=yes\nParasite.AllowWaterExit=yes\n", "");
+    let mut arena = Arena::new(&rules);
+    let drone = arena.spawn(&rules, "DRON", "Americans", (12, 12));
+    let dolphin = arena.spawn(&rules, "DLPH", "Americans", (12, 10));
+    // The final `CellClass::GetBuilding 0x0047C520` test at `0x0062AC0F`
+    // stays on the SkipChecks path. The victim's cell holds a building whose
+    // footprint covers it; the victim's own coordinate is what the check reads.
+    let yard = arena
+        .sim
+        .spawn_object_at_height("YARD", "Americans", 11, 10, 0, 0, &rules)
+        .expect("yard");
+    assert!(yard != 0);
+    {
+        let victim = arena.sim.substrate.entities.get_mut(dolphin).unwrap();
+        victim.position.set_rx_for_test(11);
+        victim.position.set_ry_for_test(10);
+    }
+    let allowed = parasite_can_place_at_victim(
+        &arena.sim.substrate.occupancy,
+        &arena.sim.substrate.entities,
+        &arena.sim.interner,
+        &arena.sim.terrain_objects,
+        arena.sim.map.resolved_terrain.as_ref(),
+        arena.sim.map.overlay_grid.as_ref(),
+        drone,
+        dolphin,
+        &rules,
+    );
+    assert!(
+        !allowed,
+        "AllowWaterExit=yes does not skip the cell's building check"
+    );
 }

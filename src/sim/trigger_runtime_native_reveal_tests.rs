@@ -58,7 +58,7 @@ fn native_trigger_reveal_initial_event48_tags_receive_neutral_discovery_dispatch
         );
         let typ = sim.interner.intern("GTGCAN");
         let id = sim.substrate.allocate_stable_id();
-        let mut entity = GameEntity::new_at_frame_for_test(
+        let (mut entity, hot) = GameEntity::new_at_frame_for_test(
             id,
             integer(&lead["cell"][0]) as u16,
             integer(&lead["cell"][1]) as u16,
@@ -74,7 +74,7 @@ fn native_trigger_reveal_initial_event48_tags_receive_neutral_discovery_dispatch
             0,
         );
         entity.building_art.set_actually_placed_for_test(true);
-        sim.substrate.entities.insert(entity);
+        sim.substrate.entities.insert_pair((entity, hot));
         attach_object_trigger_tag(
             &sim.session,
             &mut sim.scenario_rng,
@@ -93,19 +93,19 @@ fn native_trigger_reveal_initial_event48_tags_receive_neutral_discovery_dispatch
             lead["native_trigger"]["events"][0]["kind"]
         );
         assert_eq!(events[0].condition.kind, 48);
-        let before = (*sim.trigger_runtime).clone();
+        let before = sim.trigger_runtime.clone();
         let (_, draws) = crate::sim::rng::trace_draws(|| {
             sim.with_object_placement_scope(|sim| {
-                assert!(sim.discover_techno(id, owner, UninitContext::new(&rules)));
+                assert!(sim.discover_techno_for_test(id, owner, UninitContext::new(&rules)));
             });
             assert!(sim.trigger_runtime.dispatch_trace.is_empty());
-            assert!(sim.discover_techno(id, player, UninitContext::new(&rules)));
+            assert!(sim.discover_techno_for_test(id, player, UninitContext::new(&rules)));
         });
         assert!(draws.is_empty());
         assert_eq!(sim.trigger_runtime.dispatch_trace, [(tag, 4)]);
-        assert_eq!(*sim.trigger_runtime, before);
+        assert_eq!(sim.trigger_runtime, before);
         assert!(sim.drain_trigger_effects().is_empty());
-        assert!(!sim.discover_techno(id, player, UninitContext::new(&rules)));
+        assert!(!sim.discover_techno_for_test(id, player, UninitContext::new(&rules)));
         assert_eq!(sim.trigger_runtime.dispatch_trace, [(tag, 4)]);
         compared += 1;
     }

@@ -6,14 +6,16 @@
 //! program:
 //!
 //! - keeps its own data folder, `~/Library/Application Support/RA2HD`, so
-//!   its config.toml, VERA.INI, saves and logs never mix with a VERA20K
-//!   install's ([`data_folder`], hooked into `config::default_settings_dir`);
-//! - on its first launch starts config.toml with the HD mod selected and
-//!   the settings beside it, before upstream's game folder question fills in
-//!   `ra2_dir` (that question edits an existing config.toml in place), and
-//!   VERA.INI with HD art and the Widescreen Menus on and the original
-//!   game's AI for computer players ([`FIRST_SETTINGS`]), which upstream
-//!   keeps off;
+//!   its VERA.INI, saves and logs never mix with a VERA20K install's
+//!   ([`data_folder`], hooked into `config::default_settings_dir`);
+//! - on its first launch starts VERA.INI with the HD mod selected
+//!   (`[Paths] Mod`), before upstream's game folder question fills in
+//!   `[Paths] GameDir` (that question edits an existing VERA.INI in place),
+//!   and with HD art and the Widescreen Menus on and the original game's AI
+//!   for computer players ([`FIRST_SETTINGS`]), which upstream keeps off.
+//!   Since upstream v0.5.0 VERA.INI holds the startup paths too; a data
+//!   folder from before it still has its config.toml, which upstream's
+//!   one-time import reads into VERA.INI;
 //! - links the data folder's `Mods/RA2HD` to the bundle's copy of the mod on
 //!   every launch, so a moved or rebuilt app is still found. A real folder
 //!   there is the player's own and is left alone. The public edition's app
@@ -32,8 +34,8 @@
 //! starts the picker again (`entry::finish`); closing the picker quits.
 //!
 //! On Windows the playable build is a folder `phase2/bench/windows/playable.ps1`
-//! assembles: the program named `RA2HD.exe` with config.toml, VERA.INI and
-//! the mod link beside it. That program is the app too ([`running`]): its
+//! assembles: the program named `RA2HD.exe` with VERA.INI and the mod link
+//! beside it. That program is the app too ([`running`]): its
 //! data folder is the program's own folder, where the play marker goes, and
 //! it runs as the same two copies. The first settings and the mod link are
 //! the script's there ([`prepare_data_folder`] prepares the macOS bundle
@@ -51,11 +53,7 @@ pub const MOD: &str = "RA2HD";
 /// RA2 HD fork, phase 4 (topic 44): the public edition's version (owner,
 /// 2026-12-10), which the release files are named after
 /// (`ra2hd/packaging/build_release.sh`).
-pub const VERSION: &str = "1.0.0";
-/// RA2 HD fork, phase 4 (topic 45): the version line of the main menu, the
-/// edition page and the status screen, naming this release and the engine
-/// it runs (owner, 2026-12-10). The literal is [`VERSION`]'s.
-pub const BUILD_STAMP: &str = concat!("RA2 HD 1.0.0 (VERA20K ", env!("CARGO_PKG_VERSION"), ")");
+pub const VERSION: &str = "1.1.0";
 /// RA2 HD fork, phase 4 (topic 44): the public edition's mod folder beside
 /// the app, as the shared mod volumes unpack.
 pub const BESIDE: &str = "RA2HD-Mod";
@@ -165,7 +163,7 @@ fn data_folder_below(home: &Path) -> PathBuf {
 }
 
 /// Prepare the data folder, the working directory once upstream's
-/// `enter_data_folder` ran: the first config.toml and the mod link. Call it
+/// `enter_data_folder` ran: the first VERA.INI and the mod link. Call it
 /// after the logger exists and before anything loads the config.
 pub fn prepare_data_folder() {
     if let Some(app) = bundle()
@@ -183,7 +181,7 @@ pub fn prepare_data_folder() {
     }
 }
 
-/// The VERA.INI a first launch starts from: HD art on at 2x, and VERA's
+/// The VERA.INI a first launch starts from: the HD mod selected, HD art on at 2x, and VERA's
 /// Widescreen Menus on, so the menus fill windows wider than 4:3 (owner
 /// decision, phase 2). The Options zoom stays Auto, which with HD art frames
 /// the match on RA2 HD's 900-pixel height (`app::display_scale`). Phase 2,
@@ -192,6 +190,9 @@ pub fn prepare_data_folder() {
 /// minutes of play. Every other setting keeps its default.
 const FIRST_SETTINGS: &str = "\
 ; RA2 HD fork: the RA2HD app's first settings (src/util/ra2hd_app.rs).
+[Paths]
+Mod=RA2HD
+
 [VERA]
 HdArt=yes
 HdArtDensity=2
@@ -202,30 +203,20 @@ AutosaveMinutes=10
 OriginalAI=yes
 ";
 
-/// The config.toml a first launch starts from: upstream's documented
-/// template with the settings beside it and the HD mod selected.
-fn first_config() -> String {
-    use crate::util::config::set_paths_key;
-    const TEMPLATE: &str = include_str!("../../config.toml.example");
-    set_paths_key(&set_paths_key(TEMPLATE, "settings_dir", "."), "mod", MOD)
-}
-
 #[cfg(unix)]
 fn prepare(app: &Path, data: &Path) -> anyhow::Result<()> {
     use anyhow::Context;
-    let config = data.join("config.toml");
-    if !config.exists() {
-        std::fs::write(&config, first_config())
-            .with_context(|| format!("writing {}", config.display()))?;
-        log::info!("RA2HD app: first config.toml, mod {MOD}");
-    }
-    use_bundled_game(app, &config)?;
-    let settings = data.join("VERA.INI");
-    if !settings.exists() {
+    // Upstream v0.5.0 keeps the startup paths in VERA.INI. A data folder
+    // from before it has config.toml and VERA.INI: both are left as they
+    // are, and upstream's one-time import reads the mod and the game folder
+    // out of config.toml.
+    let settings = data.join(crate::util::config::FILENAME);
+    if !settings.exists() && !data.join("config.toml").exists() {
         std::fs::write(&settings, FIRST_SETTINGS)
             .with_context(|| format!("writing {}", settings.display()))?;
-        log::info!("RA2HD app: first VERA.INI, HD art on");
+        log::info!("RA2HD app: first VERA.INI, mod {MOD}, HD art on");
     }
+    use_bundled_game(app, data)?;
     let Some(source) = mod_source(app) else {
         log::warn!(
             "RA2HD app: no mod in {} or {}",
@@ -258,31 +249,59 @@ fn prepare(app: &Path, data: &Path) -> anyhow::Result<()> {
 /// RA2 HD fork, phase 4 (topic 46): the owner's full edition, never
 /// published, carries the game folder inside the app, in
 /// `Contents/Resources/Game`. When it holds the Yuri's Revenge archives,
-/// config.toml's `ra2_dir` names it on every launch (a moved app too), so
-/// upstream's game folder question never comes up.
+/// VERA.INI's `[Paths] GameDir` names it on every launch (a moved app too),
+/// so upstream's game folder question never comes up.
 #[cfg(unix)]
 pub const GAME: &str = "Game";
 
 #[cfg(unix)]
-fn use_bundled_game(app: &Path, config: &Path) -> anyhow::Result<()> {
+fn use_bundled_game(app: &Path, data: &Path) -> anyhow::Result<()> {
     use anyhow::Context;
     let game = app.join("Contents/Resources").join(GAME);
     if !game.join("ra2md.mix").is_file() {
         return Ok(());
     }
-    let Some(game) = game.to_str() else {
-        log::warn!("RA2HD app: the bundled game folder's path is not UTF-8");
+    let settings = data.join(crate::util::config::FILENAME);
+    let before = std::fs::read(&settings).unwrap_or_default();
+    // A data folder from before upstream v0.5.0 keeps the mod and the game
+    // folder in config.toml, which upstream imports once, and only into a
+    // VERA.INI that names no game folder yet. Naming one here first would
+    // lose the import, and the HD mod with it: upstream's own folder choice
+    // commits the import and then names the folder.
+    if data.join("config.toml").is_file() && !names_game_folder(&before) {
+        crate::util::config::select_game_folder(data, &game)?;
+        log::info!(
+            "RA2HD app: game folder {} (bundled), config.toml imported",
+            game.display()
+        );
         return Ok(());
-    };
-    let text = std::fs::read_to_string(config)
-        .with_context(|| format!("reading {}", config.display()))?;
-    let updated = crate::util::config::set_paths_key(&text, "ra2_dir", game);
-    if updated != text {
-        std::fs::write(config, updated)
-            .with_context(|| format!("writing {}", config.display()))?;
-        log::info!("RA2HD app: game folder {game} (bundled)");
+    }
+    // Upstream's own edit of the profile's game folder: it keeps every other
+    // section as written and leaves a profile that names this folder alone.
+    let updated = crate::util::config::profile_for_game(data, &game)?;
+    if updated != before {
+        std::fs::write(&settings, updated)
+            .with_context(|| format!("writing {}", settings.display()))?;
+        log::info!("RA2HD app: game folder {} (bundled)", game.display());
     }
     Ok(())
+}
+
+/// Whether a VERA.INI's `[Paths]` already names a game folder.
+#[cfg(unix)]
+fn names_game_folder(settings: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(settings);
+    let mut paths = false;
+    text.lines().map(str::trim).any(|line| {
+        if line.starts_with('[') {
+            paths = line.eq_ignore_ascii_case("[Paths]");
+            return false;
+        }
+        paths
+            && line.split_once('=').is_some_and(|(key, value)| {
+                key.trim().eq_ignore_ascii_case("GameDir") && !value.trim().is_empty()
+            })
+    })
 }
 
 /// The mod the app plays: the bundle's copy, else the public edition's
@@ -317,7 +336,7 @@ fn prepare(_app: &Path, _data: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, tests_util))]
 mod tests {
     use super::*;
 
@@ -378,23 +397,10 @@ mod tests {
     }
 
     #[test]
-    fn the_build_stamp_names_this_release_and_the_engine() {
-        assert_eq!(
-            BUILD_STAMP,
-            format!("RA2 HD {VERSION} (VERA20K {})", env!("CARGO_PKG_VERSION"))
-        );
-    }
-
-    #[test]
-    fn a_first_config_selects_the_mod_and_keeps_settings_beside_it() {
-        let config = first_config();
-        let paths: Vec<&str> = config
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.starts_with('#'))
-            .collect();
-        assert!(paths.contains(&r#"mod = "RA2HD""#), "{config}");
-        assert!(paths.contains(&r#"settings_dir = ".""#), "{config}");
+    fn the_first_settings_select_the_mod() {
+        let lines: Vec<&str> = FIRST_SETTINGS.lines().map(str::trim).collect();
+        let paths = lines.iter().position(|line| *line == "[Paths]").unwrap();
+        assert_eq!(lines[paths + 1], format!("Mod={MOD}"), "{FIRST_SETTINGS}");
     }
 
     #[cfg(unix)]
@@ -417,10 +423,10 @@ mod tests {
             std::fs::read_link(&link).unwrap(),
             one.join("Contents/Resources/Mods").join(MOD)
         );
-        assert!(data.join("config.toml").is_file());
+        assert!(!data.join("config.toml").exists());
         let settings = std::fs::read_to_string(data.join("VERA.INI")).unwrap();
         assert!(settings.contains("HdArt=yes") && !settings.contains("Zoom="));
-        assert!(settings.contains("WideMainMenu=yes"));
+        assert!(settings.contains("WideMainMenu=yes") && settings.contains("Mod=RA2HD"));
         prepare(&two, &data).unwrap();
         assert_eq!(
             std::fs::read_link(&link).unwrap(),
@@ -485,6 +491,51 @@ mod tests {
         assert_eq!(ra2_dir(&data), one.join("Contents/Resources").join(GAME));
         prepare(&two, &data).unwrap();
         assert_eq!(ra2_dir(&data), two.join("Contents/Resources").join(GAME));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The 1.0.0 full edition's data folder: config.toml with the mod and
+    /// the game folder, VERA.INI with the settings only.
+    #[cfg(unix)]
+    #[test]
+    fn the_full_edition_keeps_the_mod_of_a_data_folder_from_before_v0_5_0() {
+        let root = std::env::temp_dir().join(format!("ra2hd_app_old_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (old, app, data) = (
+            root.join("old/RA2HD.app"),
+            root.join("new/RA2HD.app"),
+            root.join("data"),
+        );
+        let game = app.join("Contents/Resources").join(GAME);
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::write(game.join("ra2md.mix"), b"archive").unwrap();
+        std::fs::create_dir_all(app.join("Contents/Resources/Mods").join(MOD)).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(
+            data.join("config.toml"),
+            format!(
+                "[paths]\nra2_dir = \"{}\"\nsettings_dir = \".\"\nmod = \"{MOD}\"\n\n\
+                 [ini]\nprofile = \"yr\"\n\n[gameplay]\ninput_delay_ticks = 15\n",
+                old.join("Contents/Resources").join(GAME).display()
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            data.join("VERA.INI"),
+            "[VERA]\nHdArt=yes\nHdArtDensity=2\nWideMainMenu=yes\n",
+        )
+        .unwrap();
+        let load = |data: &Path| {
+            crate::util::config::GameConfig::load_from(data, &data.join("program")).unwrap()
+        };
+        for _ in 0..2 {
+            prepare(&app, &data).unwrap();
+            let config = load(&data);
+            assert_eq!(config.paths.ra2_dir, game);
+            assert_eq!(config.paths.mod_name(), Some(MOD));
+        }
+        let settings = std::fs::read_to_string(data.join("VERA.INI")).unwrap();
+        assert!(settings.contains("HdArt=yes"), "{settings}");
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

@@ -23,7 +23,7 @@ use crate::sim::command::{
 };
 use crate::sim::command_queue::{FRAMEINFO_EVENT_OPCODE, FrameInfo, OUT_LIST_CAPACITY};
 use crate::sim::world::{
-    NetworkCommandQueues, NetworkInterruption, NetworkQueueContext, NetworkQueuePass,
+    NetworkInterruption, NetworkQueueContext, NetworkQueuePass, NetworkQueues,
 };
 use crate::util::time::Instant;
 
@@ -1092,6 +1092,16 @@ impl SequencedSession {
         if self.last_progress.is_none_or(|(_, last)| last != position) {
             self.last_progress = Some((now, position));
         }
+        // Hand over the current pass's stream position before `service_delivery`
+        // so `poll_repair_pull` acts on up-to-date `next_sequence` and `gap`.
+        if self.watch.is_none() {
+            let gap = self.ordering_gap();
+            transport.report_ordering_position(
+                self.next_sequence,
+                gap,
+                vera20k_relay_protocol::turn_ms(self.pace_fps),
+            );
+        }
         self.service_delivery(transport, now);
         if self.watch.is_some() {
             // A watcher only reads the stream (relay README "Watchers").
@@ -1101,14 +1111,6 @@ impl SequencedSession {
         self.service_speed(transport, now);
         self.service_pace(transport, now);
         self.seal_submissions(transport);
-        // The relay session decides every UPLINK (spec §6.3); this layer only
-        // hands over its stream position.
-        let gap = self.ordering_gap();
-        transport.report_ordering_position(
-            self.next_sequence,
-            gap,
-            vera20k_relay_protocol::turn_ms(self.pace_fps),
-        );
         if self.started {
             let _ = transport.poll_uplink();
         }
@@ -2024,7 +2026,7 @@ impl SequencedSession {
     pub(super) fn service_pending_commands(
         &mut self,
         transport: &mut LanUdpTransport,
-        queues: &mut NetworkCommandQueues<'_>,
+        queues: &mut impl NetworkQueues,
         now: u32,
     ) {
         if !self.started || self.failed() {
@@ -2043,7 +2045,7 @@ impl SequencedSession {
     fn flush_local_commands(
         &mut self,
         transport: &mut LanUdpTransport,
-        queues: &mut NetworkCommandQueues<'_>,
+        queues: &mut impl NetworkQueues,
         context: NetworkQueueContext,
         now: u32,
     ) -> Result<(), LiveCommandError> {
@@ -2148,7 +2150,7 @@ impl SequencedSession {
     pub(super) fn poll(
         &mut self,
         transport: &mut LanUdpTransport,
-        queues: &mut NetworkCommandQueues<'_>,
+        queues: &mut impl NetworkQueues,
         context: NetworkQueueContext,
         now: u32,
     ) -> Result<NetworkQueuePass, LiveCommandError> {
@@ -2172,7 +2174,7 @@ impl SequencedSession {
     fn poll_frame(
         &mut self,
         transport: &mut LanUdpTransport,
-        queues: &mut NetworkCommandQueues<'_>,
+        queues: &mut impl NetworkQueues,
         context: NetworkQueueContext,
         now: u32,
     ) -> Result<NetworkQueuePass, LiveCommandError> {

@@ -223,14 +223,17 @@ impl Simulation {
                 rules,
                 overlay_registry,
             )?;
-            // Phobos' `AnimClass_AI_Early @ 0x423B95` replacement keeps the same
-            // gate and compares instead: `GetContainedTiberiumValue() <=
-            // abs(HideIfNoOre.Threshold)`. `wrapping_abs` keeps the native
-            // two's-complement result for INT_MIN, where C++'s `abs` overflows.
-            #[cfg(feature = "phobos")]
-            let hidden = value <= config.hide_if_no_ore_threshold.wrapping_abs();
-            #[cfg(not(feature = "phobos"))]
-            let hidden = value == 0;
+            // Phobos' `AnimClass_AI_Early @ 0x423B95` replacement keeps the
+            // same gate and compares instead: `GetContainedTiberiumValue() <=
+            // abs(HideIfNoOre.Threshold)`. A game with Phobos off keeps the
+            // stock equality, so retail data still hides only at zero.
+            // `wrapping_abs` keeps the native two's-complement result for
+            // INT_MIN, where C++'s `abs` overflows.
+            let hidden = if rules.phobos() {
+                value <= config.hide_if_no_ore_threshold.wrapping_abs()
+            } else {
+                value == 0
+            };
             self.substrate.set_anim_hidden(id, hidden);
         }
 
@@ -470,6 +473,58 @@ impl Simulation {
         // FlamingGuyAI can retire this receiver before the ordinary tail.
         if self.substrate.pending_delete.contains_object(&id) {
             return Ok(false);
+        }
+        // Phobos `AnimExt::VeinAttackAI` (hook 0x4243BC): an `IsVeins=`
+        // animation owns its cell's veinhole attack, not CellAnim identity.
+        if config.is_veins {
+            let Some(location) = anim_absolute_coord(
+                &self.substrate.entities,
+                &self.substrate.anims,
+                self.map.resolved_terrain.as_ref(),
+                id,
+            ) else {
+                return Ok(false);
+            };
+            let plan = crate::sim::veinhole::plan_anim_attack(
+                &self.map,
+                &self.substrate,
+                &mut self.interner,
+                &self.session,
+                rules,
+                location,
+            );
+            if let Some(warhead) = plan.warhead {
+                let registry = rules.overlay_registry();
+                for target_id in plan.targets {
+                    let event = crate::sim::combat::EntityDamageEvent::direct_receiver(
+                        target_id,
+                        plan.damage,
+                        0,
+                        crate::sim::combat::RAD_NO_ATTACKER,
+                        None,
+                        warhead,
+                        crate::sim::combat::ReceiverCallFlags {
+                            ignore_defenses: false,
+                            arg6: false,
+                        },
+                    );
+                    self.commit_direct_damage_receiver(
+                        rules,
+                        Some(registry),
+                        event,
+                        frame_effects,
+                    );
+                }
+            }
+            if !plan.keep_alive {
+                // `AnimClass::Limbo` clears the cell flag when the vein attack
+                // stops being valid, after this frame's damage loop.
+                self.terrain_objects.detach_vein_anim(plan.cell);
+                if let Some(anim) = self.substrate.anims.get_mut(id) {
+                    anim.runtime.inactive = true;
+                }
+                return Ok(false);
+            }
         }
         // AnimAI4243BC..424427: compare the exact CellAnim type at virtual
         // GetCoords minus384 in XY. A mismatch writes inactive but falls
@@ -952,9 +1007,10 @@ impl Simulation {
     ///    then Unlimbo (vt+0xD8) at the Location facing `0x60` (`0x00424A42`).
     /// 5. A refused Unlimbo steps the stage (`+0xAC`) back one and keeps the
     ///    anim (`0x00424B23`): its next completed frame tries again with a
-    ///    new object. The refused one stays in limbo, as it does natively.
-    ///    With Ares the refused one is UnInit and the anim ends (below);
-    ///    with NPatch it is freed and the retry still happens (below).
+    ///    new object. Natively the refused one stays in limbo for good, one
+    ///    leaked object per completed frame; VERA frees it, as NPatch does
+    ///    (below), and the retry still happens. With Ares the refused one is
+    ///    UnInit and the anim ends (below).
     /// 6. Placed where the anim's cell (GetCoords, `0x005657A0`) carries the
     ///    bridge flag (`+0x140 & 0x100`) and the Location is above the cell's
     ///    GetCoords Z (`0x00486840`), it moves onto the deck: Mark(UP),
@@ -1066,15 +1122,17 @@ impl Simulation {
                 );
                 return true;
             }
-            // NPATCH (NPExt bug-fix changelog item 4, issue #2934): natively
-            // the refused creation stays in limbo while the anim retries with
-            // a fresh allocation on every completed frame, so a mutation over
-            // an occupied cell leaks one object per frame until the game
-            // stalls. Under NPatch the failed creation is freed; the anim
-            // still steps back and retries below.
-            if rules.npatch_fixes() {
-                self.discard_constructed_limbo(infantry, rules, frame_effects);
-            }
+            // VERA fix, as NPATCH (NPExt bug-fix changelog item 4, issue
+            // #2934): natively the refused creation stays in limbo while the
+            // anim retries with a fresh allocation on every completed frame,
+            // so a mutation over an occupied cell leaks one object per frame
+            // until the game stalls. Every game frees the failed creation:
+            // its stable ID and constructor draw stay spent, and its house's
+            // tracked counts (Remove_Tracking) no longer hold it. The world
+            // loses only the leaked object, its count and its planning
+            // token (docs/en/npatch-fixes-movement-control.md, #2934). The
+            // anim still steps back and retries below.
+            self.discard_constructed_limbo(infantry, rules, frame_effects);
             if let Some(anim) = self.substrate.anims.get_mut(id) {
                 anim.runtime.current_frame = anim.runtime.current_frame.wrapping_sub(1);
             }
@@ -1118,8 +1176,8 @@ impl Simulation {
                 rules,
                 overlay_registry,
             );
-            if let Some(entity) = self.substrate.entities.get_mut(infantry) {
-                entity.on_bridge.store(true);
+            if let Some(status) = self.substrate.entities.status_mut(infantry) {
+                status.on_bridge_mut().store(true);
             }
             foot_mark_put(
                 self.playfield_bounds(),
@@ -1146,16 +1204,19 @@ impl Simulation {
             .houses
             .get(&owner)
             .is_some_and(|house| house.is_human());
-        if !human && let Some(entity) = self.substrate.entities.get_mut(infantry) {
+        if !human
+            && let Some((entity, mission)) = self.substrate.entities.get_mut_with_mission(infantry)
+        {
             crate::sim::mission::authority::queue_entity_mission_deferred(
                 entity,
+                mission,
                 crate::sim::mission::MissionId::from_known(crate::sim::mission::MissionType::Hunt),
             );
         }
         true
     }
 
-    fn choose_anim_rate(
+    pub(crate) fn choose_anim_rate(
         session: &ScenarioSession,
         scenario_rng: &mut SimRng,
         config: &AnimTypeRuntimeConfig,
@@ -1981,7 +2042,7 @@ pub(super) fn switch_anim_type(
 /// The damage step's gate (`AnimClass::AI 0x00424513..0x00424532`): the
 /// type's Damage is above zero (zero, negative and unordered are refused) and
 /// the anim does not bounce (`+0x194`).
-fn deals_frame_damage(config: &AnimTypeRuntimeConfig, anim: &AnimObject) -> bool {
+pub(super) fn deals_frame_damage(config: &AnimTypeRuntimeConfig, anim: &AnimObject) -> bool {
     f64::from_bits(config.damage.bits()) > 0.0 && anim.bounce.is_none()
 }
 
@@ -1989,10 +2050,12 @@ fn deals_frame_damage(config: &AnimTypeRuntimeConfig, anim: &AnimObject) -> bool
 /// frame (`+0x298`, zero meaning Start already ran Middle) calls Middle
 /// unless the anim is bouncing (`+0x194`, the constructor's byte, which a
 /// `Next=` switch keeps), before the boundary tail.
-fn reaches_middle(config: &AnimTypeRuntimeConfig, anim: &AnimObject) -> bool {
-    middle_frame(config)
-        .is_some_and(|middle| config.start.wrapping_add(anim.runtime.current_frame) == middle)
-        && anim.bounce.is_none()
+pub(super) fn reaches_middle(config: &AnimTypeRuntimeConfig, anim: &AnimObject) -> bool {
+    anim.bounce.is_none() && is_middle_frame(config, anim.runtime.current_frame)
+}
+
+pub(super) fn is_middle_frame(config: &AnimTypeRuntimeConfig, frame: i32) -> bool {
+    middle_frame(config).is_some_and(|middle| config.start.wrapping_add(frame) == middle)
 }
 
 /// `AnimClass::Middle @ 0x00424F00`'s height gate (`0x00425057`).
@@ -2069,26 +2132,42 @@ pub(super) fn advance_anim_boundary(
     anim: &mut AnimObject,
     config: &AnimTypeRuntimeConfig,
 ) -> AnimBoundary {
-    let stage = anim.runtime.current_frame;
-    let last_loop = anim.runtime.loop_remaining <= 1;
-    let loop_end = anim.effective_loop_end.wrapping_sub(config.start);
+    advance_runtime_boundary(
+        &mut anim.runtime,
+        anim.effective_end,
+        anim.effective_loop_end,
+        config,
+    )
+}
+
+/// A frame boundary advances only the clock. Owner links, visuals and
+/// ordered callbacks remain with the animation store and the caller.
+pub(super) fn advance_runtime_boundary(
+    runtime: &mut super::AnimRuntime,
+    effective_end: i32,
+    effective_loop_end: i32,
+    config: &AnimTypeRuntimeConfig,
+) -> AnimBoundary {
+    let stage = runtime.current_frame;
+    let last_loop = runtime.loop_remaining <= 1;
+    let loop_end = effective_loop_end.wrapping_sub(config.start);
 
     // 0x0042468C..0x004246DC: ping-pong has its own lower-end equality test,
     // returns immediately after NEG, and does not consume a loop.
     if config.ping_pong
         && if last_loop {
-            stage >= anim.effective_end || stage == 0
+            stage >= effective_end || stage == 0
         } else {
             stage >= loop_end || stage == config.start
         }
     {
-        anim.runtime.frame_step = anim.runtime.frame_step.wrapping_neg();
+        runtime.frame_step = runtime.frame_step.wrapping_neg();
         return AnimBoundary::Bounce;
     }
 
-    let reverse = config.reverse || anim.runtime.constructor_reverse;
+    let reverse = config.reverse || runtime.constructor_reverse;
     let upper_end = if last_loop {
-        anim.effective_end
+        effective_end
     } else {
         loop_end
     };
@@ -2100,16 +2179,16 @@ pub(super) fn advance_anim_boundary(
     {
         return AnimBoundary::Continue;
     }
-    if anim.runtime.loop_remaining != 0 && anim.runtime.loop_remaining != u8::MAX {
-        anim.runtime.loop_remaining -= 1;
+    if runtime.loop_remaining != 0 && runtime.loop_remaining != u8::MAX {
+        runtime.loop_remaining -= 1;
     }
-    if anim.runtime.loop_remaining == 0 {
+    if runtime.loop_remaining == 0 {
         return AnimBoundary::Complete;
     }
     // 0x0042477B..0x004247AB: reset from the two reverse flags, independently of
     // the current (possibly ping-pong-negated) frame step.
-    anim.runtime.current_frame = if reverse {
-        anim.effective_loop_end
+    runtime.current_frame = if reverse {
+        effective_loop_end
     } else {
         config.loop_start.wrapping_sub(config.start)
     };

@@ -98,7 +98,7 @@ fn stock_airburst_tail_matches_native_children_rng_and_cleanup() {
     .unwrap();
     let native = &rows[0];
     let (mut world, rules, source, request) = scene(600);
-    *world.scenario_rng =
+    world.scenario_rng =
         SimRng::from_native_state_hex_for_test(native["rng_before"]["scenario"].as_str().unwrap());
     let main = world.main_rng.native_state_hex();
     let mapgen = world.mapgen_rng.native_state_hex();
@@ -174,13 +174,7 @@ fn stock_airburst_children_reach_shared_damage_and_expire() {
     let victim = world
         .spawn_object("VICTIM", "Russians", 10, 20, 0, &rules)
         .unwrap();
-    let before = world
-        .substrate
-        .entities
-        .get(victim)
-        .unwrap()
-        .health
-        .current();
+    let before = world.substrate.entities.health(victim).unwrap().current();
     detonate(&mut world, &rules, request);
     let first = world
         .projectiles
@@ -213,16 +207,7 @@ fn stock_airburst_children_reach_shared_damage_and_expire() {
             .collect::<Vec<_>>(),
         world.projectiles.iter().count(),
     );
-    assert!(
-        world
-            .substrate
-            .entities
-            .get(victim)
-            .unwrap()
-            .health
-            .current()
-            < before
-    );
+    assert!(world.substrate.entities.health(victim).unwrap().current() < before);
     assert!(world.projectiles.is_empty());
 }
 

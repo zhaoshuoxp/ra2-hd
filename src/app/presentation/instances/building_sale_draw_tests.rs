@@ -31,12 +31,16 @@ fn a_sale_hides_slot_anims_in_its_build_down_and_drops_the_zshape_move() {
     let object = rules.object("GAWEAP").unwrap();
     let art = rules.art().resolve_metadata_entry("GAWEAP", &object.image);
     let sample = |sim: &Simulation| {
-        sim.entities().get(factory).map(|building| {
+        sim.entities().get_with_hot(factory).map(|(building, hot)| {
             (
-                building.building_down(),
+                building.building_down(hot.mission()),
                 building.in_construction_bstate(),
                 slot_anims_hidden_by_sale(&ObjectRecord::of_test_sim(sim, rules, factory)),
-                building_zshape_point_move(&ObjectRecord::of_test_sim(sim, rules, factory), art),
+                building_zshape_point_move(
+                    &ObjectRecord::of_test_sim(sim, rules, factory),
+                    art,
+                    rules.phobos(),
+                ),
             )
         })
     };
@@ -102,9 +106,11 @@ fn retail_gate_make_body_uses_native_gate_and_selling_reflections() {
     let gate = sim
         .spawn_object("GAGATE_A", "Americans", 10, 10, 0, &rules)
         .expect("retail gate placement");
-    sim.entity_mut_for_test(gate)
-        .unwrap()
-        .install_building_up(BuildingUp::completing_in_ticks(control[1], 0), 0);
+    sim.entities_mut_for_test().install_building_up_for_test(
+        gate,
+        BuildingUp::completing_in_ticks(control[1], 0),
+        0,
+    );
 
     let keys = (0..make_count)
         .map(|frame| {
@@ -142,9 +148,8 @@ fn retail_gate_make_body_uses_native_gate_and_selling_reflections() {
     let initial_stage = runtime
         .simulation
         .entities()
-        .get(gate)
-        .unwrap()
-        .construction_stage_value();
+        .construction_stage_value(gate)
+        .unwrap();
     assert_eq!(initial_stage, 0);
     assert_eq!(
         gate_piece(&runtime, &atlas, gate, &house_colors, BuildupOrSpecial).0,
@@ -154,9 +159,8 @@ fn retail_gate_make_body_uses_native_gate_and_selling_reflections() {
 
     runtime
         .simulation
-        .entity_mut_for_test(gate)
-        .unwrap()
-        .finish_building_construction_for_test();
+        .entities_mut_for_test()
+        .finish_building_construction_for_test(gate);
     let owner = runtime.simulation.entities().get(gate).unwrap().owner();
     let order = CommandEnvelope::new(
         owner,
@@ -167,17 +171,21 @@ fn retail_gate_make_body_uses_native_gate_and_selling_reflections() {
         .simulation
         .advance_tick(&[order], Some(&rules), None, None, 67);
     for _ in 0..8 {
-        let entity = runtime.simulation.entities().get(gate).unwrap();
-        if entity.building_down() && entity.in_construction_bstate() {
+        let (entity, hot) = runtime.simulation.entities().get_with_hot(gate).unwrap();
+        if entity.building_down(hot.mission()) && entity.in_construction_bstate() {
             break;
         }
         runtime
             .simulation
             .advance_tick(&[], Some(&rules), None, None, 67);
     }
-    let entity = runtime.simulation.entities().get(gate).unwrap();
-    assert!(entity.building_down() && entity.in_construction_bstate());
-    let sale_stage = entity.construction_stage_value();
+    let (entity, hot) = runtime.simulation.entities().get_with_hot(gate).unwrap();
+    assert!(entity.building_down(hot.mission()) && entity.in_construction_bstate());
+    let sale_stage = runtime
+        .simulation
+        .entities()
+        .construction_stage_value(gate)
+        .unwrap();
     assert_eq!(
         gate_piece(&runtime, &atlas, gate, &house_colors, BuildupOrSpecial).0,
         u16::try_from(sale_stage).unwrap(),
@@ -257,10 +265,10 @@ fn an_ares_trench_sale_holds_its_buildup_at_frame_zero() {
         .advance_tick(&[order], Some(&rules), None, None, 67);
     let mut frames = Vec::new();
     for _ in 0..60 {
-        let Some(entity) = runtime.simulation.entities().get(trench) else {
+        let Some((entity, hot)) = runtime.simulation.entities().get_with_hot(trench) else {
             break;
         };
-        if entity.building_down() && entity.in_construction_bstate() {
+        if entity.building_down(hot.mission()) && entity.in_construction_bstate() {
             let frame = gate_piece(&runtime, &atlas, trench, &colors, BuildupOrSpecial).0;
             if frames.last() != Some(&frame) {
                 frames.push(frame);
@@ -442,4 +450,90 @@ fn an_opening_gate_draws_without_the_buildngz_zshape_or_extra_light() {
     assert_eq!(opening_light, 1000, "opening gate takes no ExtraLight");
     assert_eq!(opening & zshape, 0, "opening gate draws without BUILDNGZ");
     assert_eq!(opening & !zshape, closed & !zshape, "same gradient entry");
+}
+
+/// Phobos `ZShapePointMove.OnBuildup=` keeps the native `ZShapePointMove`
+/// origin during Construction and Selling (`0x43D6E5` Apply) instead of
+/// dropping it at `0x43D6DB`; the key itself needs the runtime Phobos switch,
+/// as every ART key does, and the settled body keeps the origin either way.
+#[test]
+fn zshape_point_move_survives_buildup_only_with_phobos_and_the_key() {
+    use crate::rules::ini_parser::IniFile;
+    use crate::rules::ruleset::RuleSet;
+
+    let make = |phobos: bool, on_buildup: bool| {
+        let mut ini = crate::sim::arena_fixture::clear_ground_ini(
+            "[Countries]\n0=Americans\n[BuildingTypes]\n0=B\n\
+             [B]\nOwner=Americans\nStrength=100\nFoundation=2x2\n",
+        );
+        let art_ini = IniFile::from_str("[B]\nFoundation=2x2\nZShapePointMove=30,15\n");
+        if phobos {
+            ini.merge(&IniFile::from_str("[General]\nPhobos=yes\n"));
+        }
+        let mut art = art_ini;
+        if on_buildup {
+            art.merge(&IniFile::from_str("[B]\nZShapePointMove.OnBuildup=yes\n"));
+        }
+        let mut rules = RuleSet::from_ini_with_fixed_art_for_test(&ini, &IniFile::empty()).unwrap();
+        rules.set_buildup_control_for_test("B", [0, 8, 2]);
+        rules.install_art_data(crate::rules::art_data::ArtRegistry::from_ini(&art));
+        rules
+    };
+
+    for (phobos, on_buildup, during) in [
+        (false, false, (0, 0)),
+        (false, true, (0, 0)),
+        (true, false, (0, 0)),
+        (true, true, (30, 15)),
+    ] {
+        let rules = make(phobos, on_buildup);
+        let mut sim = crate::sim::arena_fixture::rival_arena(&rules, 60);
+        sim.intern_rule_type_ids(&rules);
+        sim.resolve_type_handles(&rules);
+        let id = sim
+            .spawn_object("B", "Americans", 10, 10, 0, &rules)
+            .expect("building placement");
+        sim.entities_mut_for_test().install_building_up_for_test(
+            id,
+            BuildingUp::completing_in_ticks(8, 0),
+            0,
+        );
+        let art = rules.art().get("B");
+        assert!(
+            art.is_some_and(|art| art.z_shape_point_move == (30, 15)),
+            "the fixture's ART carries ZShapePointMove"
+        );
+        let record = ObjectRecord::of_test_sim(&sim, &rules, id);
+        assert!(record.building_up(), "the fixture enters Construction");
+        assert_eq!(
+            building_zshape_point_move(&record, art, rules.phobos()),
+            during,
+            "Phobos={phobos}, ZShapePointMove.OnBuildup={on_buildup}"
+        );
+
+        sim.entities_mut_for_test()
+            .finish_building_construction_for_test(id);
+        let record = ObjectRecord::of_test_sim(&sim, &rules, id);
+        assert!(!record.building_up(), "the fixture leaves Construction");
+        assert!(!record.building_down(), "the fixture leaves Selling");
+        assert_eq!(
+            building_zshape_point_move(&record, art, rules.phobos()),
+            (30, 15),
+            "the settled body keeps the native origin"
+        );
+
+        let order = CommandEnvelope::new(
+            sim.entities().get(id).unwrap().owner(),
+            sim.session().tick() + 1,
+            Command::SellBuilding { entity_id: id },
+        );
+        sim.advance_tick(&[order], Some(&rules), None, None, 67);
+        let record = ObjectRecord::of_test_sim(&sim, &rules, id);
+        assert!(record.building_down(), "the fixture enters Selling");
+        assert_eq!(
+            building_zshape_point_move(&record, art, rules.phobos()),
+            during,
+            "Phobos={phobos}, ZShapePointMove.OnBuildup={on_buildup} while Selling"
+        );
+    }
 }

@@ -1,14 +1,11 @@
-//! B8 orchestration and physical input. Original6B6300 owns control projection;
-//! Options/Theme retain values and playback, including while simulation is paused.
+//! In-game Sound Options dialog state, live volume/music control, and input (`Layer::Menus`).
+
 use super::dialog_page::InGameDialog;
-use crate::app::App;
 use crate::app::PlatformState;
 use crate::app::audio_runtime::AppAudioRuntime;
-use crate::app::frontend::shell_art::ShellArt;
-use crate::app::frontend::shell_layout::ShellLayout;
-use crate::app::frontend::state::FrontendState;
-use crate::app::match_runtime::state::MatchState;
-use crate::app::persistence::PersistenceState;
+use crate::app::input::menus_state::MatchMenusState;
+use crate::app::input::state::MatchInputState;
+use crate::app::match_runtime::sim_host::SimHost;
 use crate::app::persistence::options::audio::{AudioVolume, apply_volume, set_volume};
 use crate::app::persistence::options_profile::RetailOptionsProfile;
 use crate::app::presentation::state::MatchPresentationState;
@@ -17,8 +14,9 @@ use crate::app::renderer_state::RendererState;
 use crate::app::strings::Strings;
 use crate::app::ui_sound::{UiSounds, play_ui_sounds};
 use crate::audio::theme::ThemeRuntime;
+use crate::rules::ruleset::RuleSet;
+use crate::ui::game_screen::GameScreen;
 use crate::ui::pause_menu::InGameMenuState;
-use crate::ui::shell::controller::DialogController;
 use crate::ui::shell::page::PageEvent;
 use crate::ui::shell::sound::{
     self, SoundButton, SoundControl, SoundLayout, SoundSlider, SoundState, SoundTrackRow,
@@ -32,17 +30,16 @@ fn channel(id: SoundSlider) -> AudioVolume {
         SoundSlider::Voice => AudioVolume::Voice,
     }
 }
-/// B8: title 0x694 and Back 0x686 as the lower right-panel button.
-pub(crate) const DIALOG: InGameDialog = InGameDialog {
+
+/// Sound Options dialog descriptor: title and Back as the lower right button.
+pub const DIALOG: InGameDialog = InGameDialog {
     id: sound::DIALOG,
-    title: Some(("GUI:SoundOptions", "Sound Options")),
+    title: Some(("VERA:Themes", "Themes")),
     lower: (0x686, ("GUI:Back", "Back")),
     label: "Active Sound B8",
-    ui: |presentation| Some(&presentation.sound_dialog.as_ref()?.ui),
-    ui_mut: |presentation| Some(&mut presentation.sound_dialog.as_mut()?.ui),
+    controller: super::dialog_page::InGameDialogController::Sound,
     own_checkbox_sound: false,
-    // B8 reads the control under the pointer on every move, a held
-    // trackbar's drag included.
+    // Update status help for the control under the pointer even during trackbar drags.
     help_under_held: true,
     help_fallback: |key| {
         let mut helps = SoundControl::ALL.into_iter().map(SoundControl::help);
@@ -51,61 +48,31 @@ pub(crate) const DIALOG: InGameDialog = InGameDialog {
             .map_or("", |(_, fallback)| fallback)
     },
 };
-pub(crate) fn open(
-    platform: &mut PlatformState,
-    config: &crate::app::config::Config,
-    renderer: &RendererState,
-    shell_art: &mut ShellArt,
-    frontend: &mut FrontendState,
-    dialogs: &mut DialogController,
-    shell_layout: &ShellLayout,
-    match_state: &mut MatchState,
-    rules_source: crate::app::shell_rules::RulesSource,
-    shell_rules: &crate::app::shell_rules::ShellRules,
-    process_assets: &ProcessAssets,
+
+/// Build and install the Sound dialog state into `menus` after entering
+/// `InGameMenuState::Sound`.
+pub fn install_dialog(
+    menus: &mut MatchMenusState,
+    audio: &AppAudioRuntime,
     strings: &Strings,
-    audio: &mut AppAudioRuntime,
-    persistence: &PersistenceState,
-    settings: &mut RetailOptionsProfile,
+    settings: &RetailOptionsProfile,
 ) {
-    if !audio.launcher_audio_available() {
-        return;
-    }
-    // 4E2370 -> accepted4E1D9A: parent apply/write precede state6/B8. The
-    // in-game menu, whose page the Sound button is on, does both as it closes
-    // for this state.
-    App::enter_in_game_menu_state(
-        platform,
-        config,
-        renderer,
-        shell_art,
-        frontend,
-        dialogs,
-        shell_layout,
-        match_state,
-        rules_source,
-        shell_rules,
-        process_assets,
-        strings,
-        audio,
-        persistence,
-        settings,
-        InGameMenuState::Sound,
-    );
     let positions = volume_positions(settings);
     let rows = audio
         .theme
-        .entries()
-        .iter()
-        .enumerate()
-        .filter(|(index, _)| audio.theme.is_allowed(*index as i32))
+        .selectable_tracks()
         .enumerate()
         .map(|(row, (index, entry))| {
-            let text = strings.text(&entry.name_key);
-            // Native720480's localized Name buffer holds63 UTF16 units.
+            let text = if entry.name_key.is_empty() {
+                // Custom tracks use their filename stem directly.
+                entry.key.clone()
+            } else {
+                strings.text(&entry.name_key)
+            };
+            // Retail localized track name buffer holds up to 63 UTF-16 code units.
             let name = String::from_utf16_lossy(&text.encode_utf16().take(63).collect::<Vec<_>>());
             SoundTrackRow {
-                theme_index: index as i32,
+                theme_index: index,
                 text: format!(
                     "{:02} - {} [{}:{:02}]",
                     row + 1,
@@ -116,16 +83,16 @@ pub(crate) fn open(
             }
         })
         .collect();
-    // BBB's 0x52D writes state 6; State_Machine 0x0048C8B0 then runs B8
-    // (0x006B6230 at 0x0048C9EF) inside the same pause bracket. The transition
-    // owner clears B8's retained state, so the new dialog is installed after it.
-    match_state.match_presentation.sound_dialog =
-        Some(SoundState::new(positions, rows, audio.theme.current_song()));
+    menus.set_sound_dialog(Some(SoundState::new(
+        positions,
+        rows,
+        audio.theme.current_song(),
+    )));
 }
-/// Back `0x686` in `0x6B6300`, shared by B8 and the shell's `0xD6`:
-/// re-apply the three volumes; a zero score volume queues the current song
-/// and stops it. No RA2MD write.
-pub(crate) fn apply_back_volumes(
+
+/// Re-apply the three volume sliders on Back (stopping music cleanly when score
+/// volume is zero); does not write settings to disk.
+pub fn apply_back_volumes(
     audio: &mut AppAudioRuntime,
     settings: &mut RetailOptionsProfile,
     positions: [u8; 3],
@@ -144,15 +111,15 @@ pub(crate) fn apply_back_volumes(
     }
 }
 
-/// Init `0x497`'s slider positions, rounded from the three volumes.
-pub(crate) fn volume_positions(options_profile: &RetailOptionsProfile) -> [u8; 3] {
+/// Initial slider positions rounded from the three audio volumes.
+pub fn volume_positions(options_profile: &RetailOptionsProfile) -> [u8; 3] {
     let p = options_profile;
     [p.score_volume(), p.sound_volume(), p.voice_volume()]
         .map(crate::ui::main_menu_dialogs::options::admitted_volume_position)
 }
 
-/// A changed slider applies live (`WM_HSCROLL`); its beep goes in `sounds`.
-pub(crate) fn apply_slider_volume(
+/// Apply a live slider movement and push its feedback beep into `sounds`.
+pub fn apply_slider_volume(
     audio: &mut AppAudioRuntime,
     sounds: &mut UiSounds,
     settings: &mut RetailOptionsProfile,
@@ -162,118 +129,48 @@ pub(crate) fn apply_slider_volume(
     apply_volume(audio, sounds, settings, channel(id), volume);
 }
 
-fn back(
-    platform: &mut PlatformState,
-    config: &crate::app::config::Config,
-    renderer: &RendererState,
-    shell_art: &mut ShellArt,
-    frontend: &mut FrontendState,
-    dialogs: &mut DialogController,
-    shell_layout: &ShellLayout,
-    match_state: &mut MatchState,
-    rules_source: crate::app::shell_rules::RulesSource,
-    shell_rules: &crate::app::shell_rules::ShellRules,
-    process_assets: &ProcessAssets,
-    strings: &Strings,
-    audio: &mut AppAudioRuntime,
-    persistence: &PersistenceState,
-    settings: &mut RetailOptionsProfile,
-) {
-    let Some(dialog) = match_state.match_presentation.sound_dialog.take() else {
-        return;
-    };
-    apply_back_volumes(audio, settings, dialog.positions());
-    // State_Machine 0x0048C9F4 writes state 5 after B8 returns, where gamemd
-    // recreates BBB. VERA's Game Controls is the in-game menu's page, so the
-    // menu is what comes back.
-    App::enter_in_game_menu_state(
-        platform,
-        config,
-        renderer,
-        shell_art,
-        frontend,
-        dialogs,
-        shell_layout,
-        match_state,
-        rules_source,
-        shell_rules,
-        process_assets,
-        strings,
-        audio,
-        persistence,
-        settings,
-        InGameMenuState::Menu,
-    );
-}
 fn activate(
-    platform: &mut PlatformState,
-    config: &crate::app::config::Config,
-    renderer: &RendererState,
-    shell_art: &mut ShellArt,
-    frontend: &mut FrontendState,
-    dialogs: &mut DialogController,
-    shell_layout: &ShellLayout,
-    match_state: &mut MatchState,
-    rules_source: crate::app::shell_rules::RulesSource,
-    shell_rules: &crate::app::shell_rules::ShellRules,
-    process_assets: &ProcessAssets,
-    strings: &Strings,
+    menus: &mut MatchMenusState,
     audio: &mut AppAudioRuntime,
-    persistence: &PersistenceState,
     settings: &mut RetailOptionsProfile,
     id: SoundButton,
-) {
+) -> bool {
     let now = crate::app::match_runtime::frame_pacer::wall_clock_ms();
     match id {
-        SoundButton::Back => back(
-            platform,
-            config,
-            renderer,
-            shell_art,
-            frontend,
-            dialogs,
-            shell_layout,
-            match_state,
-            rules_source,
-            shell_rules,
-            process_assets,
-            strings,
-            audio,
-            persistence,
-            settings,
-        ),
+        SoundButton::Back => {
+            if let Some(dialog) = menus.take_sound_dialog() {
+                apply_back_volumes(audio, settings, dialog.positions());
+                return true;
+            }
+            false
+        }
         SoundButton::Play => {
-            settings.choose_in_game_music(true);
-            if let Some(index) = match_state
-                .match_presentation
-                .sound_dialog
-                .as_ref()
-                .and_then(SoundState::selected_theme)
-            {
+            if let Some(index) = menus.sound_dialog().and_then(SoundState::selected_theme) {
+                settings.choose_in_game_music(true);
                 audio.play_sound_selection(index, now);
             }
+            false
         }
         SoundButton::Stop => {
             audio.stop_sound_selection(now);
             settings.choose_in_game_music(false);
+            false
         }
     }
 }
 
-/// Poll the captured list gesture and return its next event-loop wake deadline.
-pub(crate) fn poll_scroll_repeat(
+/// Poll the captured list scroll-repeat gesture and return its next wake deadline.
+pub fn poll_scroll_repeat(
     window: &crate::app::state::PlatformWindow,
-    presentation: &mut MatchPresentationState,
+    menus: &mut MatchMenusState,
 ) -> Option<Instant> {
-    if presentation.in_game_menu != InGameMenuState::Sound {
+    if menus.in_game_menu() != InGameMenuState::Sound {
         return None;
     }
-    let dialog = presentation.sound_dialog.as_mut()?;
+    let dialog = menus.sound_dialog_mut()?;
     dialog.ui.poll_then(|| window.request_redraw())
 }
 
-/// Shuffle and Repeat exclude each other (`0x006B6300`); both write the
-/// Options owner, which the theme player reads.
 fn toggle_score_option(
     theme: &mut ThemeRuntime,
     settings: &mut RetailOptionsProfile,
@@ -283,17 +180,14 @@ fn toggle_score_option(
     theme.set_score_options(repeat, shuffle);
 }
 
-/// SoundState::new built B8's controls.
 fn nodes() -> vera20k_gui::NodeSpec {
     vera20k_gui::NodeSpec::new(vera20k_gui::NodeKind::Dialog)
 }
 
-/// Shuffle's and Repeat's Checked from the Options owner.
 fn score_boxes(options_profile: &RetailOptionsProfile) -> [(SoundControl, bool); 2] {
-    let profile = options_profile;
     [
-        (SoundControl::Shuffle, profile.is_score_shuffle()),
-        (SoundControl::Repeat, profile.is_score_repeat()),
+        (SoundControl::Shuffle, options_profile.is_score_shuffle()),
+        (SoundControl::Repeat, options_profile.is_score_repeat()),
     ]
 }
 
@@ -308,68 +202,62 @@ fn put_boxes(
     }
 }
 
-/// Makes B8's nodes current without input (rects, the boxes' Checked): its
-/// renderer's call every drawn frame before it paints from them.
-pub(crate) fn sync(
+/// Synchronize the Sound dialog's nodes before painting.
+pub fn sync(
     platform: &PlatformState,
     renderer: &RendererState,
-    frontend: &FrontendState,
-    match_state: &mut MatchState,
-    rules_source: crate::app::shell_rules::RulesSource,
-    shell_rules: &crate::app::shell_rules::ShellRules,
+    screen: &GameScreen,
+    sim_runtime: &SimHost,
+    presentation: &mut MatchPresentationState,
+    menus: &mut MatchMenusState,
+    rules: Option<&RuleSet>,
     settings: &RetailOptionsProfile,
 ) -> Option<SoundLayout> {
     let layout = super::dialog_page::layout(
         platform,
         renderer,
-        frontend,
-        match_state,
-        crate::app::shell_rules::active_rules(rules_source, shell_rules, &match_state.sim_runtime),
+        screen,
+        sim_runtime,
+        presentation,
+        menus,
+        rules,
         settings,
         SoundLayout::new,
     )?;
     let boxes = score_boxes(settings);
     let sync = move |gui: &mut vera20k_gui::Gui, root| put_boxes(gui, root, boxes);
-    DIALOG.sync(
-        &mut match_state.match_presentation,
-        nodes,
-        |id| layout.rect(id),
-        sync,
-    );
+    DIALOG.sync(presentation, menus, nodes, |id| layout.rect(id), sync);
     Some(layout)
 }
 
-/// One pointer message on B8 (`down`: `None` moves). Back, Play and Stop are
-/// owner-draw (GUIMainButtonSound, 0x0061376B); a row press plays the
-/// generic click; 6B6382/6B63EA/6B6444 suppress the rail's.
-pub(super) fn pointer(
-    platform: &mut PlatformState,
-    config: &crate::app::config::Config,
+/// Route one pointer message (`down`: `None` for move) on the Sound dialog.
+/// Returns `true` when Back was pressed and the in-game menu should return.
+pub fn pointer(
+    platform: &PlatformState,
     renderer: &RendererState,
-    shell_art: &mut ShellArt,
-    frontend: &mut FrontendState,
-    dialogs: &mut DialogController,
-    shell_layout: &ShellLayout,
-    match_state: &mut MatchState,
-    rules_source: crate::app::shell_rules::RulesSource,
-    shell_rules: &crate::app::shell_rules::ShellRules,
+    screen: &GameScreen,
+    sim_runtime: &SimHost,
+    input: &MatchInputState,
+    presentation: &mut MatchPresentationState,
+    menus: &mut MatchMenusState,
+    rules: Option<&RuleSet>,
     process_assets: &ProcessAssets,
-    strings: &Strings,
     audio: &mut AppAudioRuntime,
-    persistence: &PersistenceState,
     settings: &mut RetailOptionsProfile,
     down: Option<bool>,
-) {
+) -> bool {
     let Some(layout) = super::dialog_page::layout(
         platform,
         renderer,
-        frontend,
-        match_state,
-        crate::app::shell_rules::active_rules(rules_source, shell_rules, &match_state.sim_runtime),
+        screen,
+        sim_runtime,
+        presentation,
+        menus,
+        rules,
         settings,
         SoundLayout::new,
     ) else {
-        return;
+        return false;
     };
     let boxes = score_boxes(settings);
     let sync = move |gui: &mut vera20k_gui::Gui, root| put_boxes(gui, root, boxes);
@@ -377,8 +265,10 @@ pub(super) fn pointer(
     let events = DIALOG.route(
         platform,
         renderer,
-        frontend,
-        match_state,
+        screen,
+        input,
+        presentation,
+        menus,
         &mut sounds,
         settings,
         down,
@@ -386,54 +276,90 @@ pub(super) fn pointer(
         |id| layout.rect(id),
         sync,
     );
-    play_ui_sounds(
-        crate::app::shell_rules::active_rules(rules_source, shell_rules, &match_state.sim_runtime),
-        process_assets.audio_catalog(),
-        &mut audio.sfx_player,
-        sounds,
-    );
+    play_ui_sounds(rules, process_assets.audio_catalog(), &mut audio.sfx_player, sounds);
     platform.window.request_redraw();
+    let mut return_to_menu = false;
     for event in events {
         if let Some((id, volume)) = sound::shell_sound_volume(&event) {
             let mut sounds = UiSounds::default();
             apply_volume(audio, &mut sounds, settings, channel(id), volume);
-            play_ui_sounds(
-                crate::app::shell_rules::active_rules(
-                    rules_source,
-                    shell_rules,
-                    &match_state.sim_runtime,
-                ),
-                process_assets.audio_catalog(),
-                &mut audio.sfx_player,
-                sounds,
-            );
+            play_ui_sounds(rules, process_assets.audio_catalog(), &mut audio.sfx_player, sounds);
             continue;
         }
         let (PageEvent::Activated(id) | PageEvent::Toggled(id, _)) = event else {
             continue;
         };
         match SoundControl::from_id(id) {
-            Some(SoundControl::Button(button)) => activate(
-                platform,
-                config,
-                renderer,
-                shell_art,
-                frontend,
-                dialogs,
-                shell_layout,
-                match_state,
-                rules_source,
-                shell_rules,
-                process_assets,
-                strings,
-                audio,
-                persistence,
-                settings,
-                button,
-            ),
+            Some(SoundControl::Button(button)) => {
+                if activate(menus, audio, settings, button) {
+                    return_to_menu = true;
+                }
+            }
             Some(SoundControl::Shuffle) => toggle_score_option(&mut audio.theme, settings, true),
             Some(SoundControl::Repeat) => toggle_score_option(&mut audio.theme, settings, false),
             _ => {}
         }
+    }
+    return_to_menu
+}
+
+#[cfg(all(test, tests_app_menus))]
+mod tests {
+    use super::*;
+    use crate::audio::theme::THEME_HOLD;
+    use crate::rules::{ini_parser::IniFile, theme_ini::catalog_from_ini};
+
+    #[test]
+    fn themes_play_uses_the_filtered_track_and_stop_holds_music() {
+        let ini = IniFile::from_str(
+            "[Themes]\n1=Intro\n2=Song\n3=Missing\n[Intro]\nNormal=no\n[Song]\nName=Song",
+        );
+        let mut entries = catalog_from_ini(&ini);
+        entries[0].available = true;
+        entries[1].available = true;
+        entries[1].duration_seconds = 245;
+        let mut audio = AppAudioRuntime::new_for_test();
+        audio.theme = ThemeRuntime::with_entries(entries);
+        let mut menus = MatchMenusState::default();
+        let mut settings = RetailOptionsProfile::default();
+        settings.choose_in_game_music(false);
+        install_dialog(&mut menus, &audio, &Strings::new(None), &settings);
+        let dialog = menus.sound_dialog().unwrap();
+        assert_eq!(dialog.rows.len(), 1);
+        assert_eq!(dialog.rows[0].text, "01 - Song [4:05]");
+        assert_eq!(dialog.selected_theme(), Some(1));
+
+        assert!(!activate(
+            &mut menus,
+            &mut audio,
+            &mut settings,
+            SoundButton::Play
+        ));
+        assert!(settings.in_game_music());
+        assert_eq!(audio.theme.current_song(), 1);
+        assert!(!activate(
+            &mut menus,
+            &mut audio,
+            &mut settings,
+            SoundButton::Stop
+        ));
+        assert!(!settings.in_game_music());
+        assert_eq!(audio.theme.current_song(), THEME_HOLD);
+
+        if !settings.is_score_shuffle() {
+            toggle_score_option(&mut audio.theme, &mut settings, true);
+        }
+        toggle_score_option(&mut audio.theme, &mut settings, false);
+        assert!(settings.is_score_repeat() && !settings.is_score_shuffle());
+        toggle_score_option(&mut audio.theme, &mut settings, true);
+        assert!(settings.is_score_shuffle() && !settings.is_score_repeat());
+
+        assert!(activate(
+            &mut menus,
+            &mut audio,
+            &mut settings,
+            SoundButton::Back
+        ));
+        assert!(menus.sound_dialog().is_none());
     }
 }

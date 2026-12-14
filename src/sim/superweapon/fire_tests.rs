@@ -7,7 +7,7 @@ use crate::rules::ini_parser::IniFile;
 use crate::rules::ruleset::RuleSet;
 use crate::sim::house_state::{HouseDifficulty, HouseState};
 use crate::sim::rng::SimRng;
-use crate::sim::snapshot::validate_ares_state_for_load;
+use crate::sim::snapshot_restore::validate_ares_state_for_load;
 use crate::sim::superweapon::SuperWeaponInstance;
 use crate::sim::superweapon::cell_receiver_tests::{test_playfield_bounds, test_terrain_cell};
 use crate::sim::superweapon::targeting::super_weapon_target_check;
@@ -73,7 +73,7 @@ fn sim(rules: &RuleSet, human: bool, levels: &[((u16, u16), u8)]) -> Simulation 
     sim.houses
         .register(HouseState::new(owner, 0, None, human, 0, 10));
     sim.session.game_options_mut_for_test().super_weapons = true;
-    *sim.map.resolved_terrain = Some(test_grid(64, 64, |x, y| ResolvedTerrainCell {
+    sim.map.resolved_terrain = Some(test_grid(64, 64, |x, y| ResolvedTerrainCell {
         level: levels
             .iter()
             .find(|(at, _)| *at == (x, y))
@@ -126,7 +126,7 @@ fn click_fire_matches_native() {
             .insert(sw_type_id, instance);
         if flag(&row["dominator_active"]) {
             // A Dominator already rises (`PsyDom::Active @ 0x0053B400`).
-            *sim.psychic_dominator =
+            sim.psychic_dominator =
                 super::super::psychic_dominator::PsychicDominatorState::for_test(
                     2,
                     (3, 3),
@@ -162,6 +162,7 @@ fn click_fire_matches_native() {
             &rules,
             owner,
             sw_type_id,
+            None,
             &sw,
             (33, 44),
             None,
@@ -237,14 +238,14 @@ fn click_fire_matches_native() {
 /// paired Sphere is held (low power suspends it after its target was picked)
 /// refuses before Fire_SW's pairing: nothing teleports, and the Sphere keeps
 /// its readiness and paused timer instead of restarting while held.
-#[test]
-fn npatch_held_sphere_refuses_the_pre_selected_warp() {
+fn npatch_held_sphere_refuses_the_pre_selected_warp_with(npatch: bool, fix: bool) {
     use crate::sim::superweapon::chronosphere_tests::{SOURCE, charge_chronosphere, retail_world};
     use crate::sim::world::FrameEffects;
     let Some((mut rules, mut sim, americans)) = retail_world() else {
         return;
     };
-    rules.set_npatch_for_test(true);
+    rules.set_npatch_for_test(npatch);
+    rules.general.fix_original_bugs = fix;
     let tank = sim
         .spawn_object_at_height("MTNK", "Americans", 20, 20, 0, 0, &rules)
         .unwrap();
@@ -290,6 +291,17 @@ fn npatch_held_sphere_refuses_the_pre_selected_warp() {
         !sim.entities().get(tank).unwrap().chrono_warp_latch(),
         "nothing teleports"
     );
+}
+
+#[test]
+fn npatch_held_sphere_refuses_the_pre_selected_warp() {
+    npatch_held_sphere_refuses_the_pre_selected_warp_with(true, false);
+}
+
+/// Fix Original Gameplay Bugs plays the same fix without NPatch.
+#[test]
+fn fix_original_bugs_held_sphere_refuses_the_pre_selected_warp() {
+    npatch_held_sphere_refuses_the_pre_selected_warp_with(false, true);
 }
 
 /// The launch alert for one house, with the row's draw answer; the yard
@@ -341,8 +353,10 @@ fn the_launch_alert_matches_native() {
             let id = sim
                 .spawn_object_at_height(kind, OWNER, rx, ry, 0, 0, &rules)
                 .unwrap();
+            let (entity, status) = sim.substrate.entities.get_with_status(id).unwrap();
             let at = crate::sim::movement::ground_pose::object_get_coords(
-                sim.substrate.entities.get(id).unwrap(),
+                entity,
+                status.on_bridge(),
                 sim.map.resolved_terrain.as_ref(),
             );
             assert_eq!(
@@ -366,7 +380,7 @@ fn the_launch_alert_matches_native() {
         }
         sim.session
             .set_binary_frame_for_test(u32::try_from(int(&row["frame"])).unwrap());
-        *sim.scenario_rng = SimRng::answering(0, 99, int(&row["answer"]));
+        sim.scenario_rng = SimRng::answering(0, 99, int(&row["answer"]));
         // RandomRanged's own retries draw more raw words; count its calls by
         // the cursor they leave.
         let mut drawn = sim.scenario_rng.clone();
@@ -623,6 +637,7 @@ fn default_build_refuses_forged_paid_commands_and_saved_selection_state() {
         &rules,
         owner,
         sw_type,
+        None,
         (20, 20),
         None,
         &mut crate::sim::world::FrameEffects::default(),

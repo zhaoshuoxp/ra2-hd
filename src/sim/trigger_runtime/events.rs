@@ -10,7 +10,7 @@ use crate::sim::intern::StringInterner;
 use crate::sim::power_system::PowerStates;
 use crate::sim::rng::SimRng;
 use crate::sim::scenario_session::ScenarioSession;
-use crate::sim::team_script_vm::TeamScriptVm;
+use crate::sim::teams::TeamRoster;
 use crate::sim::trigger_runtime::TriggerRuntime;
 use crate::sim::trigger_runtime::ares::ares_has_occurred;
 #[cfg(any(test, feature = "dev-overlays"))]
@@ -72,7 +72,7 @@ pub(super) fn has_occurred(
     entities: &EntityStore,
     interner: &StringInterner,
     session: &ScenarioSession,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     terrain: Option<&ResolvedTerrainGrid>,
     power_states: &PowerStates,
@@ -609,8 +609,8 @@ pub(super) fn house_event_holds(
                 return true;
             }
             !house.base_projection().buildings().iter().any(|&id| {
-                entities.get(id).is_some_and(|building| {
-                    !building.lifecycle.in_limbo()
+                entities.get_with_status(id).is_some_and(|(building, status)| {
+                    !status.in_limbo()
                         && interner
                             .object_type(building.type_ref(), rules)
                             .is_some_and(|ty| ty.has_factory())
@@ -691,10 +691,11 @@ pub(super) fn near_waypoint(
     let Some(location) = trigger_waypoint_location(session, terrain, waypoint) else {
         return false;
     };
-    let Some(actor) = entities.get(actor) else {
+    let Some((actor, status)) = entities.get_with_status(actor) else {
         return false;
     };
-    let point = crate::sim::movement::ground_pose::object_get_coords(actor, terrain);
+    let point =
+        crate::sim::movement::ground_pose::object_get_coords(actor, status.on_bridge(), terrain);
     crate::util::native_x87::distance_3d_leptons([point.x, point.y, point.z], location) <= 0x500
 }
 
@@ -704,7 +705,7 @@ pub(super) fn register_live_trigger_event(
     interner: &StringInterner,
     session: &ScenarioSession,
     rng: &mut SimRng,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     terrain: Option<&ResolvedTerrainGrid>,
     power_states: &PowerStates,
@@ -835,4 +836,40 @@ pub(super) fn register_live_trigger_event(
         Simulation::reset_trigger_timers(session, &mut *rng, &mut *triggers, index);
     }
     result
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl crate::sim::world::Simulation {
+    /// [`has_occurred`] for event `ordinal` of live trigger `live_index`,
+    /// raised as an event of `kind`, read from this world.
+    pub fn trigger_event_occurred_for_test(
+        &mut self,
+        ordinal: usize,
+        kind: i32,
+        incoming_house: Option<crate::sim::intern::InternedId>,
+        persistence: &mut bool,
+        rules: &crate::rules::ruleset::RuleSet,
+        live_index: usize,
+    ) -> bool {
+        let buildup_bypass = self.buildup_bypass_active();
+        let (entities, interner, session, teams, houses, terrain, power_states, triggers) =
+            self.trigger_event_owners_for_test();
+        has_occurred(
+            buildup_bypass,
+            entities,
+            interner,
+            session,
+            teams,
+            houses,
+            terrain,
+            power_states,
+            triggers,
+            ordinal,
+            TagEventInput::of_kind_for_test(kind),
+            incoming_house,
+            persistence,
+            rules,
+            live_index,
+        )
+    }
 }

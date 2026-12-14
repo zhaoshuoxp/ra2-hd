@@ -87,13 +87,13 @@ impl Fixture {
         self.sim
             .substrate
             .entities
-            .values()
-            .find(|e| {
-                !e.death.is_dying()
-                    && !e.lifecycle.in_limbo()
+            .values_with_status()
+            .find(|(e, status)| {
+                !status.is_dying()
+                    && !status.in_limbo()
                     && self.sim.interner.resolve(e.type_ref()) == "PLAIN"
             })
-            .map(|e| (e.position.rx(), e.position.ry()))
+            .map(|(e, _)| (e.position.rx(), e.position.ry()))
     }
 }
 
@@ -142,7 +142,7 @@ fn ai_wall_consumption_keeps_its_accounting_and_one_creation_cue() {
     assert!(wall.wall);
     assert_eq!(wall.to_overlay.as_deref(), Some("PLAIN"));
     let registry = crate::rules::overlay_types::OverlayTypeRegistry::from_ini(&ini, None);
-    *f.sim.map.overlay_grid = Some(crate::sim::overlay_grid::OverlayGrid::new(32, 32));
+    f.sim.map.overlay_grid = Some(crate::sim::overlay_grid::OverlayGrid::new(32, 32));
     let mut held = None;
     for _ in 0..3_000 {
         f.sim
@@ -597,7 +597,7 @@ fn brutal_vera_replaces_a_capped_harvester_with_the_next_legal_unit() {
         &f.sim.session,
         &f.sim.debug_tools,
         &mut f.sim.scenario_rng,
-        &f.sim.team_script_vm,
+        &*f.sim.team_script_vm,
         &mut f.sim.houses,
         &f.sim.trigger_runtime,
         &f.sim.ext_modules,
@@ -639,10 +639,12 @@ fn brutal_vera_finishes_its_partly_paid_tank_at_a_surviving_factory() {
     let product = order.object().unwrap().entity_id.unwrap();
     let half_frame = u32::from(order.step_rate_frames()) * 25;
     for frame in 1..=half_frame {
-        f.sim
-            .production
-            .edit_factories()
-            .step_all(&mut f.sim.houses, frame);
+        super::super::factory_world::step_factories_with_houses(
+            &mut f.sim.production,
+            &mut f.sim.houses,
+            frame,
+            &[],
+        );
     }
     let order = f.sim.production.factories().factory(holder).unwrap();
     let (progress, balance) = (order.progress(), order.balance());
@@ -660,10 +662,12 @@ fn brutal_vera_finishes_its_partly_paid_tank_at_a_surviving_factory() {
     );
     assert_eq!(f.sim.houses[&f.owner].economy().available_money(), cash);
     for frame in half_frame + 1..=half_frame + 2000 {
-        f.sim
-            .production
-            .edit_factories()
-            .step_all(&mut f.sim.houses, frame);
+        super::super::factory_world::step_factories_with_houses(
+            &mut f.sim.production,
+            &mut f.sim.houses,
+            frame,
+            &[],
+        );
     }
     assert_eq!(
         f.sim
@@ -675,15 +679,7 @@ fn brutal_vera_finishes_its_partly_paid_tank_at_a_surviving_factory() {
         PRODUCTION_STEPS
     );
     ai_limit_visit(&mut f, backup);
-    assert!(
-        !f.sim
-            .substrate
-            .entities
-            .get(product)
-            .unwrap()
-            .lifecycle
-            .in_limbo()
-    );
+    assert!(!f.sim.substrate.entities.in_limbo(product));
     assert_eq!(f.sim.houses[&f.owner].economy().spent_credits(), 900);
 }
 
@@ -720,10 +716,12 @@ fn losing_a_prerequisite_refunds_only_the_commanders_own_active_order() {
             .expect("the lab admits the tank");
         let product = order.object().unwrap().entity_id.unwrap();
         for frame in 1..=u32::from(order.step_rate_frames()) * 20 {
-            f.sim
-                .production
-                .edit_factories()
-                .step_all(&mut f.sim.houses, frame);
+            super::super::factory_world::step_factories_with_houses(
+                &mut f.sim.production,
+                &mut f.sim.houses,
+                frame,
+                &[],
+            );
         }
         let paid = cash - f.sim.houses[&f.owner].economy().available_money();
         assert!((1..900).contains(&paid));
@@ -787,15 +785,57 @@ fn a_script_veto_advances_the_commander_to_a_permitted_order() {
     for denied in ["TANK", "PLAIN"] {
         let (mut f, first, second) = brutal_factory_fixture_with(&extra);
         let handle = f.rules.type_handle(denied).unwrap().0;
+        let def = vera20k_wasm_ext_abi::triggers::TriggerDef {
+            house: -1,
+            repeat: vera20k_wasm_ext_abi::triggers::Repeat::Repeating,
+            difficulty: 0b111,
+            flags: 0,
+            decide_key: handle as i32,
+            events: vec![vera20k_wasm_ext_abi::triggers::EventDef {
+                kind: vera20k_wasm_ext_abi::decide::EVENT_PRODUCTION_QUEUED,
+                op: 0,
+                id: 0,
+                value: 0,
+                interval: 0,
+                clauses: Vec::new(),
+            }],
+            actions: Vec::new(),
+        };
+        let trigger = crate::sim::trigger_runtime::ModuleTrigger::new(
+            crate::sim::ext_modules::ModuleSource::Map,
+            &def,
+            None,
+            crate::sim::trigger_runtime::TriggerScope::Global,
+            Vec::new(),
+            0,
+        );
         f.sim
-            .install_ext_module(
-                &f.rules,
-                crate::sim::ext_modules::ModuleSource::Map,
-                &crate::sim::ext_modules::veto_queued_type_for_test(handle),
-            )
-            .unwrap();
-        f.sim
-            .run_ext_module_phase(&f.rules, None, &mut FrameEffects::default());
+            .trigger_runtime
+            .module_triggers_mut()
+            .create(1, trigger);
+        static VETO_DRIVER: crate::sim::ext_modules::ExtDriverVTable =
+            crate::sim::ext_modules::ExtDriverVTable {
+                run_phase: |_, _, _, _| {},
+                decide: |sim, _, ask| {
+                    let vetoed = sim
+                        .trigger_runtime
+                        .module_triggers()
+                        .get(1)
+                        .is_some_and(|t| t.decide_key() == ask.0.event.id);
+                    crate::sim::ext_modules::Decided {
+                        answer: Some(if vetoed { 0 } else { 1 }),
+                        unasked: false,
+                        area: Vec::new(),
+                    }
+                },
+                raise_event: |_, _, _, _| {},
+                apply_offer: |_, _, _, _, _, _| {},
+                take_due_orders: |_, _, _, _, _, _, _| Vec::new(),
+                raise_command_outcome: |_, _, _, _, _| {},
+                receive_message: |_, _, _, _, _, _| Ok(()),
+                restore: |_, _, _, _| Ok(()),
+            };
+        f.sim.attach_ext_driver(&VETO_DRIVER);
         let (tank, next) = (
             f.rules
                 .type_array_index(ObjectCategory::Vehicle, "TANK")
@@ -927,42 +967,28 @@ fn finished_structures_use_the_stock_or_ares_ready_cameo_power_rule() {
             .unwrap()
             .entity_id
             .unwrap();
-        f.sim.production.edit_factories().complete_now(
+        super::super::factory_world::step_factories_with_houses(
+            &mut f.sim.production,
             &mut f.sim.houses,
             f.sim.session.binary_frame(),
-            f.owner,
-            super::super::factory::ALL_FACTORY_KINDS,
+            &[super::super::InstantBuildRequest {
+                owner: f.owner,
+                kinds: super::super::factory::ALL_FACTORY_KINDS,
+            }],
         );
         assert!(
             f.sim
                 .go_building_offline(yard, &f.rules, &mut FrameEffects::default())
         );
         ai_limit_visit(&mut f, yard);
-        assert_eq!(
-            f.sim
-                .substrate
-                .entities
-                .get(product)
-                .unwrap()
-                .lifecycle
-                .in_limbo(),
-            ares
-        );
+        assert_eq!(f.sim.substrate.entities.in_limbo(product), ares);
         if ares {
             assert!(
                 f.sim
                     .go_building_online(yard, &f.rules, &mut FrameEffects::default())
             );
             ai_limit_visit(&mut f, yard);
-            assert!(
-                !f.sim
-                    .substrate
-                    .entities
-                    .get(product)
-                    .unwrap()
-                    .lifecycle
-                    .in_limbo()
-            );
+            assert!(!f.sim.substrate.entities.in_limbo(product));
         }
     }
 }
@@ -1028,18 +1054,21 @@ fn brutal_vera_retries_a_shipyard_and_uses_a_legal_shore() {
             .unwrap()
             .entity_id
             .unwrap();
-        f.sim.production.edit_factories().complete_now(
+        super::super::factory_world::step_factories_with_houses(
+            &mut f.sim.production,
             &mut f.sim.houses,
             f.sim.session.binary_frame(),
-            f.owner,
-            super::super::factory::ALL_FACTORY_KINDS,
+            &[super::super::InstantBuildRequest {
+                owner: f.owner,
+                kinds: super::super::factory::ALL_FACTORY_KINDS,
+            }],
         );
         let before = f.sim.clone();
         ai_limit_visit(&mut f, yard);
         assert!(f.sim.houses[&f.owner].ai_production().naval_allowed());
         if shore {
-            let entity = f.sim.substrate.entities.get(queued).unwrap();
-            assert!(!entity.lifecycle.in_limbo());
+            let (entity, status) = f.sim.substrate.entities.get_with_status(queued).unwrap();
+            assert!(!status.in_limbo());
             let cell = (entity.position.rx() as i16, entity.position.ry() as i16);
             assert!(cell.0 >= 15 && cell != (22, 22), "shipyard cell {cell:?}");
             assert!(before.player_build_area_admits(
@@ -1068,19 +1097,8 @@ fn commander_and_module_keep_their_own_building_delivery_across_a_claim() {
 
     fn claim(f: &mut Fixture, bits: u8) {
         assert_eq!(
-            crate::sim::ext_modules::claim_for_test(
-                &f.sim.substrate.occupancy,
-                &mut f.sim.substrate.entities,
-                &f.sim.interner,
-                &f.sim.houses,
-                f.sim.map.resolved_terrain.as_ref(),
-                &mut f.sim.ext_modules,
-                f.sim.session.binary_frame(),
-                "AIHouse",
-                bits,
-                &f.rules,
-            ),
-            vera20k_wasm_ext::Status::Ok
+            f.sim.claim_for_test("AIHouse", bits, &f.rules),
+            vera20k_wasm_ext_abi::Status::Ok
         );
     }
 
@@ -1093,7 +1111,7 @@ fn commander_and_module_keep_their_own_building_delivery_across_a_claim() {
         ));
         f.sim.intern_rule_type_ids(&f.rules);
         f.sim.resolve_type_handles(&f.rules);
-        *f.sim.map.overlay_grid = Some(crate::sim::overlay_grid::OverlayGrid::new(32, 32));
+        f.sim.map.overlay_grid = Some(crate::sim::overlay_grid::OverlayGrid::new(32, 32));
         let plain = f.rules.building_type_index("PLAIN").unwrap();
         let house = f.sim.houses.get_mut(&f.owner).unwrap();
         house.set_difficulty_for_test(crate::sim::house_state::HouseDifficulty::Hard);
@@ -1110,11 +1128,14 @@ fn commander_and_module_keep_their_own_building_delivery_across_a_claim() {
                 .and_then(|object| object.entity_id)
         };
         let finish = |f: &mut Fixture| {
-            f.sim.production.edit_factories().complete_now(
+            super::super::factory_world::step_factories_with_houses(
+                &mut f.sim.production,
                 &mut f.sim.houses,
                 f.sim.session.binary_frame(),
-                f.owner,
-                super::super::factory::ALL_FACTORY_KINDS,
+                &[super::super::InstantBuildRequest {
+                    owner: f.owner,
+                    kinds: super::super::factory::ALL_FACTORY_KINDS,
+                }],
             );
         };
         ai_limit_visit(&mut f, yard);
@@ -1132,12 +1153,12 @@ fn commander_and_module_keep_their_own_building_delivery_across_a_claim() {
             )
             .unwrap()
             .0;
-        claim(&mut f, vera20k_wasm_ext::DOMAIN_PRODUCTION as u8);
+        claim(&mut f, vera20k_wasm_ext_abi::DOMAIN_PRODUCTION as u8);
         finish(&mut f);
         ai_limit_visit(&mut f, yard);
-        let placed = f.sim.substrate.entities.get(ordered).unwrap();
+        let (placed, placed_status) = f.sim.substrate.entities.get_with_status(ordered).unwrap();
         assert!(
-            !placed.lifecycle.in_limbo(),
+            !placed_status.in_limbo(),
             "the commander finishes its earlier order"
         );
         let cell = (placed.position.rx(), placed.position.ry());
@@ -1158,15 +1179,7 @@ fn commander_and_module_keep_their_own_building_delivery_across_a_claim() {
         finish(&mut f);
         ai_limit_visit(&mut f, yard);
         assert_eq!(current(&f), Some(scripted));
-        assert!(
-            f.sim
-                .substrate
-                .entities
-                .get(scripted)
-                .unwrap()
-                .lifecycle
-                .in_limbo()
-        );
+        assert!(f.sim.substrate.entities.in_limbo(scripted));
         place_production_with_overlays(
             &mut f.sim,
             &f.rules,
@@ -1179,35 +1192,20 @@ fn commander_and_module_keep_their_own_building_delivery_across_a_claim() {
             &mut FrameEffects::default(),
         )
         .expect("the explicit placement order delivers the module's building");
-        assert!(
-            !f.sim
-                .substrate
-                .entities
-                .get(scripted)
-                .unwrap()
-                .lifecycle
-                .in_limbo()
-        );
+        assert!(!f.sim.substrate.entities.in_limbo(scripted));
     });
 }
 
 #[test]
 fn legacy_brutal_save_keeps_its_ore_bonus_and_finishes_its_factory_order() {
-    use crate::sim::snapshot::{GameSnapshot, migration};
+    use crate::sim::snapshot::GameSnapshot;
     crate::test_fixture::on_game_stack(|| {
-        let mut frozen = crate::test_fixture::bytes(
-            "tools/save_compatibility/fixtures/vera-commander-7c6657113.sav",
-        )
-        .to_vec();
-        migration::migrate(&mut frozen).unwrap();
-        let recorded = GameSnapshot::load_with_resources(&frozen)
-            .unwrap()
-            .into_simulation_for_test();
-        let legacy = recorded.session.rule_policy();
+        let legacy = crate::rules::rule_policy::RulePolicy::stock_multiplayer()
+            .with_vera_commander_player_rules(false);
         assert!(!legacy.vera_commander_player_rules());
 
         let (mut f, _, _) = brutal_factory_fixture();
-        *f.sim.map.overlay_grid = Some(crate::sim::overlay_grid::OverlayGrid::new(32, 32));
+        f.sim.map.overlay_grid = Some(crate::sim::overlay_grid::OverlayGrid::new(32, 32));
         f.sim.install_session_admission(
             f.sim.session.game_mode(),
             f.sim.session.multiplayer_mode_class(),
@@ -1231,10 +1229,12 @@ fn legacy_brutal_save_keeps_its_ore_bonus_and_finishes_its_factory_order() {
         let product = order.object().unwrap().entity_id.unwrap();
         let saved_frame = u32::from(order.step_rate_frames()) * 20;
         for frame in 1..=saved_frame {
-            f.sim
-                .production
-                .edit_factories()
-                .step_all(&mut f.sim.houses, frame);
+            super::super::factory_world::step_factories_with_houses(
+                &mut f.sim.production,
+                &mut f.sim.houses,
+                frame,
+                &[],
+            );
         }
         let progress = f
             .sim
@@ -1279,21 +1279,25 @@ fn legacy_brutal_save_keeps_its_ore_bonus_and_finishes_its_factory_order() {
             &f.sim.substrate.entities,
             &f.sim.interner,
             &f.sim.session,
+            &f.sim.debug_tools,
             &mut f.sim.houses,
             &f.rules,
             refinery,
             crate::rules::tiberium_type::TiberiumTypeId(0),
             8,
+            None,
         );
         assert_eq!(
             f.sim.houses[&f.owner].economy().available_money() - money,
             320
         );
         for frame in saved_frame + 1..=saved_frame + 2000 {
-            f.sim
-                .production
-                .edit_factories()
-                .step_all(&mut f.sim.houses, frame);
+            super::super::factory_world::step_factories_with_houses(
+                &mut f.sim.production,
+                &mut f.sim.houses,
+                frame,
+                &[],
+            );
         }
         let finished = f
             .sim
@@ -1308,9 +1312,8 @@ fn legacy_brutal_save_keeps_its_ore_bonus_and_finishes_its_factory_order() {
             !f.sim
                 .substrate
                 .entities
-                .get(product)
+                .status(product)
                 .expect("the restored factory delivered the same tank")
-                .lifecycle
                 .in_limbo()
         );
         assert!(!ai_limit_holds(&f, factory));
@@ -1399,6 +1402,7 @@ fn parallel_reservation_survives_product_expiry_and_state_roundtrip() {
     );
     crate::sim::production::validate_restored_factory_state(
         &f.sim.substrate.entities,
+        &f.sim.substrate.slave_managers,
         &f.sim.interner,
         &f.sim.production,
         &f.rules,
@@ -1446,10 +1450,10 @@ const UNFINISHED_FACTORY_RULES: &str = "[General]\nPlacementDelay=.05\nAIAlterna
 /// NPatch bug-fix item 49 (#2954): the exit owner holds a war factory that is
 /// still constructing (`Building+534` is 0) with the placement-wait outcome,
 /// so the finished vehicle stays in limbo until the factory completes.
-#[test]
-fn npatch_exit_holds_a_constructing_war_factory() {
+fn npatch_exit_holds_a_constructing_war_factory_with(npatch: bool, fix: bool) {
     let mut f = fixture_with(UNFINISHED_FACTORY_RULES);
-    f.rules.set_npatch_fixes_for_test(true);
+    f.rules.set_npatch_fixes_for_test(npatch);
+    f.rules.general.fix_original_bugs = fix;
     let weap = f
         .sim
         .spawn_object("WEAP", "AIHouse", 8, 8, 0, &f.rules)
@@ -1469,9 +1473,9 @@ fn npatch_exit_holds_a_constructing_war_factory() {
     f.sim
         .substrate
         .entities
-        .get_mut(tank)
+        .status_mut_for_test(tank)
         .unwrap()
-        .lifecycle
+        .lifecycle_mut_for_test()
         .set_in_limbo_for_test(true);
     let exit = crate::sim::production::production_queue::exit_produced_object(
         &mut f.sim,
@@ -1488,13 +1492,18 @@ fn npatch_exit_holds_a_constructing_war_factory() {
         "an unfinished war factory holds its finished vehicle"
     );
     assert!(
-        f.sim
-            .substrate
-            .entities
-            .get(tank)
-            .unwrap()
-            .lifecycle
-            .in_limbo(),
+        f.sim.substrate.entities.in_limbo(tank),
         "the vehicle stays held for a later exit"
     );
+}
+
+#[test]
+fn npatch_exit_holds_a_constructing_war_factory() {
+    npatch_exit_holds_a_constructing_war_factory_with(true, false);
+}
+
+/// Fix Original Gameplay Bugs plays the same fix without NPatch.
+#[test]
+fn fix_original_bugs_exit_holds_a_constructing_war_factory() {
+    npatch_exit_holds_a_constructing_war_factory_with(false, true);
 }

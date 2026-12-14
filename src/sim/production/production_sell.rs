@@ -241,12 +241,7 @@ pub(crate) fn foot_on_sold(
         if bomb_detonates_on_sell(&sim.bombs, &sim.interner, id, rules) {
             sim.bomb_detonate(id, rules, context.registry(), context.effects());
         }
-        if !sim
-            .substrate
-            .entities
-            .get(id)
-            .is_some_and(|entity| entity.is_object_alive())
-        {
+        if !sim.substrate.entities.is_object_alive(id) {
             return true;
         }
     }
@@ -301,7 +296,7 @@ pub fn foot_can_be_sold(
     rules: &RuleSet,
     id: u64,
 ) -> bool {
-    let Some(entity) = entities.get(id) else {
+    let Some((entity, status)) = entities.get_with_status(id) else {
         return false;
     };
     if !matches!(
@@ -327,7 +322,8 @@ pub fn foot_can_be_sold(
     ) else {
         return false;
     };
-    let at = crate::sim::movement::ground_pose::object_get_coords(entity, terrain);
+    let at =
+        crate::sim::movement::ground_pose::object_get_coords(entity, status.on_bridge(), terrain);
     crate::util::native_x87::distance_3d_leptons([at.x, at.y, at.z], [dock.x, dock.y, dock.z])
         < 0x80
 }
@@ -507,7 +503,7 @@ impl SellBackGates {
         rules: &RuleSet,
         id: u64,
     ) -> Option<Self> {
-        let entity = entities.get(id)?;
+        let (entity, hot) = entities.get_with_hot(id)?;
         if entity.category() != EntityCategory::Structure {
             return None;
         }
@@ -518,7 +514,7 @@ impl SellBackGates {
             firestorm_wall: rules
                 .object(type_id)
                 .is_some_and(|object| object.firestorm_wall),
-            selling: entity.mission.effective().known() == Some(MissionType::Selling),
+            selling: hot.mission().effective().known() == Some(MissionType::Selling),
             c4: entity.building.pending_c4_detonation.pending().is_some(),
         })
     }
@@ -546,7 +542,6 @@ impl SellBackGates {
 /// sale (`UpdateRepairAndPower`, `0x0045080D` -> `0x00450813`). Nothing is
 /// left for an object that is not a building, which Sell_Back refuses
 /// before its effects.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn leave_sell_back(
     entities: &EntityStore,
     call_follow_ups: &mut crate::sim::world::CallFollowUps,
@@ -579,7 +574,7 @@ pub(crate) fn leave_sell_back(
 /// uninitialised (`vt+0xF8`) at once, with no click or refund (the branch
 /// computes Cost_Of `Type vt+0x84` and asks `0x0050B730`, and discards
 /// both). Returns whether the order was taken.
-pub(crate) fn sell_back(
+pub fn sell_back(
     sim: &mut Simulation,
     rules: &RuleSet,
     id: u64,
@@ -614,11 +609,7 @@ pub(crate) fn sell_back(
             if bomb_detonates_on_sell(&sim.bombs, &sim.interner, id, rules) {
                 sim.bomb_detonate(id, rules, registry, frame_effects);
             }
-            destroyed = !sim
-                .substrate
-                .entities
-                .get(id)
-                .is_some_and(|entity| entity.is_object_alive());
+            destroyed = !sim.substrate.entities.is_object_alive(id);
         }
         if gates.firestorm_wall && !destroyed {
             let mut context = UninitContext::new(rules).with_effects(frame_effects);
@@ -682,6 +673,7 @@ pub(crate) fn begin_selling(
     if mission_queue_exact(
         &substrate.occupancy,
         &mut substrate.entities,
+        &mut substrate.miners,
         interner,
         houses,
         terrain,
@@ -706,10 +698,10 @@ pub(crate) fn begin_selling(
     };
     let control = rules.buildup_control(type_id);
     let sell_rate = rules.ares_form().then(|| rules.buildup_sell_rate(type_id));
-    let Some(entity) = substrate.entities.get_mut(id) else {
+    let Some((entity, mission)) = substrate.entities.get_mut_with_mission(id) else {
         return;
     };
-    if entity.mission.current() != selling {
+    if mission.current() != selling {
         return;
     }
     entity.bind_building_construction_control(control);
@@ -717,10 +709,11 @@ pub(crate) fn begin_selling(
         entity.bind_building_sell_rate(sell_rate);
     }
     entity.install_building_down(route);
-    if rules.npatch_fixes() {
-        // NPatch (NPExt item 73, #2970): the sale takes the Selling mission
-        // now, but the gattling report loop would otherwise survive until
-        // stage 2's limbo.
+    // VERA improvement (`[General] StopSoldGattlingSound=`, default true) and
+    // NPatch (NPExt item 73, #2970): the sale takes the Selling mission now,
+    // so release the gattling report loop immediately instead of waiting for
+    // stage 2's limbo.
+    if rules.npatch_fixes() || rules.general.stop_sold_gattling_sound {
         gattling_stop_sale_loop(&mut substrate.entities, sounds, id);
     }
 }
@@ -760,17 +753,18 @@ pub fn player_sell_type_admits(
 /// (`0x00449512`; its owner test, House `+0x1FA`, reads a flag only the
 /// House constructor writes, 0).
 pub fn can_sell_building(sim: &Simulation, rules: &RuleSet, id: u64) -> bool {
-    let Some(entity) = sim.substrate.entities.get(id) else {
+    let Some((entity, hot)) = sim.substrate.entities.get_with_hot(id) else {
         return false;
     };
     let Some(object) = sim.object_type(entity.type_ref(), rules) else {
         return false;
     };
+    let mission = hot.mission();
     let buildup_sale = rules.has_buildup(&object.id)
         && !entity.in_construction_bstate()
-        && !entity.building_up()
+        && !entity.building_up(mission)
         && !matches!(
-            entity.mission.effective().known(),
+            mission.effective().known(),
             Some(MissionType::Selling | MissionType::Construction)
         );
     let ares = rules.ares_form();
@@ -807,18 +801,35 @@ pub(super) fn undeploys(rules: &RuleSet, object: &crate::rules::object_type::Obj
 /// UpdateAnimation's archive-less sale (`0x00451186..0x004511DF`): an
 /// `UndeploysInto=` building with no ArchiveTarget completes its pack-up at
 /// stage `0x17` only while its effective mission is Selling (4511C7..4511DD).
-pub(crate) fn archive_less_sale(
+/// Phobos' `BuildingClass_AnimationAI_SellBuildup` at `0x4511D6` replaces the
+/// stock `cmp [esi+F8], 0x17` with a BuildingType's `SellBuildupLength`
+/// (default 23); its Continue `0x4511DF` sets the ready latch and its Skip
+/// `0x4511E6` takes the ordinary path. The returned length is the stage value
+/// at which the sale becomes ready; `None` marks a sale that uses the ordinary
+/// end-of-sequence test.
+pub(crate) fn archive_less_sale_length(
     rules: &RuleSet,
     type_id: &str,
     entity: &crate::sim::game_entity::GameEntity,
-) -> bool {
-    entity.building_down() && undeploy_target(rules, type_id).is_some() && !sale_archive(entity)
+    mission: crate::sim::mission::MissionCom,
+) -> Option<i32> {
+    (entity.building_down(mission)
+        && undeploy_target(rules, type_id).is_some()
+        && !sale_archive(entity, mission))
+    .then(|| {
+        rules
+            .object(type_id)
+            .map_or(23, |object| object.sell_buildup_length(rules))
+    })
 }
 
 /// The building's ArchiveTarget (`+0x218`); the player's undeploy order
 /// stands for the click that sets one.
-fn sale_archive(entity: &crate::sim::game_entity::GameEntity) -> bool {
-    entity.archive_target().is_some() || entity.sale_is_undeploy_order()
+fn sale_archive(
+    entity: &crate::sim::game_entity::GameEntity,
+    mission: crate::sim::mission::MissionCom,
+) -> bool {
+    entity.archive_target().is_some() || entity.sale_is_undeploy_order(mission)
 }
 
 /// Sell's undeploy test (`0x0044A8DF`, `0x0044A7CF`, `0x00449CEA`): an
@@ -835,9 +846,10 @@ fn qualifying_undeploy(
     rules: &RuleSet,
     id: u64,
 ) -> bool {
-    let Some(entity) = entities.get(id) else {
+    let Some((entity, hot)) = entities.get_with_hot(id) else {
         return false;
     };
+    let mission = hot.mission();
     let Some(object) = interner.object_type(entity.type_ref(), rules) else {
         return false;
     };
@@ -848,12 +860,12 @@ fn qualifying_undeploy(
         return true;
     }
     session.rule_policy().allows_construction_yard_redeploy()
-        && sale_archive(entity)
+        && sale_archive(entity, mission)
         && construction_yard_redeploy_core_gate(
             session,
             entity,
             owner_is_human(session, houses, entity.owner())
-                || entity.sale_admitted_delegated_redeploy(),
+                || entity.sale_admitted_delegated_redeploy(mission),
         )
 }
 
@@ -900,19 +912,24 @@ pub fn sell_stage_zero(
         }
         // `0x0044A9F9..0x0044AA38`: at the building's Location, its
         // north-west cell centre (not the foundation centre).
-        let sound = sim.substrate.entities.get(id).and_then(|entity| {
-            let sound = sim
-                .object_type(entity.type_ref(), rules)?
-                .deploy_sound
-                .clone()?;
-            Some((
-                sound,
-                crate::sim::movement::ground_pose::object_location(
-                    entity,
-                    sim.map.resolved_terrain.as_ref(),
-                ),
-            ))
-        });
+        let sound = sim
+            .substrate
+            .entities
+            .get_with_status(id)
+            .and_then(|(entity, status)| {
+                let sound = sim
+                    .object_type(entity.type_ref(), rules)?
+                    .deploy_sound
+                    .clone()?;
+                Some((
+                    sound,
+                    crate::sim::movement::ground_pose::object_location(
+                        entity,
+                        status.on_bridge(),
+                        sim.map.resolved_terrain.as_ref(),
+                    ),
+                ))
+            });
         if let Some((sound, location)) = sound {
             let deploy_sound_id = sim.interner.intern(&sound);
             sim.sound_events.emit(SimSoundEvent::EntityDeployed {
@@ -923,7 +940,7 @@ pub fn sell_stage_zero(
         //44AA3D..44AA9F: only a different archived Cell with LandType5
         //and a SlaveManager enters the building arm. Blank goals stay literal.
         let recall = sim.entities().get(id).is_some_and(|building| {
-            if building.slave_manager().is_none() {
+            if sim.substrate.slave_managers.get(id).is_none() {
                 return false;
             }
             let Some(crate::sim::combat::TargetKind::Cell(x, y)) = building.archive_target() else {
@@ -1136,18 +1153,19 @@ pub(crate) fn sell_stage_one(
         spawned
     };
     let now = sim.session.binary_frame() as i32;
-    if let Some(building) = sim.substrate.entities.get_mut(id) {
-        let mut status = building.mission.handler_state();
-        if building.building_down() {
+    if let Some((building, mut hot)) = sim.substrate.entities.hot_slot_mut(id) {
+        let mission = hot.mission();
+        let mut status = mission.handler_state();
+        if building.building_down(mission) {
             // Ares 3.0 BuildingClass_Mi_Selling_Crew (1005C530, hook
             // 0x44A8A2): the building remembers that its survivors are out
             // (NoSurvivor), so its death during the pack-up spawns none.
-            if rules.ares_form() {
+            if rules.marks_sold_building_survivors_out() {
                 building.building.no_survivor.mark();
             }
-            building.begin_building_pack_up_stage_two(&mut status, now);
+            building.begin_building_pack_up_stage_two(hot.stage_mut(), mission, &mut status, now);
         }
-        building.mission.set_handler_state(status);
+        hot.mission_mut().set_handler_state(status);
     }
     spawned
 }
@@ -1166,10 +1184,14 @@ fn sale_survivors(
     id: u64,
     frame_effects: &mut FrameEffects<'_>,
 ) -> bool {
-    let Some((skip, cells)) = sim.substrate.entities.get(id).and_then(|entity| {
-        let object = sim.object_type(entity.type_ref(), rules)?;
-        Some((
-            sale_archive(entity) && undeploys(rules, object),
+    let Some((skip, cells)) =
+        sim.substrate
+            .entities
+            .get_with_hot(id)
+            .and_then(|(entity, hot)| {
+                let object = sim.object_type(entity.type_ref(), rules)?;
+                Some((
+                    sale_archive(entity, hot.mission()) && undeploys(rules, object),
             crate::sim::crew_survival::foundation_cells(
                 entity.position.rx(),
                 entity.position.ry(),
@@ -1217,7 +1239,8 @@ fn sale_survivors(
 /// SellSound=` unless the building converts, then the type's
 /// `PackupSound=`, both at its Location (`VocClass::PlayAt @ 0x007509E0`). An
 /// `UndeploysInto=` type on a 1x1 foundation plays neither (`vt+0x80`,
-/// `0x00465D40`).
+/// `0x00465D40`); Phobos `ConsideredVehicle=` replaces that answer, so the
+/// gate reads [`crate::rules::object_type::ObjectType::is_1x1_with_undeploy`].
 fn sale_sounds(
     entities: &EntityStore,
     interner: &StringInterner,
@@ -1232,7 +1255,7 @@ fn sale_sounds(
         Some((
             entity.owner(),
             entity.position,
-            undeploys(rules, object) && object.foundation.dimensions() == (1, 1),
+            object.is_1x1_with_undeploy(),
             object.packup_sound.as_deref(),
         ))
     }) else {
@@ -1323,12 +1346,7 @@ pub(crate) fn sell_complete(
         if bomb_detonates_on_sell(&sim.bombs, &sim.interner, id, rules) {
             sim.bomb_detonate(id, rules, registry, context.effects());
         }
-        if !sim
-            .substrate
-            .entities
-            .get(id)
-            .is_some_and(|entity| entity.is_object_alive())
-        {
+        if !sim.substrate.entities.is_object_alive(id) {
             return false;
         }
     }
@@ -1387,8 +1405,8 @@ pub fn sell_building_now_for_test(sim: &mut Simulation, rules: &RuleSet, id: u64
     ) || sim
         .substrate
         .entities
-        .get(id)
-        .is_none_or(|building| !building.building_down())
+        .get_with_hot(id)
+        .is_none_or(|(building, hot)| !building.building_down(hot.mission()))
     {
         return false;
     }
@@ -1440,8 +1458,8 @@ pub fn sell_building_now_for_test(sim: &mut Simulation, rules: &RuleSet, id: u64
     if sim
         .substrate
         .entities
-        .get(id)
-        .is_none_or(|building| building.mission.handler_state() < 2)
+        .mission(id)
+        .is_none_or(|mission| mission.handler_state() < 2)
     {
         return false;
     }
@@ -1453,4 +1471,83 @@ pub fn sell_building_now_for_test(sim: &mut Simulation, rules: &RuleSet, id: u64
         &mut crate::sim::world::FrameEffects::default(),
     );
     true
+}
+
+#[cfg(all(test, tests_sim_production))]
+mod considered_vehicle_sale_sound_tests {
+    use super::sale_sounds;
+    use crate::map::entities::EntityCategory;
+    use crate::rules::ini_parser::IniFile;
+    use crate::rules::ruleset::RuleSet;
+    use crate::sim::game_entity::GameEntity;
+    use crate::sim::world::Simulation;
+
+    fn rules() -> RuleSet {
+        let ini = IniFile::from_str(
+            "[General]\nPhobos=yes\n\
+             [AudioVisual]\nSellSound=SELL\n\
+             [BuildingTypes]\n0=YESBLD\n1=NOBLD\n\
+             [VehicleTypes]\n0=TANK\n\
+             [YESBLD]\nStrength=750\nPackupSound=PACK\n\
+             ConsideredVehicle=yes\n\
+             [NOBLD]\nStrength=750\nPackupSound=PACK\n\
+             UndeploysInto=TANK\nConsideredVehicle=no\n\
+             [TANK]\nStrength=100\n",
+        );
+        let art = IniFile::from_str("[YESBLD]\nFoundation=2x2\n[NOBLD]\nFoundation=1x1\n");
+        RuleSet::from_ini_with_fixed_art_and_sounds_for_test(&ini, &art, &["SELL", "PACK"])
+            .expect("rules read")
+    }
+
+    fn insert(sim: &mut Simulation, id: u64, type_id: &str) {
+        let owner = sim.intern("me");
+        let mut entity = GameEntity::test_default_of_category(
+            id,
+            type_id,
+            "me",
+            10,
+            10,
+            EntityCategory::Structure,
+        );
+        entity.set_owner_for_test(owner);
+        entity.set_type_ref_for_test(sim.intern(type_id));
+        sim.substrate.entities.insert(entity);
+    }
+
+    /// Sell's stage-1 sound block (`0x0044A7A9..0x0044A899`) reads
+    /// `0x00465D40`: a considered vehicle plays neither sound, and
+    /// `ConsideredVehicle=no` restores the stock non-vehicle path.
+    #[test]
+    fn considered_vehicle_controls_sale_sounds() {
+        let rules = rules();
+        let mut yes = Simulation::new();
+        insert(&mut yes, 1, "YESBLD");
+        sale_sounds(
+            &yes.substrate.entities,
+            &yes.interner,
+            &yes.session,
+            &mut yes.sound_events,
+            &yes.houses,
+            &rules,
+            1,
+        );
+        assert_eq!(yes.sound_events.iter().count(), 0);
+
+        let mut no = Simulation::new();
+        insert(&mut no, 1, "NOBLD");
+        sale_sounds(
+            &no.substrate.entities,
+            &no.interner,
+            &no.session,
+            &mut no.sound_events,
+            &no.houses,
+            &rules,
+            1,
+        );
+        assert_eq!(
+            no.sound_events.iter().count(),
+            1,
+            "the pack-up sound plays once, without the sell sound"
+        );
+    }
 }

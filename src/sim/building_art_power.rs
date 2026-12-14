@@ -78,14 +78,14 @@ fn create_power_slot(
     slot: u8,
     rules: &RuleSet,
 ) {
-    let Some(entity) = substrate.entities.get(id) else {
+    let Some((entity, core)) = substrate.entities.get_with_core(id) else {
         return;
     };
     let Some(object) = interner.object_type(entity.type_ref(), rules) else {
         return;
     };
     let damaged = requested_damage_state(
-        entity.health,
+        core.health(),
         object.strength,
         rules.general.condition_yellow,
     );
@@ -361,17 +361,26 @@ pub(crate) fn apply_building_anim_power(
 
 impl Simulation {
     /// The building anim power policy's `Powered=` test (`0x004467D0`,
-    /// `0x00451A54`, `0x00454BF7`). Ares 3.0 BuildingClass_Place_NeedsEngineer
-    /// 100143C0 (hook `0x004467D6`), _PlayAnim_NeedsEngineer 10014400
-    /// (`0x00451A54`) and _UpdatePowered_NeedsEngineer 100145F0
-    /// (`0x00454BF7`) also count a `NeedsEngineer=` building no engineer has
-    /// entered (`+0x6CC`).
+    /// `0x00451A54`, `0x00454BF7`).
+    ///
+    /// VERA improvement (`[General] PauseUncapturedTechAnims=`, default true)
+    /// and Ares 3.0 `BuildingClass_Place_NeedsEngineer` (`100143C0`, hook
+    /// `0x004467D6`), `_PlayAnim_NeedsEngineer` (`10014400`, `0x00451A54`) and
+    /// `_UpdatePowered_NeedsEngineer` (`100145F0`, `0x00454BF7`): an
+    /// unengineered `NeedsEngineer=` building (`+0x6CC` clear) pauses its
+    /// powered active anims (e.g. `CAOILD`'s pump) at opening and on damage
+    /// replacement until captured, without skipping anim allocation or shifting
+    /// entity IDs. Yields to `NPatch=yes` (where `#2971` keeps passive tech
+    /// buildings idle while letting real-house openings run unpaused); setting
+    /// `PauseUncapturedTechAnims=no` runs gamemd's path unchanged (unless Ares
+    /// is on).
     pub(crate) fn anim_power_policy(
         object: &crate::rules::object_type::ObjectType,
         entity: &crate::sim::game_entity::GameEntity,
         rules: &RuleSet,
     ) -> bool {
-        if rules.ares_form()
+        if (rules.ares_form()
+            || (rules.general.pause_uncaptured_tech_anims && !rules.npatch_fixes()))
             && object.needs_engineer
             && !entity.building.building_has_engineer.is_set()
         {
@@ -625,9 +634,18 @@ mod tests {
         );
         entity.set_type_ref_for_test(sim.interner.intern("B"));
         entity.set_owner_for_test(sim.interner.intern("A"));
-        entity.health.set_for_test(current);
-        entity.lifecycle.set_in_limbo_for_test(false);
         sim.substrate.entities.insert(entity);
+        sim.substrate
+            .entities
+            .health_mut_for_test(id)
+            .unwrap()
+            .set_for_test(current);
+        sim.substrate
+            .entities
+            .status_mut_for_test(id)
+            .unwrap()
+            .lifecycle_mut_for_test()
+            .set_in_limbo_for_test(false);
         (sim, id)
     }
 
@@ -696,7 +714,7 @@ mod tests {
             entry.is_anim_delayed_fire = i.delayed;
             let (mut sim, id) = building(i.current);
             let damaged = requested_damage_state(
-                sim.entities().get(id).unwrap().health,
+                sim.entities().health(id).unwrap(),
                 i.strength,
                 rules.general.condition_yellow,
             );
@@ -844,13 +862,24 @@ mod tests {
         }
     }
 
-    /// Ares 100143C0 (hook 0x4467D6): an unpowered-type `NeedsEngineer=`
-    /// building opens with its powered anims paused until an engineer
-    /// enters; stock leaves them running.
+    /// VERA improvement (`[General] PauseUncapturedTechAnims=`, default true)
+    /// and Ares 100143C0 (hook 0x4467D6): an unpowered-type `NeedsEngineer=`
+    /// building opens with its powered anims paused until an engineer enters;
+    /// explicit `PauseUncapturedTechAnims=no` leaves stock running unpaused.
     #[test]
     fn needs_engineer_opening_pauses_until_engineered() {
-        let rules = rules(100, "NeedsEngineer=yes");
+        let mut rules = rules(100, "NeedsEngineer=yes");
         let (mut sim, id) = building(100);
+        let neutral = sim.interner.intern("A");
+        let americans = sim.interner.intern("Americans");
+        sim.houses
+            .register(crate::sim::house_state::HouseState::new(
+                neutral, 0, None, false, 0, 10,
+            ));
+        sim.houses
+            .register(crate::sim::house_state::HouseState::new(
+                americans, 1, None, true, 0, 10,
+            ));
         sim.grand_opening(
             id,
             false,
@@ -860,7 +889,46 @@ mod tests {
             &mut crate::sim::world::FrameEffects::default(),
         );
         let anim = sim.entities().get(id).unwrap().building_art.anim_slots[3].unwrap();
-        assert_eq!(sim.anim(anim).unwrap().runtime().paused, rules.ares_form());
+        assert!(
+            sim.anim(anim).unwrap().runtime().paused,
+            "default PauseUncapturedTechAnims pauses unengineered opening anim"
+        );
+        // Capturing/owner change sets HasEngineer and resumes the paused anim.
+        sim.change_owner_with_rules(
+            id,
+            americans,
+            &rules,
+            None,
+            &mut crate::sim::world::FrameEffects::default(),
+        );
+        assert!(
+            !sim.anim(anim).unwrap().runtime().paused,
+            "capture resumes the powered opening anim"
+        );
+
+        // Explicit `PauseUncapturedTechAnims=no` runs gamemd's path unchanged
+        // (unpaused in stock, still paused under Ares).
+        rules.general.pause_uncaptured_tech_anims = false;
+        let (mut stock_sim, stock_id) = building(100);
+        stock_sim.grand_opening(
+            stock_id,
+            false,
+            true,
+            &rules,
+            None,
+            &mut crate::sim::world::FrameEffects::default(),
+        );
+        let stock_anim = stock_sim
+            .entities()
+            .get(stock_id)
+            .unwrap()
+            .building_art
+            .anim_slots[3]
+            .unwrap();
+        assert_eq!(
+            stock_sim.anim(stock_anim).unwrap().runtime().paused,
+            rules.ares_form()
+        );
     }
 
     #[test]
@@ -1068,9 +1136,8 @@ mod tests {
             // building's last operational sample does not change.
             sim.substrate
                 .entities
-                .get_mut(id)
+                .health_mut_for_test(id)
                 .unwrap()
-                .health
                 .set_for_test(rules.object(name).unwrap().strength / 4);
             crate::sim::building_art::refresh_building_damage_state(
                 sim.object_placement_scope_depth(),
@@ -1118,9 +1185,8 @@ mod tests {
             assert_motion(&mut sim, &rules, id, slots, false, "restored power");
             sim.substrate
                 .entities
-                .get_mut(id)
+                .health_mut_for_test(id)
                 .unwrap()
-                .health
                 .set_for_test(rules.object(name).unwrap().strength);
             crate::sim::building_art::refresh_building_damage_state(
                 sim.object_placement_scope_depth(),
@@ -1190,7 +1256,7 @@ mod tests {
             entry.building_anim_power[10].powered_special = true;
             let (mut sim, id) = building(current);
             let damaged = requested_damage_state(
-                sim.entities().get(id).unwrap().health,
+                sim.entities().health(id).unwrap(),
                 100,
                 rules.general.condition_yellow,
             );

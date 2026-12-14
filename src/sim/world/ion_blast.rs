@@ -42,7 +42,6 @@ use crate::sim::rocking::ion_blast;
 use crate::sim::scenario_session::ScenarioSession;
 use crate::sim::world::sim_state_access::effective_shared_cell_dummy;
 use crate::sim::world::trigger_camera::trigger_waypoint_ground_coord;
-use crate::util::forked::Forked;
 use serde::{Deserialize, Serialize};
 use std::hash::{Hash, Hasher};
 
@@ -61,7 +60,7 @@ pub(crate) struct IonBlast {
 
 /// The live IonBlastClass vector, in constructor order.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct IonBlasts(Vec<IonBlast>);
+pub struct IonBlasts(Vec<IonBlast>);
 
 /// Dominator ripples between installed worlds. A live world advances them
 /// in Logic (55B64B); the load dialog and shell never visit that pass.
@@ -113,12 +112,12 @@ pub(super) fn save<S: serde::Serializer>(
 }
 pub(super) fn load<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
-) -> Result<Forked<IonBlasts>, D::Error> {
+) -> Result<IonBlasts, D::Error> {
     // A file supplies the same pending damage that save writes. A visual
     // ripple can return only from the live world's RetainedDominatorRipples.
     let mut blasts = Vec::<IonBlast>::deserialize(deserializer)?;
     blasts.retain(|blast| !blast.skip_forces);
-    Ok(Forked::new(IonBlasts(blasts)))
+    Ok(IonBlasts(blasts))
 }
 
 impl Simulation {
@@ -489,31 +488,35 @@ fn apply_ion_blast_forces(
             while let Some(id) = current {
                 //53CE85/53CE91 tests WhatAmI: Infantry523340=15,
                 //Unit746E20=1; Aircraft41C180=2 is excluded.
-                if let Some(entity) = entities.get(id)
+                if let Some((entity, status)) = entities.get_with_status(id)
                     && matches!(
                         entity.category(),
                         crate::map::entities::EntityCategory::Unit
                             | crate::map::entities::EntityCategory::Infantry
                     )
                 {
-                    let p = ground_pose::object_location(entity, resolved_terrain);
+                    let p =
+                        ground_pose::object_location(entity, status.on_bridge(), resolved_terrain);
                     let position = [p.x, p.y, p.z];
                     let radius = ion_blast::projected_radius(blast.coord, position);
                     if radius < 256 {
                         let sample = RippleFrames::shared().force_sample(blast.frame, radius);
-                        let facing = entity.body_facing_current(binary_frame);
+                        let facing = entities.body_facing_current(id, binary_frame).unwrap_or(0);
                         let loaded = interner
                             .type_handle(entity.type_ref(), rules)
                             .is_some_and(|handle| rules.object_has_loaded_voxel(handle));
-                        let entity = entities.get_mut(id).unwrap();
                         //53CF56..53CF7F occurs BEFORE the loaded-VXL gate.
+                        if sample > 0 {
+                            entities.lift_by_ion_blast(
+                                id,
+                                (spiral_point(i32::from(sample)).1 as i8).wrapping_mul(2),
+                            );
+                        }
+                        let entity = entities.get_mut(id).unwrap();
                         if sample > 0 {
                             entity
                                 .foot_speed
                                 .set_speed_fraction(crate::util::fixed_math::SIM_ZERO);
-                            entity.lift_by_ion_blast(
-                                (spiral_point(i32::from(sample)).1 as i8).wrapping_mul(2),
-                            );
                         }
                         if sample >= 0 && loaded {
                             ion_blast::apply(

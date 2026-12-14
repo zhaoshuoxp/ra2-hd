@@ -21,7 +21,7 @@ use crate::ui::chat_translation::{ChatLanguage, ChatReply};
 use serde_json::Value;
 use serde_json::json;
 
-pub(super) enum MapIo {
+pub enum MapIo {
     OfficialRulesPack {
         pin: Box<crate::rules::room_inis::OfficialRuleset>,
         mode: String,
@@ -71,7 +71,7 @@ pub(super) enum MapIo {
     },
 }
 
-pub(super) enum Request {
+pub enum Request {
     Map {
         transfer: u64,
         active: std::sync::Weak<()>,
@@ -109,6 +109,11 @@ pub(super) enum Request {
     /// place of `/v1/sessions`. Polling starts with the first event.
     AdoptSession {
         token: String,
+        /// `[Relay] Cursor` (docs/en/spawn.md "Online rooms"): where the
+        /// launcher's reading of the session's events ended. A new launch
+        /// reads the events after it, so history the lobby dropped before the
+        /// launch never fails its reads.
+        cursor: u64,
         /// A returning player's match and the end of its event history; the
         /// `timing_confirmed` before it belongs to the process that left.
         resume: Option<(String, u64)>,
@@ -139,7 +144,7 @@ pub(super) enum Request {
 
 /// How a sign-in proves its name (docs/en/lobby-protocol.md "Accounts"). It
 /// holds a password or a remembered sign-in, so it has no Debug.
-pub(super) enum Credential {
+pub enum Credential {
     /// No password: a guest, or `name_claimed` for an account's name.
     Guest,
     /// A name assigned by Play as Guest, which may be replaced on a collision.
@@ -312,7 +317,7 @@ fn queue_arrivals(
     }
 }
 
-pub(super) enum Response {
+pub enum Response {
     OfficialRulesPack {
         transfer: u64,
         pin: Box<crate::rules::room_inis::OfficialRuleset>,
@@ -434,7 +439,7 @@ pub(super) enum Response {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum TranslateFailure {
+pub enum TranslateFailure {
     /// No translator, model failure, budget or limit: try again later.
     Unavailable,
     /// The lobby refused this line or language (400).
@@ -442,8 +447,7 @@ pub(super) enum TranslateFailure {
 }
 
 const MAX_BODY_BYTES: u64 = 1024 * 1024;
-pub(super) const USER_AGENT: &str =
-    concat!("VERA20k/", env!("CARGO_PKG_VERSION"), " multiplayer-client");
+pub(super) use crate::app::lobby_http::USER_AGENT;
 // The server retains1024 events and returns at most256 at a time. Permit
 // concurrent arrivals too, but never release cleanup on a partial history.
 const MAX_CLEANUP_DRAIN_BATCHES: usize = 8;
@@ -461,13 +465,13 @@ const LOBBY_LOST_POLLS: u8 = 6;
 /// too, since a browser cannot set the User-Agent released games name it in.
 /// The browser's gateway forwards only the headers it lists
 /// (tools/wasm/gateway/server.mjs).
-fn sign_in_headers(changes: &str) -> [(&'static str, String); 7] {
+fn sign_in_headers(build_version: &str, changes: &str) -> [(&'static str, String); 7] {
     [
-        ("Vera-Version", env!("CARGO_PKG_VERSION").to_owned()),
         (
-            "Vera-Build",
-            crate::app::shell_network_setup::agreement::version(),
+            "Vera-Version",
+            crate::app::lobby_http::CLIENT_VERSION.to_owned(),
         ),
+        ("Vera-Build", build_version.to_owned()),
         ("Vera-Quick-Match", "1".to_owned()),
         ("Vera-Host-Handover", "1".to_owned()),
         ("Vera-Watch-AI", "1".to_owned()),
@@ -590,7 +594,7 @@ fn plain_message(value: Option<&Value>) -> Option<String> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum CommandFailure {
+pub enum CommandFailure {
     Retryable,
     Rejected(u32),
     AlreadyFinished,
@@ -604,7 +608,7 @@ pub(super) enum CommandFailure {
 }
 
 impl CommandFailure {
-    pub(super) fn wol_code(self) -> u32 {
+    pub fn wol_code(self) -> u32 {
         match self {
             Self::Rejected(code) => code,
             _ => 0x8000_4005,
@@ -627,7 +631,7 @@ impl RequestFailure {
             // The host kicked this player from the room within five minutes.
             Some("room_kept_out") if status == 403 => Self::ChannelRejected {
                 status,
-                code: crate::app::shell_wol::lobby::KEPT_OUT_JOIN_ERROR,
+                code: crate::app::services_protocol::KEPT_OUT_JOIN_ERROR,
             },
             Some("room_full") if status == 409 => Self::ChannelRejected {
                 status,
@@ -635,7 +639,7 @@ impl RequestFailure {
             },
             Some("name_unavailable") if status == 409 => Self::ChannelRejected {
                 status,
-                code: crate::app::shell_wol::lobby::ROOM_NAME_TAKEN,
+                code: crate::app::services_protocol::ROOM_NAME_TAKEN,
             },
             Some("room_unavailable") if status == 409 => Self::ChannelRejected {
                 status,
@@ -647,7 +651,7 @@ impl RequestFailure {
             // (docs/en/lobby-protocol.md "Watching").
             Some("watchers_full") if status == 409 => Self::ChannelRejected {
                 status,
-                code: crate::app::shell_wol::lobby::WATCHERS_FULL,
+                code: crate::app::services_protocol::WATCHERS_FULL,
             },
             Some("invalid_options") if status == 400 => Self::InvalidOptions,
             Some("stale_revision") if status == 409 => Self::StaleRevision,
@@ -735,12 +739,12 @@ impl RequestFailure {
             Self::AlreadyFinished if operation == "finish" => CommandFailure::AlreadyFinished,
             // `watch` of a match that ended or that this player may not watch.
             Self::AlreadyFinished if operation == "watch" => {
-                CommandFailure::Rejected(crate::app::shell_wol::lobby::WATCH_UNKNOWN_MATCH)
+                CommandFailure::Rejected(crate::app::services_protocol::WATCH_UNKNOWN_MATCH)
             }
             // Only a refused `watch` says why; other commands get the plain
             // refusal below.
             Self::MatchActive if operation == "watch" => {
-                CommandFailure::Rejected(crate::app::shell_wol::lobby::WATCH_MATCH_ACTIVE)
+                CommandFailure::Rejected(crate::app::services_protocol::WATCH_MATCH_ACTIVE)
             }
             Self::ChannelRejected { code, .. } => CommandFailure::Rejected(*code),
             Self::InvalidOptions => CommandFailure::InvalidOptions,
@@ -769,6 +773,7 @@ impl RequestFailure {
 
 struct Client {
     stopping: Arc<AtomicBool>,
+    build_version: String,
     #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
     agent: ureq::Agent,
     #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
@@ -787,6 +792,9 @@ struct Client {
     active_match: Option<String>,
     /// The bearer came from an external launcher, not `/v1/sessions`.
     spawned: bool,
+    /// What starts this worker's command request IDs: empty for its own
+    /// session, else one this process drew ([`spawned_request_prefix`]).
+    request_prefix: String,
     /// The adopted bearer is a watcher's: no polling of its own and no
     /// commands, only `Request::PollEvents`.
     watching: bool,
@@ -796,6 +804,11 @@ struct Client {
     /// The lobby stopped answering and the player was told the connection
     /// was lost: no more polls; the next sign-in logs this bearer out first.
     abandoned: bool,
+    /// The lobby dropped this session's relay probes (`relay_probes_cleared`,
+    /// docs/en/lobby-protocol.md "Relay probes"): its probe scheduler times
+    /// the relays again.
+    #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
+    probes_cleared: bool,
 }
 
 /// A watcher's renewal poll the match service refused for good: its match
@@ -804,6 +817,27 @@ struct Client {
 fn watch_renewal_refused(error: &RequestFailure) -> bool {
     let status = error.status();
     (400..500).contains(&status) && !matches!(status, 408 | 429)
+}
+
+/// A spawned game's request ID prefix (docs/en/spawn.md "Online rooms"). It
+/// shares its launcher's session, whose lobby keeps the last 256 request IDs:
+/// one used again for the same command is answered without acting, and for
+/// another refused (409 `request_conflict`). Each game numbers its commands
+/// from 1, so each process draws its own prefix.
+fn spawned_request_prefix() -> String {
+    let mut bytes = [0u8; 8];
+    if getrandom::fill(&mut bytes).is_err() {
+        // No system randomness: the clock still parts two games, which a
+        // launcher starts seconds apart at least.
+        use crate::util::time::{SystemTime, UNIX_EPOCH};
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        bytes = (nanos as u64).to_le_bytes();
+    }
+    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    format!("g{hex}-")
 }
 
 fn decode_session(value: Value, requested_nickname: &str) -> Result<Session, RequestFailure> {
@@ -832,6 +866,7 @@ impl Client {
     /// A client on its transport before any sign-in.
     fn new(
         stopping: Arc<AtomicBool>,
+        build_version: String,
         #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
         agent: ureq::Agent,
         #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
@@ -841,6 +876,7 @@ impl Client {
     ) -> Self {
         Self {
             stopping,
+            build_version,
             #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
             agent,
             #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
@@ -852,9 +888,12 @@ impl Client {
             changes: String::new(),
             active_match: None,
             spawned: false,
+            request_prefix: String::new(),
             watching: false,
             watch_refused: false,
             abandoned: false,
+            #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
+            probes_cleared: false,
         }
     }
 
@@ -863,6 +902,7 @@ impl Client {
     fn sibling(&self) -> Self {
         Self::new(
             Arc::clone(&self.stopping),
+            self.build_version.clone(),
             #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
             self.agent.clone(),
             #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
@@ -872,12 +912,20 @@ impl Client {
         )
     }
 
-    fn adopt_session(&mut self, token: String, resume: Option<(String, u64)>, watch: bool) {
+    fn adopt_session(
+        &mut self,
+        token: String,
+        cursor: u64,
+        resume: Option<(String, u64)>,
+        watch: bool,
+    ) {
         self.token = Some(token);
-        let (active_match, cursor) = resume.map_or((None, 0), |(id, cursor)| (Some(id), cursor));
+        let (active_match, cursor) =
+            resume.map_or((None, cursor), |(id, cursor)| (Some(id), cursor));
         self.cursor = cursor;
         self.active_match = active_match;
         self.spawned = true;
+        self.request_prefix = spawned_request_prefix();
         self.watching = watch;
     }
 
@@ -941,6 +989,15 @@ impl Client {
         // Each event stays on the same FIFO until the UI may pump messages;
         // emitting one batch would force the consumer to duplicate its tail.
         for event in batch.events {
+            // The probe scheduler's alone (relay_probes.rs); a launcher's
+            // session the game adopted is the launcher's to probe again.
+            if event.kind == "relay_probes_cleared" {
+                #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
+                {
+                    self.probes_cleared = true;
+                }
+                continue;
+            }
             output
                 .send(Response::Event(event))
                 .map_err(|_| RequestFailure::Status(0))?;
@@ -971,7 +1028,7 @@ impl Client {
                 // game does not say so, and its gateway would not forward it
                 // (FORWARDED_HEADERS), so its matches stay on one relay.
                 request = request.header("Vera-Relay-Federation", "1");
-                for (name, value) in sign_in_headers(&self.changes) {
+                for (name, value) in sign_in_headers(&self.build_version, &self.changes) {
                     request = request.header(name, value);
                 }
             }
@@ -1044,6 +1101,7 @@ fn spawn_translator(client: &Client, output: &Sender<Response>) -> Option<Sender
 #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
 pub(super) fn run(
     base: String,
+    build_version: String,
     input: Receiver<Request>,
     output: Sender<Response>,
     stopping: Arc<AtomicBool>,
@@ -1055,7 +1113,7 @@ pub(super) fn run(
         .http_status_as_error(false)
         .timeout_global(Some(Duration::from_secs(12)))
         .build();
-    let client = Client::new(stopping, config.into(), base);
+    let client = Client::new(stopping, build_version, config.into(), base);
     let translator = spawn_translator(&client, &output);
     run_loop(client, input, output, translator);
 }
@@ -1076,7 +1134,7 @@ macro_rules! platform_await {
     };
 }
 
-mod map_io;
+pub mod map_io;
 
 macro_rules! serial_driver {
     ($($asynchronous:tt)?) => {
@@ -1166,7 +1224,9 @@ macro_rules! serial_driver {
             error,
             RequestFailure::Status(401) | RequestFailure::LostCursor
         ) {
-            if error == RequestFailure::LostCursor && self.token.is_some() {
+            // A launcher's bearer is the launcher's to log out: its own reads
+            // may still hold the session.
+            if error == RequestFailure::LostCursor && self.token.is_some() && !self.spawned {
                 // The bearer still owns this guest name, even though its
                 // event history cannot be replayed. Ordinary logout accepts
                 // an expired cursor and retires only this session. If the
@@ -1296,6 +1356,8 @@ macro_rules! serial_driver {
     let stopping = Arc::clone(&client.stopping);
     #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
     let mut streams = stream::Streams::new(&client.base);
+    #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
+    let mut probes = relay_probes::ProbeScheduler::new();
     let mut failed_polls = 0_u8;
     let mut refresh_failed = false;
     let mut maps: Option<map_io::Worker> = None;
@@ -1321,6 +1383,8 @@ macro_rules! serial_driver {
         }
         if matches!(&request, Some(Request::Abandon | Request::OpenSession { .. } | Request::Command { operation: "logout", .. })) {
             maps = None;
+            #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
+            probes.reset();
         }
         match request {
             Some(Request::Map { transfer, active, io, completed }) => {
@@ -1362,6 +1426,8 @@ macro_rules! serial_driver {
                     Ok(session) => {
                         client.token = Some(session.token);
                         failed_polls = 0;
+                        #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
+                        probes.on_sign_in(&client, &session.features);
                         if output
                             .send(Response::Authenticated {
                                 attempt,
@@ -1401,10 +1467,17 @@ macro_rules! serial_driver {
                 }
             }
             Some(Request::Abandon) => client.abandoned = client.token.is_some(),
-            Some(Request::HoldMatch(match_id)) => client.active_match = match_id,
-            Some(Request::AdoptSession { token, resume, watch }) => {
+            Some(Request::HoldMatch(match_id)) => {
+                #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
+                probes.on_hold_match(match_id.is_some());
+                client.active_match = match_id;
+            }
+            Some(Request::AdoptSession { token, cursor, resume, watch }) => {
                 if client.token.is_none() {
-                    client.adopt_session(token, resume, watch);
+                    // The launcher probes its own session (relay_probes.rs).
+                    #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
+                    probes.reset();
+                    client.adopt_session(token, cursor, resume, watch);
                     failed_polls = 0;
                 }
             }
@@ -1461,7 +1534,7 @@ macro_rules! serial_driver {
                     let _ = output.send(Response::CommandCompleted { id, operation });
                     continue;
                 }
-                let body = json!({"request_id":id.to_string(),"after":client.cursor,"operation":operation,"payload":payload});
+                let body = json!({"request_id":format!("{}{id}", client.request_prefix),"after":client.cursor,"operation":operation,"payload":payload});
                 let mut response = platform_await!(client.request("/v1/commands", Some(&body)));
                 if response == Err(RequestFailure::Status(0)) {
                     response = platform_await!(client.request("/v1/commands", Some(&body)));
@@ -1534,6 +1607,8 @@ macro_rules! serial_driver {
             None => {}
         }
         #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
+        probes.poll(&mut client, &output);
+        #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
         let streaming = {
             while let Some(frame) = streams.next(client.stream_bearer()) {
                 // A bad frame ends the stream; the next poll asks again.
@@ -1544,6 +1619,7 @@ macro_rules! serial_driver {
             streams.open(client.stream_bearer(), client.cursor, &stopping);
             // A stream that is up is a lobby that answers.
             if streams.live() && failed_polls > 0 {
+                probes.on_poll_recovered();
                 client.poll_finished(Ok(()), &mut failed_polls, &output);
             }
             streams.live()
@@ -1559,8 +1635,16 @@ macro_rules! serial_driver {
             let result = platform_await!(client
                 .request(&format!("/v1/events?after={}", client.cursor), None))
                 .and_then(|value| client.batch(value, &output));
+            #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
+            let had_poll_failure = failed_polls > 0;
             next_poll = Instant::now() + platform_await!(client.poll_finished(result, &mut failed_polls, &output));
+            #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
+            if had_poll_failure && failed_polls == 0 {
+                probes.on_poll_recovered();
+            }
         }
+        #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
+        probes.advance(&mut client, streaming, failed_polls);
     }
         }
     };
@@ -1595,14 +1679,16 @@ async fn next_request<T>(input: &Receiver<T>) -> Result<Option<T>, ()> {
 #[cfg(all(feature = "wasm-net", target_arch = "wasm32", target_os = "unknown"))]
 mod browser;
 #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
+mod relay_probes;
+#[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
 mod stream;
 #[cfg(all(feature = "wasm-net", target_arch = "wasm32", target_os = "unknown"))]
 pub(super) use browser::{RequestOwner, start as start_browser};
 
 #[cfg(all(feature = "wasm-net", target_arch = "wasm32", target_os = "unknown"))]
-pub(in crate::app::shell_wol) use browser::browser_stats;
+pub use browser::browser_stats;
 
-#[cfg(all(test, tests_app))]
+#[cfg(all(test, tests_app_services))]
 mod tests {
     use super::*;
 
@@ -1628,6 +1714,7 @@ mod tests {
     fn test_client() -> Client {
         Client::new(
             Arc::new(AtomicBool::new(false)),
+            "test-build".into(),
             ureq::Agent::new_with_defaults(),
             String::new(),
         )
@@ -1663,12 +1750,12 @@ mod tests {
         let kept_out = RequestFailure::response(403, br#"{"error":{"code":"room_kept_out"}}"#);
         assert_eq!(
             kept_out.command_failure("join"),
-            CommandFailure::Rejected(crate::app::shell_wol::lobby::KEPT_OUT_JOIN_ERROR)
+            CommandFailure::Rejected(crate::app::services_protocol::KEPT_OUT_JOIN_ERROR)
         );
         let taken = RequestFailure::response(409, br#"{"error":{"code":"name_unavailable"}}"#);
         assert_eq!(
             taken.command_failure("create"),
-            CommandFailure::Rejected(crate::app::shell_wol::lobby::ROOM_NAME_TAKEN)
+            CommandFailure::Rejected(crate::app::services_protocol::ROOM_NAME_TAKEN)
         );
         let full = RequestFailure::response(409, br#"{"error":{"code":"room_full"}}"#);
         assert_eq!(
@@ -1826,7 +1913,7 @@ mod tests {
         let stopping = Arc::new(AtomicBool::new(false));
         let worker = {
             let stopping = Arc::clone(&stopping);
-            std::thread::spawn(move || run(base, input, output, stopping))
+            std::thread::spawn(move || run(base, "test-build".into(), input, output, stopping))
         };
         let next = || responses.recv_timeout(Duration::from_secs(10)).unwrap();
         let sign_in = |attempt| Request::OpenSession {
@@ -1985,5 +2072,235 @@ mod tests {
         };
         assert_eq!(event.kind, "relay_renewed");
         assert_eq!(event.payload["match_id"], id);
+    }
+
+    /// docs/en/spawn.md "Online rooms": a game reads its launcher's session
+    /// on from the launcher's cursor, or from a resumed match's, and numbers
+    /// its commands apart from the launcher's and from every other game's.
+    #[test]
+    fn an_adopted_session_reads_on_from_the_launchers_cursor_with_its_own_request_ids() {
+        let mut client = test_client();
+        client.adopt_session("synthetic-test-session".into(), 4096, None, false);
+        assert_eq!(client.cursor, 4096);
+        assert!(client.active_match.is_none());
+        let prefix = client.request_prefix.clone();
+        assert!(
+            prefix.len() == 18
+                && prefix.starts_with('g')
+                && prefix.ends_with('-')
+                && prefix[1..17].bytes().all(|byte| byte.is_ascii_hexdigit()),
+            "{prefix}"
+        );
+        let mut resumed = test_client();
+        let resume = Some(("11111111-1111-1111-1111-111111111111".to_owned(), 30));
+        resumed.adopt_session("synthetic-test-session".into(), 4096, resume, false);
+        assert_eq!(resumed.cursor, 30);
+        assert_ne!(resumed.request_prefix, prefix);
+        // A session of its own keeps numbering its commands from 1.
+        assert!(test_client().request_prefix.is_empty());
+
+        let (address, lobby) = local_lobby(|head, _| match request_path(head) {
+            "/v1/commands" | "/v1/events?after=4096" => (200, json!({"cursor":4096,"events":[]})),
+            _ => (404, json!({})),
+        });
+        let (requests, input) = std::sync::mpsc::channel();
+        let (output, responses) = std::sync::mpsc::channel();
+        let stopping = Arc::new(AtomicBool::new(false));
+        let worker = {
+            let stopping = Arc::clone(&stopping);
+            let base = format!("http://{address}");
+            std::thread::spawn(move || run(base, "test-build".into(), input, output, stopping))
+        };
+        requests
+            .send(Request::AdoptSession {
+                token: "synthetic-test-session".into(),
+                cursor: 4096,
+                resume: None,
+                watch: false,
+            })
+            .unwrap();
+        requests
+            .send(Request::Command {
+                id: 1,
+                operation: "ready",
+                payload: json!({}),
+            })
+            .unwrap();
+        assert!(matches!(
+            responses.recv_timeout(Duration::from_secs(10)).unwrap(),
+            Response::CommandCompleted {
+                id: 1,
+                operation: "ready"
+            }
+        ));
+        stopping.store(true, Ordering::Release);
+        drop(requests);
+        worker.join().unwrap();
+        let seen = close_lobby(address, lobby);
+        let paths: Vec<_> = seen.iter().map(|(head, _)| request_path(head)).collect();
+        assert!(
+            paths
+                .iter()
+                .all(|path| matches!(*path, "/v1/commands" | "/v1/events?after=4096")),
+            "{paths:?}"
+        );
+        let (_, command) = seen
+            .iter()
+            .find(|(head, _)| request_path(head) == "/v1/commands")
+            .unwrap();
+        assert_eq!(command["after"], 4096);
+        let id = command["request_id"].as_str().unwrap();
+        assert!(
+            id.len() == 19 && id.starts_with('g') && id.ends_with("-1"),
+            "{id}"
+        );
+    }
+
+    /// A launcher's bearer whose event history the lobby lost is the
+    /// launcher's to log out: the game only stops using it. A session of the
+    /// game's own is logged out as before.
+    #[test]
+    fn a_lost_history_leaves_a_launchers_session_to_the_launcher() {
+        let (address, lobby) = local_lobby(|_, _| (200, json!({})));
+        let client = || {
+            Client::new(
+                Arc::new(AtomicBool::new(false)),
+                "test-build".into(),
+                ureq::Agent::new_with_defaults(),
+                format!("http://{address}"),
+            )
+        };
+        let (output, input) = std::sync::mpsc::channel();
+        let mut spawned = client();
+        spawned.adopt_session("synthetic-test-session".into(), 4096, None, false);
+        assert!(spawned.session_failed(RequestFailure::LostCursor, &output));
+        assert!(spawned.token.is_none());
+        assert!(matches!(input.try_recv(), Ok(Response::Offline)));
+        let mut own = client();
+        own.token = Some("synthetic-test-session".to_owned());
+        assert!(own.session_failed(RequestFailure::LostCursor, &output));
+        assert!(matches!(input.try_recv(), Ok(Response::Offline)));
+        let seen = close_lobby(address, lobby);
+        let operations: Vec<_> = seen
+            .iter()
+            .map(|(head, body)| (request_path(head), body["operation"].as_str()))
+            .collect();
+        assert_eq!(operations, [("/v1/commands", Some("logout"))]);
+    }
+
+    /// docs/en/lobby-protocol.md "Relay probes": `relay_probes_cleared` is
+    /// the probe scheduler's to act on; the live service never sees it.
+    #[test]
+    fn cleared_relay_probes_reach_the_probe_scheduler_alone() {
+        let (output, input) = std::sync::mpsc::channel();
+        let mut client = signed_in_client(1);
+        let batch = json!({"cursor":3,"events":[
+            {"sequence":2,"kind":"relay_probes_cleared","payload":{}},
+            {"sequence":3,"kind":"buddies","payload":{"names":[]}},
+        ]});
+        client.batch(batch, &output).unwrap();
+        assert!(client.probes_cleared);
+        assert_eq!(client.cursor, 3);
+        let Ok(Response::Event(event)) = input.try_recv() else {
+            panic!("the other event was not delivered");
+        };
+        assert_eq!(event.kind, "buddies");
+        assert!(input.try_recv().is_err());
+    }
+
+    /// docs/en/lobby-protocol.md "Relay probes": a game the lobby offers
+    /// probes to times every relay it lists, one it cannot reach too, and
+    /// reports them at sign-in; a match that starts during a pass drops it.
+    #[test]
+    #[ignore = "slow; CI runs it"]
+    fn a_signed_in_game_reports_its_relay_probes_and_a_match_drops_a_pass() {
+        use crate::net::relay_probes::test_support::{LoopbackRelay, probe_ticket};
+        // The relay's own code on loopback, on the live clock.
+        let secret = [0x42; 32];
+        let (ticket, packet_key) = probe_ticket(secret);
+        let relay = LoopbackRelay::start(secret, ticket, 1);
+        let relay_address = relay.address().to_string();
+        let dead = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let dead_address = dead.local_addr().unwrap().to_string();
+        drop(dead);
+        let encode = |bytes: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+        let grants = json!({"relays": [
+            {"address": relay_address, "ticket": encode(&ticket), "packet_key": encode(&packet_key)},
+            {"address": dead_address, "ticket": encode(&ticket), "packet_key": encode(&packet_key)},
+        ]});
+        let (reports, reported) = std::sync::mpsc::channel();
+        let (address, lobby) = local_lobby(move |head, body| match request_path(head) {
+            "/v1/sessions" => {
+                let mut session = session_response();
+                session["features"] = json!(["relay_probes"]);
+                (200, session)
+            }
+            "/v1/relay/probes" => (200, grants.clone()),
+            "/v1/commands" => {
+                if body["operation"] == "relay_probes" {
+                    let _ = reports.send(body.clone());
+                }
+                (200, json!({"cursor":0,"events":[]}))
+            }
+            "/v1/events?after=0" => (200, json!({"cursor":0,"events":[]})),
+            _ => (404, json!({})),
+        });
+        let (requests, input) = std::sync::mpsc::channel();
+        let (output, responses) = std::sync::mpsc::channel();
+        let stopping = Arc::new(AtomicBool::new(false));
+        let worker = {
+            let stopping = Arc::clone(&stopping);
+            let base = format!("http://{address}");
+            std::thread::spawn(move || run(base, "test-build".into(), input, output, stopping))
+        };
+        let signed_in = |attempt| loop {
+            match responses.recv_timeout(Duration::from_secs(10)).unwrap() {
+                Response::Authenticated { attempt: got, .. } if got == attempt => break,
+                Response::Authenticated { .. } => panic!("another sign-in answered"),
+                _ => {}
+            }
+        };
+        let sign_in = |attempt| Request::OpenSession {
+            attempt,
+            nickname: "Player_01234567890123456".into(),
+            credential: Credential::Guest,
+            changes: String::new(),
+        };
+        requests.send(sign_in(1)).unwrap();
+        signed_in(1);
+        let report = reported.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(report["request_id"], "probe-1");
+        assert_eq!(report["after"], 0);
+        let relays = report["payload"]["relays"].as_array().unwrap();
+        assert_eq!(relays.len(), 2, "{relays:?}");
+        assert_eq!(relays[0]["address"], relay_address);
+        assert_eq!(relays[0]["sent"], 10);
+        assert_eq!(relays[0]["received"], 10);
+        assert!(relays[0]["rtt_ms"].is_u64() && relays[0]["jitter_ms"].is_u64());
+        assert_eq!(
+            relays[1],
+            json!({"address":dead_address,"rtt_ms":null,"jitter_ms":null,"sent":10,"received":0})
+        );
+
+        // The next session's first pass meets a match that starts during it:
+        // a pass takes about two seconds, the match's hold a moment.
+        requests.send(sign_in(2)).unwrap();
+        requests
+            .send(Request::HoldMatch(Some(
+                "11111111-1111-1111-1111-111111111111".into(),
+            )))
+            .unwrap();
+        signed_in(2);
+        assert!(reported.recv_timeout(Duration::from_secs(4)).is_err());
+        stopping.store(true, Ordering::Release);
+        drop(requests);
+        worker.join().unwrap();
+        assert_eq!(relay.stop().server.room_count(), 0);
+        let seen = close_lobby(address, lobby);
+        let lists = seen
+            .iter()
+            .filter(|(head, _)| request_path(head) == "/v1/relay/probes")
+            .count();
+        assert!((1..=2).contains(&lists), "{lists}");
     }
 }

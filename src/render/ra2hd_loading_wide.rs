@@ -34,7 +34,7 @@ const TITLE_CAP: f32 = 16.0;
 const BAR_CAP: f32 = 172.0;
 
 /// The wide band of one mission page.
-pub(crate) struct WideLoading {
+pub struct WideLoading {
     texture: BatchTexture,
     /// The band's width in the page's logical pixels.
     logical_width: f32,
@@ -43,7 +43,7 @@ pub(crate) struct WideLoading {
 impl WideLoading {
     /// The band for the page piece `width` x `height` (`rgba`, 1x), when the
     /// HD menus are on, the window is wider than 4:3 and the pack has it.
-    pub(crate) fn open(
+    pub fn open(
         gpu: &GpuContext,
         batch: &BatchRenderer,
         width: u32,
@@ -89,13 +89,13 @@ impl WideLoading {
     }
 
     /// The band's texture.
-    pub(crate) fn texture(&self) -> &BatchTexture {
+    pub fn texture(&self) -> &BatchTexture {
         &self.texture
     }
 
     /// The band beside the page drawn at `body` (window pixels), cut to the
     /// `window`'s columns.
-    pub(crate) fn quads(&self, body: RectPx, window: RectPx, depth: f32) -> Vec<SpriteInstance> {
+    pub fn quads(&self, body: RectPx, window: RectPx, depth: f32) -> Vec<SpriteInstance> {
         let scale = body.w as f32 / PAGE[0];
         if scale <= 0.0 {
             return Vec::new();
@@ -197,7 +197,7 @@ impl Stretch {
 /// strip, the page and the bar (`push_campaign_loading_chrome`'s order), the
 /// title over `title` and the bar over `bar` (window pixels), across
 /// `window`.
-pub(crate) fn widen_chrome(
+pub fn widen_chrome(
     instances: &mut Vec<SpriteInstance>,
     at: usize,
     [title, bar]: [RectPx; 2],
@@ -219,7 +219,7 @@ pub(crate) fn widen_chrome(
 }
 
 /// Stretch the progress quads pushed from `at` with the bar over `bar`.
-pub(crate) fn widen_fill(
+pub fn widen_fill(
     instances: &mut Vec<SpriteInstance>,
     at: usize,
     bar: RectPx,
@@ -232,7 +232,7 @@ pub(crate) fn widen_fill(
     instances.extend(pushed.iter().flat_map(|quad| stretch.apply(quad)));
 }
 
-#[cfg(test)]
+#[cfg(all(test, tests_render_a_r))]
 mod ra2hd_loading_wide_tests {
     use super::*;
 

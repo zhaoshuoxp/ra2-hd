@@ -34,10 +34,11 @@ fn combatant_selection_ingress_precedes_destroy_and_is_not_replayed_at_tail() {
     infantry.set_owner_for_test(owner);
     infantry.set_type_ref_for_test(sim.interner.intern("E1"));
     infantry.set_category_for_test(EntityCategory::Infantry);
-    infantry.lifecycle.set_object_alive_for_test(true);
-    infantry.lifecycle.set_in_limbo_for_test(false);
     infantry.seldom.selection.set_selected_for_test(false);
     sim.substrate.entities.insert(infantry);
+    let status = sim.substrate.entities.status_mut_for_test(1).unwrap();
+    status.lifecycle_mut_for_test().set_object_alive_for_test(true);
+    status.lifecycle_mut_for_test().set_in_limbo_for_test(false);
     let commands = [CommandEnvelope::new(
         owner,
         1,
@@ -62,9 +63,8 @@ fn combatant_selection_ingress_precedes_destroy_and_is_not_replayed_at_tail() {
         .is_selected();
     sim.substrate
         .entities
-        .get_mut(1)
+        .health_mut_for_test(1)
         .unwrap()
-        .health
         .set_for_test(0);
     sim.detach_all(1, true, UninitContext::default());
     assert!(
@@ -93,8 +93,8 @@ fn combatant_selection_ingress_precedes_destroy_and_is_not_replayed_at_tail() {
     );
     assert!(selected_before_logic, "local Select commits before Logic");
     assert_eq!((ingress_count, tail_count, spawned), (1, 0, false));
-    assert!(sim.entities().get(1).unwrap().is_object_alive());
-    assert!(!sim.entities().get(1).unwrap().lifecycle.in_limbo());
+    assert!(sim.entities().is_object_alive(1));
+    assert!(!sim.entities().in_limbo(1));
     // A distinct later real P remains admitted, as the executed native
     // infantry_health_zero_alive_true control pins. Do not add a health gate.
     assert!(try_select_object(
@@ -229,7 +229,7 @@ fn a_state_hash_interval_selects_frames_by_tick() {
 #[test]
 fn a_match_ending_frame_hashes_between_intervals() {
     let (mut sim, owner) = game_speed_command_sim();
-    let interval = crate::sim::replay::PLAY_HASH_INTERVAL;
+    let interval = vera20k_sim_world::sim::replay::PLAY_HASH_INTERVAL;
     hash_state_every(&mut sim.state_hash_interval, interval);
     let committed = sim.advance_tick(&[], None, None, None, 67);
     assert!(committed.frame_committed);
@@ -391,8 +391,8 @@ fn terminal_app_frame_finalizes_overlay_updates_before_hash() {
         .slope_type = 5;
 
     let mut sim = Simulation::new();
-    *sim.map.resolved_terrain = Some(terrain);
-    *sim.map.overlay_grid = Some(crate::sim::overlay_grid::OverlayGrid::new(2, 1));
+    sim.map.resolved_terrain = Some(terrain);
+    sim.map.overlay_grid = Some(crate::sim::overlay_grid::OverlayGrid::new(2, 1));
     assert!(rebuild_dynamic_navigation(
         sim.playfield_bounds(),
         &sim.substrate.entities,
@@ -471,7 +471,7 @@ fn mission_host_counter_changes_state_hash() {
     sim.substrate
         .entities
         .insert(GameEntity::test_default(1, "E1", "Americans", 3, 3));
-    *sim.interner = crate::sim::intern::test_interner();
+    sim.interner = crate::sim::intern::test_interner();
     set_logic_order_for_test(
         &mut sim.substrate,
         &mut sim.terrain_objects,
@@ -488,7 +488,7 @@ fn mission_host_counter_changes_state_hash() {
         "the host counter tick must perturb the state hash (mission is folded)"
     );
     assert_eq!(
-        sim.substrate.entities.get(1).unwrap().mission.ai_counter(),
+        sim.substrate.entities.mission_ai_counter(1).unwrap(),
         1,
         "object_ai_stage actually ran (AI counter advanced)"
     );

@@ -73,9 +73,12 @@ pub(super) fn sound_state(
         let type_id = sim.interner().resolve(entity.type_ref());
         (profile.observe_owners().iter().any(|watch| watch == owner)
             && profile.observe_types.as_ref().is_none_or(|types| types.iter().any(|watch| watch == type_id)))
-            .then(|| json!({"stable_id": id, "body_counter": entity.body_frame_counter,
-                "active": entity.move_sound.is_active(), "countdown": entity.move_sound.countdown(),
-                "gattling_stage": entity.gattling.stage(), "gattling_value": entity.gattling.value()}))
+            .then(|| {
+                let hot = sim.entities().hot_of(id).unwrap_or_default();
+                json!({"stable_id": id, "body_counter": hot.body_frame_counter(),
+                    "active": hot.move_sound().is_active(), "countdown": hot.move_sound().countdown(),
+                    "gattling_stage": entity.gattling.stage(), "gattling_value": entity.gattling.value()})
+            })
     }).collect::<Vec<_>>();
     let mut coordinate_requests = sfx_player.map(|sfx| sfx.coordinate_sound_observation());
     if let (Some(audio), Some(rows)) = (&profile.observe_audio, &mut coordinate_requests) {
@@ -119,7 +122,7 @@ pub(super) struct MapDrawTime {
 
 /// Read the actual post-render service and its existing coordinate/fog owners.
 /// No hit-test, tooltip update, canonical Dummy stamp or presentation mutation.
-pub(super) fn capture_tooltip(match_state: &MatchState) -> Result<Value> {
+pub(super) fn capture_tooltip(match_state: &TacticalMatchView<'_>) -> Result<Value> {
     let view = match_state
         .sim_view()
         .context("tooltip observation lost simulation")?;
@@ -130,27 +133,27 @@ pub(super) fn capture_tooltip(match_state: &MatchState) -> Result<Value> {
         .session()
         .current_house()
         .context("tooltip observation lost current House")?;
-    let input = &match_state.input;
-    let world = crate::app::match_runtime::sim_tick::screen_point_to_world(
-        &match_state.input,
-        input.cursor_x,
-        input.cursor_y,
+    let input = match_state.input;
+    let world = crate::app::input::camera::screen_point_to_world(
+        input,
+        input.cursor_x(),
+        input.cursor_y(),
     );
     let point = crate::map::terrain::screen_to_plane_leptons(world.0, world.1);
     let cells = crate::map::resolved_terrain::NativeCellQuery::isolated(terrain);
     let cell = cells.lookup_world(point.x, point.y);
-    let active = match_state.match_presentation.tooltips.active().map(|tip| {
+    let active = match_state.match_presentation.tooltips().active().map(|tip| {
         json!({"id": tip.id, "text": tip.text, "cursor_px": [tip.x, tip.y],
                "shown_at_ms": tip.shown_at_ms})
     });
     Ok(json!({
         "cursor_px": input.cursor_px(),
-        "camera_top_left": [input.camera_x, input.camera_y],
-        "camera_zoom": input.zoom_level,
-        "cursor_coordinates": input.cursor_coordinates,
-        "captured": input.tactical_mouse.captured,
+        "camera_top_left": [input.camera_x(), input.camera_y()],
+        "camera_zoom": input.zoom_level(),
+        "cursor_coordinates": input.cursor_coordinates_enabled(),
+        "captured": input.tactical_mouse().is_captured(),
         "input_locked": view.session().input_locked(),
-        "camera_blocks_tooltip": input.pending_camera_scroll.blocks_tactical_tooltip(),
+        "camera_blocks_tooltip": input.pending_camera_scroll().blocks_tactical_tooltip(),
         "plane_xyz": point.to_array(), "plane_cell": cells.coord(cell),
         "ground_unshrouded": crate::sim::vision::cell_ground_mapped(view.fog(), terrain, viewer, cell),
         "active": active,

@@ -41,7 +41,7 @@ fn infantry_body_light_respects_side_threshold_signed_height_and_weather() {
         let mut sim = Simulation::new();
         let owner = sim.intern("OWNER");
         let kind = sim.intern("E1");
-        let mut infantry = GameEntity::new_at_frame_zero_for_test(
+        let (mut infantry, mut hot) = GameEntity::new_at_frame_zero_for_test(
             1,
             10,
             20,
@@ -60,7 +60,7 @@ fn infantry_body_light_respects_side_threshold_signed_height_and_weather() {
             y: 5248,
             z,
         });
-        infantry.set_on_bridge(on_bridge);
+        hot.status_mut_for_test().set_on_bridge_for_test(on_bridge);
         let mut normal = ScenarioLightProfileUnits::normal_default();
         normal.level_units = 32;
         let mut ion = ScenarioLightProfileUnits::ion_default();
@@ -88,11 +88,15 @@ fn infantry_body_light_respects_side_threshold_signed_height_and_weather() {
         });
         let cells = NativeCellQuery::isolated(&terrain);
         assert_eq!(
-            crate::sim::movement::air_movement::queried_flight_height(&infantry, Some(&cells)),
+            crate::sim::movement::air_movement::queried_flight_height(
+                &infantry,
+                on_bridge,
+                Some(&cells)
+            ),
             height,
             "z={z}, OnBridge={on_bridge}: deck-relative height",
         );
-        let record = ObjectRecord::of_test_in(&infantry, Some(&terrain), &rules);
+        let record = ObjectRecord::of_test_in_with_row(&infantry, hot, Some(&terrain), &rules);
         let extra = body_extra_light(&record, &rules, &sim, Some(&cells));
         // An empty light grid explicitly supplies the native top1000 prior.
         assert_eq!(
@@ -295,9 +299,10 @@ fn debug_first_frame_draws_infantry_from_the_published_snapshot() {
     use crate::app::match_runtime::sim_host::SimHost;
 
     let (runtime, id) = gi_render_fixture();
-    let mut host = SimHost::default();
+    let mut host = SimHost::without_drivers_for_test();
+    let mut cache = crate::app::presentation::frame_cache::PresentationFrameCache::default();
     host.install(Some(runtime));
-    host.ensure_frame();
+    cache.ensure_frame(&mut host);
     let presentation = host.presentation().unwrap();
     assert!(!std::ptr::eq(presentation, host.home_runtime().unwrap()));
 
@@ -309,7 +314,7 @@ fn debug_first_frame_draws_infantry_from_the_published_snapshot() {
     );
     // The first draw asks for Display order and emits the GI from the
     // host's snapshot, whose world has no live entity store.
-    assert_shp_light_on_frame(presentation, host.frame().unwrap(), id, &light, 700);
+    assert_shp_light_on_frame(presentation, &cache.frame(&host).unwrap(), id, &light, 700);
 }
 
 #[test]
@@ -317,17 +322,19 @@ fn a_camera_jump_draws_the_newly_visible_gi_on_the_same_lent_frame() {
     use crate::app::match_runtime::sim_host::SimHost;
 
     let (runtime, id) = gi_render_fixture();
-    let mut host = SimHost::default();
+    let mut host = SimHost::without_drivers_for_test();
+    let mut cache = crate::app::presentation::frame_cache::PresentationFrameCache::default();
     host.install(Some(runtime));
-    assert!(host.lend(Box::new(|_| Box::new(()))));
+    let prep = cache.prepare_lend(&mut host);
+    assert!(host.lend_prepared(Box::new(|_| Box::new(())), prep));
     let runtime = host.presentation().unwrap();
-    let frame = host.frame().unwrap();
+    let frame = cache.frame(&host).unwrap();
     let [x, y] = frame.object(id).unwrap().pose.screen;
     let light = CellLightGrid::new();
     let distant = [x - 1450., y - 300.];
-    assert!(shp_body_in_view(runtime, frame, id, &light, distant, 1.0).is_none());
+    assert!(shp_body_in_view(runtime, &frame, id, &light, distant, 1.0).is_none());
     for (camera, zoom) in [([x - 400., y - 300.], 1.0), (distant, 0.5)] {
-        let body = shp_body_in_view(runtime, frame, id, &light, camera, zoom)
+        let body = shp_body_in_view(runtime, &frame, id, &light, camera, zoom)
             .expect("a pan or a wider view reveals the GI on the same simulation frame");
         assert_eq!(body.palette_light.brightness(), 1200);
     }
@@ -423,14 +430,18 @@ fn retail_gi_body_light_on_the_physical_hills_bridge_side() {
         .unwrap();
     let sim = scene.sim();
     let terrain = sim.resolved_terrain().unwrap();
-    let actor = sim.entities().get(id).unwrap();
+    let (actor, actor_status) = sim.entities().get_with_status(id).unwrap();
     let cell = terrain.cell(78, 76).unwrap();
     assert_eq!(cell.bridge_facts.raw_flags & 0x10B00, 0x10B00);
     assert_eq!(cell.level, 2);
-    assert!(!actor.on_bridge());
+    assert!(!actor_status.on_bridge());
     let cells = NativeCellQuery::isolated(terrain);
     assert_eq!(
-        crate::sim::movement::air_movement::queried_flight_height(actor, Some(&cells)),
+        crate::sim::movement::air_movement::queried_flight_height(
+            actor,
+            actor_status.on_bridge(),
+            Some(&cells)
+        ),
         0
     );
     assert_eq!(

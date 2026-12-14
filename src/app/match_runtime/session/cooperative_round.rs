@@ -41,7 +41,7 @@ enum RoundStart {
 /// `0x70A`/`0x70B`) are template-hidden and never shown, so their texts are
 /// not kept.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct CooperativeRoundState {
+pub struct CooperativeRoundState {
     /// `0x89E000[8]`, by raw slot: empty slots start ready
     /// (`0x0046EF06..0x0046EF4A`), and every un-ready pass clears human
     /// slots only. Start admission keeps every human row below [`ROWS`].
@@ -51,7 +51,8 @@ pub(crate) struct CooperativeRoundState {
     start: RoundStart,
     /// `0x89E05D`: false on the campaign's last mission.
     can_continue: bool,
-    /// `A8D580`, the human House count of the mission's rows.
+    /// `A8D580`, the human House count of the mission's rows; with shared
+    /// Houses, the mission's playing human count.
     rows: usize,
     next_scenario: usize,
     /// `0x89E04C` once the loop left: true runs the next mission.
@@ -62,11 +63,11 @@ pub(crate) struct CooperativeRoundState {
 }
 
 impl CooperativeRoundState {
-    pub(crate) fn local_ready(&self) -> bool {
+    pub fn local_ready(&self) -> bool {
         self.local_ready
     }
 
-    pub(crate) fn quit_enabled(&self) -> bool {
+    pub fn quit_enabled(&self) -> bool {
         self.outcome.is_none()
             && !matches!(
                 self.start,
@@ -87,17 +88,17 @@ impl CooperativeRoundState {
 /// country and colour (`+0x30`/`+0x50`/`+0x70`), and the AI arrays
 /// (`+0x90..+0x110`) as the AI rows.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct CooperativeRoundOptions {
-    pub(crate) difficulty: i32,
+pub struct CooperativeRoundOptions {
+    pub difficulty: i32,
     /// `(raw slot, choices)` of every human row.
-    pub(crate) humans: Vec<(u8, SkirmishLocalSlot)>,
-    pub(crate) ai_player_count: i32,
-    pub(crate) opponents: Vec<SkirmishAiSlot>,
+    pub humans: Vec<(u8, SkirmishLocalSlot)>,
+    pub ai_player_count: i32,
+    pub opponents: Vec<SkirmishAiSlot>,
 }
 
 /// A decoded BC6 packet from participant `source`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum CooperativeRoundEvent {
+pub enum CooperativeRoundEvent {
     /// `0x26`.
     PeerReady { source: usize },
     /// `0x25`.
@@ -128,7 +129,7 @@ pub(crate) enum CooperativeRoundEvent {
 
 /// What the app must do after a round step.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum CooperativeRoundStep {
+pub enum CooperativeRoundStep {
     None,
     /// The master's all-ready (`0x0046FD47`): run mode `+0x68` and
     /// `0x0069B8C0`, then [`MatchSession::cooperative_round_assigned`],
@@ -163,7 +164,7 @@ impl MatchSession {
     /// If the post-match departure was lost, the continuation still needs
     /// every playing connection that committed the handoff. First starts
     /// keep the native timeout path, which can retire an absent player.
-    pub(crate) fn retire_cooperative_start_on_timeout(&mut self, timed_out: &[usize]) -> bool {
+    pub fn retire_cooperative_start_on_timeout(&mut self, timed_out: &[usize]) -> bool {
         let Some(NetworkPhase::Frozen { startup, .. }) =
             self.network.as_ref().map(|network| &network.phase)
         else {
@@ -183,13 +184,14 @@ impl MatchSession {
     /// (`0x0046FC00` setup and the 0x497 init `0x0046EBA7`). The round
     /// takes the frozen roster with `next_map_file` (`+0xA0`'s
     /// SelectScenario) and every human's and AI's start reset to Random
-    /// (`0x00696FF0(-2)`, `A8B2DC[i] = -2`). `rows` is the mission's human
-    /// House count.
-    pub(crate) fn enter_cooperative_round(
+    /// (`0x00696FF0(-2)`, `A8B2DC[i] = -2`).
+    /// VERA shared control: partners who share a House keep its start, so
+    /// the next mission seats them on one House again; BC6's start combos
+    /// do not edit.
+    pub fn enter_cooperative_round(
         &mut self,
         next_map_file: Option<String>,
         can_continue: bool,
-        rows: usize,
         next_scenario: usize,
         saved: Option<CampaignCarryOver>,
     ) -> anyhow::Result<()> {
@@ -210,9 +212,22 @@ impl MatchSession {
         if let Some(file) = next_map_file {
             launch.selected_map_file = Some(file);
         }
-        for human in &mut launch.humans {
-            human.slot.start_position = LaunchStartPosition::Auto;
+        let leaders: Vec<usize> = launch
+            .humans_with_house_leaders()
+            .map(|(_, _, leader)| leader)
+            .collect();
+        for (human, leader) in launch.humans.iter_mut().zip(&leaders) {
+            if leaders.iter().filter(|other| *other == leader).count() < 2 {
+                human.slot.start_position = LaunchStartPosition::Auto;
+            }
         }
+        // `A8D580` counts the mission's human Houses, one for each player;
+        // partners who share one are each a player Continue waits for.
+        let rows = launch
+            .humans
+            .iter()
+            .filter(|human| !human.is_observer())
+            .count();
         // RESIDUAL: the 0x497 init (`0x0046EBA7`) also writes every AI
         // country and colour to -1; only the starts reset here. Rows below
         // the next map's NumCoopHumanStartSpots keep their last values in
@@ -257,7 +272,7 @@ impl MatchSession {
     /// The repaint's country pass `0x0046F6D0`: each human slot's country
     /// goes through `admit`, which may replace a country the next stage
     /// does not list (`SetCountry`, a state write).
-    pub(crate) fn admit_cooperative_round_countries(
+    pub fn admit_cooperative_round_countries(
         &mut self,
         admit: impl Fn(&mut SkirmishLocalSlot),
     ) -> anyhow::Result<()> {
@@ -270,7 +285,7 @@ impl MatchSession {
 
     /// The master's bound human slots begin unready, and `0x89E000` is a
     /// slot array: whether `source_index`'s slot is ready.
-    pub(crate) fn cooperative_round_slot_ready(&self, source_index: usize) -> bool {
+    pub fn cooperative_round_slot_ready(&self, source_index: usize) -> bool {
         match self.network.as_ref().map(|network| &network.phase) {
             Some(NetworkPhase::CooperativeRound { launch, round, .. }) => launch
                 .humans
@@ -283,7 +298,7 @@ impl MatchSession {
         }
     }
 
-    pub(crate) fn cooperative_round(&self) -> Option<&CooperativeRoundState> {
+    pub fn cooperative_round(&self) -> Option<&CooperativeRoundState> {
         match &self.network.as_ref()?.phase {
             NetworkPhase::CooperativeRound { round, .. } => Some(round),
             _ => None,
@@ -292,7 +307,7 @@ impl MatchSession {
 
     /// `0x0046FB50`: Continue is enabled while every row's player is still
     /// connected and the local player is not ready.
-    pub(crate) fn cooperative_round_continue_enabled(&self) -> bool {
+    pub fn cooperative_round_continue_enabled(&self) -> bool {
         if self.local_connection_watches() {
             return false;
         }
@@ -323,7 +338,7 @@ impl MatchSession {
     /// VERA: a WOL match's relay ends with its mission, so BC6's records
     /// have no transport and `+0xAC` no session to continue. A round with a
     /// stage left leaves at once with result 0 for the players' room.
-    pub(crate) fn continue_cooperative_round(&mut self) -> anyhow::Result<CooperativeRoundStep> {
+    pub fn continue_cooperative_round(&mut self) -> anyhow::Result<CooperativeRoundStep> {
         let host = self.host;
         let online = self
             .network
@@ -383,7 +398,7 @@ impl MatchSession {
     /// cannot fail there; VERA queues it only once the assignment
     /// succeeded, so a refused one sends no begin. Both leave in the same
     /// order before any packet is read.
-    pub(crate) fn cooperative_round_assigned(
+    pub fn cooperative_round_assigned(
         &mut self,
         difficulty: i32,
         now: u32,
@@ -421,7 +436,7 @@ impl MatchSession {
     }
 
     /// Quit `0x5C0` (`0x0046E28C`): `0x24` to every node and result 0.
-    pub(crate) fn quit_cooperative_round(&mut self) -> anyhow::Result<()> {
+    pub fn quit_cooperative_round(&mut self) -> anyhow::Result<()> {
         let RoundParts {
             requests, round, ..
         } = round_parts(self)?;
@@ -437,7 +452,7 @@ impl MatchSession {
         Ok(())
     }
 
-    pub(crate) fn poll_cooperative_round_start(&mut self, now: u32) -> CooperativeRoundStep {
+    pub fn poll_cooperative_round_start(&mut self, now: u32) -> CooperativeRoundStep {
         let Ok(RoundParts {
             requests, round, ..
         }) = round_parts(self)
@@ -459,7 +474,7 @@ impl MatchSession {
 
     /// One packet through the loop's dispatch (`0x0047009F`).
     /// `difficulty` is the current `[0xA8EB68]`, which `0x32` compares.
-    pub(crate) fn cooperative_round_event(
+    pub fn cooperative_round_event(
         &mut self,
         event: CooperativeRoundEvent,
         difficulty: i32,
@@ -621,7 +636,7 @@ impl MatchSession {
     /// A won mission's fresh carry-over record is captured at `0x004C6180`. A
     /// defeat restores the stale one: the last continuation's, or the
     /// cleared record of `0x004C6140`.
-    pub(crate) fn freeze_cooperative_round(
+    pub fn freeze_cooperative_round(
         &mut self,
         max_ahead_frames: i32,
         latency_fudge: i32,
@@ -817,7 +832,21 @@ mod tests {
         MatchSession,
         Arc<crate::app::match_bootstrap::PreparedNetworkStartup>,
     ) {
+        // The fixture's guest copies the host's start; here each partner has
+        // a House of their own.
         let mut launch = super::super::tests::network_fixture();
+        launch.humans[1].slot.start_position = LaunchStartPosition::Auto;
+        frozen_from(context, launch, local)
+    }
+
+    fn frozen_from(
+        context: NetworkReturnContext,
+        mut launch: SkirmishLaunchSession,
+        local: usize,
+    ) -> (
+        MatchSession,
+        Arc<crate::app::match_bootstrap::PreparedNetworkStartup>,
+    ) {
         launch.local_player_index = local;
         let mut session = MatchSession::default();
         session.enter_network(context);
@@ -837,7 +866,7 @@ mod tests {
     fn a_watcher_cannot_enable_or_submit_the_followed_sources_vote() {
         let (mut session, _) = frozen_in(NetworkReturnContext::Wol, 1);
         session
-            .enter_cooperative_round(Some("C2S02MD.MAP".into()), true, 2, 1, None)
+            .enter_cooperative_round(Some("C2S02MD.MAP".into()), true, 1, None)
             .unwrap();
         assert!(session.cooperative_round_continue_enabled());
         let endpoint = std::net::SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, 1237);
@@ -853,7 +882,7 @@ mod tests {
     fn master_round_begins_on_the_guests_ready_and_leaves_on_its_ack() {
         let (mut session, first) = frozen(0);
         session
-            .enter_cooperative_round(Some("C2S02MD.MAP".into()), true, 2, 0, None)
+            .enter_cooperative_round(Some("C2S02MD.MAP".into()), true, 0, None)
             .unwrap();
         let launch = session.network_setup().unwrap();
         assert_eq!(launch.selected_map_file.as_deref(), Some("C2S02MD.MAP"));
@@ -935,7 +964,7 @@ mod tests {
     fn guest_applies_the_masters_options_and_acks_after_the_begin() {
         let (mut session, _) = frozen(1);
         session
-            .enter_cooperative_round(None, true, 2, 0, None)
+            .enter_cooperative_round(None, true, 0, None)
             .unwrap();
         session.continue_cooperative_round().unwrap();
         assert_eq!(
@@ -983,7 +1012,7 @@ mod tests {
     fn a_departed_peer_leaves_only_quit() {
         let (mut session, _) = frozen(0);
         session
-            .enter_cooperative_round(None, true, 2, 0, None)
+            .enter_cooperative_round(None, true, 0, None)
             .unwrap();
         assert_eq!(
             session
@@ -1002,6 +1031,34 @@ mod tests {
         assert!(session.freeze_cooperative_round(30, 1).is_err());
     }
 
+    /// Partners who share a House keep its start for the next mission, and
+    /// Continue waits for each of them though the mission had one human
+    /// House.
+    #[test]
+    fn partners_on_one_start_keep_it_and_each_count() {
+        let mut launch = super::super::tests::network_fixture();
+        for human in &mut launch.humans {
+            human.slot.start_position = LaunchStartPosition::Position(1);
+        }
+        let (mut session, _) = frozen_from(NetworkReturnContext::LanLobby, launch, 0);
+        session
+            .enter_cooperative_round(None, true, 0, None)
+            .unwrap();
+        assert!(
+            session
+                .network_setup()
+                .unwrap()
+                .humans
+                .iter()
+                .all(|human| human.slot.start_position == LaunchStartPosition::Position(1))
+        );
+        assert!(session.cooperative_round_continue_enabled());
+        session
+            .cooperative_round_event(CooperativeRoundEvent::PeerLeft { source: 1 }, 0)
+            .unwrap();
+        assert!(!session.cooperative_round_continue_enabled());
+    }
+
     /// A WOL relay carries no BC6 record: Continue leaves for the room at
     /// once, and the last mission keeps BC6's own result 0.
     #[test]
@@ -1013,7 +1070,7 @@ mod tests {
         });
         let mode_id = session.network_setup().unwrap().mode.id;
         session
-            .enter_cooperative_round(Some("C2S02MD.MAP".into()), true, 2, 1, None)
+            .enter_cooperative_round(Some("C2S02MD.MAP".into()), true, 1, None)
             .unwrap();
         assert_eq!(
             session.continue_cooperative_round().unwrap(),
@@ -1037,8 +1094,7 @@ mod tests {
         assert!(!session.awaiting_wol_room_return());
 
         let (mut last, _) = frozen_in(NetworkReturnContext::Wol, 0);
-        last.enter_cooperative_round(None, false, 2, 0, None)
-            .unwrap();
+        last.enter_cooperative_round(None, false, 0, None).unwrap();
         assert_eq!(
             last.continue_cooperative_round().unwrap(),
             CooperativeRoundStep::Exit(false)
@@ -1049,7 +1105,7 @@ mod tests {
     fn the_last_mission_cannot_continue() {
         let (mut session, _) = frozen(1);
         session
-            .enter_cooperative_round(None, false, 2, 0, None)
+            .enter_cooperative_round(None, false, 0, None)
             .unwrap();
         assert_eq!(
             session.continue_cooperative_round().unwrap(),
@@ -1064,7 +1120,7 @@ mod tests {
         let (mut session, _) = frozen(1);
         session.report_network_loading_progress(100);
         session
-            .enter_cooperative_round(None, true, 2, 0, None)
+            .enter_cooperative_round(None, true, 0, None)
             .unwrap();
         assert!(session.take_network_loading_progress_reports().is_empty());
     }

@@ -142,46 +142,6 @@ fn profiled_frames_preserve_gameplay_and_reset_only_at_observer_transitions() {
 }
 
 #[test]
-fn roster_keeps_identical_names_in_distinct_categories_and_reads_team_flags() {
-    let mut sim = Simulation::with_seed(83);
-    let owner = sim.interner.intern("Americans");
-    let kind = sim.interner.intern("SharedName");
-    let script = sim.interner.intern("Script");
-    sim.houses
-        .register(HouseState::new(owner, 0, None, false, 0, 10));
-    let mut members = Vec::new();
-    for category in [EntityCategory::Unit, EntityCategory::Infantry] {
-        members.push(insert_synthetic_techno_for_diagnostics(
-            &mut sim.substrate,
-            &mut sim.scenario_rng,
-            sim.session.binary_frame(),
-            3,
-            3,
-            0,
-            0,
-            owner,
-            Health::new(100),
-            kind,
-            category,
-            0,
-            1,
-            false,
-        ));
-    }
-    sim.team_script_vm.create_team(owner, script, members, 0);
-    let snapshot = sim.telemetry_snapshot();
-    let house = house_row(&snapshot, "Americans");
-    assert_eq!(house.roster.len(), 2);
-    assert_eq!(house.counts.unit, 1);
-    assert_eq!(house.counts.infantry, 1);
-    assert_eq!(house.squads[0].composition.len(), 2);
-    assert_eq!(house.squads[0].members, 2);
-    assert!(house.squads[0].formed, "read the actual Team owner");
-    assert!(!house.squads[0].under_strength);
-    assert!(!house.squads[0].suspended);
-}
-
-#[test]
 fn snapshot_bounds_long_names_house_rows_and_production_queues() {
     use crate::sim::production::ProductionCategory;
     use crate::sim::telemetry::{

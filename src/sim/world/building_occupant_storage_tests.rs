@@ -54,7 +54,7 @@ impl Scene {
         let options = sim.session.game_options_mut_for_test();
         options.multi_engineer = false;
         options.short_game = false;
-        *sim.fog = crate::sim::vision::FogState::new(32, 32);
+        sim.fog = crate::sim::vision::FogState::new(32, 32);
         for name in ["Americans", "Russians"] {
             sim.fog
                 .reveal_all_for_owner(sim.interner.get(name).unwrap());
@@ -90,6 +90,15 @@ impl Scene {
 
     fn actor(&self, id: u64) -> &GameEntity {
         self.0.simulation.entities().get(id).expect("stored actor")
+    }
+
+    fn health(&self, id: u64) -> i32 {
+        self.0
+            .simulation
+            .entities()
+            .health(id)
+            .expect("stored actor")
+            .current()
     }
 
     fn command(&mut self, owner: &str, command: Command) {
@@ -151,7 +160,7 @@ impl Scene {
         self.until(|scene| {
             scene.actor(id).passenger_role().inside_transport_id() == Some(building)
         });
-        assert!(self.actor(id).lifecycle.in_limbo());
+        assert!(self.0.simulation.entities().in_limbo(id));
         id
     }
 
@@ -221,7 +230,7 @@ impl Scene {
             &mut loaded.metallic_debris,
             &mut loaded.terrain_speed_config,
             resources.terrain_template.clone().unwrap(),
-            (*live.terrain_speed_config).clone(),
+            live.terrain_speed_config.clone(),
             &resources.rules,
         );
         loaded
@@ -316,20 +325,16 @@ fn captured_stock_bio_reactor_retains_absorber_cargo_without_publishing_occupant
             .resolve(scene.actor(reactor).owner())
             == "Americans"
     });
-    assert!(
-        scene
-            .0
-            .simulation
-            .entities()
-            .get(engineer)
-            .is_none_or(|actor| !actor.is_object_alive())
-    );
+    assert!(!scene.0.simulation.entities().is_object_alive(engineer));
     assert_eq!(scene.cargo(reactor), [second, first]);
     scene.until(|scene| scene.output("Americans") == 550 && scene.output("Russians") == 150);
     // GetOccupantCount4581F0 and Threat708B40 read Building+694, not Cargo.
     // ChangeOwner701701..701780 publishes that value to the new enemy map.
     assert_eq!(scene.threat(reactor), 0, "absorber Cargo is not a garrison");
-    assert_eq!(scene.actor(reactor).cached_spatial_threat(), Some(0));
+    assert_eq!(
+        scene.0.simulation.entities().cached_spatial_threat(reactor),
+        Some(0)
+    );
     let sim = &scene.0.simulation;
     assert_eq!(
         house_threat_at_cell(
@@ -370,6 +375,14 @@ fn combined_absorber_and_garrison_save_firing_order_then_unload_separate_lists()
     assert_eq!(
         crate::sim::building_art::current_body_frame(
             scene.actor(reactor),
+            scene.0.simulation.entities().health(reactor).unwrap(),
+            scene.0.simulation.entities().mission(reactor).unwrap(),
+            scene
+                .0
+                .simulation
+                .entities()
+                .construction_stage_value(reactor)
+                .unwrap(),
             object,
             &scene.0.resources.rules,
             scene.0.simulation.object_tech_level(object),
@@ -439,6 +452,14 @@ fn combined_absorber_and_garrison_save_firing_order_then_unload_separate_lists()
     assert_eq!(
         crate::sim::building_art::current_body_frame(
             scene.actor(reactor),
+            scene.0.simulation.entities().health(reactor).unwrap(),
+            scene.0.simulation.entities().mission(reactor).unwrap(),
+            scene
+                .0
+                .simulation
+                .entities()
+                .construction_stage_value(reactor)
+                .unwrap(),
             object,
             &scene.0.resources.rules,
             scene.0.simulation.object_tech_level(object),
@@ -451,7 +472,7 @@ fn combined_absorber_and_garrison_save_firing_order_then_unload_separate_lists()
         scene.0.resources.rules.object("YAPOWR").unwrap()
     ));
     for id in [gi, conscript, second] {
-        assert!(!scene.actor(id).lifecycle.in_limbo());
+        assert!(!scene.0.simulation.entities().in_limbo(id));
         assert_eq!(scene.actor(id).passenger_role().inside_transport_id(), None);
     }
     assert_eq!(
@@ -461,6 +482,207 @@ fn combined_absorber_and_garrison_save_firing_order_then_unload_separate_lists()
     assert_eq!(scene.threat(reactor), 0);
     assert_eq!(scene.output("Americans"), 450);
     scene.until(|scene| scene.cargo(reactor).is_empty());
-    assert!(!scene.actor(first).lifecycle.in_limbo());
+    assert!(!scene.0.simulation.entities().in_limbo(first));
     assert_eq!(scene.output("Americans"), 350);
+}
+
+/// VERA's Extra Upgrade Crates on garrisoned and carried infantry: Range
+/// widens a garrison's reach, Rate of Fire and Firepower count from the
+/// firing occupant, and Healing heals riders through their host.
+mod extra_upgrade_crates {
+    use super::*;
+    use crate::sim::crates::UpgradeKind;
+
+    const OCCUPIABLE: &str = "[YAPOWR]\nCanBeOccupied=yes\nCanOccupyFire=yes\nMaxNumberOccupants=5\nCanPassiveAquire=no\n";
+
+    fn extra_upgrade_crates(scene: &mut Scene) {
+        scene
+            .0
+            .simulation
+            .session
+            .game_options_mut_for_test()
+            .extra_upgrade_crates = true;
+    }
+
+    /// A reactor garrisoned by one GI, `setup` applied to the GI.
+    fn garrison(setup: impl FnOnce(&mut GameEntity)) -> Option<(Scene, u64, u64)> {
+        let mut scene = Scene::new(OCCUPIABLE)?;
+        extra_upgrade_crates(&mut scene);
+        let reactor = scene.spawn("YAPOWR", "Americans", (16, 14));
+        let gi = scene.enter("E1", "Americans", reactor, true);
+        setup(scene.0.simulation.substrate.entities.get_mut(gi).unwrap());
+        Some((scene, reactor, gi))
+    }
+
+    /// Shots of `building` at `target` within `frames`.
+    fn shots(scene: &mut Scene, building: u64, target: u64, frames: usize) -> usize {
+        scene.command(
+            "Americans",
+            Command::Attack {
+                attacker_id: building,
+                target_id: target,
+            },
+        );
+        (0..frames)
+            .map(|_| {
+                scene
+                    .frame()
+                    .fire_events
+                    .iter()
+                    .filter(|shot| shot.attacker_id == building)
+                    .count()
+            })
+            .sum()
+    }
+
+    #[test]
+    fn a_range_upgraded_garrison_reaches_past_occupy_weapon_range() {
+        // (23, 18) is ~7.38 cells (1890 leptons) from the 2x2 reactor at
+        // (16, 14): past 6.0 cells (level 0) and 7.0 integer-truncated cells,
+        // inside 7.5 cells (1920 leptons at level 1, +25%).
+        for (level, target_cell, reaches) in [
+            (0, (23, 18), false),
+            (1, (23, 18), true),
+            (4, (26, 14), true),
+        ] {
+            let Some((mut scene, reactor, _)) = garrison(|gi| {
+                gi.seldom
+                    .crate_multipliers
+                    .set_level_for_test(UpgradeKind::Range, level)
+            }) else {
+                return;
+            };
+            let target = scene.spawn("SMCV", "Russians", target_cell);
+            assert_eq!(
+                shots(&mut scene, reactor, target, 120) > 0,
+                reaches,
+                "range level {level} at {target_cell:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn bunker_air_uses_the_anti_air_occupants_crates() {
+        let mut fired = Vec::new();
+        let mut damage = Vec::new();
+        for upgraded in [false, true] {
+            let Some(mut scene) = Scene::new("[NABNKR]\nCanPassiveAquire=no\n[GGI]\nOccupier=yes\n")
+            else {
+                return;
+            };
+            extra_upgrade_crates(&mut scene);
+            let bunker = scene.spawn("NABNKR", "Americans", (16, 14));
+            let _gi = scene.enter("E1", "Americans", bunker, true);
+            let ggi = scene.enter("GGI", "Americans", bunker, true);
+            if upgraded {
+                let crates = &mut scene
+                    .0
+                    .simulation
+                    .substrate
+                    .entities
+                    .get_mut(ggi)
+                    .unwrap()
+                    .seldom
+                    .crate_multipliers;
+                crates.set_level_for_test(UpgradeKind::RateOfFire, 4);
+                crates.set_firepower_multiplier_for_test(
+                    crate::util::native_x87::NativeF64Bits::from_bits(2.0_f64.to_bits()),
+                );
+            }
+            let kirov = scene.spawn("ZEP", "Russians", (19, 14));
+            let before = scene.health(kirov);
+            fired.push(shots(&mut scene, bunker, kirov, 240));
+            damage.push(before - scene.health(kirov));
+        }
+        assert!(fired[1] > fired[0], "bunker AA shots {fired:?}");
+        let per_shot = |i: usize| damage[i] as f64 / fired[i].max(1) as f64;
+        assert!(
+            per_shot(1) > per_shot(0) * 1.5,
+            "bunker AA damage {damage:?} shots {fired:?}"
+        );
+    }
+
+    #[test]
+    fn rate_of_fire_and_firepower_crates_count_from_the_garrison() {
+        let mut fired = Vec::new();
+        let mut damage = Vec::new();
+        for upgraded in [false, true] {
+            let Some((mut scene, reactor, _)) = garrison(|gi| {
+                if upgraded {
+                    let crates = &mut gi.seldom.crate_multipliers;
+                    crates.set_level_for_test(UpgradeKind::RateOfFire, 4);
+                    crates.set_firepower_multiplier_for_test(
+                        crate::util::native_x87::NativeF64Bits::from_bits(2.0_f64.to_bits()),
+                    );
+                }
+            }) else {
+                return;
+            };
+            let target = scene.spawn("SMCV", "Russians", (21, 14));
+            let before = scene.health(target);
+            fired.push(shots(&mut scene, reactor, target, 300));
+            damage.push(before - scene.health(target));
+        }
+        assert!(fired[1] > fired[0], "shots {fired:?}");
+        let per_shot = |i: usize| damage[i] as f64 / fired[i].max(1) as f64;
+        assert!(
+            per_shot(1) > per_shot(0) * 1.5,
+            "damage {damage:?} shots {fired:?}"
+        );
+    }
+
+    #[test]
+    fn healing_crates_heal_in_a_garrison_a_transport_and_the_field() {
+        let Some((mut scene, _, gi)) = garrison(|gi| {
+            gi.seldom
+                .crate_multipliers
+                .set_level_for_test(UpgradeKind::Healing, 3);
+        }) else {
+            return;
+        };
+        scene
+            .0
+            .simulation
+            .substrate
+            .entities
+            .health_mut_for_test(gi)
+            .unwrap()
+            .heal(-60);
+        let ifv = scene.spawn("FV", "Americans", (10, 20));
+        let rider = scene.enter("E1", "Americans", ifv, false);
+        let walker = scene.spawn("E1", "Americans", (8, 8));
+        let tank = scene.spawn("MTNK", "Americans", (12, 8));
+        for id in [rider, walker, tank] {
+            let (e, health) = scene
+                .0
+                .simulation
+                .substrate
+                .entities
+                .get_mut_with_health(id)
+                .unwrap();
+            e.seldom
+                .crate_multipliers
+                .set_level_for_test(UpgradeKind::Healing, 3);
+            health.heal(-60);
+        }
+        // Real matches enable idle sleep, quiet units, and steady AI visits.
+        scene.0.simulation.sleep_idle_objects(true);
+        scene.0.simulation.check_idle_sleep(true);
+        let ids = [gi, rider, walker, tank];
+        let before = ids.map(|id| scene.health(id));
+        for _ in 0..100 {
+            scene.frame();
+        }
+        assert!(scene.0.simulation.entities().in_limbo(gi));
+        assert!(scene.0.simulation.entities().in_limbo(rider));
+        // 3 crates heal 6% of 125 (7) every 45 frames: twice in 100.
+        for (n, id) in ids.into_iter().enumerate() {
+            assert!(
+                scene.health(id) >= before[n] + 14,
+                "{n}: {} -> {}",
+                before[n],
+                scene.health(id)
+            );
+        }
+    }
 }

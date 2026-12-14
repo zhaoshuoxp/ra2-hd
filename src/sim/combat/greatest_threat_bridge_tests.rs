@@ -4,8 +4,11 @@
 use super::*;
 use crate::map::resolved_terrain::test_flat_cell;
 use crate::rules::ini_parser::IniFile;
+use crate::sim::bridge_state::BridgeRuntimeState;
+use crate::sim::combat::TargetKind;
 use crate::sim::intern::test_interner;
 use crate::sim::occupancy::CellListInsertion;
+use crate::sim::overlay_grid::OverlayGrid;
 use crate::sim::world::intern_rule_type_ids;
 use serde::Deserialize;
 
@@ -123,10 +126,7 @@ fn list_fixture() -> (RuleSet, EntityStore, OccupancyGrid, ResolvedTerrainGrid) 
         (2, "TARGET", "Russians", 6, true),
         (3, "TARGET", "Russians", 6, false),
     ] {
-        let mut entity = GameEntity::test_default(id, kind, owner, x, 5);
-        entity.lifecycle.set_in_limbo_for_test(false);
-        entity.lifecycle.set_cell_marked_for_test(true);
-        entity.set_on_bridge(on_bridge);
+        let entity = GameEntity::test_default(id, kind, owner, x, 5);
         occupancy.add(
             x,
             5,
@@ -140,6 +140,10 @@ fn list_fixture() -> (RuleSet, EntityStore, OccupancyGrid, ResolvedTerrainGrid) 
             CellListInsertion::PrependNonBuilding,
         );
         entities.insert(entity);
+        let status = entities.status_mut_for_test(id).unwrap();
+        status.lifecycle_mut_for_test().set_in_limbo_for_test(false);
+        status.lifecycle_mut_for_test().set_cell_marked_for_test(true);
+        status.set_on_bridge_for_test(on_bridge);
     }
     let cells = (0..20)
         .flat_map(|y| {
@@ -260,7 +264,7 @@ fn original_dead_missing_cell_candidate_runs_fire_probe_before_health_rejection(
     for (id, owner, x, y, hp) in [(1, "Americans", 10, 20, 200), (2, "Russians", 41, 41, 0)] {
         let owner = world.intern(owner);
         let type_ref = world.intern("FV");
-        let mut entity = GameEntity::new_at_frame_zero_for_test(
+        let (mut entity, mut entity_hot) = GameEntity::new_at_frame_zero_for_test(
             id,
             x,
             y,
@@ -276,13 +280,14 @@ fn original_dead_missing_cell_candidate_runs_fire_probe_before_health_rejection(
         );
         entity.position.set_z_for_test(6);
         entity.position.set_exact_z_leptons_for_test(Some(624));
-        entity.health.set_for_test(hp);
-        entity.lifecycle.set_cell_marked_for_test(true);
-        entity.lifecycle.set_in_limbo_for_test(false);
-        entity.set_in_playfield(true);
+        entity_hot.health_mut_for_test().set_for_test(hp);
         entity.locomotor = Some(LocomotorState::from_object_type(obj, 0));
         entity.barrel_facing = Some(FacingClass::new(16383, 0));
-        world.substrate.entities.insert(entity);
+        let inserted = world.substrate.entities.insert_pair((entity, entity_hot));
+        let status = world.substrate.entities.status_mut_for_test(inserted).unwrap();
+        status.lifecycle_mut_for_test().set_cell_marked_for_test(true);
+        status.lifecycle_mut_for_test().set_in_limbo_for_test(false);
+        status.set_in_playfield_for_test(true);
     }
     world.resolve_type_handles(&rules);
     let mut terrain = ResolvedTerrainGrid::from_cells(
@@ -306,11 +311,18 @@ fn original_dead_missing_cell_candidate_runs_fire_probe_before_health_rejection(
     let firer = world.substrate.entities.get(1).unwrap();
     let candidate = world.substrate.entities.get(2).unwrap();
     let interner = &world.interner;
-    let snapshot =
-        super::super::build_attacker_snapshot(firer, super::super::TargetKind::Entity(2), None);
+    let snapshot = super::super::build_attacker_snapshot(
+        firer,
+        world.substrate.entities.body_facing(1).unwrap(),
+        world.substrate.entities.mission(1).unwrap(),
+        super::super::TargetKind::Entity(2),
+        None,
+    );
     let context = ScanContext {
         entities: &world.substrate.entities,
         scanner: firer,
+        scanner_status: world.substrate.entities.status(1).unwrap(),
+        scanner_mission: world.substrate.entities.mission(1).unwrap(),
         los: Default::default(),
         rules: &rules,
         interner,
@@ -341,8 +353,9 @@ fn original_dead_missing_cell_candidate_runs_fire_probe_before_health_rejection(
                 rng: &world.scenario_rng,
                 alliances: &world.house_alliances,
                 active_wave_links: &world.active_wave_links,
-                teams: &world.team_script_vm,
+                teams: &*world.team_script_vm,
                 houses: &world.houses,
+                bridge_state: world.map.bridge_state.as_ref(),
                 zone_grid: world.map.zone_grid.as_ref(),
                 path_grid: world.map.path_grid.as_deref(),
                 terrain: world.map.resolved_terrain.as_ref(),
@@ -373,19 +386,22 @@ fn original_dead_missing_cell_candidate_runs_fire_probe_before_health_rejection(
             rng: &world.scenario_rng,
             alliances: &world.house_alliances,
             active_wave_links: &world.active_wave_links,
-            teams: &world.team_script_vm,
+            teams: &*world.team_script_vm,
             houses: &world.houses,
+            bridge_state: world.map.bridge_state.as_ref(),
             zone_grid: world.map.zone_grid.as_ref(),
             path_grid: world.map.path_grid.as_deref(),
             terrain: world.map.resolved_terrain.as_ref(),
             overlays: world.map.overlay_grid.as_ref(),
             power_states: &world.power_states,
         }),
-        scanner_facts: attacker_facts(firer, obj),
+        scanner_facts: attacker_facts(firer, world.substrate.entities.mission(1).unwrap(), obj),
+        fixed_weapon: None,
         harvester_immune: false,
         harvester_unit_ids: Vec::new(),
         frame: 0,
         scanner_web_duration: None,
+        area_threat_range: 0,
     };
     let walk = WalkArgs {
         flags: 0x8042,
@@ -394,7 +410,7 @@ fn original_dead_missing_cell_candidate_runs_fire_probe_before_health_rejection(
     };
     let rng_before = world.scenario_rng.native_state_hex();
     assert_eq!(
-        evaluate_candidate(&context, &mut ScanState::default(), walk, candidate),
+        evaluate_candidate(&context, &mut ScanState::default(), walk, candidate, None),
         None
     );
     let expected = &row["after"]["dummy_coord"];
@@ -442,4 +458,117 @@ fn original_dead_missing_cell_candidate_runs_fire_probe_before_health_rejection(
         .fire_error(false),
         FireError::Facing
     );
+}
+
+/// Phobos' target types 33 (`Capturable`) and 37 (`BridgeRepairHuts`) test
+/// `pBuildingType->BridgeRepairHut && MapClass::IsLinkedBridgeDestroyed(
+/// pTechno->GetMapCoords())`. A CABHUT is not `Capturable`, so its admission
+/// must come from the bridge query, and a standing bridge must reject it.
+#[test]
+fn phobos_bridge_repair_hut_types_read_the_linked_bridge_state() {
+    let Some(retail) =
+        crate::rules::retail_ini_fixture::retail_battle_rules_with_map_patch(&IniFile::from_str(
+            "[HTNK]\nTargetZoneScanType=any\n\
+             [CABHUT]\nImmune=no\nCapturable=no\n",
+        ))
+    else {
+        return;
+    };
+    assert!(retail.rules.phobos());
+    let rules = &retail.rules;
+    let hut_type = rules.object("CABHUT").unwrap();
+    assert!(hut_type.bridge_repair_hut);
+    assert!(!hut_type.capturable);
+    assert!(!hut_type.immune);
+    assert!(hut_type.legal_target);
+    assert!(!hut_type.invisible_in_game);
+
+    let mut sim = crate::sim::arena_fixture::rival_arena(rules, 1);
+    intern_rule_type_ids(&mut sim.interner, rules);
+    sim.resolve_type_handles(rules);
+    sim.map.overlay_grid = Some(OverlayGrid::new(32, 32));
+    // Keep tile 0 out of both bridge-tile ranges so the overlay branch, not
+    // the `-1` sentinel arithmetic in the general query, chooses this cap.
+    sim.map
+        .resolved_terrain
+        .as_mut()
+        .unwrap()
+        .test_set_high_bridge_set_starts(Some(1000), Some(1001));
+    sim.map.bridge_state = Some(BridgeRuntimeState::default());
+    let scanner = sim
+        .spawn_object("HTNK", "Russians", 10, 16, 64, rules)
+        .expect("scanner");
+    let hut = sim
+        .spawn_object("CABHUT", "Americans", 16, 16, 0, rules)
+        .expect("bridge repair hut");
+    let hut_entity = sim.substrate.entities.get(hut).unwrap();
+    assert!(sim.substrate.entities.is_live_on_map(hut));
+    let hut_center = crate::sim::movement::coord_cell(
+        crate::sim::movement::ground_pose::position_world_coord(&hut_entity.position),
+    );
+    assert_eq!(hut_center, (16, 16));
+
+    let set_bridge_cap = |sim: &mut crate::sim::world::Simulation, overlay: u8| {
+        sim.map
+            .overlay_grid
+            .as_mut()
+            .unwrap()
+            .cell_mut_for_test(16, 16)
+            .overlay_id = Some(overlay);
+    };
+    let pick = |sim: &mut crate::sim::world::Simulation, target| {
+        sim.direct_greatest_threat(
+            rules,
+            None,
+            scanner,
+            ScanMission::PhobosAttack {
+                target: Some(target),
+                list: None,
+                only_target_house_enemy: None,
+                order: crate::sim::combat::ThreatOrder::Greatest,
+                agent_mode: false,
+            },
+        )
+        .and_then(TargetKind::object_id)
+    };
+
+    for target in [
+        PhobosTargetType::Capturable,
+        PhobosTargetType::BridgeRepairHuts,
+    ] {
+        // `100` is the low-family collapsed cap; `74` is its standing start.
+        // The complete 587410 tile/overlay query is pinned separately.
+        set_bridge_cap(&mut sim, 100);
+        let query = NativeCellQuery::canonical(sim.map.resolved_terrain.as_ref().unwrap());
+        let selected = query.lookup(hut_center);
+        assert_eq!(query.coord(selected), hut_center);
+        assert_eq!(
+            sim.map
+                .overlay_grid
+                .as_ref()
+                .unwrap()
+                .cell(hut_center.0 as u16, hut_center.1 as u16)
+                .overlay_id,
+            Some(100)
+        );
+        assert!(
+            crate::sim::bridge_state::repair_query::can_repair(
+                &query,
+                sim.map.overlay_grid.as_ref(),
+                &[],
+                hut_center,
+            ),
+            "collapsed low cap at {hut_center:?}"
+        );
+        assert_eq!(pick(&mut sim, target), Some(hut), "{target:?} destroyed");
+        set_bridge_cap(&mut sim, 74);
+        let query = NativeCellQuery::canonical(sim.map.resolved_terrain.as_ref().unwrap());
+        assert!(!crate::sim::bridge_state::repair_query::can_repair(
+            &query,
+            sim.map.overlay_grid.as_ref(),
+            &[],
+            hut_center,
+        ));
+        assert_eq!(pick(&mut sim, target), None, "{target:?} standing");
+    }
 }

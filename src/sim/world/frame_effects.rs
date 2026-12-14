@@ -290,7 +290,7 @@ pub trait FrameClient {
     ) {
     }
     /// See [`FrameEffects::with_production_request_cleared`].
-    fn production_request_cleared(&mut self, _type_id: crate::sim::intern::InternedId) {}
+    fn production_request_cleared(&mut self, _type_id: crate::sim::production::BuildTypeId) {}
 }
 
 /// Stack-scoped process effects accompanying this simulation visit. The
@@ -312,7 +312,7 @@ pub struct FrameEffects<'a> {
     bounty_text:
         Option<&'a mut dyn FnMut(ClientWorld<'_>, &RuleSet, crate::sim::bounty::BountyText)>,
     production_factories: &'a [crate::sim::production::ProductionFactoryVisit],
-    production_request_cleared: Option<&'a mut dyn FnMut(crate::sim::intern::InternedId)>,
+    production_request_cleared: Option<&'a mut dyn FnMut(crate::sim::production::BuildTypeId)>,
     client: Option<&'a mut dyn FrameClient>,
 }
 
@@ -401,6 +401,13 @@ impl<'a> FrameEffects<'a> {
             Some(sound) => Some(sound),
             None => self.client.as_deref_mut().and_then(FrameClient::sound),
         }
+    }
+
+    /// True when a direct sound boundary or client facade is bound for this
+    /// frame. Headless callers, sim-bench and servers leave both absent.
+    #[inline]
+    pub(crate) fn has_sound_boundary(&self) -> bool {
+        self.sound.is_some() || self.client.is_some()
     }
 
     fn tactical_radar(&mut self) -> Option<&mut dyn TacticalRadarBoundary> {
@@ -582,7 +589,7 @@ impl<'a> FrameEffects<'a> {
     /// sidebar.
     pub fn with_production_request_cleared(
         self,
-        clear_request: &'a mut dyn FnMut(crate::sim::intern::InternedId),
+        clear_request: &'a mut dyn FnMut(crate::sim::production::BuildTypeId),
     ) -> Self {
         Self {
             production_request_cleared: Some(clear_request),
@@ -596,7 +603,10 @@ impl<'a> FrameEffects<'a> {
         self.production_factories
     }
 
-    pub(crate) fn clear_production_request(&mut self, type_id: crate::sim::intern::InternedId) {
+    pub(crate) fn clear_production_request(
+        &mut self,
+        type_id: crate::sim::production::BuildTypeId,
+    ) {
         if let Some(clear) = self.production_request_cleared.as_deref_mut() {
             clear(type_id);
         } else if let Some(client) = self.client.as_deref_mut() {
@@ -665,11 +675,7 @@ impl<'a> FrameEffects<'a> {
     /// facts first, preserving the existing ordered producer channel. The
     /// view is built only for a frame with a sound boundary: most object
     /// turns flush with none (headless, sim-bench, the server).
-    pub(crate) fn flush_sound<'w>(
-        &mut self,
-        world: impl FnOnce() -> ClientWorld<'w>,
-        rules: &RuleSet,
-    ) {
+    pub fn flush_sound<'w>(&mut self, world: impl FnOnce() -> ClientWorld<'w>, rules: &RuleSet) {
         if let Some(sound) = self.sound() {
             Self::deliver_sound(sound, world(), rules);
         }

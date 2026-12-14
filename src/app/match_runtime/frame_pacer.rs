@@ -10,7 +10,7 @@ use crate::util::time::{Duration, Instant};
 const FRAME_BUCKET_SHIFT: u32 = 4;
 const FRAME_BUCKET_MS: u64 = 1 << FRAME_BUCKET_SHIFT;
 /// One pacer bucket as a span of time.
-pub(crate) const FRAME_BUCKET: std::time::Duration =
+pub const FRAME_BUCKET: std::time::Duration =
     std::time::Duration::from_millis(FRAME_BUCKET_MS);
 /// Wake interval of a match service pass that draws nothing (a hidden
 /// window, or a visible one whose picture still stands or whose next draw
@@ -19,7 +19,7 @@ pub(crate) const FRAME_BUCKET: std::time::Duration =
 /// a frame the local timer has due ([`LocalFramePacer::until_next_frame`]):
 /// on this interval alone a one-bucket frame came out every 11, 11 and
 /// 22 ms, the interval plus a pass, instead of every 16.
-pub(crate) const SERVICE_WAKE: std::time::Duration =
+pub const SERVICE_WAKE: std::time::Duration =
     std::time::Duration::from_millis(FRAME_BUCKET_MS / 2);
 /// A refresh gap the pacer forgives, so a pass at 60 Hz still finds a
 /// one-bucket (GameSpeed 1, 60 FPS) frame on time.
@@ -59,13 +59,13 @@ const WALL_CLOCK_PERIOD_MS: u32 = 1;
 /// learn.microsoft.com/en-us/windows/win32/api/timeapi/nf-timeapi-timegettime
 /// learn.microsoft.com/en-us/windows/win32/api/timeapi/nf-timeapi-timebeginperiod
 /// Other platforms' clocks need no request, so there this holds nothing.
-pub(crate) struct WallClockPeriod {
+pub struct WallClockPeriod {
     #[cfg(windows)]
     held: bool,
 }
 
 impl WallClockPeriod {
-    pub(crate) fn hold() -> Self {
+    pub fn hold() -> Self {
         Self {
             #[cfg(windows)]
             held: {
@@ -101,7 +101,7 @@ impl Drop for WallClockPeriod {
 /// Darwin RAW includes sleep (Apple Libc/gen/clock_gettime.c); Linux BOOTTIME
 /// includes suspend (docs.kernel.org/core-api/timekeeping.html). Exact historic
 /// Windows suspend behavior is not established by the same-boot restart proof.
-pub(crate) fn wall_clock_ms() -> u64 {
+pub fn wall_clock_ms() -> u64 {
     #[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
     {
         static START: std::sync::OnceLock<crate::util::time::Instant> = std::sync::OnceLock::new();
@@ -141,7 +141,7 @@ pub(crate) fn wall_clock_ms() -> u64 {
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct LocalFramePacer {
+pub struct LocalFramePacer {
     last_frame_start_ms: Option<u32>,
     /// Draw interval of the last committed binary frame. A new tick can be
     /// admitted on the worker while this frame is still on the screen.
@@ -176,7 +176,7 @@ pub(crate) struct LocalFramePacer {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct MotionInterval {
+pub struct MotionInterval {
     start: Instant,
     duration: Duration,
 }
@@ -184,7 +184,7 @@ pub(crate) struct MotionInterval {
 impl MotionInterval {
     /// The confirmed pair reaches the latest pose at its scheduled deadline,
     /// and stays there if the next tick is late.
-    pub(crate) fn fraction(self, now: Instant) -> f32 {
+    pub fn fraction(self, now: Instant) -> f32 {
         (now.saturating_duration_since(self.start).as_secs_f64() / self.duration.as_secs_f64())
             .min(1.) as f32
     }
@@ -198,7 +198,7 @@ impl MotionInterval {
     /// interpolation off for a 3.8 ms draw at 165 Hz (Windows, HD `dense`):
     /// one picture per tick, the units and the camera stepping 60 times a
     /// second.
-    pub(crate) fn repeat_fits(self, picture: Duration, work: Duration) -> bool {
+    pub fn repeat_fits(self, picture: Duration, work: Duration) -> bool {
         self.duration - self.duration / 16 > picture && work <= picture && !picture.is_zero()
     }
 }
@@ -209,15 +209,15 @@ impl MotionInterval {
 /// ([`LocalFramePacer::count_loop_turn`]). A loop that never rests shows in
 /// the turns.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct LoopCounts {
-    pub(crate) inline_frames: u64,
-    pub(crate) lent_frames: u64,
-    pub(crate) turns: u64,
+pub struct LoopCounts {
+    pub inline_frames: u64,
+    pub lent_frames: u64,
+    pub turns: u64,
 }
 
 impl LoopCounts {
     /// The counts since `before`, or `None` when they started over.
-    pub(crate) fn since(self, before: Self) -> Option<Self> {
+    pub fn since(self, before: Self) -> Option<Self> {
         Some(Self {
             inline_frames: self.inline_frames.checked_sub(before.inline_frames)?,
             lent_frames: self.lent_frames.checked_sub(before.lent_frames)?,
@@ -230,27 +230,27 @@ impl LoopCounts {
 const MAX_DEBUG_SPEED: u8 = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum OnlineFrameDecision {
+pub enum OnlineFrameDecision {
     WaitingForCanonical,
     HoldUntil(Instant),
     Run,
     CatchUp,
 }
 impl OnlineFrameDecision {
-    pub(crate) fn admits(self) -> bool {
+    pub fn admits(self) -> bool {
         matches!(self, Self::Run | Self::CatchUp)
     }
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct OnlinePacingStatus {
-    pub(crate) reserve_micros: u32,
-    pub(crate) underruns: u64,
+pub struct OnlinePacingStatus {
+    pub reserve_micros: u32,
+    pub underruns: u64,
     /// How late the waited-for frames arrived after their deadlines, summed
     /// and at most. A wait that ends in a recovery is counted, not timed.
-    pub(crate) underrun_wait_micros: u64,
-    pub(crate) max_underrun_wait_micros: u64,
-    pub(crate) catching_up: bool,
+    pub underrun_wait_micros: u64,
+    pub max_underrun_wait_micros: u64,
+    pub catching_up: bool,
 }
 
 /// A local playout schedule, never another simulation or relay timeline.
@@ -294,6 +294,23 @@ impl OnlinePacer {
             && self.receipt.clock_epoch == receipt.clock_epoch
     }
 
+    fn max_reserve(&self) -> Duration {
+        // Absorb real arrival jitter and single-turn piggyback repairs (~67 ms
+        // at 30-90 Hz) without adding latency on clean links (where learned
+        // reserve stays near zero and decays at 1 ms/s).
+        Duration::from_millis(80).min(self.span(self.turn().max(2)))
+    }
+
+    /// Number of frames intentionally buffered by `self.reserve` at the active
+    /// tick rate, so `decide` does not mistake reserve-held turns for backlog.
+    fn reserve_frames(&self) -> u32 {
+        (self
+            .reserve
+            .as_nanos()
+            .saturating_mul(u128::from(self.receipt.frames_per_second))
+            .div_ceil(1_000_000_000)) as u32
+    }
+
     /// A confirmed relay resume starts a new clock at its socket receipt.
     /// Retain only the bounded jitter estimate, never paused-time debt or an
     /// underrun from the intentionally closed frontier.
@@ -304,7 +321,7 @@ impl OnlinePacer {
         let (underruns, underrun_wait, max_underrun_wait) =
             (self.underruns, self.underrun_wait, self.max_underrun_wait);
         *self = Self::new(receipt, now);
-        self.reserve = reserve.min(Duration::from_millis(20)).min(self.span(1));
+        self.reserve = reserve.min(self.max_reserve());
         self.underruns = underruns;
         self.underrun_wait = underrun_wait;
         self.max_underrun_wait = max_underrun_wait;
@@ -346,7 +363,7 @@ impl OnlinePacer {
     }
 
     fn learn(&mut self, required: Duration, now: Instant) {
-        let required = required.min(Duration::from_millis(20)).min(self.span(1));
+        let required = required.min(self.max_reserve());
         if required > self.reserve {
             self.reserve = required;
             self.decay_at = now;
@@ -426,11 +443,12 @@ impl OnlinePacer {
             self.max_underrun_wait = self.max_underrun_wait.max(wait);
             self.learn(wait, now);
         }
-        // A whole turn waiting is on time; two frames beyond it, or one
-        // beyond it two frames late, is a backlog.
+        // A whole turn plus the frames intentionally buffered by `self.reserve`
+        // waiting is on time; two frames beyond that, or more than a turn when
+        // already two frames past its reserve-aware deadline, is a backlog.
         let turn = self.turn();
         if !self.catching_up
-            && (available >= turn + 2
+            && (available >= turn + self.reserve_frames() + 2
                 || (available > turn
                     && now.saturating_duration_since(self.deadline(next_frame)) > self.span(2)))
         {
@@ -461,7 +479,7 @@ impl OnlinePacer {
 /// game speed changes the number of gameplay frames, not the wall duration the
 /// retail score screen reports.
 #[derive(Debug)]
-pub(crate) struct ScenarioElapsedClock {
+pub struct ScenarioElapsedClock {
     start_bucket: u32,
     accumulated_buckets: u32,
     // A relay hold preserves the native clock's running intent. It is local
@@ -470,13 +488,13 @@ pub(crate) struct ScenarioElapsedClock {
 }
 
 /// Temporary source-clock continuation across the synchronous save write.
-pub(crate) struct ScenarioClockSave {
+pub struct ScenarioClockSave {
     accumulated_buckets: u32,
     resume_source: bool,
 }
 
 impl ScenarioClockSave {
-    pub(crate) fn accumulated_buckets(&self) -> u32 {
+    pub fn accumulated_buckets(&self) -> u32 {
         self.accumulated_buckets
     }
 }
@@ -488,7 +506,7 @@ impl Default for ScenarioElapsedClock {
 }
 
 impl ScenarioElapsedClock {
-    pub(crate) const fn new() -> Self {
+    pub const fn new() -> Self {
         Self {
             start_bucket: ELAPSED_CLOCK_STOPPED,
             accumulated_buckets: 0,
@@ -499,7 +517,7 @@ impl ScenarioElapsedClock {
     /// ScenarioSave689310 stops +614 and accumulates +61C before689378's
     /// stream write. The source resumes at689454 only if it was running.
     /// Original wrapping/bucket controls: storage_oracle/saved_game_layout.
-    pub(crate) fn begin_save(&mut self, now_ms: u64) -> ScenarioClockSave {
+    pub fn begin_save(&mut self, now_ms: u64) -> ScenarioClockSave {
         let resume_source = self
             .multiplayer_resume
             .unwrap_or(self.start_bucket != ELAPSED_CLOCK_STOPPED);
@@ -510,7 +528,7 @@ impl ScenarioElapsedClock {
         }
     }
 
-    pub(crate) fn finish_save(&mut self, saved: ScenarioClockSave, now_ms: u64) {
+    pub fn finish_save(&mut self, saved: ScenarioClockSave, now_ms: u64) {
         if saved.resume_source {
             self.resume(now_ms);
         }
@@ -518,7 +536,7 @@ impl ScenarioElapsedClock {
 
     /// ScenarioLoad689630..641 rearms the saved stopped +614 without
     /// resetting accumulated score time. PostRead683560 resets another timer.
-    pub(crate) fn from_saved_accumulator(accumulated_buckets: u32, now_ms: u64) -> Self {
+    pub fn from_saved_accumulator(accumulated_buckets: u32, now_ms: u64) -> Self {
         Self {
             start_bucket: frame_bucket(now_ms),
             accumulated_buckets,
@@ -531,7 +549,7 @@ impl ScenarioElapsedClock {
     /// gamemd provenance: Scenario elapsed clock; verified
     /// ScenarioClass__Start_Scenario @ 0x00683AB0 writes the current
     /// WallClock__Get16msBucket @ 0x006C8C40 value to ScenarioClass+0x614.
-    pub(crate) fn start(&mut self, now_ms: u64) {
+    pub fn start(&mut self, now_ms: u64) {
         self.accumulated_buckets = 0;
         self.multiplayer_resume = None;
         self.start_bucket = frame_bucket(now_ms);
@@ -542,7 +560,7 @@ impl ScenarioElapsedClock {
     /// gamemd provenance: Scenario elapsed clock; verified
     /// StateMachine__EnterPause @ 0x00683EB0 accumulates ScenarioClass+0x61C
     /// and sentinelizes ScenarioClass+0x614 in offline modes 0 and 5.
-    pub(crate) fn pause(&mut self, now_ms: u64) {
+    pub fn pause(&mut self, now_ms: u64) {
         if let Some(resume) = &mut self.multiplayer_resume {
             *resume = false;
         }
@@ -564,7 +582,7 @@ impl ScenarioElapsedClock {
     /// gamemd provenance: Scenario elapsed clock; verified
     /// StateMachine__ExitPause @ 0x00683FB0 writes a fresh 16-ms bucket to
     /// ScenarioClass+0x614 when leaving an offline modal pause.
-    pub(crate) fn resume(&mut self, now_ms: u64) {
+    pub fn resume(&mut self, now_ms: u64) {
         if let Some(resume) = &mut self.multiplayer_resume {
             *resume = true;
         } else if self.start_bucket == ELAPSED_CLOCK_STOPPED {
@@ -575,7 +593,7 @@ impl ScenarioElapsedClock {
     /// Compose the relay's completed-frame hold with native clock ownership.
     /// Native pause/resume calls still update their intent while this hold
     /// prevents time from accumulating; releasing it never undoes their stop.
-    pub(crate) fn set_multiplayer_paused(&mut self, paused: bool, now_ms: u64) {
+    pub fn set_multiplayer_paused(&mut self, paused: bool, now_ms: u64) {
         match (paused, self.multiplayer_resume) {
             (true, None) => {
                 self.multiplayer_resume = Some(self.start_bucket != ELAPSED_CLOCK_STOPPED);
@@ -592,7 +610,7 @@ impl ScenarioElapsedClock {
     }
 
     /// Stop the clock and return the signed, truncating score-dialog seconds.
-    pub(crate) fn stop(&mut self, now_ms: u64) -> i32 {
+    pub fn stop(&mut self, now_ms: u64) -> i32 {
         self.stop_buckets(now_ms) / SCORE_BUCKETS_PER_SECOND
     }
 
@@ -600,18 +618,18 @@ impl ScenarioElapsedClock {
     /// The campaign score writer compares each raw counter after signed
     /// division by 60 (`0x006C9231..33`), so callers that choose a result must
     /// retain this value through that comparison.
-    pub(crate) fn stop_buckets(&mut self, now_ms: u64) -> i32 {
+    pub fn stop_buckets(&mut self, now_ms: u64) -> i32 {
         self.pause(now_ms);
         self.accumulated_buckets as i32
     }
 
     /// Forget any prior match and leave the clock disarmed.
-    pub(crate) fn reset(&mut self) {
+    pub fn reset(&mut self) {
         *self = Self::new();
     }
 
     /// Sample the retail raw accumulator without changing clock state.
-    fn elapsed_buckets(&self, now_ms: u64) -> u32 {
+    pub fn elapsed_buckets(&self, now_ms: u64) -> u32 {
         self.accumulated_buckets
             .wrapping_add(if self.start_bucket != ELAPSED_CLOCK_STOPPED {
                 frame_bucket(now_ms).wrapping_sub(self.start_bucket)
@@ -625,7 +643,7 @@ impl ScenarioElapsedClock {
     /// treats the wrapped accumulator as signed, and divides it by 60.
     /// The browser match report reads it after abort/outcome stopped the
     /// clock; the observer's credits counter reads it while it runs.
-    pub(crate) fn elapsed_seconds(&self, now_ms: u64) -> i32 {
+    pub fn elapsed_seconds(&self, now_ms: u64) -> i32 {
         (self.elapsed_buckets(now_ms) as i32) / SCORE_BUCKETS_PER_SECOND
     }
 }
@@ -634,7 +652,7 @@ impl LocalFramePacer {
     /// The sequencer owns the agreed network cadence. Buffered complete
     /// frames, rather than a second local timer, admit recovery ticks.
     /// Frame zero is the startup handshake and must keep servicing its owner.
-    pub(crate) fn admits_canonical_frame(frame: u32, committed_frontier: u32) -> bool {
+    pub fn admits_canonical_frame(frame: u32, committed_frontier: u32) -> bool {
         frame == 0 || frame <= committed_frontier
     }
 
@@ -642,7 +660,7 @@ impl LocalFramePacer {
     /// 8 ms. VERA watching: a watcher catching up plays minutes of a match,
     /// so it runs 50 ms of them a picture, about 20 pictures a second
     /// (docs/en/Networking.md "Watching").
-    pub(crate) fn permits_catch_up(
+    pub fn permits_catch_up(
         attempts: usize,
         elapsed: std::time::Duration,
         watcher: bool,
@@ -654,7 +672,7 @@ impl LocalFramePacer {
         }
     }
 
-    pub(crate) const fn new() -> Self {
+    pub const fn new() -> Self {
         Self {
             last_frame_start_ms: None,
             motion_frame: None,
@@ -680,17 +698,17 @@ impl LocalFramePacer {
     /// Note the pass the catch-up service is about to run, its
     /// `finished`-th, in a service that began at `started`, with a catching-up
     /// watcher's budget when `watcher`.
-    pub(crate) fn begin_service_pass(&mut self, started: Instant, finished: usize, watcher: bool) {
+    pub fn begin_service_pass(&mut self, started: Instant, finished: usize, watcher: bool) {
         self.service_pass = Some((started, finished, watcher));
     }
 
-    pub(crate) fn end_service(&mut self) {
+    pub fn end_service(&mut self) {
         self.service_pass = None;
     }
 
     /// Record a frame's tick time, for [`Self::another_pass_follows`], and
     /// count the frame for the thread that ticked it.
-    pub(crate) fn record_frame_cost(&mut self, cost: Duration, lent: bool) {
+    pub fn record_frame_cost(&mut self, cost: Duration, lent: bool) {
         if lent {
             self.lent_frame_cost = Some(cost);
             self.counts.lent_frames += 1;
@@ -701,11 +719,11 @@ impl LocalFramePacer {
     }
 
     /// Count one turn of the event loop (`about_to_wait`).
-    pub(crate) fn count_loop_turn(&mut self) {
+    pub fn count_loop_turn(&mut self) {
         self.counts.turns += 1;
     }
 
-    pub(crate) fn loop_counts(&self) -> LoopCounts {
+    pub fn loop_counts(&self) -> LoopCounts {
         self.counts
     }
 
@@ -719,7 +737,7 @@ impl LocalFramePacer {
     /// is [`Self::expected_frame_cost`]: a frame that only fills the budget
     /// because it was lent would otherwise keep every later one lent, one
     /// frame per service.
-    pub(crate) fn another_pass_follows(
+    pub fn another_pass_follows(
         &self,
         now: Instant,
         now_ms: u64,
@@ -733,7 +751,7 @@ impl LocalFramePacer {
     /// the relay's frontier and the online pacer admit, not the local timer:
     /// the service continues while the next frame is admitted
     /// ([`Self::online_frame_decision`]), asked here of a copy.
-    pub(crate) fn another_online_pass_follows(
+    pub fn another_online_pass_follows(
         &self,
         now: Instant,
         next_frame: u32,
@@ -767,20 +785,20 @@ impl LocalFramePacer {
 
     /// What the next frame's tick is expected to take on this thread: the
     /// smaller of the last inline and the last lent time, zero before either.
-    pub(crate) fn expected_frame_cost(&self) -> Duration {
+    pub fn expected_frame_cost(&self) -> Duration {
         match (self.inline_frame_cost, self.lent_frame_cost) {
             (Some(inline), Some(lent)) => inline.min(lent),
             (inline, lent) => inline.or(lent).unwrap_or_default(),
         }
     }
 
-    pub(crate) fn debug_speed(&self) -> u8 {
+    pub fn debug_speed(&self) -> u8 {
         self.debug_speed
     }
 
     /// Step the debug speed by one within 1x..=10x.
     #[cfg(feature = "dev-overlays")]
-    pub(crate) fn change_debug_speed(&mut self, faster: bool) -> u8 {
+    pub fn change_debug_speed(&mut self, faster: bool) -> u8 {
         let speed = if faster {
             self.debug_speed + 1
         } else {
@@ -795,7 +813,7 @@ impl LocalFramePacer {
     /// `sim_tick::online_pacing_inputs` gives. Without them (a held match, or
     /// no relay timing yet) the committed frontier alone admits the frame, as
     /// in [`Self::another_online_pass_follows`].
-    pub(crate) fn admits_online_frame(
+    pub fn admits_online_frame(
         &mut self,
         now: Instant,
         next_frame: u32,
@@ -811,7 +829,7 @@ impl LocalFramePacer {
         }
     }
 
-    pub(crate) fn online_frame_decision(
+    pub fn online_frame_decision(
         &mut self,
         now: Instant,
         next_frame: u32,
@@ -849,7 +867,7 @@ impl LocalFramePacer {
     /// waiting would run ahead in bursts and then hold. Read-only
     /// continuation uses the same policy on a small derived copy; it cannot
     /// learn a second time or consume any simulation/network state.
-    pub(crate) fn online_frame_due(
+    pub fn online_frame_due(
         &self,
         now: Instant,
         next_frame: u32,
@@ -881,7 +899,7 @@ impl LocalFramePacer {
         online
     }
 
-    pub(crate) fn online_pacing_status(&self) -> Option<OnlinePacingStatus> {
+    pub fn online_pacing_status(&self) -> Option<OnlinePacingStatus> {
         self.online.as_ref().map(|online| OnlinePacingStatus {
             reserve_micros: online.reserve.as_micros() as u32,
             underruns: online.underruns,
@@ -891,7 +909,7 @@ impl LocalFramePacer {
         })
     }
 
-    pub(crate) fn reset_for_new_world(&mut self) {
+    pub fn reset_for_new_world(&mut self) {
         self.reset_for_immediate_frame();
         self.online = None;
         self.draw_cost = None;
@@ -903,7 +921,7 @@ impl LocalFramePacer {
 
     /// Clear a queued continuation on entry or loss of render eligibility.
     /// Neither operation pretends its surface was presented.
-    pub(crate) fn clear_render_continuation(&mut self) {
+    pub fn clear_render_continuation(&mut self) {
         self.render_deferred = false;
     }
 
@@ -915,7 +933,7 @@ impl LocalFramePacer {
     /// nor a modal may defer. The picture stands at most
     /// `online_render_standing`, and at most `MAX_TICKS_BETWEEN_PRESENTS`
     /// run between two presents.
-    pub(crate) fn defer_online_render(
+    pub fn defer_online_render(
         &mut self,
         now: crate::util::time::Instant,
         completed_frames: u32,
@@ -951,15 +969,15 @@ impl LocalFramePacer {
 
     /// Frames a service completed without a draw judging them, such as the
     /// one a simulation-thread tick's end wakes (docs/en/sim-thread.md).
-    pub(crate) fn count_frames_without_present(&mut self, completed_frames: u32) {
+    pub fn count_frames_without_present(&mut self, completed_frames: u32) {
         self.frames_since_present = self.frames_since_present.saturating_add(completed_frames);
     }
 
-    pub(crate) fn render_deferred(&self) -> bool {
+    pub fn render_deferred(&self) -> bool {
         self.render_deferred
     }
 
-    pub(crate) fn total_render_deferrals(&self) -> u64 {
+    pub fn total_render_deferrals(&self) -> u64 {
         self.total_render_deferrals
     }
 
@@ -969,7 +987,7 @@ impl LocalFramePacer {
     /// this present feeds the smoothed draw cost (a quarter of each sample),
     /// and that time less `screen_wait`, the draw's wait for a free picture
     /// (`GpuContext::acquire_frame`), the smoothed draw work.
-    pub(crate) fn record_presented(
+    pub fn record_presented(
         &mut self,
         now: Instant,
         battlefield_draw: Option<Instant>,
@@ -988,16 +1006,16 @@ impl LocalFramePacer {
 
     /// The recent battlefield draw work ([`Self::record_presented`]), zero
     /// before the first one.
-    pub(crate) fn draw_work(&self) -> Duration {
+    pub fn draw_work(&self) -> Duration {
         self.draw_work.unwrap_or_default()
     }
 
     /// Read the same interval used by `should_admit`, for diagnostics.
-    pub(crate) fn budget_ms(&self, game_speed: u8, network_fps: Option<u16>) -> Option<f32> {
+    pub fn budget_ms(&self, game_speed: u8, network_fps: Option<u16>) -> Option<f32> {
         pacing_timer(game_speed, network_fps).map(PacingTimer::length_ms)
     }
 
-    pub(crate) fn should_admit(
+    pub fn should_admit(
         &self,
         now_ms: u64,
         game_speed: u8,
@@ -1031,7 +1049,7 @@ impl LocalFramePacer {
     /// shorter than that window here runs the missed frames next instead.
     /// Native also runs input and rendering inside the millisecond wait
     /// (55E23F..55E271) and keeps that overshoot.
-    pub(crate) fn admitted_frame_start_ms(
+    pub fn admitted_frame_start_ms(
         &self,
         now_ms: u64,
         game_speed: u8,
@@ -1051,14 +1069,24 @@ impl LocalFramePacer {
         now_ms.wrapping_sub(u64::from((now_ms as u32).wrapping_sub(due)))
     }
 
-    pub(crate) fn record_admitted_frame(&mut self, frame_start_ms: u64) {
+    pub fn record_admitted_frame(&mut self, frame_start_ms: u64) {
         self.last_frame_start_ms = Some(frame_start_ms as u32);
+    }
+
+    /// The start [`Self::record_admitted_frame`] or [`Self::reanchor`] last
+    /// recorded, on the full millisecond clock `now_ms` reads: the paced start
+    /// of the last Main_Tick, from which its audio pump measures its gate
+    /// (`sim_tick::pump_audio_service`). `None` before the first frame and
+    /// after [`Self::reset_for_immediate_frame`].
+    pub fn last_frame_start(&self, now_ms: u64) -> Option<u64> {
+        self.last_frame_start_ms
+            .map(|start| now_ms.wrapping_sub(u64::from((now_ms as u32).wrapping_sub(start))))
     }
 
     /// Give the newly committed picture its own interval. Local frames use
     /// the timer Main_Tick armed before Logic; online frames use their
     /// existing playout deadline, even if a whole turn arrived at once.
-    pub(crate) fn commit_motion_frame(
+    pub fn commit_motion_frame(
         &mut self,
         native_frame: u32,
         game_speed: u8,
@@ -1107,14 +1135,14 @@ impl LocalFramePacer {
             .map(|span| (native_frame.wrapping_add(1), span));
     }
 
-    pub(crate) fn motion_interval(&self, frame: u32) -> Option<MotionInterval> {
+    pub fn motion_interval(&self, frame: u32) -> Option<MotionInterval> {
         self.motion_frame
             .filter(|(id, _)| *id == frame)
             .map(|(_, span)| span)
     }
 
     /// Forget the prior pacing window so the next unpaused frame runs now.
-    pub(crate) fn reset_for_immediate_frame(&mut self) {
+    pub fn reset_for_immediate_frame(&mut self) {
         self.last_frame_start_ms = None;
         self.motion_frame = None;
     }
@@ -1123,7 +1151,7 @@ impl LocalFramePacer {
     ///
     /// This is for explicit single-step/capture work. Normal match entry and
     /// modal resume use `reset_for_immediate_frame`.
-    pub(crate) fn reanchor(&mut self, now_ms: u64) {
+    pub fn reanchor(&mut self, now_ms: u64) {
         self.last_frame_start_ms = Some(now_ms as u32);
         self.motion_frame = None;
     }
@@ -1132,7 +1160,7 @@ impl LocalFramePacer {
     /// frame, zero once it is due, so the frame loop can wake for it instead
     /// of finding it late on its next [`SERVICE_WAKE`]. `None` when no timer
     /// paces the match (GameSpeed 0 never waits) or no frame has run yet.
-    pub(crate) fn until_next_frame(
+    pub fn until_next_frame(
         &self,
         now_ms: u64,
         game_speed: u8,
@@ -1233,16 +1261,16 @@ fn network_interval_ms(frames_per_second: u16) -> u32 {
     }
 }
 
-pub(crate) const fn frame_bucket(now_ms: u64) -> u32 {
+pub const fn frame_bucket(now_ms: u64) -> u32 {
     (now_ms as u32) >> FRAME_BUCKET_SHIFT
 }
 
 /// `WallClock__Get16msBucket @ 0x006C8C40` now.
-pub(crate) fn wall_clock_bucket() -> u32 {
+pub fn wall_clock_bucket() -> u32 {
     frame_bucket(wall_clock_ms())
 }
 
-#[cfg(all(test, tests_app_match))]
+#[cfg(all(test, tests_app_leaf))]
 mod tests {
     use super::*;
 
@@ -1342,6 +1370,107 @@ mod tests {
     }
 
     #[test]
+    fn jitter_reserve_absorbs_turn_scale_jitter_without_adding_clean_link_delay() {
+        let start = Instant::now();
+        let turn = Duration::from_nanos(3 * 1_000_000_000 / 45);
+        let mut pacer = LocalFramePacer::new();
+
+        // Clean on-time delivery keeps reserve at zero.
+        pacer.online_frame_decision(start, 1, 3, push_receipt(start, 3), false, false);
+        let clean = push_receipt(start + turn, 6);
+        pacer.online_frame_decision(clean.received_at, 4, 6, clean, false, false);
+        assert_eq!(pacer.online_pacing_status().unwrap().reserve_micros, 0);
+
+        // 45 ms jitter on a lossy/jittery link is learned past the old 20 ms cap.
+        let jittered = push_receipt(start + turn * 2 + Duration::from_millis(45), 9);
+        pacer.online_frame_decision(jittered.received_at, 7, 9, jittered, false, false);
+        assert_eq!(pacer.online_pacing_status().unwrap().reserve_micros, 45_000);
+
+        // Extreme spikes still bound at one turn (~66.7 ms at 45 Hz) / 80 ms.
+        let huge = push_receipt(start + turn * 3 + Duration::from_millis(120), 12);
+        pacer.online_frame_decision(huge.received_at, 10, 12, huge, false, false);
+        assert_eq!(
+            pacer.online_pacing_status().unwrap().reserve_micros,
+            turn.as_micros() as u32
+        );
+    }
+
+    #[test]
+    fn multi_turn_playout_with_learned_reserve_does_not_oscillate_or_catch_up() {
+        for fps in [30u16, 45, 60, 90] {
+            let turn_frames = crate::net::live_commands::turn_frames(fps);
+            let turn_span = Duration::from_nanos(u64::from(turn_frames) * 1_000_000_000 / u64::from(fps));
+            let receipt_at = |at: Instant, frame: u32| SequencedTiming {
+                frame,
+                received_at: at,
+                frames_per_second: fps,
+                clock_epoch: 0,
+                turn_frames,
+            };
+
+            let start = Instant::now();
+            let mut pacer = LocalFramePacer::new();
+            let mut next_frame = 1u32;
+            let mut frontier = turn_frames;
+            let mut latest = receipt_at(start, frontier);
+
+            // Simulate 12 consecutive turns: Turn 2 arrives 50 ms late (learning
+            // reserve > 1 frame at every rate), Turn 5 drops and arrives together
+            // with Turn 6 as a single-turn piggyback repair, and all other turns
+            // arrive on schedule.
+            let mut arrivals = Vec::new();
+            for turn_idx in 1..12u32 {
+                let frame_end = (turn_idx + 1) * turn_frames;
+                let nominal = start + turn_span * turn_idx;
+                let arrived = match turn_idx {
+                    1 => nominal + Duration::from_millis(50),
+                    4 => continue, // dropped turn, repaired by turn 5 piggyback
+                    _ => nominal,
+                };
+                arrivals.push((arrived, frame_end));
+            }
+
+            let mut arrival_idx = 0usize;
+            let mut now = start;
+            let end_time = start + turn_span * 13;
+            while now <= end_time {
+                while arrival_idx < arrivals.len() && arrivals[arrival_idx].0 <= now {
+                    let (at, frame_end) = arrivals[arrival_idx];
+                    frontier = frame_end;
+                    latest = receipt_at(at, frame_end);
+                    arrival_idx += 1;
+                }
+                loop {
+                    match pacer.online_frame_decision(now, next_frame, frontier, latest, false, false)
+                    {
+                        OnlineFrameDecision::Run => {
+                            next_frame += 1;
+                        }
+                        OnlineFrameDecision::CatchUp => {
+                            panic!(
+                                "fps={fps} turn={turn_frames} frame={next_frame} frontier={frontier} \
+                                 reserve={}us triggered spurious CatchUp oscillation",
+                                pacer.online_pacing_status().unwrap().reserve_micros
+                            );
+                        }
+                        OnlineFrameDecision::HoldUntil(_)
+                        | OnlineFrameDecision::WaitingForCanonical => break,
+                    }
+                }
+                now += Duration::from_millis(2);
+            }
+            assert!(
+                next_frame > frontier,
+                "fps={fps}: expected all frames played smoothly (next={next_frame}, frontier={frontier})"
+            );
+            assert!(
+                pacer.online_pacing_status().unwrap().reserve_micros >= 35_000,
+                "fps={fps}: test must actually exercise reserve > 1 frame"
+            );
+        }
+    }
+
+    #[test]
     fn scenario_elapsed_clock_excludes_explicit_modal_time() {
         let mut clock = ScenarioElapsedClock::new();
         clock.start(10 << 4);
@@ -1352,29 +1481,6 @@ mod tests {
         assert_eq!(clock.stop(1_130 << 4), 2);
         // A stopped clock (abort/outcome) still reports its accumulated time.
         assert_eq!(clock.elapsed_seconds(5_000 << 4), 2);
-    }
-
-    #[test]
-    fn multiplayer_clock_preserves_native_pause_and_resume_intent() {
-        let mut clock = ScenarioElapsedClock::new();
-        clock.start(0);
-        clock.set_multiplayer_paused(true, 10 << 4);
-        clock.pause(20 << 4); // A native hold enters while the relay is paused.
-        clock.set_multiplayer_paused(false, 30 << 4);
-        assert_eq!(clock.elapsed_buckets(40 << 4), 10);
-        clock.set_multiplayer_paused(true, 40 << 4);
-        // A native hold ends during the shared pause. Audio remains paused,
-        // while this production owner must remember the elapsed resume.
-        crate::app::match_runtime::scenario_pause::resume_with_owners(
-            &mut clock,
-            None,
-            false,
-            true,
-            50 << 4,
-        );
-        assert_eq!(clock.elapsed_buckets(60 << 4), 10);
-        clock.set_multiplayer_paused(false, 70 << 4);
-        assert_eq!(clock.elapsed_buckets(80 << 4), 20);
     }
 
     #[test]
@@ -1486,5 +1592,70 @@ mod tests {
                 input.name
             );
         }
+    }
+
+    /// Main_Tick's audio pump measures its `> 33 ms` gate at the tick's paced
+    /// start (`sim_tick::pump_audio_service`). At Fast, `Main::ThrottleFrame
+    /// @ 0x0055E160` starts ticks 32 ms apart, so `AudioSystem::Pump @
+    /// 0x00406F70` passes on every other tick, 64 ms apart, on any display.
+    /// The pass that takes a threaded tick back follows the display, and
+    /// measured there the gate also passes sooner.
+    #[test]
+    fn paced_tick_starts_pass_the_audio_gate_every_other_tick_at_fast() {
+        use crate::audio::arbiter::AudioServiceClock;
+        let gaps = |pumps: &[u64]| pumps.windows(2).map(|w| w[1] - w[0]).collect::<Vec<_>>();
+        for refresh_hz in [60, 75, 120, 144] {
+            let mut pacer = LocalFramePacer::new();
+            let (mut tick_gate, mut pass_gate) =
+                (AudioServiceClock::default(), AudioServiceClock::default());
+            let (mut tick_pumps, mut pass_pumps) = (Vec::new(), Vec::new());
+            let mut tick_out = false;
+            // Ten seconds of display passes.
+            for pass in 0..10 * refresh_hz {
+                let now_ms = 1_000 + pass * 1_000 / refresh_hz;
+                // A pass first takes back the tick the last one admitted.
+                if std::mem::take(&mut tick_out) {
+                    let start = pacer.last_frame_start(now_ms).unwrap();
+                    if tick_gate.admit(start) {
+                        tick_pumps.push(start);
+                    }
+                    if pass_gate.admit(now_ms) {
+                        pass_pumps.push(now_ms);
+                    }
+                }
+                if pacer.should_admit(now_ms, 2, None, false) {
+                    let start = pacer.admitted_frame_start_ms(now_ms, 2, None);
+                    pacer.record_admitted_frame(start);
+                    tick_out = true;
+                }
+            }
+            // The first tick starts off a bucket boundary, the rest on one.
+            let tick_gaps = gaps(&tick_pumps[1..]);
+            assert!(tick_gaps.len() > 100, "{refresh_hz} Hz");
+            assert!(
+                tick_gaps.iter().all(|&gap| gap == 64),
+                "{refresh_hz} Hz: {tick_gaps:?}"
+            );
+            assert!(
+                gaps(&pass_pumps).iter().any(|&gap| gap < 64),
+                "{refresh_hz} Hz"
+            );
+        }
+    }
+
+    /// The pacer keeps a start's low 32-bit word, as Main_Tick does; the
+    /// pump's gate reads it back on the full clock, across the word's wrap.
+    #[test]
+    fn last_frame_start_reads_the_recorded_word_on_the_full_clock() {
+        let mut pacer = LocalFramePacer::new();
+        assert_eq!(pacer.last_frame_start(5_000), None);
+        let start = (1u64 << 32) - 8;
+        pacer.record_admitted_frame(start);
+        assert_eq!(pacer.last_frame_start(start), Some(start));
+        assert_eq!(pacer.last_frame_start(start + 40), Some(start));
+        pacer.reanchor(start + 100);
+        assert_eq!(pacer.last_frame_start(start + 120), Some(start + 100));
+        pacer.reset_for_immediate_frame();
+        assert_eq!(pacer.last_frame_start(start + 140), None);
     }
 }

@@ -26,12 +26,21 @@ use crate::rules::ini_parser::IniFile;
 use crate::sim::cloak_disguise::CloakRuntime;
 use crate::sim::game_entity::GameEntity;
 use crate::sim::intern::test_interner;
+use crate::sim::shield::ShieldState;
 
 const TICK: u64 = 100;
 
 fn dolphin_rules() -> RuleSet {
-    RuleSet::from_ini(&IniFile::from_str(
-        "[General]\nCloakingStages=9\n\
+    dolphin_rules_with("")
+}
+
+fn phobos_dolphin_rules() -> RuleSet {
+    dolphin_rules_with("Phobos=yes\n")
+}
+
+fn dolphin_rules_text(general_extra: &str) -> String {
+    format!(
+        "[General]\n{general_extra}CloakingStages=9\n\
          [AudioVisual]\nCloakSound=NavalUnitEmerge\n\
          [Warheads]\n0=SonicWH\n1=AllyBlindWH\n2=NoDecloakWH\n\
          [VehicleTypes]\n0=DLPH\n1=DEST\n\
@@ -46,32 +55,57 @@ fn dolphin_rules() -> RuleSet {
          Verses=100%,100%,100%,100%,100%,100%,100%,100%,100%,100%,100%\n\
          [AllyBlindWH]\nAffectsAllies=no\n\
          Verses=100%,100%,100%,100%,100%,100%,100%,100%,100%,100%,100%\n",
-    ))
-    .expect("dolphin damage fixture")
+    )
 }
 
-fn live(mut entity: GameEntity) -> GameEntity {
-    entity.lifecycle.set_in_limbo_for_test(false);
-    entity.set_in_playfield(true);
-    entity
+fn dolphin_rules_with(general_extra: &str) -> RuleSet {
+    RuleSet::from_ini(&IniFile::from_str(&dolphin_rules_text(general_extra)))
+        .expect("dolphin damage fixture")
+}
+
+/// The same scenario with a Phobos shield on the victim. The shield absorbs
+/// the 40-point `SonicWH` hit completely.
+fn shielded_dolphin_rules(general_extra: &str) -> RuleSet {
+    let text = dolphin_rules_text(general_extra).replace(
+        "[DLPH]\nStrength=600",
+        "[DLPH]\nShieldType=TestShield\nStrength=600",
+    ) + "[ShieldTypes]\n0=TestShield\n\
+           [TestShield]\nStrength=100\nInitialStrength=100\n";
+    RuleSet::from_ini(&IniFile::from_str(&text)).expect("shielded dolphin fixture")
+}
+
+fn insert_live(store: &mut EntityStore, entity: GameEntity) {
+    let id = store.insert(entity);
+    let status = store.status_mut_for_test(id).unwrap();
+    status.lifecycle_mut_for_test().set_in_limbo_for_test(false);
+    status.set_in_playfield_for_test(true);
 }
 
 /// Entity 1 is the attacker (`attacker_type`), entity 2 a fully cloaked DLPH
 /// one cell east. Both belong to `attacker_owner` / `Soviet` respectively.
 fn store(attacker_type: &str, attacker_owner: &str) -> EntityStore {
     let mut store = EntityStore::new();
-    store.insert(live(GameEntity::test_default(
-        1,
-        attacker_type,
-        attacker_owner,
-        10,
-        10,
-    )));
-    let mut victim = live(GameEntity::test_default(2, "DLPH", "Soviet", 11, 10));
+    insert_live(
+        &mut store,
+        GameEntity::test_default(1, attacker_type, attacker_owner, 10, 10),
+    );
+    let mut victim = GameEntity::test_default(2, "DLPH", "Soviet", 11, 10);
     let mut cloak = CloakRuntime::new(0);
     cloak.establish_unlimbo_fully_cloaked();
     victim.install_cloak(Some(Box::new(cloak)));
-    store.insert(victim);
+    insert_live(&mut store, victim);
+    store
+}
+
+fn store_with_shield(attacker_type: &str, attacker_owner: &str) -> EntityStore {
+    let mut store = store(attacker_type, attacker_owner);
+    let (victim, victim_health) = store.get_mut_with_health(2).expect("victim");
+    victim_health.set_for_test(600);
+    victim.seldom.shield = Some(Box::new(ShieldState::new(
+        "TestShield".to_owned(),
+        100,
+        100,
+    )));
     store
 }
 
@@ -147,11 +181,13 @@ fn hit_records(
         &mut sound_sink,
     );
 
-    let victim = entities.get(2).expect("victim survives the fixture");
+    let (victim, victim_core) = entities
+        .get_with_core(2)
+        .expect("victim survives the fixture");
     Landed {
         cloak_state: victim.cloak().map_or(-1, |cloak| cloak.state()),
         sounds: collected,
-        victim_hp: victim.health.current(),
+        victim_hp: victim_core.health().current(),
     }
 }
 
@@ -172,9 +208,8 @@ fn a_hit_on_an_already_dead_cloaked_dolphin_never_reaches_the_uncloak() {
     let rules = dolphin_rules();
     let mut entities = store("DEST", "Americans");
     entities
-        .get_mut(2)
+        .health_mut_for_test(2)
         .expect("victim present")
-        .health
         .set_for_test(0);
     let landed = hit(&mut entities, &rules, "SonicWH", &HouseAllianceMap::new());
 
@@ -193,15 +228,13 @@ fn a_hit_on_an_already_dead_cloaked_dolphin_never_reaches_the_uncloak() {
 /// Phobos `TechnoClass_ReceiveDamage_Decloak @ 0x00702819`: the warhead's
 /// `DecloakDamagedTargets` value replaces the retail unconditional
 /// `StartUncloaking(0)`.
-#[cfg(feature = "phobos")]
 #[test]
 fn phobos_decloak_damaged_targets_no_keeps_a_surviving_cloaked_victim_hidden() {
-    let rules = dolphin_rules();
+    let rules = phobos_dolphin_rules();
     let mut entities = store("DEST", "Americans");
     entities
-        .get_mut(2)
+        .health_mut_for_test(2)
         .expect("victim present")
-        .health
         .set_for_test(600);
 
     let hidden = hit(
@@ -224,4 +257,90 @@ fn phobos_decloak_damaged_targets_no_keeps_a_surviving_cloaked_victim_hidden() {
         "the default warhead still starts uncloaking"
     );
     assert_eq!(cloak_sounds(&surfaced.sounds).len(), 1);
+}
+
+/// A warhead that leaves the key unset reads `[General]
+/// DecloakDamagedTargets=no`; the global key both opens the Phobos switch and
+/// keeps the victim hidden.
+#[test]
+fn phobos_global_decloak_no_keeps_a_surviving_cloaked_victim_hidden() {
+    let rules = dolphin_rules_with("DecloakDamagedTargets=no\n");
+    let mut entities = store("DEST", "Americans");
+    entities
+        .health_mut_for_test(2)
+        .expect("victim present")
+        .set_for_test(600);
+
+    let hidden = hit(&mut entities, &rules, "SonicWH", &HouseAllianceMap::new());
+    assert_eq!(hidden.victim_hp, 560);
+    assert_eq!(hidden.cloak_state, 2, "the global key suppresses the call");
+    assert!(
+        cloak_sounds(&hidden.sounds).is_empty(),
+        "no CloakSound: {:?}",
+        hidden.sounds
+    );
+}
+
+/// `[General] Phobos=no` is the data master switch: it keeps the Phobos key's
+/// value out of the native slot, so retail's unconditional uncloak remains.
+#[test]
+fn stock_damage_still_uncloaks_against_a_phobos_no_warhead() {
+    let rules = dolphin_rules_with("Phobos=no\n");
+    let mut entities = store("DEST", "Americans");
+    entities
+        .health_mut_for_test(2)
+        .expect("victim present")
+        .set_for_test(600);
+
+    let surfaced = hit(
+        &mut entities,
+        &rules,
+        "NoDecloakWH",
+        &HouseAllianceMap::new(),
+    );
+    assert_eq!(
+        surfaced.cloak_state, 3,
+        "the switch-off game keeps the native uncloak"
+    );
+    assert_eq!(cloak_sounds(&surfaced.sounds).len(), 1);
+}
+
+/// A shield-absorbed hit still surfaces the owner through
+/// `ShieldClass::ReceiveDamage`. Ares skips the later native uncloak for the
+/// fully absorbed `Unaffected` hit, so only the shield path can transition.
+#[test]
+fn phobos_shield_absorbed_hit_uncloaks_when_ares_skips_the_native_call() {
+    let rules = shielded_dolphin_rules("Phobos=yes\nAres=yes\n");
+    let mut entities = store_with_shield("DEST", "Americans");
+
+    let surfaced = hit(&mut entities, &rules, "SonicWH", &HouseAllianceMap::new());
+    assert_eq!(surfaced.victim_hp, 600, "the shield absorbs the whole hit");
+    assert_eq!(
+        surfaced.cloak_state, 3,
+        "the shield path starts the uncloak"
+    );
+    assert_eq!(cloak_sounds(&surfaced.sounds).len(), 1);
+}
+
+/// The shield path reads the same per-warhead value: an absorbed hit with
+/// `DecloakDamagedTargets=no` leaves the owner cloaked even when Ares skips
+/// the native call.
+#[test]
+fn phobos_shield_absorbed_no_warhead_stays_hidden() {
+    let rules = shielded_dolphin_rules("Phobos=yes\nAres=yes\n");
+    let mut entities = store_with_shield("DEST", "Americans");
+
+    let hidden = hit(
+        &mut entities,
+        &rules,
+        "NoDecloakWH",
+        &HouseAllianceMap::new(),
+    );
+    assert_eq!(hidden.victim_hp, 600, "the shield absorbs the whole hit");
+    assert_eq!(hidden.cloak_state, 2, "the shield key suppresses the call");
+    assert!(
+        cloak_sounds(&hidden.sounds).is_empty(),
+        "no CloakSound: {:?}",
+        hidden.sounds
+    );
 }

@@ -396,6 +396,7 @@ pub(super) fn launch(
     sw_type_id: InternedId,
     sw: &SuperWeaponType,
     cell: (u16, u16),
+    trainer_bypass_silo: bool,
 ) -> bool {
     if !super::is_charged(super_weapons, owner, sw_type_id) {
         return false;
@@ -404,9 +405,54 @@ pub(super) fn launch(
         .get(&owner)
         .and_then(|weapons| weapons.get(&sw_type_id))
         .is_some_and(|instance| instance.is_active && instance.one_time);
-    let strike = if one_time {
+    let mut direct_drop = one_time;
+    let mut strike = if one_time {
         // 6CDA72..6CDC85 drops NukePayload at the target, bypassing the silo.
-        let strike = launch_nuke_payload_at_cell(
+        launch_nuke_payload_at_cell(
+            object_placement_scope.depth(),
+            &mut *substrate,
+            &mut *interner,
+            &mut *terrain_objects,
+            ore_growth_config,
+            &mut *ore_growth_state,
+            session,
+            &mut *rng,
+            &mut *native_unique_ids_slot,
+            &mut *lifecycle_test_events,
+            &mut *sounds,
+            &mut *projectiles,
+            &mut *waves,
+            &mut map.resolved_terrain,
+            &map.shared_cell_dummy,
+            &mut map.overlay_grid,
+            &mut map.smudge_grid,
+            &mut *dirty_cells,
+            &mut *alpha_shapes,
+            rules,
+            (cell.0 as i16, cell.1 as i16),
+            None,
+            Some(owner),
+        )
+    } else {
+        launch_from_silo(
+            &mut *substrate,
+            &*interner,
+            &mut *houses,
+            map.resolved_terrain.as_ref(),
+            super_weapons,
+            session.binary_frame(),
+            rules,
+            owner,
+            sw_type_id,
+            sw,
+            cell,
+        )
+    };
+    if strike.is_none() && !one_time && trainer_bypass_silo {
+        // Offline trainer-granted Nuclear Missiles still fire when the player
+        // owns no idle Nuke Silo by dropping the payload onto the target cell.
+        direct_drop = true;
+        strike = launch_nuke_payload_at_cell(
             object_placement_scope.depth(),
             &mut *substrate,
             &mut *interner,
@@ -431,22 +477,7 @@ pub(super) fn launch(
             None,
             Some(owner),
         );
-        strike
-    } else {
-        launch_from_silo(
-            &mut *substrate,
-            &*interner,
-            &mut *houses,
-            map.resolved_terrain.as_ref(),
-            super_weapons,
-            session.binary_frame(),
-            rules,
-            owner,
-            sw_type_id,
-            sw,
-            cell,
-        )
-    };
+    }
     if let Some(coordinate) = strike {
         let activation = Some(SimSoundEvent::SuperWeaponActivation {
             sw_type: sw_type_id,
@@ -462,7 +493,7 @@ pub(super) fn launch(
                 flags: 0,
             });
         // 6CDC98/6CDCAE: one-time EVA then DigSound. 6CDDE9/6CDE01: silo DigSound then EVA.
-        let cues = if one_time {
+        let cues = if direct_drop {
             [activation, siren]
         } else {
             [siren, activation]
@@ -594,8 +625,8 @@ fn find_building_of_type(
         .iter()
         .copied()
         .find(|&id| {
-            entities.get(id).is_some_and(|building| {
-                !building.lifecycle.in_limbo() && building.type_ref() == type_id
+            entities.get_with_status(id).is_some_and(|(building, status)| {
+                !status.in_limbo() && building.type_ref() == type_id
             })
         })
 }
@@ -617,10 +648,10 @@ pub(super) fn find_charged_silo(
 ) -> Option<u64> {
     let instance = super_weapons.get(&owner)?.get(&sw_type)?;
     let idle = |id: u64| {
-        entities.get(id).is_some_and(|building| {
-            !building.lifecycle.in_limbo()
+        entities.get_with_hot(id).is_some_and(|(building, hot)| {
+            !hot.status().in_limbo()
                 && building.type_ref() == type_id
-                && building.mission.current().known() != Some(MissionType::Missile)
+                && hot.mission().current().known() != Some(MissionType::Missile)
         })
     };
     if let Some(holder) = instance.charge_owner()
@@ -661,10 +692,10 @@ pub(super) fn find_idle_silo(
         .iter()
         .copied()
         .find(|&id| {
-            entities.get(id).is_some_and(|building| {
-                !building.lifecycle.in_limbo()
+            entities.get_with_hot(id).is_some_and(|(building, hot)| {
+                !hot.status().in_limbo()
                     && building.type_ref() == type_id
-                    && building.mission.current().known() != Some(MissionType::Missile)
+                    && hot.mission().current().known() != Some(MissionType::Missile)
             })
         })
 }
@@ -674,7 +705,7 @@ pub(super) fn find_idle_silo(
 /// type's non-null `SW.Warhead` else the payload's warhead, and its
 /// nonnegative `SW.Damage` else the payload's damage. `None` without a
 /// payload.
-pub(crate) fn ares_payload_hit<'r>(
+pub fn ares_payload_hit<'r>(
     rules: &'r RuleSet,
     sw: &SuperWeaponType,
 ) -> Option<(

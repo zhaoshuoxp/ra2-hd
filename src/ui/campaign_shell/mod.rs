@@ -24,7 +24,7 @@
 pub mod ares_list;
 // RA2 HD fork, phase 3: the mission browser (topic 34).
 pub mod ra2hd_missions;
-pub(crate) mod catalog;
+pub mod catalog;
 
 use crate::util::time::{Duration, Instant};
 

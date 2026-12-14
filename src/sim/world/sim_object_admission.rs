@@ -72,7 +72,10 @@ use crate::sim::world::spotlight::SpotlightStore;
 /// sleepers and effects between them, and holds 9 KB of a 128 KB first-level
 /// cache. Two builds started together took 2.7% less simulation-thread time
 /// with it than without; distances of 2, 8 and 16 measured within noise of 4.
-const WARM_AHEAD: usize = 4;
+/// The phased pass's serial loops (Phase 1's deferred visits, the deferred
+/// movers and Phase 3's serial visits) ask as many turns ahead, all of which
+/// run; the distance was not measured there.
+pub(super) const WARM_AHEAD: usize = 4;
 
 impl Simulation {
     /// CreateBullet46B050 without Fire: consumes one native constructor ID,
@@ -242,16 +245,15 @@ impl Simulation {
             .flatten()
             .map(|owner| owner.owner());
         projectiles.set_firer_house(bullet, house);
-        #[cfg(feature = "phobos")]
-        {
-            // `BulletExt::InitializeState` retains the Owner's House for
-            // every bullet, not only a `FirersPalette=` one. A re-Construct
-            // with no live owner keeps the saved value (native only writes
-            // inside `if (pThis->Owner)`).
-            let retained = substrate.entities.get(source_id).map(|owner| owner.owner());
-            if retained.is_some() {
-                projectiles.set_phobos_firer_house(bullet, retained);
-            }
+        // `BulletExt::InitializeState` retains the Owner's House for every
+        // bullet, not only a `FirersPalette=` one. A re-Construct with no live
+        // owner keeps the saved value (native only writes inside
+        // `if (pThis->Owner)`).
+        let retained = substrate.entities.get(source_id).map(|owner| owner.owner());
+        if retained.is_some() {
+            projectiles.set_phobos_firer_house(bullet, retained);
+        }
+        if rules.phobos() {
             if let Some(multiplier) =
                 crate::sim::combat::world_fire::bullet_init_firepower_multiplier(
                     interner, substrate, houses, rules, source_id,
@@ -332,7 +334,7 @@ impl Simulation {
                 stable_id,
                 rules,
             );
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             if let Some(fixture) = self.receiver_fixture.as_mut() {
                 fixture
                     .admitted_spawns
@@ -581,15 +583,15 @@ pub(crate) fn debug_assert_lifecycle_consistent(
     pending_delete: &DeferredDeleteQueue,
     terrain: Option<&ResolvedTerrainGrid>,
 ) {
-    for entity in entities.values() {
-        if !entity.lifecycle.object_alive() {
+    for (entity, status) in entities.values_with_status() {
+        if !status.is_object_alive() {
             debug_assert!(
-                entity.lifecycle.in_limbo(),
+                status.in_limbo(),
                 "dead entity {} must have completed Conceal before alive clear",
                 entity.stable_id()
             );
             debug_assert!(
-                !entity.lifecycle.cell_marked(),
+                !status.cell_marked(),
                 "dead entity {} must be unmarked before alive clear",
                 entity.stable_id()
             );
@@ -609,7 +611,7 @@ pub(crate) fn debug_assert_lifecycle_consistent(
                 entity.stable_id()
             );
         }
-        if !entity.lifecycle.cell_marked()
+        if !status.cell_marked()
             || entity.passenger_role().is_inside_transport()
             // A Jumpjet's hold and cruise (states 2 and 3) move it with
             // no Mark pair (0x0054D0FF..0x0054D134), so one flown onto a
@@ -625,7 +627,8 @@ pub(crate) fn debug_assert_lifecycle_consistent(
         // A marked Foot sits where its Mark put it: the Mark owner's own
         // list decision, which the Ground answer makes rules-independent.
         let listed = if entity.category() == EntityCategory::Structure {
-            if crate::sim::occupancy::cell_list_layer_for_entity(entity, terrain).is_some() {
+            if crate::sim::occupancy::cell_list_layer_for_entity(entity, status, terrain).is_some()
+            {
                 crate::sim::occupancy::entity_occupancy_cells(entity)
             } else {
                 Vec::new()
@@ -716,64 +719,7 @@ pub(crate) struct LiveObjectWalk {
 /// tick+owner+category; NEVER writes back.
 #[cfg(debug_assertions)]
 pub(crate) fn debug_assert_factory_invariants(production: &ProductionState, tick: u64) {
-    use crate::sim::production::PRODUCTION_STEPS;
-
-    // (A) ORDER: the registry sweep order must be a TOTAL order — `iter_insertion_ordered`
-    // yields strictly-increasing `insertion_seq` with NO ties (the strict-monotonic
-    // `enqueue_order` property the hash fold + `step_all` charge order both depend on; a
-    // tie would make the sweep order ambiguous and desync lockstep). Within each factory
-    // the tail stamps strictly increase AND exceed the factory's `insertion_seq`, its
-    // construction stamp (FIFO `push_back` of a monotonic mint: every queued build was
-    // stamped after the factory was made, and a promotion keeps the factory's stamp).
-    let ordered = production.factories().iter_insertion_ordered();
-    let mut prev_seq: Option<u64> = None;
-    for f in &ordered {
-        if let Some(p) = prev_seq {
-            debug_assert!(
-                f.insertion_seq() > p,
-                "P5d (A): tick {}: insertion_seq must be strictly increasing across the sweep ({} after {})",
-                tick,
-                f.insertion_seq(),
-                p,
-            );
-        }
-        prev_seq = Some(f.insertion_seq());
-        let mut tail_prev = f.insertion_seq();
-        for e in f.queue() {
-            debug_assert!(
-                e.enqueue_order > tail_prev,
-                "P5d (A): tick {} {:?}/{:?}: tail enqueue_order must strictly exceed the active build + prior tail ({} after {})",
-                tick,
-                f.owner(),
-                f.category(),
-                e.enqueue_order,
-                tail_prev,
-            );
-            tail_prev = e.enqueue_order;
-        }
-    }
-
-    // (B) STATE: progress in 0..=54; balance >= 0 (the seed is non-negative, the
-    // per-step ladder only decrements it, and cancel resets it to 0).
-    for f in production.factories().iter_insertion_ordered() {
-        debug_assert!(
-            f.progress() <= PRODUCTION_STEPS,
-            "P5b (B): tick {} {:?}/{:?}: progress {} exceeds {}",
-            tick,
-            f.owner(),
-            f.category(),
-            f.progress(),
-            PRODUCTION_STEPS,
-        );
-        debug_assert!(
-            f.balance() >= 0,
-            "P5b (B): tick {} {:?}/{:?}: balance {} is negative",
-            tick,
-            f.owner(),
-            f.category(),
-            f.balance(),
-        );
-    }
+    production.debug_assert_invariants(tick);
 }
 
 impl Simulation {

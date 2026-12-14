@@ -3,7 +3,7 @@
 [English](rust-sdk.md) | [简体中文](../../zh-CN/wasm-modules/rust-sdk.md)
 
 Every type, function and macro of the Rust SDK for Wasm modules, `vera20k-sdk`
-(`sdk/rust/vera20k-sdk` in the VERA20K source). The first part covers simulation
+(`rust/vera20k-sdk` in the [wasm-sdk](https://github.com/YuriPlanet/wasm-sdk) repository). The first part covers simulation
 modules (`rules.wasm`), the second client modules (`ui.wasm`). The
 [guide](guide.md) says where modules go and what the limits are; the tutorials
 walk through a [simulation module](rust-tutorial.md) and a
@@ -27,7 +27,8 @@ which is still subject to change until version 1 is frozen.
   [variables](#variables), [searches](#searches), [actions](#actions),
   [missions and house orders](#missions-and-house-orders), [rules](#rules),
   [triggers](#triggers), [events](#events), [decisions](#decisions),
-  [INI registration](#ini-registration), [notifications and messages](#notifications-and-messages)
+  [INI registration](#ini-registration), [notifications and messages](#notifications-and-messages),
+  [bots](#bots)
 - Client modules: [overview](#client-modules), [client exports](#client-exports),
   [client calls](#client-calls), [reading the game](#reading-the-game),
   [nodes](#nodes), [the player, camera and cursor](#the-player-camera-and-cursor),
@@ -42,7 +43,7 @@ which is still subject to change until version 1 is frozen.
 crate-type = ["cdylib"]
 
 [dependencies]
-vera20k-sdk = { path = "../../rust/vera20k-sdk" }   # adjust to where the SDK is
+vera20k-sdk = { path = "../../../rust/vera20k-sdk" }   # adjust to where the SDK is
 
 [profile.release]
 opt-level = "s"
@@ -75,7 +76,7 @@ extension, non-trapping float-to-int, bulk memory and multi-value).
 - Don't use `core::fmt` (`write!`, `format_args!`, `{:?}`) in a module: the precompiled
   `core` brings an instruction encoding the load checks refuse (`zero byte expected`).
   Write numbers into a byte buffer yourself, as `write_decimal` in
-  `sdk/examples/panic-triggers` does.
+  `wasm-sdk/examples/rust/panic-triggers` does.
 
 ---
 
@@ -181,7 +182,7 @@ Every property is a constant: `Prop::Health`, `Prop::Money`, `Prop::FirepowerMul
 A `.` in a name is written `_` (`Prop::Passable_Foot` is `Passable.Foot`,
 `Prop::Factory_Vehicle_Ready` is `Factory.Vehicle.Ready`). The full list with value
 types, writability and tiers is [appendix section 7](../rfcs/0001-wasm-extension-modules-api.md#7-properties);
-`sdk/rust/vera20k-sdk/src/props.rs` has the numbers.
+`wasm-sdk/rust/vera20k-sdk/src/props.rs` has the numbers.
 
 Writable with `set`: `Health` (no kill credit; 0 or less is `Refused`), `Owner`, `Rank`,
 `Mission`, `Ammo`, `Online`, a trigger's `Enabled`, `House` and `Repeat`, a house's
@@ -602,7 +603,7 @@ Register in `init!` only; anywhere else stops the module.
   `record.args_text(buf)` (INI `Wasm:name(target,text)`, or `ActionDef::module_with`).
 
 See the [guide](guide.md#ini-names-a-module-registers) for the INI side and
-`sdk/examples/ini-shield`, `ini-aura`, `ini-counter` and `ini-academy` for complete mods.
+`wasm-sdk/examples/rust/ini-shield`, `ini-aura`, `ini-counter` and `ini-academy` for complete mods.
 
 ## Notifications and messages
 
@@ -645,6 +646,56 @@ vera20k_sdk::on_message!(ping);
 declare every name with `notify_names!`.
 
 ---
+
+## Bots
+
+A bot is a simulation module that a player seats on a computer seat
+([RFC 0001 section 6j](../rfcs/0001-wasm-extension-modules.md#6j-bot-seats); the
+[bot tutorial](bot-tutorial.md) walks through one). It is built like any `rules.wasm`
+and plays its seat's house as a player would. When the match starts, the house's four
+`ControlDomains` bits belong to the bot, so the game's AI does not run for it.
+
+**Its house.** The global property `SeatHouse` (240) is the house the bot plays, and 0 in
+a mod's or a map's module. Copies of the SDK older than 0.5.0 lack the constant: look it
+up by name.
+
+```rust
+let seat = Prop::named("SeatHouse").and_then(|prop| get(Global, prop));
+let me = House(seat.unwrap_or(0)); // House(0) is no seat
+```
+
+**What a bot may do.** Everything else returns `Refused`:
+
+| Call | Allowed | `Refused` |
+| --- | --- | --- |
+| Reads: `get`, `get_many`, `find`, `var_get`, `rules_get`, names, `has_kind`, `random`, `log` | Always | |
+| `order` | Its own house | Any other house |
+| `set` | `ControlDomains` on its own house, `Mission` on its own units, `Enabled` on its own triggers | Every other property and object |
+| `trigger_create` | Triggers whose actions are all `Module` deliveries, with no decision | Any other action, or a decision (`decide_key`) |
+| `trigger_remove`, `trigger_bind`, `trigger_unbind` | Its own triggers | Another module's triggers |
+| `action`, `modify`, `unmodify`, `var_set`, `rules_set`, `ini_register`, `send_notify` | | Always |
+
+The mod's and the map's modules cannot order, set missions on or claim a bot's house.
+A bot may write `ControlDomains` on its own house to give a domain back to the game's
+AI, for example `set(me, Prop::ControlDomains, 15 & !8)` to let it fire the
+superweapons.
+
+**Budget and memory.** Every bot gets 500,000 operations per frame, which no
+`[VeraWasm]` key or `WasmBudget` changes, and 32 MiB of memory. `vera_init` and
+`on_scenario_start` get the one-time budget of 5,000,000. A bot that exports `on_rules`
+or declares variables (`vera.vars`) is not seated, and the match does not start.
+
+**When a bot stops.** A trap, a call over budget or an invalid call stops that bot alone,
+on every machine at the same frame. Every player is told the bot's file, its seat and the
+reason. Its house keeps all four domains and stands idle: its units still defend
+themselves, but the game's AI does not take over.
+
+**Logs.** A bot's lines in the chat list name it: `first-bot.wasm (seat 2): ...`. They
+share the 8 lines a frame shown with every module; the log file keeps them all.
+
+**Same bytes everywhere.** A launch names each bot by file name and SHA-256, every game
+reads it from its own `Bots` folder, and a missing or different file refuses the match.
+Saves carry the bots; replays name them.
 
 # Client modules
 

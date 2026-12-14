@@ -15,8 +15,10 @@ persistent state is created.
 `{player_id,nickname,token,expires_at,features?}`, plus `motd` while an operator welcome is set:
 text the game prints in the chat lobby, one line per `\n`. Without it the game prints no welcome.
 `features` lists what the lobby offers beyond protocol 4, and a game offers only what it
-lists: `visit_lobby` ([Visiting the lobby](#visiting-the-lobby)) and `campaign_rooms`
-(HostOptions `campaign` below), which VERA's lobby does not offer.
+lists: `visit_lobby` ([Visiting the lobby](#visiting-the-lobby)), `official_rulesets`
+([Official online rulesets](#official-online-rulesets)), `relay_probes`
+([Relay probes](#relay-probes)), and `campaign_rooms`
+(HostOptions `campaign` below).
 A game says what it is and what it can do in [sign-in headers](#sign-in-headers).
 Each entry receives a fresh random player
 UUID and bearer token. `expires_at` is a Unix timestamp in seconds by the lobby's clock,
@@ -143,6 +145,7 @@ Commands and their payloads:
 | `relay_ready` | `{match_id}` |
 | `latency_ready` | `{match_id,pings:[{source_index,round_trip_ms}]}` |
 | `renew_relay` | `{match_id}` |
+| `relay_probes` | `{relays:[{address,rtt_ms,jitter_ms?,sent,received}]}` ([Relay probes](#relay-probes)) |
 | `watch` / `renew_watch` / `unwatch` | `{match_id}` ([Watching](#watching)) |
 | `map_upload` | `{digest,byte_length,offset,data,resource?}` |
 | `chat` | `{text,to:[name],action,visit?}` |
@@ -181,6 +184,10 @@ Multiplayer Campaign rooms add `campaign`, the authored room record
 that offers `campaign_rooms`; that lobby keeps it through room revisions, the start and
 `watch_started`. Without the feature a game refuses campaign rooms online, and a 400
 `invalid_options` for a campaign room's options turns them off until the next sign-in.
+The campaign record binds the playing names to their roles, stage, difficulty and
+file digests. Several players may hold one role. Each player needs the campaign
+installed locally. Campaign rooms use the stage's player limit and cannot upload
+or download the map through the room, add AI rows, or enter Quick Match.
 `launch` is the existing serde representation of `SkirmishLaunchSession` (including
 its human rows, AI rows and launch options). The game's tests keep `tests/fixtures/lobby/`
 current: `options.json` holds rooms' options as the game sends them at the limits it
@@ -206,8 +213,9 @@ for a seat, first first, each once and at most 30; the game leaves it out while 
 waits, and the host's game seats the first when a seat frees. A lobby from before it
 refuses it in the same way; the host's game then stops queueing in that room, says so
 and sends its options again, before it turns Teams Off if the lobby still refuses. `launch.options.host_rules`, the rules a VERA room plays, is
-`{terrain_deformation?:true, superweapon_limit?:2..20, building_production_queue?:true, personal_rules?:<base64>}`: the host's
-Terrain Deformation, its Superweapon Limit and its Building Production Queue. `personal_rules`, the host's `VERARULES.INI`
+`{terrain_deformation?:true, superweapon_limit?:2..20, building_production_queue?:true, fix_original_bugs?:true, retail_pathfinding?:true, personal_rules?:<base64>}`: the host's
+Terrain Deformation, Superweapon Limit, Building Production Queue,
+[Fix Original Gameplay Bugs](original-bug-fixes.md) and Retail pathfinding. `personal_rules`, the host's `VERARULES.INI`
 in standard base64 of at most 8,192 bytes (10,924 characters), came from games before the
 file was retired; current games never send it and refuse a room that has it. The game leaves each part out while it is off, and
 the object while all are; every player's match plays them in place of the player's own. A
@@ -216,14 +224,20 @@ game then turns it off, says so and sends its options again, keeping the other r
 lobby from before the Building Production Queue refuses options that carry
 `building_production_queue`; since such a lobby may list matches, the host's game turns
 the queue off on any refusal of options that carry it, says so and sends its options
-again, before anything but No Harvester Auto-Attack.
+again. On refusal the host retries without `fix_original_bugs` first, then without
+`retail_pathfinding`, then without No Harvester Auto-Attack, and finally without the queue.
+Omitting `retail_pathfinding` selects VERA20K. Retail games are unranked and ineligible
+for survival scores. The host may switch back to VERA20K before starting to restore
+normal eligibility.
 `launch.options.no_harvester_auto_attack`, VERA's
 [No Harvester Auto-Attack](no-harvester-auto-attack.md), is `true` or left out while it
 is off, and every player's match plays it. A lobby from before it refuses options that
 carry it; such a lobby may list matches too, so the host's game turns it off on any
-refusal of options that carry it, says so and sends its options again, before anything
-else. A Quick Match room refuses it, as it refuses `host_rules`, with 400 `invalid_options`:
-Quick Match plays the original game. A
+refusal of options that carry it, says so and sends its options again. A Quick Match room refuses it, as it refuses `host_rules`, `upgrade_crate_limit`, and
+`extra_upgrade_crates`, with 400 `invalid_options`: Quick Match plays the original game.
+`launch.options.upgrade_crate_limit` (integer `2..=1024`, left out at `0`) and
+`launch.options.extra_upgrade_crates` (`true`, left out while off) carry VERA's crate switches
+in custom rooms. A
 lobby from before the room's rules refuses them in the same way; the host's game then
 drops the room's rules, says so and sends its options again, before it stops queueing and
 then turns Teams Off if the lobby still refuses. `watching`, the room's Watching, is `off`,
@@ -250,9 +264,10 @@ Starting requires at least two playing participants, counting the actual
 `launch.opponents` AI rows. A host can select an AI opponent and start alone;
 `ai_player_count` without an AI row is insufficient. AI players may play while observers
 watch, and with two or more AI everyone in the room may watch. The map's
-`player_capacity` must cover every playing human and AI row, or with Teams set
-(`launch.options.teams`), where a team's players share its bases, one start for each
-team that has players or AI and one for each playing participant on no team. The host's
+`player_capacity` must cover each human army and AI row. Humans sharing an
+explicit start count once, under the lowest row's team. Random starts count
+separately. Cooperative still reserves both mission slots. With Teams set
+(`launch.options.teams`), allow one start per occupied team and one per unteamed army. The host's
 game checks this limit before publishing; past it, it tells the host the map is too small
 and publishes nothing. A lobby from before this refuses options past the map's capacity
 with `invalid_options`, and a start with both observers and AI with 409 `not_ready`; one
@@ -281,6 +296,7 @@ Event kinds and payloads:
 | `relay_renewed` | `{match_id,relay:<RelayGrant>}` |
 | `watch_started` | `{match_id,revision,version,rules_digest,staging_digest,seed,tournament,quick_coop,users:[{name,flags,source_index}],options:<HostOptions>,pings:[integer],delay_seconds,playing_since,ranked?,relay:<WatchGrant>}` |
 | `watch_renewed` | `{match_id,relay:<WatchGrant>}` |
+| `relay_probes_cleared` | `{}` ([Relay probes](#relay-probes)) |
 | `map_available` | `{digest,byte_length,resource?}` |
 | `start_rejected` | `{message,phrases?}` |
 | `locales` | `{locales:[{name,locale}]}` |
@@ -512,9 +528,10 @@ forbids, or a name Windows reserves. The catalog carries
 50 a page). The catalog and downloads also answer HEAD, and 503 `service_unavailable`
 when the library's storage fails. All three are public, and the search is limited per
 network; the service keeps no player, session or address with a map. The game reads the catalog
-when the player goes online and keeps it for the run once it arrives; a failed read is
-tried once more in that visit, and again on the next. In an online room (not one that
-takes only official maps), Choose Map lists its library members under Online Maps, starred maps first. An existing custom map in the selected mod,
+when the player selects Online Maps in Skirmish or goes online. It keeps the catalog
+for the run and retries a failed read once per visit. Skirmish needs no sign-in.
+In Skirmish and online rooms that allow custom maps, Choose Map lists library
+members under Online Maps, starred maps first. An existing custom map in the selected mod,
 game folder or VERA's `Maps` folder is identified by its length and SHA-256,
 including files the player renamed. Use Map on a missing map asks
 to download it, checks its length and SHA-256, and saves it in VERA's `Maps` folder,
@@ -524,7 +541,7 @@ is taken. Identical files keep their existing name and extension.
 
 For the official lobby, desktop games also fetch
 `https://vera20k.org/maps/categories.json` in a separate background request on
-the online visit. The website supplies `{"categories":{"<sha256>":["survival", …]}}`;
+the same visit. The website supplies `{"categories":{"<sha256>":["survival", …]}}`;
 a hash can have several category IDs. Unknown IDs are ignored. Category entries
 are joined by SHA-256 to the lobby's map records and their byte-matched local
 copies. Category data never selects a game mode or changes room rules. On feed
@@ -579,10 +596,13 @@ A game whose online match reached play adds `network_quality` to that match's
 `network:{gaps,repair_pulls,command_round_trip_ms,max_jitter_reserve_ms,underruns,`
 `underrun_wait_ms,max_underrun_wait_ms,link},`
 `performance:{tick_ms_p50,tick_ms_p99,fps_p50,fps_p5,unfocused_seconds},`
-`pacing:{slowdowns,slowed_by,slowed_seconds},outcome:{desync_frame,reconnects,started,failure,start_hash}}`.
+`pacing:{slowdowns,slowed_by,slowed_seconds},outcome:{desync_frame,reconnects,started,failure,start_hash,desync_hash},`
+`platform,game_speed}`.
 Times are seconds, or milliseconds where the name says so; `command_round_trip_ms`
-is `{mean,max,samples}` or null, `tick_ms_p50`, `tick_ms_p99`, `fps_p50`, `fps_p5` and
-`desync_frame` may be null, and `slowed_by` lists the House each relay slowdown named.
+is `{mean,max,samples}` or null, `tick_ms_p50`, `tick_ms_p99`, `fps_p50`, `fps_p5`,
+`desync_frame`, `platform` and `game_speed` may be null, and `slowed_by` lists the House each relay slowdown named.
+`platform` is a coarse OS/CPU tag such as `windows-x64`, `macos-arm64`, `linux-x64`,
+`android-arm64` or `wasm`; `game_speed` is the active simulation tick rate in frames per second.
 `started` says the relay's clock for the match started. `failure` is null, or names the
 error that ended the match on this game: `agreement_mismatch`, `start_cancelled`, `modified_retry`,
 `invalid_cursor`, `refused`, `history_expired`, `invalid_timeline`, `desync`, `unavailable`,
@@ -593,7 +613,10 @@ relay's clock started; before that it maps each part of the start this game offe
 relay, at most 64, to 16 hex digits, so two games' reports of one match differ in the part
 that differs: the `setup_*` parts, `world` with the world's own parts, `build`, `rules`
 and, from games that certify it, `asset_files` (what the simulation reads from picture
-and model files).
+and model files). `desync_hash` is null unless a mid-match `desync_frame` halted the match;
+when present it maps `barrier_frame`, `world` and each world subsystem digest (at most 64,
+16 hex digits each) captured at the deterministic desync barrier frame so two games'
+reports identify which subsystem diverged.
 Games before these fields send none of them.
 `fps_p50` and `fps_p5` read the presents of a moving picture: one that stands between
 frames is not drawn again, and the present after it starts a new interval.
@@ -757,7 +780,7 @@ not know.
   language, else the operator's `text`, which a missing or malformed tag gets.
 - `Vera-Changes: <percent-encoded JSON>`: what the game changes from the original game,
   which a room's rules line names: an object with `mod` (the mod's title), optional `kratos: true` when the startup rules enable Kratos, optional `phobos: true` when they enable Phobos, `ini_roots:
-  true` (config.toml names other Rules, Art, AI, mode roster or map catalog files, or
+  true` (VERA.INI names other Rules, Art, AI, mode roster or map catalog files, or
   another theater suffix, or [RA2 Mode](ra2-mode.md) is on), `ares` (`on` or `off`, the player's Ares setting where it
   decides which game opens: On unless a selected mod mounts `ares.mix` anyway, Off only
   with such a mod or over rules that hold an Ares key) and `files` with `count` (up to 32 names of the game-folder files
@@ -782,8 +805,11 @@ pairs only games whose compared values are equal, where two that name nothing ar
 ## Official online rulesets
 
 The lobby advertises `official_rulesets` at sign-in. VERA20k maintainers publish
-a versioned set of gameplay INIs through Cloudflare. The lobby selects the
-release and the approved INIs for the room's game mode. It sends
+versioned sets of gameplay INIs through Cloudflare — covering both Yuri's
+Revenge (`rulesmd.ini`, `artmd.ini`, `aimd.ini` and its nine stock modes) and
+classic Red Alert 2 Mode (`rules.ini`, `art.ini`, `ai.ini` and its eight stock
+modes) for custom rooms; Quick Match remains Yuri's Revenge only. The lobby
+selects the release and the approved INIs for the room's game mode. It sends
 `official_ruleset` alongside the host's options, on every published revision.
 The pin contains the release version, package SHA-256, byte length and individual
 file identities. The match retains that pin at Start, including for its watchers.
@@ -793,6 +819,9 @@ retail or loose files when possible. It can also reuse a verified download
 from the profile's `OfficialRules/<sha256>.vri` cache across rooms and restarts.
 A missing or damaged copy is fetched from
 `GET /v1/rulesets/<version>/<sha256>?offset=<offset>` in 32 KiB chunks.
+A launcher's game takes the pin and the host's options from a file its launcher writes and builds
+the package the same way, but never fetches it: the launcher's probe does
+([external launches](spawn.md#online-rooms)).
 The game verifies the package and the individual gameplay files and loads
 them in memory. Players keep their personal files. The host can select such
 room settings as starting credits, game speed and the map. Only a maintainer
@@ -926,6 +955,44 @@ A game from before watching never asks for the list. Matches are listed only to 
 own version, and the relay compares a watcher's startup agreement with the players', so
 a watcher always runs the players' build. A relay from before watchers refuses a watch
 ticket, so the lobby lists only matches on relays it knows let watchers in.
+
+## Relay probes
+
+A lobby whose sign-in `features` lists `relay_probes` lets games time its relays
+themselves; VERA's lobby lists it only while its operator turns it on. A desktop game
+probes at sign-in, every 15 minutes in the lobby but never during its own match, a minute
+after a pass that failed, and after its event stream reconnects, a poll succeeds after
+failing or the lobby sends `relay_probes_cleared`, each of those up to a minute later at
+random. A game a launcher hands its session for a match does not probe it: the launcher
+that holds the session does. Browser games do not probe.
+
+`GET /v1/relay/probes` (12 a minute) returns `{relays:[{address,ticket,packet_key}]}`: for
+each relay with a ticket key, a version 3 watch ticket valid for 120 seconds for the
+all-zero room (`00000000-0000-0000-0000-000000000000`), which no match uses, and its
+packet key. Without probes it answers 404 `not_found`, and the game stops probing for that
+session. The game sends each relay ten `HELLO`s carrying its ticket, at least 150 ms
+apart, which keeps within the relay's handshake budget for one watcher (eight a second),
+and times the `CHALLENGE` that answers each. The relay keeps nothing for them and refuses
+a `CONFIRM` on the ticket as `Unregistered`.
+
+The game reports a pass with `relay_probes` (6 a minute),
+`{relays:[{address,rtt_ms,jitter_ms?,sent,received}]}`, one entry for each relay it
+timed: 1–16 entries with distinct `IPv4:port` addresses; `sent` the `HELLO`s it sent,
+1–16, counting any this computer failed to send; `received` the replies, `0..=sent`;
+`rtt_ms` the median round trip, null without a reply, else `0..=2000`; and `jitter_ms` the
+spread of the middle half of the round trips, null without a reply, 0 or null with one,
+else `0..=2000`. With three replies or more, both leave out the first `HELLO`'s, which may
+wait on the path setting up. An address no longer among the lobby's relays is ignored.
+
+The lobby keeps a session's last three reports of each relay for 30 minutes. They decide
+what is the player's alone: their federation home, the relay they watch from, and their
+room pings, 9999 at a relay they could not reach. Where players share a choice, as the
+match relay and whether a match federates, a report counts only as evidence that a relay
+is better for its player, so no report can rule a relay out or put another player on a
+relay whose country list leaves them out (lobby README, "Relay probes"). A request from
+another country than the last report, or 200 km or more from it, clears the session's
+reports; unless that request was the report, the lobby then sends the session
+`relay_probes_cleared`, and the game probes again without showing it.
 
 ## Quick Match
 
@@ -1068,6 +1135,73 @@ password for the remembered username and can submit it without typing the passwo
 Unticking Remember password forgets it here and at the lobby, and so does a password
 sign-in of that name or a remembered sign-in of another account. A `wrong_password` or
 `no_account` answer to it forgets it too. Signing in under another name leaves it.
+
+### Launcher sign-in (optional)
+
+A launcher that has already signed its player in can start the game signed in too.
+Both halves are optional: a game started without a ticket, and a lobby without the
+endpoint, sign in exactly as above, with the player's own name and password.
+
+The launcher asks its lobby for a **launch ticket**: 32 random bytes, base64url without
+padding (43 characters), good for one use within 60 seconds, for one edition (`ra2` or
+`yr`), naming the account (or, where that lobby allows it, the guest name) it was minted
+for. How a launcher gets one is the lobby's own business; the lobby keeps only the
+ticket's hash. The launcher starts the game with the ticket in `VERA20K_LAUNCH_TICKET`
+and the lobby that minted it in `VERA20K_LOBBY_URL`, never on the command line.
+
+The game takes the variable out of its environment before anything else runs, so no
+process it starts inherits it, and keeps the ticket in memory only. At start-up, and
+only when its configured lobby is the one `VERA20K_LOBBY_URL` named, it exchanges the
+ticket in the background with `POST /v1/sign-in-tokens` `{launch_ticket,edition}`, the
+edition it was started as. The lobby spends the ticket on that call whatever the
+outcome and answers 200 `{nickname,sign_in_token,account}`, or 403 `invalid_ticket`
+for any ticket it will not take (unknown, used, expired, another edition, a banned or
+deleted account) and 429 `rate_limited`. A lobby without the endpoint answers 404.
+The `sign_in_token` works at `/v1/sessions` like a remembered sign-in of that name,
+but only for a few hours (the lobby's choice), and the lobby drops it whenever it drops
+the account's remembered sign-ins. A lobby that took a guest ticket accepts the token
+for that guest name until an account takes the name.
+
+The game keeps the name and token in memory for that run, never in `Account.json`, and
+logs neither. The first visit to VERA Online signs in with them straight to the lobby.
+After the player leaves online, the sign-in form offers that name like a remembered
+sign-in. A ticket that could not be exchanged, or a sign-in the lobby refused, opens the
+normal sign-in form with `VERA:LauncherSignInFailed` and drops the launcher's sign-in
+for the rest of the run; unticking Remember password drops it too.
+
+## Survival leaderboard
+
+The survival leaderboard is separate from seasons and OS. It uses existing
+`finish` reports from public online rooms where the host left **Ranked game**
+enabled. These games do not set `timing_confirmed.ranked`. Players sign in
+to accounts and play Battle or Team Game with the official Yuri's Revenge rules,
+without personal rules. The lobby matches the map's `source_sha256` to a reviewed
+library file. The defenders play on one team without shared starts, against a
+single AI in the map's designated starting position. Some maps require additional
+settings, such as Team D for the AI and zero starting units on Rubeno Tower.
+
+Every defender must report `won` after play begins. A supplied `winners` list
+must agree with the whole defending team. A scripted win can have no list.
+Observers earn no credit and their results do not count. A reported desync,
+failed game, missing or conflicting defender result earns no clear. Where the
+relays confirm outcomes, all must confirm a normal close. These are client
+reports, without server replay verification. The game sends no new messages.
+
+`GET /v1/leaderboard/survival` returns `{updated_at,total,players}`. The first
+1,000 players have `{name,rank,maps,clears}`. Equal numbers of distinct maps
+share a rank. Repeat wins increase only `clears`. The board refreshes within
+a minute.
+
+`GET /v1/players/<name>/survival?page=<n>` returns
+`{name,maps,total,page,pages,clears}`, with `total` counting every win.
+Each page lists up to 50 wins, newest first. Each has the reviewed file's
+`sha256`, title `map`, `cleared_at` (Unix seconds when the last defender reported
+victory), number of human `defenders` and boolean `first_clear` for that player
+and file. Page numbers are decimal integers from 1 to 999999 without leading
+zeros. An invalid number returns 400. A valid number beyond the last page
+returns the first.
+Account lookup follows the same rename holds and 404s as the player profile.
+The public record follows a rename and is removed when the account is deleted.
 
 ## Ranked games
 

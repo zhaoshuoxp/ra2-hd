@@ -52,7 +52,7 @@ fn infantry_unlimbo_placement_matches_original_coordinate_and_rng_controls() {
     .unwrap();
     for row in corpus["rows"].as_array().unwrap() {
         let (mut sim, rules, _) = crate::sim::world::entry_test_fixture::fixture();
-        *sim.scenario_rng =
+        sim.scenario_rng =
             SimRng::from_native_state_hex_for_test(row["rng_class_before"].as_str().unwrap());
         let input = &row["input"];
         let raw_z = input["raw_z"].as_i64().unwrap() as i32;
@@ -199,7 +199,7 @@ fn infantry_unlimbo_matches_native_gate_incoming_membership_and_signed_xy() {
             terrain,
         );
         let fields = row["map_fields"].as_array().unwrap();
-        *sim.playfield_bounds = Some(
+        sim.playfield_bounds = Some(
             crate::map::playfield::PlayfieldBounds::from_normalized_local_size(
                 fields[0].as_i64().unwrap() as i32,
                 fields[1].as_i64().unwrap() as i32,
@@ -216,7 +216,7 @@ fn infantry_unlimbo_matches_native_gate_incoming_membership_and_signed_xy() {
         if input["gate_present"] == true {
             let owner = sim.interner.intern("Americans");
             let ty = sim.interner.intern("GAGATE_A");
-            let mut gate = GameEntity::new_at_frame_for_test(
+            let (mut gate, mut gate_hot) = GameEntity::new_at_frame_for_test(
                 1,
                 cx,
                 cy,
@@ -235,24 +235,34 @@ fn infantry_unlimbo_matches_native_gate_incoming_membership_and_signed_xy() {
                 gate.open_door(0, 0);
                 gate.advance_door(0);
             }
-            gate.mission.apply_test_fixture(MissionTestFixture {
-                current: MissionId::from_raw(
-                    row["gate_prior"]["current_mission"].as_i64().unwrap() as i32,
-                ),
-                suspended: MissionId::NONE,
-                queued: MissionId::from_raw(
-                    row["gate_prior"]["queued_mission"].as_i64().unwrap() as i32
-                ),
-                movement_bypass_latch: 0,
-                handler_state: 0,
-                mission_start_frame: 0,
-                ai_counter: 0,
-                dispatch_timer: MissionDispatchTimer::from_raw(0, 0),
-            });
-            gate.lifecycle.set_in_limbo_for_test(false);
-            gate.lifecycle.set_cell_marked_for_test(true);
-            gate.set_in_playfield(true);
-            sim.substrate.entities.insert(gate);
+            gate_hot
+                .mission_mut_for_test()
+                .apply_test_fixture(MissionTestFixture {
+                    current: MissionId::from_raw(
+                        row["gate_prior"]["current_mission"].as_i64().unwrap() as i32,
+                    ),
+                    suspended: MissionId::NONE,
+                    queued: MissionId::from_raw(
+                        row["gate_prior"]["queued_mission"].as_i64().unwrap() as i32
+                    ),
+                    movement_bypass_latch: 0,
+                    handler_state: 0,
+                    mission_start_frame: 0,
+                    ai_counter: 0,
+                    dispatch_timer: MissionDispatchTimer::from_raw(0, 0),
+                });
+            let gate_id = sim
+                .substrate
+                .entities
+                .insert_with_hot_for_test(gate, gate_hot);
+            let gate_status = sim.substrate.entities.status_mut_for_test(gate_id).unwrap();
+            gate_status
+                .lifecycle_mut_for_test()
+                .set_in_limbo_for_test(false);
+            gate_status
+                .lifecycle_mut_for_test()
+                .set_cell_marked_for_test(true);
+            gate_status.set_in_playfield_for_test(true);
             sim.substrate.occupancy.add(
                 cx,
                 cy,
@@ -262,11 +272,11 @@ fn infantry_unlimbo_matches_native_gate_incoming_membership_and_signed_xy() {
                 CellListInsertion::AppendBuilding,
             );
         }
-        *sim.main_rng =
+        sim.main_rng =
             SimRng::from_native_state_hex_for_test(row["rng_before"]["main"].as_str().unwrap());
-        *sim.scenario_rng =
+        sim.scenario_rng =
             SimRng::from_native_state_hex_for_test(row["rng_before"]["scenario"].as_str().unwrap());
-        *sim.mapgen_rng =
+        sim.mapgen_rng =
             SimRng::from_native_state_hex_for_test(row["rng_before"]["mapgen"].as_str().unwrap());
         let xyz = &row["requested_xyz"];
         let mut requested = RevealPosition::new(
@@ -390,7 +400,10 @@ fn constructed_infantry_commits_raw_z_and_facing_before_idle() {
             Some(row["type_clamped_coordinate"][2].as_i64().unwrap() as i32)
         );
         assert_eq!(
-            entity.body_facing.current(sim.session.binary_frame()),
+            sim.substrate
+                .entities
+                .body_facing_current(id, sim.session.binary_frame())
+                .unwrap(),
             0x8000
         );
         let events = sim.lifecycle_test_events_for_test();
@@ -434,10 +447,8 @@ fn constructed_infantry_commits_raw_z_and_facing_before_idle() {
         assert_eq!(
             sim.substrate
                 .entities
-                .get(failed)
-                .unwrap()
-                .body_facing
-                .current(sim.session.binary_frame()),
+                .body_facing_current(failed, sim.session.binary_frame())
+                .unwrap(),
             0
         );
         assert!(
@@ -617,7 +628,7 @@ fn building_contact_constructor_matches_original_slots_before_hello() {
         install_american_house(&mut sim.interner, &mut sim.houses);
         let owner = sim.interner.get("Americans").unwrap();
         let type_id = sim.interner.intern("BASE");
-        let mut entity = GameEntity::new_at_frame_zero_for_test(
+        let (mut entity, mut hot) = GameEntity::new_at_frame_zero_for_test(
             1,
             6,
             5,
@@ -642,6 +653,7 @@ fn building_contact_constructor_matches_original_slots_before_hello() {
             &sim.session,
             &sim.houses,
             &mut entity,
+            &mut hot,
             rules.object("BASE"),
             &rules,
             construction::ComponentOrigin::Runtime,
@@ -817,7 +829,8 @@ fn signed_rot_reaches_spawn_combat_turn_and_snapshot_restore() {
             100,
         );
         let entity = sim.substrate.entities.get(id).unwrap();
-        for facing in [entity.body_facing, entity.barrel_facing.unwrap()] {
+        let body_facing = sim.substrate.entities.body_facing(id).unwrap();
+        for facing in [body_facing, entity.barrel_facing.unwrap()] {
             assert_eq!(
                 serde_json::json!(facing.rot_per_frame()),
                 expected["rate"],
@@ -835,12 +848,18 @@ fn signed_rot_reaches_spawn_combat_turn_and_snapshot_restore() {
             );
         }
         assert_eq!(
-            serde_json::json!(entity.turret_rotation_latch.is_set()),
+            serde_json::json!(
+                sim.substrate
+                    .entities
+                    .turret_rotation_latch(entity.stable_id())
+                    .unwrap()
+                    .is_set()
+            ),
             expected["rotating"]
         );
         // Match native load-time resets of Scenario RNG and the unsaved
         // active planner before comparing whole state and continuing both.
-        *sim.scenario_rng = SimRng::new(0);
+        sim.scenario_rng = SimRng::new(0);
         reset_planning_after_player_load(&mut sim.planning);
         let hash = sim.state_hash();
         let saved = GameSnapshot::save(&sim, 0, 0, "signed facing ROT", 0);
@@ -925,6 +944,7 @@ fn discovery_owner_entry_and_lifetime_match_original_history_blocks() {
         )
         .unwrap()
         .unwrap();
+        let (entity, hot) = entity;
         let row = if sight == 0 { &native[2] } else { &native[1] };
         assert_eq!(
             serde_json::json!(bytes(entity.seldom.discovery)),
@@ -932,6 +952,7 @@ fn discovery_owner_entry_and_lifetime_match_original_history_blocks() {
         );
         let (id, outcome) = sim.unlimbo_after_constructor_managers(
             entity,
+            hot,
             &rules,
             None,
             &mut crate::sim::world::FrameEffects::default(),
@@ -977,7 +998,7 @@ fn discovery_owner_entry_and_lifetime_match_original_history_blocks() {
         assert_eq!(bytes(transferred), [0, 1, 0]);
         // Match the admitted Scenario Seed0 and lost active-planner state
         // before comparing this discovery-state roundtrip's whole hash.
-        *sim.scenario_rng = crate::sim::rng::SimRng::new(0);
+        sim.scenario_rng = crate::sim::rng::SimRng::new(0);
         reset_planning_after_player_load(&mut sim.planning);
         let hash = sim.state_hash();
         let saved = GameSnapshot::save(&sim, 0, 0, "discovery", 0);
@@ -1088,6 +1109,7 @@ fn exact_sight_zero_survives_save_and_rules_less_reentry() {
         )
         .unwrap()
         .unwrap();
+        let (entity, hot) = entity;
         assert_eq!(
             entity.seldom.sight.range(),
             sight,
@@ -1096,6 +1118,7 @@ fn exact_sight_zero_survives_save_and_rules_less_reentry() {
         assert_eq!(entity.seldom.sight.is_zero(), sight == 0);
         let (id, outcome) = sim.unlimbo_after_constructor_managers(
             entity,
+            hot,
             &rules,
             None,
             &mut crate::sim::world::FrameEffects::default(),
@@ -1226,7 +1249,7 @@ fn an_admitted_aircraft_takes_no_playfield_gate() {
         .find(|&(rx, ry)| {
             !crate::sim::cell_rect::cell_is_in_playfield_height_aware(
                 (i32::from(rx), i32::from(ry)),
-                *sim.playfield_bounds,
+                sim.playfield_bounds,
                 sim.map.resolved_terrain.as_ref(),
             )
         })
@@ -1418,14 +1441,19 @@ fn signed_constructor_and_authored_health_consume_original_corpus() {
         )
         .unwrap()
         .unwrap();
+        let (entity, hot) = entity;
         assert_eq!(entity.category(), category);
         assert_eq!(
-            entity.health.current(),
+            hot.health().current(),
             row["output"]["actual"].as_i64().unwrap() as i32,
             "{row}"
         );
+        // The estimate lives in the object's store row, which the spawn
+        // boundary seeds from the admitted health as the object joins it.
+        let id =
+            Simulation::create_limbo(&mut sim.substrate, &mut sim.houses, entity, hot, None);
         assert_eq!(
-            entity.estimated_health.get(),
+            sim.substrate.entities.estimated_health(id).unwrap().get(),
             row["output"]["estimated"].as_i64().unwrap() as i32,
             "{row}"
         );
@@ -1467,7 +1495,7 @@ fn aircraft_spawn_initializes_both_facings_without_a_turret_flag() {
         for direction in [0, 64, 255] {
             let mut sim = Simulation::with_seed(7);
             sim.session.set_binary_frame_for_test(100);
-            let runtime = construct_runtime_techno(
+            let (runtime, runtime_hot) = construct_runtime_techno(
                 &mut sim.substrate,
                 &mut sim.interner,
                 &sim.session,
@@ -1490,8 +1518,13 @@ fn aircraft_spawn_initializes_both_facings_without_a_turret_flag() {
             placement.facing = direction;
             assert_eq!(sim.spawn_from_map(&[placement], Some(&rules)), 1);
             let authored = sim.substrate.entities.values().next().unwrap();
-            for entity in [&runtime, authored] {
-                for facing in [entity.body_facing, entity.barrel_facing.unwrap()] {
+            let authored_facing = sim
+                .substrate
+                .entities
+                .body_facing(authored.stable_id())
+                .unwrap();
+            for (body_facing, entity) in [(runtime_hot.body_facing(), &runtime), (authored_facing, authored)] {
+                for facing in [body_facing, entity.barrel_facing.unwrap()] {
                     assert_eq!(
                         serde_json::json!(facing.rot_per_frame()),
                         *rate,
@@ -1523,7 +1556,7 @@ fn aircraft_ammo_initialization_matches_native_for_authored_and_runtime_objects(
         )))
         .unwrap();
         let mut sim = Simulation::with_seed(7);
-        let runtime = construct_runtime_techno(
+        let (runtime, _runtime_hot) = construct_runtime_techno(
             &mut sim.substrate,
             &mut sim.interner,
             &sim.session,
@@ -1576,14 +1609,18 @@ fn map_admission_uses_class_health_and_rejects_unresolved_types() {
         let mut placement = map_entity(name, category, (6, 5));
         placement.health = input["authored"].as_i64().unwrap() as i32;
         assert_eq!(sim.spawn_from_map(&[placement], Some(&rules)), 1, "{row}");
-        let entity = sim.substrate.entities.values().next().unwrap();
+        let (entity_id, _, core) = sim.substrate.entities.iter_with_core().next().unwrap();
         assert_eq!(
-            entity.health.current(),
+            core.health().current(),
             row["output"]["actual"].as_i64().unwrap() as i32,
             "{row}"
         );
         assert_eq!(
-            entity.estimated_health.get(),
+            sim.substrate
+                .entities
+                .estimated_health(entity_id)
+                .unwrap()
+                .get(),
             row["output"]["estimated"].as_i64().unwrap() as i32,
             "{row}"
         );
@@ -1613,7 +1650,6 @@ fn map_admission_uses_class_health_and_rejects_unresolved_types() {
 /// which attaches the type's `AttachEffect.AttachTypes` list: each catalog
 /// name once, paired with its index's `DurationOverrides`/`Delays` and the
 /// documented defaults for an absent list.
-#[cfg(feature = "phobos")]
 #[test]
 fn map_spawn_attaches_the_type_attach_effect_list() {
     use crate::map::entities::parse_map_entities;

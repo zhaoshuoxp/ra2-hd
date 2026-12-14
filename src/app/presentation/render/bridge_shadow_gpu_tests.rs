@@ -299,12 +299,21 @@ impl RetailBridgeFixture {
                     IniFile::from_bytes(bytes).unwrap()
                 })
             });
-        let (mut rules, _, art, _) = crate::app::loading::init_helpers::load_rules_with_merged_ini(
+        let audio = crate::rules::audio_sources::AudioDefinitions::select(&assets);
+        let mut native_owner = crate::rules::retail_sources::load_startup_rules(
             &assets,
-            Some(&mode),
-            map.as_ref(),
+            std::sync::Arc::clone(audio.sounds()),
+            std::sync::Arc::clone(audio.eva()),
         )
         .unwrap();
+        let no_map = IniFile::from_str("");
+        let (mut rules, _, art, _) = native_owner
+            .load_scenario(
+                crate::rules::process_owner::NativeScenarioRulesPrefix::NonCampaign(Some(&mode)),
+                map.as_ref().unwrap_or(&no_map),
+            )
+            .unwrap()
+            .into_parts();
         rules.install_art_data(crate::rules::art_data::ArtRegistry::from_ini(&art));
         let registry = rules.overlay_registry().clone();
         let theater = crate::map::theater::load_theater(&mut assets, "TEMPERATE").unwrap();
@@ -1118,7 +1127,7 @@ fn retail_bridge_body_matches_native_color_and_depth_attachments() {
 #[test]
 #[ignore = "requires physical high bridges, ordinary Engineer repair and GPU readbacks"]
 fn retail_high_bridge_damage_and_repair_reach_shadow_pixels() {
-    use crate::sim::world::bridge_test_evidence::{
+    use crate::headless_scenario::bridge_test_evidence::{
         RetailHighBridgeScene, visit_retail_high_bridge_stages,
     };
     use crate::util::sha256::sha256_hex;

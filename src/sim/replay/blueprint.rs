@@ -14,7 +14,7 @@ use crate::sim::scenario_bootstrap::{
 };
 use crate::sim::scenario_session::ScenarioSession;
 use crate::skirmish_launch::{
-    PreFillHouseRoster, SKIRMISH_MAX_SLOT_COUNT, SkirmishAiSlot, SkirmishHumanSlot,
+    BotSeat, PreFillHouseRoster, SKIRMISH_MAX_SLOT_COUNT, SkirmishAiSlot, SkirmishHumanSlot,
     SkirmishLaunchMode, SkirmishLaunchOptions, SkirmishLaunchSession,
 };
 use crate::skirmish_modes::MpModeClass;
@@ -66,6 +66,10 @@ pub struct AuthoredMatchStart {
     humans: Vec<SkirmishHumanSlot>,
     local_player_index: usize,
     opponents: Vec<SkirmishAiSlot>,
+    /// Before Brutal selected Westwood's AI, a Hard seat without a
+    /// commander marker meant the earlier VERA team AI.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    original_ai_slots: Vec<u8>,
     constructor_roster: PreFillHouseRoster,
     options: GameOptions,
     teams: Option<u8>,
@@ -73,6 +77,11 @@ pub struct AuthoredMatchStart {
     personal_rules: PersonalRules,
     #[serde(skip_serializing_if = "Option::is_none")]
     campaign_carry_over: Option<CampaignCarryOver>,
+    /// The bot seats (RFC 0001 6j): playback reads each file from the Bots
+    /// folder and checks its digest, as the launch did. Left out while
+    /// empty, so a replay without bots reads as before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    bot_seats: Vec<BotSeat>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -86,7 +95,7 @@ struct MatchMode {
 }
 
 impl MatchStartBlueprint {
-    pub(super) fn capture(
+    pub fn capture(
         launch: ReplayLaunchInput<'_>,
         admitted: &ScenarioSession,
         options: ReplayStartOptions,
@@ -124,12 +133,21 @@ impl MatchStartBlueprint {
             humans: launch.humans.clone(),
             local_player_index: launch.local_player_index,
             opponents: launch.opponents.clone(),
+            original_ai_slots: launch
+                .opponents
+                .iter()
+                .filter(|seat| {
+                    launch.computer_profile(seat) == crate::rules::vera_ai::AiProfile::Original
+                })
+                .map(|seat| seat.raw_slot_index)
+                .collect(),
             constructor_roster: launch.pre_fill_house_roster().into_owned(),
             options: launch.options.to_game_options(launch.ai_player_count),
             teams: launch.options.teams,
             quick_coop_starts: options.quick_coop_starts,
             personal_rules: options.personal_rules,
             campaign_carry_over: options.campaign_carry_over,
+            bot_seats: launch.bot_seats().to_vec(),
         };
         let launch = if scripted_lockstep(admitted) {
             ReplayLaunch::Campaign(CampaignReplayStart::Slots(facts))
@@ -155,7 +173,7 @@ impl MatchStartBlueprint {
         }
     }
 
-    pub(super) fn map_houses(&self) -> Option<&AuthoredCampaignStart> {
+    pub fn map_houses(&self) -> Option<&AuthoredCampaignStart> {
         match self.launch() {
             ReplayLaunch::Campaign(CampaignReplayStart::MapHouses(start)) => {
                 Some(&start.map_houses)
@@ -170,7 +188,7 @@ impl MatchStartBlueprint {
         &self.launch
     }
 
-    pub(super) fn admitted(&self) -> &ScenarioSession {
+    pub fn admitted(&self) -> &ScenarioSession {
         &self.admitted
     }
 
@@ -178,13 +196,13 @@ impl MatchStartBlueprint {
         self.slot_facts()?.campaign_carry_over.as_ref()
     }
 
-    pub(super) fn validate(&self) -> Result<()> {
+    pub fn validate(&self) -> Result<()> {
         if let Some(start) = self.map_houses() {
             start.validate()?;
             anyhow::ensure!(
                 self.admitted.execution_topology().is_lockstep()
                     && self.admitted.multiplayer_mode_class().is_none()
-                    && self.admitted.campaign_mission_counter() == Some(start.mission_counter)
+                    && self.admitted.campaign_mission_counter() == Some(start.mission_counter())
                     && self.admitted.rule_policy() == start.rule_policy(),
                 "MapHouses replay disagrees with admitted campaign startup"
             );
@@ -270,13 +288,23 @@ impl MatchStartBlueprint {
             options,
         );
         session.ai_player_count = facts.options.ai_players;
-        session.previous_vera_slots = session
-            .opponents
-            .iter()
-            .map(|opponent| opponent.raw_slot_index)
-            .filter(|slot| !vera_commander_slots.contains(slot))
-            .collect();
+        // Old replays have no Original AI marker. A Hard commander in one
+        // of those recordings predates the separate VERA AI choice.
+        for seat in &session.opponents {
+            let slot = seat.raw_slot_index;
+            if facts.original_ai_slots.contains(&slot) {
+                session.original_ai_slots.push(slot);
+            } else if !vera_commander_slots.contains(&slot) {
+                session.previous_vera_slots.push(slot);
+            } else if seat.difficulty == crate::skirmish_launch::AiDifficulty::Hard {
+                session.legacy_commander_slots.push(slot);
+            }
+        }
         session.retain_recorded_house_roster(facts.constructor_roster.clone());
+        session
+            .set_bot_seats(facts.bot_seats.clone())
+            .map_err(anyhow::Error::msg)
+            .context("invalid replay bot seats")?;
         let mut launch = MatchLaunchDescriptor::from_resolved(session)
             .map_err(anyhow::Error::msg)
             .context("invalid replay launch")?
@@ -300,4 +328,79 @@ impl MatchStartBlueprint {
 fn scripted_lockstep(admitted: &ScenarioSession) -> bool {
     admitted.execution_topology().is_lockstep()
         && admitted.rule_policy().bootstrap() == BootstrapRuleProfile::Campaign
+}
+
+#[cfg(all(test, tests_sim_snapshot))]
+mod tests {
+    use super::*;
+    use crate::rules::vera_ai::AiProfile;
+    use crate::sim::scenario_session::ScenarioGameMode;
+    use crate::sim::world::Simulation;
+    use crate::skirmish_launch::{AiDifficulty, LaunchCountry, battle_session};
+
+    #[test]
+    fn replay_restores_the_pathfinder_selected_for_the_match() {
+        let session = battle_session("test.map", &[(LaunchCountry::Russia, AiDifficulty::Easy)]);
+        let mut admitted = Simulation::with_seed(5).session().clone();
+        let class = Some(session.mode.class);
+        let mode = ScenarioGameMode::Skirmish;
+        admitted.install_admission(mode, class, mode.stock_rule_policy(class));
+        for retail in [true, false] {
+            let mut options = ReplayStartOptions::default();
+            options.personal_rules = PersonalRules::for_room(retail);
+            let blueprint = MatchStartBlueprint::capture(
+                ReplayLaunchInput::Slots(&session),
+                &admitted,
+                options,
+            )
+            .unwrap();
+            let wire = serde_json::to_vec(&blueprint).unwrap();
+            let recorded: MatchStartBlueprint = serde_json::from_slice(&wire).unwrap();
+            let launch = recorded.launch_descriptor("test.map", &[]).unwrap();
+            assert_eq!(
+                launch.personal_rules().unwrap(),
+                &PersonalRules::for_room(retail)
+            );
+        }
+    }
+
+    #[test]
+    fn westwood_brutal_replays_distinguish_all_three_historical_hard_controllers() {
+        let session = battle_session(
+            "test.map",
+            &[
+                (LaunchCountry::Russia, AiDifficulty::Hard),
+                (LaunchCountry::America, AiDifficulty::Vera),
+            ],
+        );
+        let mut admitted = Simulation::with_seed(5).session().clone();
+        let class = Some(session.mode.class);
+        let mode = ScenarioGameMode::Skirmish;
+        admitted.install_admission(mode, class, mode.stock_rule_policy(class));
+        let blueprint = MatchStartBlueprint::capture(
+            ReplayLaunchInput::Slots(&session),
+            &admitted,
+            ReplayStartOptions::default(),
+        )
+        .unwrap();
+        let mut wire = serde_json::to_value(&blueprint).unwrap();
+        assert_eq!(wire["original_ai_slots"], serde_json::json!([1]));
+        let restore = |wire: &serde_json::Value, commanders: &[u8]| {
+            let recorded: MatchStartBlueprint = serde_json::from_value(wire.clone()).unwrap();
+            let launch = recorded.launch_descriptor("test.map", commanders).unwrap();
+            let session = launch.session();
+            assert_eq!(
+                session.computer_profile(&session.opponents[1]),
+                AiProfile::Adaptive
+            );
+            (
+                session.computer_profile(&session.opponents[0]),
+                session.previous_vera_slots.clone(),
+            )
+        };
+        assert_eq!(restore(&wire, &[2]), (AiProfile::Original, vec![]));
+        wire.as_object_mut().unwrap().remove("original_ai_slots");
+        assert_eq!(restore(&wire, &[1, 2]), (AiProfile::Vera, vec![]));
+        assert_eq!(restore(&wire, &[2]), (AiProfile::Vera, vec![1]));
+    }
 }

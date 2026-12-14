@@ -2,13 +2,17 @@
 layout: default
 title: "Optionale Phobos-Kraftwerksverstärker"
 lang: de
+support:
+  - extension: Phobos
+    state: implemented
+    optional: true
 ---
 
 # Optionale Phobos-Kraftwerksverstärker
 
 *Maschinelle Erstübersetzung; Termini, Code und Pfade bleiben unverändert, im Zweifel gilt das englische Original.*
 
-Ein Build mit `--features phobos` ist nötig, damit Gebäude die Leistung von Kraftwerken in der Nähe erhöhen, den Schadensverlust einer Anlage skalieren und beim Platzieren einer Anlage die Reichweite der Verstärker anzeigen können.
+Dieses Phobos-Merkmal steckt in jedem Build, auch im Release-Build, und spielt in einem Spiel, dessen Regeln einen seiner Schlüssel enthalten; ein solcher Schlüssel schaltet Phobos für dieses Spiel ein ([der Schalter](phobos.md#der-phobos-schalter)). Retail-Daten enthalten keinen, ein Retail-Spiel läuft also wie das Original. Gebäude können damit die Leistung naher Kraftwerke erhöhen, den Schadensverlust einer Anlage skalieren und beim Platzieren einer Anlage die Reichweite der Verstärker anzeigen.
 
 ```ini
 [SOMEBUILDING]                     ; rulesmd.ini BuildingType
@@ -31,6 +35,8 @@ Ein Gebäude ist ein Enhancer, wenn seine Liste nicht leer ist und `Amount` nich
 - eine Anlage ohne Strom (`HasPower`) oder unter EMP gibt 0 aus;
 - Jeder der Verstärker des Besitzers, der aktiv und mit Strom versorgt ist, benennt den Typ der Anlage (oder eines installierten Upgrades), liegt innerhalb von `Range` der Anlage um `ObjectClass::Distance_To` (`0x5F6440`, planar, abzüglich des Fundaments der Anlage) und liegt unter `MaxCount` seines Typs, multipliziert `Factor` und fügt `Amount` (`BuildingTypeExt::GetEnhancedPower`) hinzu;
 - Die faktorisierte Ausgabe wird gerundet, nach Gesundheit bis `DamageFactor` skaliert und die Beträge werden nach der Gesundheitsskalierung addiert.
+
+`PowerPlant.DamageFactor` wird nur aus `[BuildingType]` gelesen; ein gleichnamiger Schlüssel an einem Unit- oder Aircraft-Typ wird ignoriert und aktiviert Phobos nicht. Bei halber Gesundheit gibt eine Anlage mit 300 Ausgangsleistung und Faktor 0,5 225 aus: Die verlorenen 150 Leistung werden vor dem Abzug mit 0,5 skaliert. Faktor 0,0 behält die vollen 300.
 
 Während ein Gebäude platziert wird, zeichnet jeder aktive Verstärker des aktuellen Spielers, der den Platzierungstyp nennt und über eine Reichweite verfügt, seinen Reichweitenring, wenn beide Schalter eingeschaltet sind und sich der Verstärker innerhalb von 1,5 Reichweiten vom Fundamentzentrum befindet (`TacticalClass_DrawRadialIndicator_Building_Extras`, `0x6DBEA3`).
 

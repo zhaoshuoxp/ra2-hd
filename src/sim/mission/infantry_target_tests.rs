@@ -150,7 +150,7 @@ fn compare_original_infantry_target_rows(consumer: TargetConsumer) {
         let rules = &rules[input["deploy_fire_raw"].as_str().unwrap()];
         let mut sim = Simulation::new();
         let house = sim.interner.intern("Receiver");
-        let mut actor = GameEntity::new_at_frame_zero_for_test(
+        let (mut actor, actor_hot) = GameEntity::new_at_frame_zero_for_test(
             1,
             10,
             10,
@@ -164,7 +164,6 @@ fn compare_original_infantry_target_rows(consumer: TargetConsumer) {
             0,
             false,
         );
-        actor.lifecycle.set_in_limbo_for_test(false);
         actor.seldom.tesla_charger = crate::sim::tesla_charging::TeslaCharger::for_test(
             before["byte68e"].as_u64().unwrap() != 0,
         );
@@ -182,17 +181,11 @@ fn compare_original_infantry_target_rows(consumer: TargetConsumer) {
             .unwrap()
             .set_is_prone_for_test(before["prone"].as_u64().unwrap() != 0);
         actor.set_falling_down_for_test(input["falling"].as_u64().unwrap() != 0);
-        actor
-            .passive_scan
-            .set_passively_acquired_target_for_test(before["passive"].as_u64().unwrap() != 0);
-        actor
-            .attack_target
-            .set_for_test(
-                target(before["target"].as_str().unwrap()).map(|target| match target {
-                    TargetKind::Entity(id) => TargetKind::Entity(id),
-                    _ => unreachable!(),
-                }),
-            );
+        let initial_target =
+            target(before["target"].as_str().unwrap()).map(|target| match target {
+                TargetKind::Entity(id) => TargetKind::Entity(id),
+                _ => unreachable!(),
+            });
         actor
             .navigation
             .path_replay_mut()
@@ -200,7 +193,7 @@ fn compare_original_infantry_target_rows(consumer: TargetConsumer) {
         // Original51B1F0 observes the single signed +F8 and retained stage
         // timer/rate. +104 is copied stack data; FC/increment are unobserved
         // by this corpus and do not participate in the class setter.
-        actor.install_native_stage_fixture(crate::sim::stage::StageClass::from_native_fixture(
+        let stage_fixture = crate::sim::stage::StageClass::from_native_fixture(
             before["frame"].as_i64().unwrap() as i32,
             0,
             crate::sim::timer::CdTimer::from_raw(
@@ -209,10 +202,32 @@ fn compare_original_infantry_target_rows(consumer: TargetConsumer) {
             ),
             before["action_repeat"].as_i64().unwrap() as i32,
             1,
-        ));
-        sim.substrate.entities.insert(actor);
+        );
+        let actor_id = actor.stable_id();
+        sim.substrate
+            .entities
+            .insert_with_hot_for_test(actor, actor_hot);
+        sim.substrate
+            .entities
+            .status_mut_for_test(actor_id)
+            .unwrap()
+            .lifecycle_mut_for_test()
+            .set_in_limbo_for_test(false);
+        sim.substrate
+            .entities
+            .attack_target_mut_for_test(actor_id)
+            .unwrap()
+            .set_for_test(initial_target);
+        sim.substrate
+            .entities
+            .install_native_stage_fixture(actor_id, stage_fixture);
+        sim.substrate
+            .entities
+            .passive_scan_mut_for_test(actor_id)
+            .unwrap()
+            .set_passively_acquired_target_for_test(before["passive"].as_u64().unwrap() != 0);
         for id in [2, 3] {
-            let mut recipient = GameEntity::new_at_frame_zero_for_test(
+            let recipient = GameEntity::new_at_frame_zero_for_test(
                 id,
                 11,
                 10,
@@ -226,13 +241,18 @@ fn compare_original_infantry_target_rows(consumer: TargetConsumer) {
                 0,
                 true,
             );
+            sim.substrate.entities.insert_pair(recipient);
             if consumer == TargetConsumer::OrderedAttack {
                 // The event admits only out-of-limbo object tokens. This
                 // additional caller premise does not change the represented
                 // class setter's alive-target results.
-                recipient.lifecycle.set_in_limbo_for_test(false);
+                sim.substrate
+                    .entities
+                    .status_mut_for_test(id)
+                    .unwrap()
+                    .lifecycle_mut_for_test()
+                    .set_in_limbo_for_test(false);
             }
-            sim.substrate.entities.insert(recipient);
         }
         let requested = match input["target"].as_str().unwrap() {
             "assign" | "replace" | "same" => Some(TargetKind::Entity(2)),
@@ -241,7 +261,7 @@ fn compare_original_infantry_target_rows(consumer: TargetConsumer) {
         };
         sim.session
             .set_binary_frame_for_test(input["frame"].as_u64().unwrap() as u32);
-        *sim.scenario_rng = SimRng::new(input["seed"].as_u64().unwrap());
+        sim.scenario_rng = SimRng::new(input["seed"].as_u64().unwrap());
         assert_eq!(
             sim.scenario_rng.native_state_hex(),
             row["rng_before"],
@@ -307,7 +327,7 @@ fn compare_original_infantry_target_rows(consumer: TargetConsumer) {
                         &sim.house_alliances,
                         &mut sim.lifecycle_test_events,
                         &mut sim.sound_events,
-                        &sim.team_script_vm,
+                        &*sim.team_script_vm,
                         &sim.houses,
                         &sim.map,
                         &sim.ares_firestorm,
@@ -320,7 +340,7 @@ fn compare_original_infantry_target_rows(consumer: TargetConsumer) {
                     let actor = sim.substrate.entities.get(1).unwrap();
                     assert_eq!(actor.archive_target(), None, "{name}: Guard archive");
                     assert_eq!(
-                        actor.mission.current().known(),
+                        sim.substrate.entities.mission(1).unwrap().current().known(),
                         Some(MissionType::Guard),
                         "{name}: native70F87B Guard assignment",
                     );
@@ -331,7 +351,7 @@ fn compare_original_infantry_target_rows(consumer: TargetConsumer) {
                     let mut cargo =
                         PassengerCargo::new(object.passengers.max(0) as u32, object.size_limit);
                     cargo.board_forced_chain(&[(1, rules.object("E1").unwrap().size)]);
-                    let mut transport = GameEntity::new_at_frame_zero_for_test(
+                    let (mut transport, transport_hot) = GameEntity::new_at_frame_zero_for_test(
                         4,
                         10,
                         10,
@@ -346,7 +366,9 @@ fn compare_original_infantry_target_rows(consumer: TargetConsumer) {
                         true,
                     );
                     transport.set_passenger_role_for_test(PassengerRole::transport(cargo));
-                    sim.substrate.entities.insert(transport);
+                    sim.substrate
+                        .entities
+                        .insert_with_hot_for_test(transport, transport_hot);
                     open_topped_passengers_take_target(
                         &sim.substrate.entities,
                         &mut sim.substrate.call_follow_ups,
@@ -405,12 +427,16 @@ fn compare_original_infantry_target_rows(consumer: TargetConsumer) {
             "{name}",
         );
         assert_eq!(
-            actor.attack_target.target(),
+            sim.substrate.entities.attack_target_of(1),
             target(after["target"].as_str().unwrap()),
             "{name}",
         );
         assert_eq!(
-            actor.passive_scan.acquired(),
+            sim.substrate
+                .entities
+                .passive_scan(actor.stable_id())
+                .unwrap()
+                .acquired(),
             after["passive"].as_u64().unwrap() != 0,
             "{name}",
         );
@@ -419,16 +445,17 @@ fn compare_original_infantry_target_rows(consumer: TargetConsumer) {
             after["prone"].as_u64().unwrap() != 0,
             "{name}",
         );
+        let stage = sim.substrate.entities.stage(actor.stable_id()).unwrap();
         assert_eq!(
-            actor.native_stage().value(),
+            stage.value(),
             after["frame"].as_i64().unwrap() as i32,
             "{name}",
         );
         assert_eq!(
             [
-                actor.native_stage().timer().start_frame(),
-                actor.native_stage().timer().duration(),
-                actor.native_stage().rate(),
+                stage.timer().start_frame(),
+                stage.timer().duration(),
+                stage.rate(),
             ],
             [
                 after["action_timer"][0].as_i64().unwrap() as i32,

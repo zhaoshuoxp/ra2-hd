@@ -136,14 +136,18 @@ fn scene() -> Option<(SimRuntime, u64)> {
         sim.map.overlay_grid.as_ref(),
         &rules
     ));
-    let yard = sim
+    let (yard_id, yard, yard_hot) = sim
         .entities()
-        .values()
-        .find(|entity| sim.interner().resolve(entity.type_ref()) == "GACNST")
+        .iter_with_hot()
+        .find(|(_, entity, _)| sim.interner().resolve(entity.type_ref()) == "GACNST")
         .unwrap();
-    assert!(yard.lifecycle.cell_marked() && !yard.in_limbo() && !yard.building_up());
+    assert!(
+        yard_hot.status().cell_marked()
+            && !yard_hot.status().in_limbo()
+            && !yard.building_up(yard_hot.mission())
+    );
     assert_eq!(yard.archive_target(), None);
-    let yard = yard.stable_id();
+    let yard = yard_id;
     Some((
         SimRuntime {
             simulation: sim,
@@ -160,14 +164,14 @@ fn scene() -> Option<(SimRuntime, u64)> {
 // capability the refused conversion deletes the limbo Unit instead (see
 // `failed_undeploy_defeat_tests`).
 fn assert_retained(sim: &Simulation, owner: InternedId, id: u64) {
-    let unit = sim
+    let (unit, status) = sim
         .entities()
-        .get(id)
+        .get_with_status(id)
         .expect("failed placement keeps its constructed AMCV");
     assert_eq!(sim.interner().resolve(unit.type_ref()), "AMCV");
     assert_eq!(unit.owner(), owner);
-    assert!(unit.is_object_alive() && unit.in_limbo());
-    assert!(!unit.lifecycle.cell_marked() && !unit.death.is_dying());
+    assert!(status.is_object_alive() && status.in_limbo());
+    assert!(!status.cell_marked() && !status.is_dying());
     assert_eq!(
         (unit.position.rx(), unit.position.ry(), unit.position.z()),
         (0, 0, 0)
@@ -177,7 +181,12 @@ fn assert_retained(sim: &Simulation, owner: InternedId, id: u64) {
     // successful Unlimbo (`TechnoClass::Unlimbo @ 0x006F6CA0` returns at
     // `0x006F6CB1`'s refusal before its Set_Current), so its kept unit keeps
     // the constructor's facing; the unit stays in limbo, where none shows.
-    assert_eq!(unit.body_facing_byte(sim.session().binary_frame()), 0x80);
+    assert_eq!(
+        sim.entities()
+            .body_facing_byte(id, sim.session().binary_frame())
+            .unwrap(),
+        0x80
+    );
     assert!(!sim.logic_order().contains(&id));
     let tracked = sim.houses.get(&owner).unwrap().tracking();
     assert_eq!(
@@ -232,14 +241,14 @@ fn authored_water_yard_refusal_refunds_keeps_constructor_and_survives_short_game
             runtime.simulation.object_placement_scope_depth(),
             &runtime.simulation.substrate.occupancy,
             &runtime.simulation.substrate.raw_cell_occupation,
-            &runtime.simulation.substrate.entities,
+            &runtime.simulation.substrate.entities, &runtime.simulation.substrate.slave_managers,
             &runtime.simulation.interner,
             &runtime.simulation.terrain_objects,
             &runtime.simulation.session,
             &runtime.simulation.debug_tools,
             &runtime.simulation.fog,
             &runtime.simulation.house_alliances,
-            &runtime.simulation.team_script_vm,
+            &*runtime.simulation.team_script_vm,
             &runtime.simulation.houses,
             runtime.simulation.map.resolved_terrain.as_ref(),
             runtime.simulation.map.overlay_grid.as_ref(),
@@ -258,14 +267,14 @@ fn authored_water_yard_refusal_refunds_keeps_constructor_and_survives_short_game
             runtime.simulation.object_placement_scope_depth(),
             &runtime.simulation.substrate.occupancy,
             &runtime.simulation.substrate.raw_cell_occupation,
-            &runtime.simulation.substrate.entities,
+            &runtime.simulation.substrate.entities, &runtime.simulation.substrate.slave_managers,
             &runtime.simulation.interner,
             &runtime.simulation.terrain_objects,
             &runtime.simulation.session,
             &runtime.simulation.debug_tools,
             &runtime.simulation.fog,
             &runtime.simulation.house_alliances,
-            &runtime.simulation.team_script_vm,
+            &*runtime.simulation.team_script_vm,
             &runtime.simulation.houses,
             runtime.simulation.map.resolved_terrain.as_ref(),
             runtime.simulation.map.overlay_grid.as_ref(),

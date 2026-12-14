@@ -89,9 +89,9 @@ Das Dialogfeld „Karte generieren“, das in einem eigenen Thread generiert, un
 
 ```sh
 python3 -m unittest tools.tests.test_cargo_run
-python3 -m tools.cargo_run -- test -p vera20k-core --lib --features wasm util::file_system::tests
-python3 -m tools.cargo_run -- test -p vera20k-core --lib --features wasm assets::mix_archive::external::tests
-python3 -m tools.cargo_run -- test -p vera20k-core --lib --features wasm rules::voxel_asset_catalog::lazy_model::tests
+python3 -m tools.cargo_run -- test -p vera20k-util --lib --features wasm util::file_system::tests
+python3 -m tools.cargo_run -- test -p vera20k-assets --lib --features wasm assets::mix_archive::external::tests
+python3 -m tools.cargo_run -- test -p vera20k-rules --lib --features wasm rules::voxel_asset_catalog::lazy_model::tests
 python3 -m tools.cargo_run -- test -p vera20k-core --lib --features wasm sim::parallel_web_tests
 python3 -m tools.cargo_run -- check -p vera20k --lib --bins
 python3 -m tools.cargo_run -- check -p vera20k --lib --bins --features wasm
@@ -145,7 +145,7 @@ Die Engine ruft Retail-Ressourcen nie ab und hält sie nicht im Speicher: Die Se
 Der Browser-Build spielt einen Mod ab, wie es der Desktop tut (`app::mods`, docs/en/modding.md): Seine Dateien lesen sich, als ob sie oben auf den Spielordner kopiert würden. Die Seite hat keinen eigenen Mods-Ordner, daher bringt sie den Mod zum Abspielen:
 
 - `import_mod_file(folder, name, bytes)` legt eine Datei eines Mods unter `/mods/<folder>/<name>` ab. Zwischen den Starts, als `import_spawn_file`.
-- `set_mod(folder)` wählt den Mod aus, der als nächstes von `start_spawn`, `start_game` oder `probe` abgespielt wird (`null` für keinen). Es handelt sich um config.tomls `[paths] mod` auf dem Desktop. Ein fehlender Ordner oder ein `Needs=` über dieser Version startet also das Originalspiel und gibt den Grund an. `probe` meldet dann die Regelübersicht und Kampagnen des Mods.
+- `set_mod(folder)` wählt den Mod aus, der als nächstes von `start_spawn`, `start_game` oder `probe` abgespielt wird (`null` für keinen). Es handelt sich um VERA.INIs `[Paths] Mod` auf dem Desktop. Ein fehlender Ordner oder ein `Needs=` über dieser Version startet also das Originalspiel und gibt den Grund an. `probe` meldet dann die Regelübersicht und Kampagnen des Mods.
 - `remove_mod(folder)` löscht die Dateien eines Mods aus dem Engine-Speicher, bevor ein anderer importiert wird. Der lineare Speicher wird nicht verkleinert, aber beim nächsten Import wird er wiederverwendet.
 - Eine Seite spielt in einem Spiel einen Mod und im nächsten einen anderen oder gar keinen. Bei jedem Start wird der Kartenordner des Mods neu gesetzt (`map::source::set_mod_dir`). Der Startdatensatz des Desktops (`mod-start.txt`) wird nicht gespeichert: Ein Start, der stirbt, beendet die Seite.
 

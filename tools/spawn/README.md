@@ -5,7 +5,7 @@ directories (docs/en/spawn.md). Nothing here is used by ordinary play.
 
 * `spawn-e2e.mjs direct` writes `OUT/p0`, `OUT/p1`: `spawn.ini` (ports 1300,
   1301 on 127.0.0.1), the map as `spawnmap.ini` (default `tests/maps/match.map`)
-  and a `config.toml` whose `ra2_dir` is the retail directory you pass and
+  and a `VERA.INI` whose `[Paths] GameDir` is the retail directory you pass and
   whose settings stay in that player directory. Machine paths never enter the
   repository.
 * `spawn-e2e.mjs relay` writes the same with a `[Relay]` section and then
@@ -42,6 +42,9 @@ directories (docs/en/spawn.md). Nothing here is used by ordinary play.
 * `AI=N` adds N computer houses after the humans; in relay mode `PLAYERS=1 AI=N` is one person
   against AI, and `ALONE=on` signs its certificate as a `VO2C` the relay orders alone, so the
   match runs through the relay and can be watched (`WATCHERS=1`).
+* `BOTS=A,B` copies those bot module files into every player's `Bots` folder and seats them on the
+  first computers in order (`[HouseBots]` with each file's digest, docs/en/spawn.md "Bot seats").
+  With `SPECTATORS` naming every source, the people watch the bots play each other.
 * `run.sh` builds nothing; it starts the relay (relay mode) and the mock, then
   both clients, waits for both processes to exit, and prints each client's
   exit status and `spawn_result.json` (docs/en/spawn.md "Results"; exit status 0
@@ -89,6 +92,10 @@ by every `-SPAWN` launch, one human against computer houses included
 * `VERA20K_SPAWN_LEAVE_AT_FRAME=N` presses Leave once the match has reached
   simulation frame N, then Continue on the score page, so the game ends by
   itself after a set stretch of the match.
+* `VERA20K_SPAWN_CAMERA_CELL=X,Y` centers the opening view of a measured
+  match on that map cell. It requires `VERA20K_SPAWN_FRAME_COST` and keeps
+  the normal zoom, fog of war and player seat. An invalid cell leaves the
+  opening camera unchanged.
 * `VERA20K_SPAWN_FRAME_COST=N` counts, from simulation frame N on, what the
   match costs the game's main thread, in that thread's own CPU time, so a wait
   for the display or for a tick on the simulation thread costs nothing.
@@ -144,19 +151,19 @@ BIN=$(ls -t target/owned-worktrees/*/fast/vera20k | head -n 1)
 "$BIN" --probe --ra2-dir "$RA2" --map tests/maps/match.map
 ```
 
-A launcher can copy `version`, `rules_digest` and `map.source_sha256` into
-`[Settings] ExpectedVersion`, `ExpectedRulesDigest`, `ExpectedMapDigest`.
+A launcher can copy `version` and `map.source_sha256` into `[Settings] ExpectedVersion`
+and `ExpectedMapDigest`. For `ExpectedRulesDigest`, use the selected `game_modes` row.
+Offline Skirmish (one human, no relay) uses `offline_rules_digest` to include the
+player's own settings such as per-factory queues and Original AI. Omit the
+offline check when an older engine lacks that field. Network launches use
+`rules_digest` from the row or, with a room file, from `room`.
 `countries` lists the `Side=` values with what the skirmish menu shows for each:
 `name` (the `[Countries]` ID), `label` (its `UIName=` text), `side` (its `[Sides]`
 index) and `selectable` (the menu offers it), so a launcher can offer a mod's
 countries as the game does.
-`rules_digest` is Battle's. A network launch plays each player's own Terrain Deformation
-and Superweapon Limit, which the digest covers, and never the Building Production Queue. A
-one-human launch plays all of the player's Options: with the Building Production Queue or
-Original AI ([VERA AI](../../docs/en/vera-ai.md)) on, which the digest leaves out, its
-`ExpectedRulesDigest` refuses the launch. Without these keys, players whose
-builds or rules differ still never play together: a relay launch ends at its start
-with `agreement_mismatch`, a direct one as the launcher notes below say.
+Even without these keys, players whose builds or rules differ cannot play together.
+A relay launch ends at its start with `agreement_mismatch`. The launcher notes
+below cover direct launches.
 `[Settings] Ares=Auto|On|Off` replaces the player's [Ares setting](../../docs/en/ares.md#the-ares-setting)
 for that launch (an unknown value plays Auto); the probe does not read spawn.ini, so
 pass the same with `--ares <Auto|On|Off>`, or it reports VERA.INI's.
@@ -165,8 +172,8 @@ launch takes a stock row, and a one-human launch any row of the `MPModesMD.ini` 
 game loaded, or row 1 when the id has none, so a
 mod's own modes start too. The digest covers that row's
 INI, so another mode takes its digest from the report's `game_modes`, which lists
-the stock rows. A mod chosen in `config.toml`
-(`[paths] mod`, [modding guide](../../docs/en/modding.md)) is read by the probe as by
+the stock rows. A mod chosen in `VERA.INI`
+(`[Paths] Mod`, [modding guide](../../docs/en/modding.md)) is read by the probe as by
 the launch, so its rules and its other files are in the digest; `--mod <folder>` and
 `--no-mod` choose for both. A launch whose mod cannot be used fails, with the reason in its result.
 Cooperative plays one mission: the launcher

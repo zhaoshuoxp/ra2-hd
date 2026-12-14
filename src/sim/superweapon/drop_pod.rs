@@ -84,7 +84,7 @@ use crate::sim::projectile::ProjectileStore;
 use crate::sim::rng::SimRng;
 use crate::sim::scenario_session::ScenarioSession;
 use crate::sim::superweapon::lightning_storm::LightningStorm;
-use crate::sim::team_script_vm::TeamScriptVm;
+use crate::sim::teams::TeamRoster;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::trigger_runtime::TriggerRuntime;
 use crate::sim::vision::FogState;
@@ -103,23 +103,7 @@ use crate::sim::world::{
 };
 use crate::util::native_x87::{NativeF32Bits, X87Chop53 as X, X87Value};
 
-/// DropPodLocomotionClass's own fields while it carries a Foot: Destination
-/// (object `+0x20`, the empty coordinate until Move_To) and OutOfMap
-/// (`+0x1C`), set when the entry point lies outside the playfield.
-#[derive(
-    Debug, Default, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
-)]
-pub(crate) struct DropPodFlight {
-    destination: Option<[i32; 3]>,
-    out_of_map: bool,
-}
-
-impl DropPodFlight {
-    /// The landing coordinate Move_To stored, its Z the ground's.
-    pub(crate) fn destination(&self) -> Option<DriveCoord> {
-        self.destination.map(|[x, y, z]| DriveCoord { x, y, z })
-    }
-}
+pub(crate) use vera20k_sim_world::sim::superweapon::DropPodFlight;
 
 /// SW_DropPod::Activate (`0x10070E40`) for `owner`'s `sw` at `cell`.
 ///
@@ -262,7 +246,7 @@ pub(super) fn launch(
             &sim.fog,
             &sim.house_alliances,
             &mut sim.lifecycle_test_events,
-            &sim.team_script_vm,
+            &*sim.team_script_vm,
             &mut sim.houses,
             &mut sim.map,
             &mut sim.power_states,
@@ -308,14 +292,14 @@ pub(super) fn launch(
                 sim.object_placement_scope_depth(),
                 &sim.substrate.occupancy,
                 &sim.substrate.raw_cell_occupation,
-                &sim.substrate.entities,
+                &sim.substrate.entities, &sim.substrate.slave_managers,
                 &sim.interner,
                 &sim.terrain_objects,
                 &sim.session,
                 &sim.debug_tools,
                 &sim.fog,
                 &sim.house_alliances,
-                &sim.team_script_vm,
+                &*sim.team_script_vm,
                 &sim.houses,
                 sim.map.resolved_terrain.as_ref(),
                 sim.map.overlay_grid.as_ref(),
@@ -330,12 +314,7 @@ pub(super) fn launch(
             }
         }
         // 10071098: a Foot still in limbo failed to land (UnInit, vt+0xF8).
-        if sim
-            .substrate
-            .entities
-            .get(id)
-            .is_some_and(|entity| entity.lifecycle.in_limbo())
-        {
+        if sim.substrate.entities.in_limbo(id) {
             sim.discard_constructed_limbo(id, rules, effects);
         }
     }
@@ -350,13 +329,14 @@ fn can_enter(
     occupancy: &OccupancyGrid,
     raw_occupation: &RawCellOccupationGrid,
     entities: &EntityStore,
+    slave_managers: &crate::sim::slave_manager::SlaveManagerStore,
     interner: &StringInterner,
     terrain_objects: &TerrainObjectStore,
     session: &ScenarioSession,
     debug_tools: &DebugTools,
     fog: &FogState,
     alliances: &HouseAlliances,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     terrain: Option<&ResolvedTerrainGrid>,
     overlays: Option<&OverlayGrid>,
@@ -371,7 +351,7 @@ fn can_enter(
         object_placement_scope_depth,
         occupancy,
         raw_occupation,
-        entities,
+        entities, slave_managers,
         interner,
         terrain_objects,
         session,
@@ -416,7 +396,7 @@ pub(crate) fn create_with_drop_pod(
     fog: &FogState,
     alliances: &HouseAlliances,
     lifecycle_test_events: &mut LifecycleTestEvents,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &mut Houses,
     map: &mut WorldMap,
     power_states: &mut PowerStates,
@@ -434,7 +414,7 @@ pub(crate) fn create_with_drop_pod(
         object_placement_scope.depth(),
         &substrate.occupancy,
         &substrate.raw_cell_occupation,
-        &substrate.entities,
+        &substrate.entities, &substrate.slave_managers,
         interner,
         terrain_objects,
         session,
@@ -507,11 +487,11 @@ fn finish_create_with_drop_pod(
     id: u64,
 ) -> bool {
     // Facing.set(DirStruct()) (`0x100440D9..0x100440F3`).
-    let Some(entity) = substrate.entities.get_mut(id) else {
+    let Some((_, mut hot)) = substrate.entities.hot_slot_mut(id) else {
         return false;
     };
-    entity.body_facing.snap(0, binary_frame);
-    if entity.lifecycle.in_limbo() {
+    hot.body_facing_mut().snap(0, binary_frame);
+    if hot.status().in_limbo() {
         return false;
     }
     crate::sim::world::queue_and_commence(
@@ -569,7 +549,7 @@ impl Simulation {
         else {
             return;
         };
-        if pod.destination.is_some() {
+        if pod.destination().is_some() {
             return;
         }
         let locomotor = &rules.ares_drop_pod().locomotor;
@@ -603,8 +583,7 @@ impl Simulation {
             .get_mut(id)
             .and_then(|entity| entity.ares_drop_pod_mut())
         {
-            pod.destination = Some([destination.x, destination.y, destination.z]);
-            pod.out_of_map = out_of_map;
+            pod.assign_landing(destination, out_of_map);
         }
         foot_set_location_marked(
             self.playfield_bounds(),
@@ -673,8 +652,8 @@ impl Simulation {
             registry,
         );
         let frame = self.session.binary_frame();
-        if let Some(entity) = self.substrate.entities.get_mut(id) {
-            entity.body_facing.snap(0x8000, frame);
+        if let Some(body_facing) = self.substrate.entities.body_facing_mut(id) {
+            body_facing.snap(0x8000, frame);
         }
         if let Some(anim) = locomotor.atmosphere_entry.as_deref() {
             super::spawn_super_anim(
@@ -734,15 +713,23 @@ impl Simulation {
         registry: Option<&OverlayTypeRegistry>,
         effects: &mut FrameEffects<'_>,
     ) {
-        let Some(entity) = self.substrate.entities.get(id) else {
+        let Some((entity, status)) = self.substrate.entities.get_with_status(id) else {
             return;
         };
         let Some(pod) = entity.ares_drop_pod() else {
             return;
         };
         let terrain = self.map.resolved_terrain.as_ref();
-        let location = crate::sim::movement::ground_pose::object_location(entity, terrain);
-        let height = crate::sim::movement::air_movement::current_fly_height(entity, terrain);
+        let location = crate::sim::movement::ground_pose::object_location(
+            entity,
+            status.on_bridge(),
+            terrain,
+        );
+        let height = crate::sim::movement::air_movement::current_fly_height(
+            entity,
+            status.on_bridge(),
+            terrain,
+        );
         let blast = if height <= 0 {
             self.land_drop_pod(id, pod, rules, registry, effects)
         } else {
@@ -868,7 +855,7 @@ fn fly_drop_pod<'r>(
     let speed = X::load_i32((height / 10 + 2).max(locomotor.speed));
     let trig = crate::util::retail_trig::TrigTable::embedded();
     let run = X::mul(trig.cos_from_table(angle), speed);
-    let x = if pod.out_of_map {
+    let x = if pod.out_of_map() {
         X::add(run, X::load_i32(location.x))
     } else {
         X::sub(X::load_i32(location.x), run)
@@ -1174,11 +1161,12 @@ impl Simulation {
             rules,
             effects,
         );
-        let Some(entity) = self.substrate.entities.get(id) else {
+        let Some((entity, status)) = self.substrate.entities.get_with_status(id) else {
             return None;
         };
         let location = crate::sim::movement::ground_pose::object_location(
             entity,
+            status.on_bridge(),
             self.map.resolved_terrain.as_ref(),
         );
         let _ = self.techno_limbo_with_context(id, UninitContext::new(rules).with_effects(effects));
@@ -1233,7 +1221,7 @@ impl Simulation {
                 at,
             );
         }
-        if let Some(anim) = locomotor.anims.get(usize::from(pod.out_of_map)) {
+        if let Some(anim) = locomotor.anims.get(usize::from(pod.out_of_map())) {
             super::spawn_super_anim(
                 self.object_placement_scope_depth(),
                 &mut self.substrate,

@@ -36,7 +36,7 @@ fn gsi_04_07_wall_sell_raw_lockstep_replay_converges_with_semantic_execution() {
             .set_player_control_for_test(true);
         let mut grid = crate::sim::overlay_grid::OverlayGrid::new(3, 3);
         grid.place_owned_wall(1, 1, 2, 0, wall_owner);
-        *sim.map.overlay_grid = Some(grid);
+        sim.map.overlay_grid = Some(grid);
         (sim, rules, overlays, receiver)
     }
 
@@ -66,19 +66,25 @@ fn gsi_04_07_wall_sell_raw_lockstep_replay_converges_with_semantic_execution() {
     let (mut raw, raw_rules, raw_overlays, raw_receiver) = seeded_world();
     let issued = encode_sell_wall_at_cell_record(&raw.session, &raw.houses, raw_receiver, 1, 1)
         .expect("registered receiver encodes");
-    let replay = crate::sim::replay::NativeReplay {
-        header: crate::sim::replay::NativeReplayHeader::new(1, "wall.map"),
-        frames: vec![crate::sim::replay::NativeReplayFrame::record(
-            crate::sim::replay::NativeReplayPresentation::new([0; 8], Vec::new(), [0; 2]),
+    let replay = vera20k_sim_world::sim::replay::NativeReplay {
+        header: vera20k_sim_world::sim::replay::NativeReplayHeader::new(1, "wall.map"),
+        frames: vec![vera20k_sim_world::sim::replay::NativeReplayFrame::record(
+            vera20k_sim_world::sim::replay::NativeReplayPresentation::new(
+                [0; 8],
+                Vec::new(),
+                [0; 2],
+            ),
             0,
             true,
             [&issued],
         )],
     };
     let replay_bytes = replay.encode().expect("native replay bytes");
-    let decoded =
-        crate::sim::replay::NativeReplay::decode_with_command_schedule(&replay_bytes, |_, _| true)
-            .expect("native replay decode");
+    let decoded = vera20k_sim_world::sim::replay::NativeReplay::decode_with_command_schedule(
+        &replay_bytes,
+        |_, _| true,
+    )
+    .expect("native replay decode");
     let replay_record = decoded.frames[0].commands.as_ref().unwrap()[0].clone();
 
     raw.advance_tick(
@@ -138,7 +144,7 @@ fn wall_sale_respects_the_admitted_player_control_rule_in_skirmish() {
     let (wall_owner, receiver) = gsi_04_07_wall_sell_seed_houses(&mut sim);
     let mut grid = crate::sim::overlay_grid::OverlayGrid::new(3, 3);
     grid.place_owned_wall(1, 1, 2, 0, wall_owner);
-    *sim.map.overlay_grid = Some(grid);
+    sim.map.overlay_grid = Some(grid);
 
     let mode = ScenarioGameMode::Skirmish;
     let stock = mode.stock_rule_policy(None);
@@ -210,7 +216,7 @@ fn gsi_04_07_wall_sell_raw_signed_linear_coordinates_use_canonical_cell() {
     for cell in [(1, 1), (511, 0), (0, 0), (2, 1)] {
         grid.place_owned_wall(cell.0, cell.1, 2, 0, wall_owner);
     }
-    *sim.map.overlay_grid = Some(grid);
+    sim.map.overlay_grid = Some(grid);
 
     assert!(apply_raw(&mut sim, &rules, &overlays, 513, 0));
     assert_eq!(
@@ -449,8 +455,8 @@ fn two_instance_multiplayer_checksums_match_every_frame_and_catch_a_desync() {
     assert!(
         live.substrate
             .entities
-            .get(enemy)
-            .is_none_or(|enemy| enemy.health.current() < 125),
+            .health(enemy)
+            .is_none_or(|health| health.current() < 125),
         "the scene exchanged fire"
     );
 

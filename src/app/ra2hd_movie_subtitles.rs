@@ -9,7 +9,7 @@ use crate::app::movie_subtitles::{Subtitle, movie_subtitles};
 
 /// `Some` when the mod answers `movie`'s cues for the language in use
 /// (`Some(None)`: the movie has none in it); `None` leaves them to the game.
-pub(crate) fn cues(movie: &str) -> Option<Option<Vec<Subtitle>>> {
+pub fn cues(movie: &str) -> Option<Option<Vec<Subtitle>>> {
     let files = crate::i18n::movie_subtitle_files();
     if files.is_empty() {
         return None;
@@ -29,7 +29,7 @@ fn cues_in(files: &[std::sync::Arc<[u8]>], movie: &str) -> Option<Vec<Subtitle>>
     files.iter().find_map(|file| movie_subtitles(file, movie))
 }
 
-#[cfg(test)]
+#[cfg(all(test, tests_app_leaf))]
 mod ra2hd_movie_subtitles_tests {
     use super::*;
     use std::sync::Arc;

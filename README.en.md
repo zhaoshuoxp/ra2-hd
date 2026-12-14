@@ -94,8 +94,8 @@ art (the unpacked mod volumes from a release).
 ```sh
 git clone https://github.com/zhaoshuoxp/ra2-hd.git
 cd ra2-hd
-cp config.toml.example config.toml
-# Edit config.toml: set ra2_dir to your game folder.
+cp VERA.INI.example VERA.INI
+# Edit VERA.INI: set GameDir under [Paths] to your game folder.
 cargo build --release --bin vera20k
 ```
 

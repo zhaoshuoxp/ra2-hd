@@ -121,12 +121,17 @@ fn bomb_and_fire_snapshots_read_retained_owners_without_advancing_state() {
         .unwrap();
     sim.session_mut_for_test().set_binary_frame_for_test(17);
     sim.bomb_attach_for_test(planter, Some(carrier), &rules);
-    let entity = sim.entity_mut_for_test(planter).unwrap();
-    entity.last_fire_frame.set_for_test(16);
-    entity.body_frame_counter.set_for_test(u32::MAX);
-    entity
-        .seldom
-        .rearm_timer
+    sim.entities_mut_for_test()
+        .last_fire_frame_mut_for_test(planter)
+        .unwrap()
+        .set_for_test(16);
+    sim.entities_mut_for_test()
+        .body_frame_counter_mut_for_test(planter)
+        .unwrap()
+        .set_for_test(u32::MAX);
+    sim.entities_mut_for_test()
+        .rearm_timer_mut_for_test(planter)
+        .unwrap()
         .set_for_test(CdTimer::from_raw(16, 50));
     let hash = sim.state_hash();
     let rng = sim.rng_state();
@@ -140,7 +145,7 @@ fn bomb_and_fire_snapshots_read_retained_owners_without_advancing_state() {
     assert_eq!(snapshot.records[0].end_frame, 467);
     assert_eq!(bomb_sample_count(&snapshot), 3);
     assert_eq!(
-        fire_observation(sim.entities().get(planter).unwrap(), 17),
+        fire_observation(sim.entities(), sim.entities().get(planter).unwrap(), 17),
         json!({"last_fire_frame": 16, "body_counter": u32::MAX, "stage_value": 0,
             "rearm": {"start_frame": 16, "duration": 50, "remaining": 49}})
     );
@@ -260,12 +265,12 @@ fn cloak_runtime_snapshot_reads_timers_and_membership_without_advancing_state() 
     *sim.scenario_rng_mut_for_test() = rng;
     let hash = sim.state_hash();
     let rng = sim.rng_state();
-    let actor = sim.entities().get(sub).unwrap();
+    let (actor, actor_status) = sim.entities().get_with_status(sub).unwrap();
     let cloak = actor.cloak().unwrap();
     let retained = *cloak;
-    assert!(actor.in_playfield());
+    assert!(actor_status.in_playfield());
     assert_eq!(
-        cloak_runtime_observation(cloak, actor.in_playfield(), 18),
+        cloak_runtime_observation(cloak, actor_status.in_playfield(), 18),
         json!({"in_playfield": true, "step_delta_i32": 1, "step_speed_i32": 5,
             "step_timer": {"start_frame": 17, "duration": 5, "remaining": 4},
             "recloak_delay": {"start_frame": 0, "duration": 0, "remaining": 0}})
@@ -307,9 +312,11 @@ fn temporal_snapshots_read_public_owners_without_advancing_state() {
         .unwrap();
     cargo.board_forced_chain(&[(cleg, 1.0)]);
     cargo.board_forced_chain(&[(other, 1.0)]);
-    sim.entity_mut_for_test(victim)
-        .unwrap()
-        .set_temporal_for_test(TemporalState::warped_by_for_test(cleg));
+    let (victim_entity, victim_status) = sim
+        .entities_mut_for_test()
+        .get_mut_with_status_for_test(victim)
+        .unwrap();
+    victim_entity.set_temporal_for_test(victim_status, TemporalState::warped_by_for_test(cleg));
     let hash = sim.state_hash();
     let rng = sim.rng_state();
     let snapshot = temporal_observation(sim.entities().get(fv).unwrap());
@@ -352,7 +359,7 @@ fn spawn_snapshots_preserve_current_type_and_ordered_pool_without_advancing_stat
     let owner = sim.intern("Player");
     let carrier_type = sim.intern("CARRIER");
     let hornet_type = sim.intern("HORNET");
-    let mut entity = GameEntity::new_at_frame_zero_for_test(
+    let (mut entity, _hot) = GameEntity::new_at_frame_zero_for_test(
         1,
         10,
         10,
@@ -563,7 +570,7 @@ fn effect_snapshot_reads_filtered_live_owner_without_advancing_state() {
     let live = sim.anims().find(|(id, _)| **id == selected).unwrap().1;
     assert_eq!(
         rows[0]["runtime"],
-        serde_json::to_value(&live.runtime()).unwrap()
+        serde_json::to_value(live.runtime()).unwrap()
     );
     assert_eq!(sim.state_hash(), hash);
     assert_eq!(sim.rng_state(), rng);
@@ -621,8 +628,8 @@ fn building_placement_projection_reads_actual_issuer_and_independent_saved_targe
 
     assert!(input.begin_building_placement("GAPOWR", 20, issuer));
     input.submit_building_placement(
-        &mut crate::app::sidebar_projection::SidebarModel::default(),
         None,
+        Some(crate::sim::production::ProductionCategory::Building),
     );
     assert!(input.begin_building_placement("GAPILL", 40, issuer));
     let observed = MapBuildingPlacementObservation::capture(&input, &interner);
@@ -639,7 +646,7 @@ fn building_placement_projection_reads_actual_issuer_and_independent_saved_targe
         "observing does not consume the saved retry"
     );
 
-    input.building_placement_preview = Some(crate::sim::production::BuildingPlacementPreview {
+    input.set_building_placement_preview(Some(crate::sim::production::BuildingPlacementPreview {
         rx: 106,
         ry: 34,
         width: 1,
@@ -655,7 +662,7 @@ fn building_placement_projection_reads_actual_issuer_and_independent_saved_targe
             slope: 1,
         }],
         wall_autofill_cells: vec![],
-    });
+    }));
     let observed = MapBuildingPlacementObservation::capture(&input, &interner);
     assert_eq!(
         observed.sample_count(),
@@ -670,10 +677,10 @@ fn building_placement_projection_reads_actual_issuer_and_independent_saved_targe
     assert_eq!(value["current_preview"]["in_build_area"], true);
     assert_eq!(value["current_preview"]["foundation_visible"], true);
     assert!(
-        input.building_placement_preview.is_some(),
+        input.building_placement_preview().is_some(),
         "observation retains the actual preview"
     );
-    input.building_placement_preview = None;
+    input.clear_building_placement_preview();
 
     input.building_placement_pointer_expired(40);
     let orphan = MapBuildingPlacementObservation::capture(&input, &interner);

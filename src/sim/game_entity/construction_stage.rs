@@ -8,7 +8,8 @@ use crate::sim::building_construction::{BuildingBodyMode, BuildingDown, PackUpFr
 use crate::sim::game_options::GameOptions;
 #[cfg(any(test, feature = "test-support"))]
 use crate::sim::mission::MissionId;
-use crate::sim::mission::MissionType;
+use crate::sim::mission::{MissionCom, MissionType};
+use crate::sim::stage::StageClass;
 
 impl GameEntity {
     pub(crate) fn bind_building_construction_control(&mut self, control: [i32; 3]) {
@@ -27,33 +28,56 @@ impl GameEntity {
             .bind_sell_rate(rate);
     }
     #[cfg(any(test, feature = "test-support"))]
-    pub fn install_building_up(&mut self, entry: BuildingUp, now: i32) {
-        entry.install(self, now);
+    pub fn install_building_up(
+        &mut self,
+        stage: &mut StageClass,
+        mission: &mut MissionCom,
+        entry: BuildingUp,
+        now: i32,
+    ) {
+        use crate::sim::building_construction::ConstructionEntry;
+        use crate::sim::mission::MissionId;
+        let (control, mode) = entry.into_parts();
+        self.bind_building_construction_control(control);
+        self.begin_building_body(stage, *mission, BuildingBodyMode::Construction, now);
+        crate::sim::mission::authority::queue_entity_mission_deferred(
+            self,
+            mission,
+            MissionId::from_known(MissionType::Construction),
+        );
+        match mode {
+            ConstructionEntry::Queued => {}
+            ConstructionEntry::Commenced => {
+                crate::sim::mission::authority::commence_entity_mission(self, mission, now as u32);
+            }
+            ConstructionEntry::DeployReady => self.mission_leaf.set_building_ready_latch(1),
+            ConstructionEntry::WatchingReady => {
+                crate::sim::mission::authority::commence_entity_mission(self, mission, now as u32);
+                mission.set_handler_state(1);
+                self.mission_leaf.set_building_ready_latch(1);
+            }
+        }
     }
-    /// Construction is the effective native mission, including a queued entry.
-    /// `MissionClass::Get_Mission @ 0x005B3040`: `+0xAC`, else queued `+0xB4`.
-    pub fn building_up(&self) -> bool {
-        self.category == crate::map::entities::EntityCategory::Structure
-            && self.mission.effective().known() == Some(MissionType::Construction)
+    /// Construction is the effective mission, including a queued entry.
+    pub fn building_up(&self, mission: MissionCom) -> bool {
+        self.category == crate::map::entities::EntityCategory::Structure && mission.is_construction()
     }
-    /// Selling is `MissionClass::Get_Mission @ 0x005B3040`'s answer: `+0xAC`,
-    /// else queued `+0xB4`.
-    pub fn building_down(&self) -> bool {
-        self.category == crate::map::entities::EntityCategory::Structure
-            && self.mission.effective().known() == Some(MissionType::Selling)
+    /// Selling is the effective mission, including a queued entry.
+    pub fn building_down(&self, mission: MissionCom) -> bool {
+        self.category == crate::map::entities::EntityCategory::Structure && mission.is_selling()
     }
     pub(crate) fn install_building_down(&mut self, route: BuildingDown) {
         self.building.building_sale = Some(route);
     }
-    pub(crate) fn sale_is_undeploy_order(&self) -> bool {
-        self.building_down()
+    pub(crate) fn sale_is_undeploy_order(&self, mission: MissionCom) -> bool {
+        self.building_down(mission)
             && self
                 .building
                 .building_sale
                 .is_some_and(BuildingDown::undeploy_order)
     }
-    pub(crate) fn sale_admitted_delegated_redeploy(&self) -> bool {
-        self.building_down()
+    pub(crate) fn sale_admitted_delegated_redeploy(&self, mission: MissionCom) -> bool {
+        self.building_down(mission)
             && self
                 .building
                 .building_sale
@@ -77,63 +101,75 @@ impl GameEntity {
     }
     /// `Mission_Selling`'s stage-1 tail (`0x0044A8A2..0x0044A8B5`): status 2,
     /// `Begin_Mode(0)` (`0x00447780`), then `+0x6DD = 0`.
-    pub(crate) fn begin_building_pack_up_stage_two(&mut self, status: &mut u32, now: i32) {
+    pub(crate) fn begin_building_pack_up_stage_two(
+        &mut self,
+        stage: &mut StageClass,
+        mission: MissionCom,
+        status: &mut u32,
+        now: i32,
+    ) {
         *status = 2;
-        self.begin_building_body(BuildingBodyMode::Construction, now);
+        self.begin_building_body(stage, mission, BuildingBodyMode::Construction, now);
         self.mission_leaf.set_building_ready_latch(0);
     }
-    pub(crate) fn begin_building_body(&mut self, mode: BuildingBodyMode, now: i32) {
-        let selling = self.mission.current().known() == Some(MissionType::Selling);
+    pub(crate) fn begin_building_body(
+        &mut self,
+        stage: &mut StageClass,
+        mission: MissionCom,
+        mode: BuildingBodyMode,
+        now: i32,
+    ) {
+        let selling = mission.current().known() == Some(MissionType::Selling);
         self.building
             .building_body
             .as_mut()
             .expect("building body requires Structure")
-            .begin(mode, &mut self.stage, now, selling);
+            .begin(mode, stage, now, selling);
     }
-    pub(crate) fn initialize_building_idle_body(&mut self, now: i32) {
+    pub(crate) fn initialize_building_idle_body(&mut self, stage: &mut StageClass, now: i32) {
         self.building
             .building_body
             .as_mut()
             .expect("building body requires Structure")
-            .initialize_idle(&mut self.stage, now);
+            .initialize_idle(stage, now);
     }
-    /// `BuildingClass::UpdateAnimation @ 0x004509D0`'s stage step and ready
-    /// admission, which sets `+0x6DD` (`0x004511DF`, `0x00451218`).
+    /// Building body animation stage step and ready-latch admission.
     pub(crate) fn advance_building_body(
         &mut self,
+        stage: &mut StageClass,
+        mission: MissionCom,
         now: i32,
-        archive_less_sale: bool,
+        archive_less_sale_length: Option<i32>,
         has_turret: bool,
         options: &GameOptions,
     ) {
-        let ready_allowed = self.building_ready_allowed(has_turret);
+        let ready_allowed = self.building_ready_allowed(mission, has_turret);
         if self.building.building_body.as_ref().is_some_and(|body| {
-            body.update(
-                &mut self.stage,
-                now,
-                archive_less_sale,
-                ready_allowed,
-                options,
-            )
+            body.update(stage, now, archive_less_sale_length, ready_allowed, options)
         }) {
             self.mission_leaf.set_building_ready_latch(1);
         }
     }
     /// Whether [`Self::advance_building_body`] writes at `now`: the stage
     /// steps or clears its changed byte, or an unstepped body answers ready
-    /// while `+0x6DD` is still clear.
-    pub(crate) fn building_body_advances(&self, now: i32, has_turret: bool) -> bool {
+    /// while the ready latch is still clear.
+    pub(crate) fn building_body_advances(
+        &self,
+        stage: StageClass,
+        mission: MissionCom,
+        now: i32,
+        has_turret: bool,
+    ) -> bool {
         self.building.building_body.as_ref().is_some_and(|body| {
-            self.stage.advances(now)
+            stage.advances(now)
                 || (self.building_ready_latch() != 1
-                    && self.building_ready_allowed(has_turret)
-                    && body.ready_unstepped(&self.stage))
+                    && self.building_ready_allowed(mission, has_turret)
+                    && body.ready_unstepped(&stage))
         })
     }
-    /// UpdateAnimation's ready gate (`0x00451145..0x00451218`): no turret,
-    /// or effective Construction/Selling.
-    fn building_ready_allowed(&self, has_turret: bool) -> bool {
-        !has_turret || self.constructing_or_selling()
+    /// Ready gate: no turret, or effective Construction/Selling.
+    fn building_ready_allowed(&self, mission: MissionCom, has_turret: bool) -> bool {
+        !has_turret || mission.is_constructing_or_selling()
     }
     /// Whether a body mode is queued, which
     /// [`Self::apply_queued_building_body`] applies or clears.
@@ -143,10 +179,16 @@ impl GameEntity {
             .as_ref()
             .is_some_and(|body| body.is_queued())
     }
-    pub(crate) fn apply_queued_building_body(&mut self, now: i32, options: &GameOptions) {
-        let selling = self.mission.current().known() == Some(MissionType::Selling);
+    pub(crate) fn apply_queued_building_body(
+        &mut self,
+        stage: &mut StageClass,
+        mission: MissionCom,
+        now: i32,
+        options: &GameOptions,
+    ) {
+        let selling = mission.current().known() == Some(MissionType::Selling);
         if let Some(body) = self.building.building_body.as_mut() {
-            body.apply_queued(&mut self.stage, now, options, selling);
+            body.apply_queued(stage, now, options, selling);
         }
     }
     pub fn building_body_state(&self) -> Option<i32> {
@@ -184,23 +226,24 @@ impl GameEntity {
         self.building.building_body.hash(hasher);
         self.building.building_sale.hash(hasher);
     }
-    pub fn construction_stage_value(&self) -> i32 {
-        self.stage.value()
-    }
-
     #[cfg(any(test, feature = "test-support"))]
-    pub fn finish_building_construction_for_test(&mut self) {
+    pub fn finish_building_construction_for_test(
+        &mut self,
+        stage: &mut StageClass,
+        mission: &mut MissionCom,
+    ) {
         crate::sim::mission::authority::queue_entity_mission_deferred(
             self,
+            mission,
             MissionId::from_known(MissionType::Guard),
         );
-        crate::sim::mission::authority::commence_entity_mission(self, 0);
-        self.initialize_building_idle_body(0);
+        crate::sim::mission::authority::commence_entity_mission(self, mission, 0);
+        self.initialize_building_idle_body(stage, 0);
         self.mission_leaf.set_building_ready_latch(0);
     }
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn finish_pack_up_for_test(&mut self) {
+    pub(crate) fn finish_pack_up_for_test(&mut self, mission: &mut MissionCom) {
         self.mission_leaf.set_building_ready_latch(1);
-        self.mission.set_handler_state(2);
+        mission.set_handler_state(2);
     }
 }

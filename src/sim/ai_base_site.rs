@@ -278,18 +278,24 @@ fn richest_yard_cell(
     let ore = crate::rules::terrain_rules::LandType::Tiberium.as_index();
     let mut best: Option<(u32, (u16, u16))> = None;
     for &yard_id in house.build_const_order() {
-        let Some(yard) = entities.get(yard_id) else {
+        let Some((yard, core)) = entities.get_with_core(yard_id) else {
             continue;
         };
-        if !yard.is_alive() || yard.in_limbo() {
+        if !core.is_alive() || core.status().in_limbo() {
             continue;
         }
         let cell = (yard.position.rx(), yard.position.ry());
         let mut count = 0u32;
         let x0 = cell.0.saturating_sub(18);
         let y0 = cell.1.saturating_sub(18);
-        let x1 = cell.0.saturating_add(18).min(terrain.width().saturating_sub(1));
-        let y1 = cell.1.saturating_add(18).min(terrain.height().saturating_sub(1));
+        let x1 = cell
+            .0
+            .saturating_add(18)
+            .min(terrain.width().saturating_sub(1));
+        let y1 = cell
+            .1
+            .saturating_add(18)
+            .min(terrain.height().saturating_sub(1));
         for y in y0..=y1 {
             for x in x0..=x1 {
                 let dx = i32::from(x) - i32::from(cell.0);

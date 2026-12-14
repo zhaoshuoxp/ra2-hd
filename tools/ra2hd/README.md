@@ -27,7 +27,7 @@ and in `docs/`.
 - **Never change the simulation.** The fork is presentation, assets and
   benchmark switches only. The fidelity check below proves it after each
   sync. The one exception is the offline trainer (topic 29): its sim
-  side is VERA's own debug-tools trainer plus fork files, every effect of
+  side is VERA's own trainer (`sim/cheats.rs`) plus fork files, every effect of
   it waits for a recorded trainer command, and with the trainer unused
   the digests stay those of the build without it.
 - **No formatting churn.** Run `rustfmt --edition 2024` only on lines you
@@ -52,7 +52,8 @@ Each topic: what it is for, where it lives, and how to check it still works.
    anim's depth back (the Soviet yard's crane, `NGCNST_C`, hid its claw).
    Hooks: `render/sprite_atlas*.rs`, `render/picture_zoom.rs`,
    `render/selection_overlay.rs`, `sim/parallel.rs` (background pool),
-   `app/presentation/instances/units.rs`, `app/match_runtime/sim_tick.rs`.
+   `app/presentation/instances/units.rs`, `app/presentation/state_owners.rs`
+   (the refresh's logged time).
    Check: tests `sprite_atlas`, `picture_atlas`; house colours in a capture
    (`phase1/work/colour`); no long `Sprite atlas:` refresh in the log.
 2. **HD terrain objects and bridges**. Overlay sprites (trees, ore, gems,
@@ -73,7 +74,8 @@ Each topic: what it is for, where it lives, and how to check it still works.
 4. **Whole zoom**. At 178% the composition is drawn at 200% and resampled
    (`render/upscale_pass.rs`, `WholeZoom`, `[VERA] WholeZoom=`).
    Hooks: `app/frame.rs`, `app/handler.rs`, `app/renderer_state.rs`,
-   `app/state.rs`, `presentation/render/{mod,draw_passes}.rs`.
+   `app/presentation/sidebar_surface.rs`,
+   `presentation/render/{mod,draw_passes}.rs`.
    Check: test `upscale_pass`; no shimmer while scrolling at 178%.
 5. **Edge smoothing**. FXAA over the tactical view and the sub-pixel
    camera shift (`render/edge_smooth.rs`, `VERA20K_EDGE_SMOOTH=1`).
@@ -82,7 +84,7 @@ Each topic: what it is for, where it lives, and how to check it still works.
 6. **VSync-off pacing**. An offline battle with VSync off (the default)
    draws uncapped, services due ticks first and rests when drawing is slow.
    Hooks: `app/handler.rs`, `app/frame.rs`, `app/mod.rs`,
-   `app/match_runtime/{frame_pacer,redraw_gate,sim_tick}.rs`,
+   `app/match_runtime/{frame_pacer,redraw_gate,sim_tick_driver}.rs`,
    `app/persistence/options_profile.rs` (VSync default).
    Check: tests `redraw_gate`, `frame_pacer`, `options_profile`; the bench's
    `uncapped` pass.
@@ -108,8 +110,8 @@ Each topic: what it is for, where it lives, and how to check it still works.
    `RA2HD.app` (default `~/RA2HD-Phase2`): the release program named
    `RA2HD`, the HD mod in `Contents/Resources/Mods/RA2HD`. Started from it,
    the program keeps its data in `~/Library/Application Support/RA2HD`
-   (not VERA20K's), starts its first config.toml with `mod = "RA2HD"` and
-   the settings beside it, and links the data folder's `Mods/RA2HD` to the
+   (not VERA20K's), starts its first VERA.INI with `[Paths] Mod=RA2HD`
+   (upstream dropped config.toml at v0.5.0), and links the data folder's `Mods/RA2HD` to the
    bundle's mod on every launch, and starts its first VERA.INI with HD art
    on at 2x, the Widescreen Menus, the HD radar and VSync on and an
    autosave every ten minutes and the original game's AI for computer
@@ -123,7 +125,7 @@ Each topic: what it is for, where it lives, and how to check it still works.
    and the options are kept.
 
 10. **Display scale** (phase 2, W1.2). With HD art on (in a capture only
-    with `VERA20K_HD_ART=1`, `app/state.rs` `hd_ui_on`),
+    with `VERA20K_HD_ART=1`, `app/presentation/sidebar_surface.rs` `hd_ui_on`),
     the match follows RA2 HD's 900-pixel reference height
     (`app/display_scale.rs`). At the Options zoom Auto the frame is framed
     900 pixels high (178% at 2560x1600, 240% at 4K), so everything it lays
@@ -132,11 +134,13 @@ Each topic: what it is for, where it lives, and how to check it still works.
     game pixels; the whole zoom keeps the HD art sharp. At a fixed Options
     zoom the sidebar and command bar take `frame height / 900` (never below
     100) times the Sidebar size's step (Normal 1, Large 1.25, Extra Large
-    1.5) as their percent, and a match's first frame eases the camera to
-    the 900-pixel view. HD art off keeps the original sizes. Hooks:
-    `app/handler.rs` (`match_zoom_geometry`), `app/state.rs`
-    (`sidebar_frame_for`, `hd_ui_on`), `app/presentation/render/mod.rs` (the
-    first-frame ease), `app/mod.rs`. Check: tests `display_scale`; hidden
+    1.5) as their percent. (Until the v0.5.0 sync a match's first frame also
+    eased the camera to the 900-pixel view; upstream #5730 starts a match
+    at 100% and removed the ease that hook used, so it is gone.) HD art off
+    keeps the original sizes. Hooks:
+    `app/renderer_state.rs` (`match_zoom_geometry`),
+    `app/presentation/sidebar_surface.rs` (`sidebar_frame_for`,
+    `hd_ui_on`), `app/mod.rs`. Check: tests `display_scale`; hidden
     battles at Auto at 1920x1080, 2560x1600 and 3840x2160 show the same
     900-pixel view and HUD proportions. Wheel zoom and its middle-button
     reset stay upstream's (`[VERA] MouseWheelZoom=`, off by default, owner
@@ -162,12 +166,13 @@ Each topic: what it is for, where it lives, and how to check it still works.
     is smooth type at the window's pixels: GAME.FNT steps aside, every text
     is shaped from vector fonts at upstream's GAME.FNT-fitted sizes (layout
     stays in native pixels, so the retail boxes hold it), and each glyph is
-    rasterised anti-aliased at its window size
-    (`render/text_engine/hd_text.rs`). Faces, the owner's choice: Noto Sans
+    rasterised anti-aliased at its window size (since v0.5.0 by upstream's
+    own smooth raster, #5762; `render/text_engine/hd_text.rs` keeps the
+    faces). Faces, the owner's choice: Noto Sans
     for Latin, Greek and Cyrillic; Hiragino Sans GB W6 for CJK, read from
     macOS's own fonts and never bundled (elsewhere the fork's bundled Noto
     Sans CJK SC Medium draws, topic 40). Hooks:
-    `render/text_engine/mod.rs` (the font stack, the pen, the raster), `render/bit_font.rs` (`set_hd_text`, the native paths),
+    `render/text_engine/mod.rs` (the font stack), `render/bit_font.rs` (`set_hd_text`, the native paths),
     `app/frame.rs`, and swash's `render` feature in `Cargo.toml`. Check:
     tests `hd_text`; the HD menu capture above shows smooth text.
 
@@ -202,7 +207,8 @@ Each topic: what it is for, where it lives, and how to check it still works.
     `app/frontend/main_menu_shell_render.rs` (`render_main_menu`,
     `encode_hd_scene`, `hd_scene_draws`), `app/frontend/menu_page_render.rs`
     (the Single Player and Movies & Credits pages),
-    `app/frontend/state.rs` and `app/initialize.rs` (the scene's slot),
+    `app/frontend/frontend_owners.rs` and `app/initialize.rs` (the scene's
+    slot),
     `render/batch.rs` (`batch_texture_for`, `hd_menus`), `render/mod.rs`.
     Check: test `the_menu_scene_shader_validates`; a `main-menu-0xe2-steady`
     capture with `--mod RA2HD --wide-main-menu` and `VERA20K_HD_ART=1` at
@@ -220,7 +226,7 @@ Each topic: what it is for, where it lives, and how to check it still works.
     (`render/ra2hd_loading_bezel.rs`). Other art widths, the campaign
     loading screen and a player's own picture stay upstream's. Hooks:
     `render/loading_screen_chrome.rs` (`bezel_fill`),
-    `app/loading/pump.rs` (sets it), `app/loading/pump/render.rs`
+    `app/loading/pump.rs` (sets it), `app/loading/render.rs`
     (`build_native_loading_instances`), `render/mod.rs`. Check: tests
     `ra2hd_loading_bezel`; a `skirmish-loading-first-frame` capture with
     `--mod RA2HD --wide-main-menu` and `VERA20K_HD_ART=1` at 2560x1600,
@@ -396,16 +402,16 @@ Each topic: what it is for, where it lives, and how to check it still works.
     way (Exit Game) starts the picker again; closing the picker quits. The
     system's Quit (Cmd+Q) ends either copy at once
     (`app/ra2hd_edition_page.rs`, `util/ra2hd_app.rs`: `picks`, `plays`,
-    `queue_play`). Hooks: `app/frontend/state.rs` (the field),
+    `queue_play`). Hooks: `app/frontend/frontend_owners.rs` (the field),
     `app/initialize.rs` (`EditionPage::at_startup`; the picker's window
     and no intro), `app/frontend/main_menu_shell_render.rs` (drawn after
     the menu), `app/handler.rs` (the page takes clicks and keys first; the
     handler applies a language or edition pick; the picker's window leaves
-    the saved Full Screen choice alone), `app/shell_main_menu.rs`
+    the saved Full Screen choice alone), `app/shell_driver.rs`
     (`confirm_edition_switch` made crate-wide; the picker's play marker),
     `entry.rs` (`finish`: the game copy's end starts the picker),
     `ui/main_menu_shell/state.rs` (`has_edition_switch`, used by its
-    layout and `app/frontend/shell_transition.rs`),
+    layout and `app/frontend/shell_chrome.rs`),
     `util/ra2hd_app.rs` (`running`; the marker is claimed in
     `prepare_data_folder`), `architecture_guards/client_layers.rs` (the
     page's layer, Pages: it takes no `AppState`). Check: tests
@@ -468,20 +474,16 @@ Each topic: what it is for, where it lives, and how to check it still works.
     loading" box Load shows on the menu (`skirmish_shell_render/modals.rs`).
     The Replays page has a Delete
     button (`replays_shell::DELETE`, `recent_replays::delete`): it removes
-    the replay's history folder and its loose diagnostic segments. In a
-    zoomed match a message box (Save Mission's "saved" note) cut the texts
-    under it at shell-surface pixels while those texts are laid out for
-    the window, so list rows showed through it; the box's rect is now
-    mapped into the texts' scissor pixels first (`SkirmishBoxDraw`,
-    `exclude_text_under`).
+    the replay's history folder and its loose diagnostic segments. (A
+    third item, a message box in a zoomed match cutting the texts under
+    it, is upstream's own since v0.5.0, #5725; the fork's hunk is gone.)
     Hooks: `ui/shell/saved_file_input.rs`,
-    `app/frontend/skirmish_shell_render/shell_box.rs`, `.../text.rs`,
-    `app/frontend/skirmish_shell_render/saved_games.rs`,
+    `app/frontend/skirmish_shell_render/saved_games.rs`, `app/shell_driver.rs`
+    (the Delete button),
     `ui/replays_shell.rs`, `app/recent_replays.rs`,
     `app/shell_movies_credits.rs`, `app/frontend/movies_credits_render.rs`,
     `i18n/vera20k.en.ini` (`VERA:DeleteReplayHelp`).
     Check: tests `recent_replays`, `saved_file_input`,
-    `a_box_cuts_window_laid_out_text_under_its_window_rect`,
     `the_menu_loading_box_scales_with_the_page`; the
     `load-saved-game-0xb7-box` shell capture with a save in `saves/`.
 
@@ -499,15 +501,18 @@ Each topic: what it is for, where it lives, and how to check it still works.
     `picture_stream::OPENING` (5 s), for the rest (`hd_art::prepare_hd_twins`,
     `RgbaTwin::wait_for_art`, `HdLoader::wait`); the match's frames then
     only bind or unbind them by the zoom. The HD art switch the loader
-    reads is the one `app::state::hd_art_on` last saw
+    reads is the one `sidebar_surface::hd_art_on` last saw
     (`hd_art::note_switch`, also noted at start-up for a spawn). With HD
-    art off nothing is read until the switch is turned on, and the first
-    frame zoomed in then waits as before. The log says how long each twin
+    art off nothing is read until the switch is turned on; since the
+    v0.5.0 sync the first frame zoomed in then no longer waits: upstream
+    #5729 makes a twin empty and fills it within a per-frame budget, and
+    the fork's wait applies only to readers started during loading
+    (`RgbaTwin`'s `early`). The log says how long each twin
     waited and how long the preparation took (about 0.6 s on an idle M2,
     most of it making the textures).
     Hooks: `render/hd_terrain.rs`, `render/hd_loader.rs`,
-    `render/hd_art.rs`, `app/loading/init_helpers.rs`, `app/state.rs`,
-    `app/initialize.rs`, `architecture_guards/client_owners.rs` (one more
+    `render/hd_art.rs`, `app/loading/init_helpers.rs`,
+    `app/presentation/sidebar_surface.rs`, `app/initialize.rs`, `architecture_guards/client_owners.rs` (one more
     `Atomic*`).
     Check: test `client_statics_are_pinned_per_file_and_kind_with_a_reason`;
     a spawn capture's log shows `terrain twins prepared on the loading
@@ -543,9 +548,13 @@ Each topic: what it is for, where it lives, and how to check it still works.
     `ra2hd_trainer::commands_house`, which heal, protect, invincible, the
     damage boost, heal all and veteran all go through, 2026-12-09), for
     offline skirmish and campaign games only.
-    - Sim: VERA's `sim/cheats.rs` (the `debug-tools` core feature, which
-      the client's default feature `ra2hd-trainer` turns on without the
-      dashboard) holds the shared switches and one-shots: keep credits at
+    - Sim: VERA's `sim/cheats.rs` (in every build since v0.5.0; until
+      then the `debug-tools` core feature, which the client's
+      `ra2hd-trainer` turned on. It no longer does: at v0.5.0
+      `debug-tools` sends every unit's AI and fire visit to the serial
+      walk, away from upstream's pooled plans, so the fork's simulation
+      hooks are in every build instead and wait for an admitted offline
+      session) holds the shared switches and one-shots: keep credits at
       a target, full power (as in the Electron trainer, +100,000 output
       in `PowerState::effective_totals`, which the power bar reads),
       invincible, damage scale, heal all, veteran
@@ -576,17 +585,51 @@ Each topic: what it is for, where it lives, and how to check it still works.
       (`ReplayLog::apply_ra2hd_trainer`, `RecordedServiceInput::Trainer`),
       as VERA's skirmish cheats do, so a replay plays the game back the
       same; a save carries the sustained state in a trailer after the
-      snapshot (`persistence/ra2hd_trainer_save.rs`), put back through the
+      snapshot (`sim/snapshot/ra2hd_trainer_save.rs`), put back through the
       same recorded path after the load. A save of a game the trainer
       changed gets the `[Trainer]` mark in its name.
     - Admission (`app/input/ra2hd_trainer.rs` `service`): an offline
       campaign or skirmish gets the `Offline` context, a LAN or online one
       `Network`, replay playback none; the bar and the keys refuse
-      outside an offline game and say why. Turning the master switch off
-      in a game ends the running effects through a recorded Reset. A
-      running switch takes a changed amount (fast units' seconds, the
-      minimum credits, the damage multiplier) at once, not only when next
-      turned on.
+      outside an offline game and say why. Since upstream v0.5.0 the
+      context has one writer, VERA's Cheat Panel service
+      (`app/cheat_panel_runtime.rs`); the trainer asks for `Offline`
+      through that service's `extra_debug_active` (`keeps_session`, one
+      hunk in `app/frame.rs`) while the master switch is on or anything of
+      the trainer's still runs. It must not write the context itself: two
+      writers hand it back and forth every frame, and each change clears
+      every switch. Turning the master switch off in a game ends the
+      running effects through a recorded Reset. A running switch takes a
+      changed amount (fast units' seconds, the minimum credits, the damage
+      multiplier) at once, not only when next turned on.
+    - VERA's own cheats (`SkirmishCheats`: the Cheat Panel and the chat
+      commands) are not offered since 1.1.0; the trainer is the fork's
+      one cheat tool. Hidden, each by one marked hunk: the "Allow cheat
+      codes" box of Options (`Setting::available` in
+      `ui/main_menu_dialogs/options.rs`, and its place on the launcher
+      page, `options/shell/launcher_pages.rs`), the box of the skirmish
+      Game Options (`ui/skirmish_shell/game_options.rs`: the control is
+      not built, so its place takes no hover or click, and it is last in
+      its column so nothing leaves a gap), and the Cheat Panel's row in
+      the keyboard list (`app/input/keyboard.rs`). The `SkirmishCheats`
+      key of VERA.INI is no longer read
+      (`app/persistence/options_profile.rs`): a yes saved by an older
+      build must not stay on with no box to turn it off. Only a
+      launcher's `launch_cheats` override can still turn them on; the
+      rules below are for that case.
+    - Beside VERA's own cheats: they share the trainer's switches.
+      With both on, the trainer's master switch going off ends only what
+      is the trainer's alone (fast units, fast recharge, protection) and
+      leaves the panel's switches; the trainer does not push its amounts
+      over the panel's every frame; and the replay log ends at the frame
+      VERA's cheats come on, since VERA does not record them. Still the
+      fork's in either case: Instant Build covers buildings only (units
+      are Fast Units), and Full Power adds 100,000.
+    - Replay: a game only the trainer changed keeps recording
+      (`MatchDiagnosticsState::ra2hd_trainer_recorded`, set by the
+      trainer's first command on an untouched world). Upstream drops the
+      log of any game `trainer_modified()`, which before v0.5.0 was
+      compiled out of the fork's build.
     - UI: the buttons sit in the bottom command bar right of its own
       buttons (`app/presentation/sidebar_command_bar.rs`), in five groups
       as tabs when the bar has room, else behind one group button (right
@@ -635,23 +678,34 @@ Each topic: what it is for, where it lives, and how to check it still works.
       `DeployScan` logs where the first MCV could deploy (the sim's
       `ra2hd_trainer_test_deploy_cells`). The shell capture `options-0xd5-settings-ra2hd-trainer`
       shows the Options page.
-    Hooks: `Cargo.toml`, `sim/cheats.rs`, `sim/replay.rs`,
-    `architecture_guards.rs` (the trainer's pinned `is_human_player` reads),
+    Since the v0.5.0 sync the client part is three files, one per
+    upstream app layer: `app/input/ra2hd_trainer_ui.rs` (input layer:
+    `TrainerUi`, the capture cursor and pick), `app/input/ra2hd_trainer_bar.rs`
+    (presentation layer: the bar's cells and tooltips) and
+    `app/input/ra2hd_trainer.rs` (the client root: admission and sending).
+    A trainer key or a layout button bound to a trainer command queues its
+    item on `TrainerUi` (`app/in_game_dispatch/hotkeys.rs`); `service`
+    drains the queue on the next runtime pass.
+    Hooks: `Cargo.toml`, `sim/cheats.rs`, `sim/replay/player.rs`,
+    `sim/snapshot.rs`, `sim/snapshot/repository.rs` (the save trailer),
+    `architecture_guards/*.rs` (the trainer's pinned `is_human_player` reads),
     `sim/power_system.rs`, `sim/world/master_frame.rs`, `sim/production/factory.rs`,
     `sim/movement/per_cell.rs`, `sim/locomotor_lift.rs`,
     `sim/production/factory_lifecycle.rs`, `app/frame.rs`, `app/mod.rs`,
-    `app/input/{mod,state,dispatch,cursor,tooltips,hotkeys}.rs`,
-    `app/input/dispatch/hotkey_dispatch.rs`, `app/input/hotkeys/catalog.rs`,
-    `app/persistence/{mod,commands,options_profile}.rs`,
+    `app/input/{mod,state,cursor,tooltips,hotkeys}.rs`,
+    `app/input_driver.rs` (the bar's clicks and capture mode),
+    `app/in_game_dispatch/hotkeys.rs`, `app/input/hotkeys/catalog.rs`,
+    `app/persistence/{mod,commands,options_profile,launcher_apply}.rs`,
     `app/persistence/options/launcher.rs`,
-    `app/presentation/{sidebar_build,sidebar_command_bar}.rs`,
+    `app/frontend/desktop_options/controls.rs`,
+    `app/presentation/{sidebar_build,sidebar_command_bar,world}.rs`,
     `app/presentation/render/{mod,build_instances,draw_passes}.rs`,
-    `render/{sidebar_chrome,sidebar_chrome_command_bar,sidebar_gpu_tests}.rs`,
+    `render/{sidebar_chrome,sidebar_chrome_command_bar}.rs`,
     `ui/main_menu_dialogs/options{,/shell,/shell/launcher_pages}.rs`, `i18n/mod.rs`,
     `app/diagnostics/shell_capture{,/movies}.rs`,
     `architecture_guards/{client_layers,client_owners}.rs`.
-    Check: tests `ra2hd_trainer` (core with `debug-tools,dev-overlays`,
-    and the client); a scripted run of every function in a skirmish and a
+    Check: tests `ra2hd_trainer` (`--workspace`: the sim crates and the
+    client); a scripted run of every function in a skirmish and a
     campaign mission (ALL01UMD, and ALL02UMD for building, which ALL01UMD
     has no yard for); the trainer win there goes on to the next mission's
     initial save; `--replay-verify` of a trainer game's replay; a direct
@@ -690,7 +744,7 @@ Each topic: what it is for, where it lives, and how to check it still works.
       with mouse orders only (no trainer function).
     - A shell capture takes `--ra2hd-trainer` for the master switch,
       which a capture cannot read from VERA.INI.
-    Hooks: `app/mod.rs`, `app/frame.rs`, `app/match_runtime/sim_tick.rs`,
+    Hooks: `app/mod.rs`, `app/frame.rs`, `app/match_runtime/sim_tick_driver.rs`,
     `app/shell_campaign.rs`, `app/persistence/options_profile.rs`,
     `app/diagnostics/shell_capture.rs`, `rules/ares_ui_settings.rs`,
     `sim/trigger_runtime/trace.rs` (`trigger_trace_recording`).
@@ -746,7 +800,7 @@ Each topic: what it is for, where it lives, and how to check it still works.
     Code: `app/loading/ra2hd_briefing_wrap.rs`. Hooks:
     `app/loading/campaign_presentation.rs` (`ra2hd_wrap`),
     `app/loading/pump.rs` (cleared without the HD menus),
-    `app/loading/pump/render.rs` (`ra2hd_shaped_briefing`).
+    `app/loading/render.rs` (`ra2hd_shaped_briefing`).
     Check: tests `app::loading::ra2hd_briefing_wrap`; `--shell-capture
     campaign-all1-loading-first-frame` at 800x600 with `VERA20K_HD_ART=1`,
     English and Simplified Chinese. (`campaign-sov1-loading-first-frame`
@@ -785,7 +839,7 @@ Each topic: what it is for, where it lives, and how to check it still works.
     `ui/campaign_shell/ares_list.rs` (`ra2hd` rows, first row selected,
     the browser's layout and its rects), `rules/ares_ui_settings.rs`
     (sixteen rows), `app/shell_campaign.rs` (button, tabs, Back, capture
-    switch), `app/shell_main_menu.rs` (win note on leaving the score
+    switch), `app/shell_driver.rs` (win note on leaving the score
     screen), `app/persistence/options_profile.rs` (the key),
     `app/frontend/campaign_shell_render.rs` (panel, rows, labels,
     picture), `render/main_menu_shell_chrome.rs` (panel texels, picture
@@ -858,7 +912,7 @@ Each topic: what it is for, where it lives, and how to check it still works.
     window, the HD menus off or a page without a band are unchanged.
     Code: `render/ra2hd_loading_wide.rs`. Hooks:
     `render/loading_screen_chrome.rs` (the atlas's `ra2hd_wide`, opened
-    from the campaign page piece), `app/loading/pump/render.rs` (the band
+    from the campaign page piece), `app/loading/render.rs` (the band
     under the page, the chrome and fill stretched), `render/mod.rs`,
     `app/diagnostics/shell_capture.rs` (the campaign loading checkpoints
     at any size). Check: tests `ra2hd_loading_wide`; the bands' middles
@@ -1031,9 +1085,9 @@ Each topic: what it is for, where it lives, and how to check it still works.
 
 45. **RA2 HD's name, version and icon** (phase 4, P6, owner 2026-12-10).
     `BUILD_STAMP` (the main menu's version line, the status screen,
-    telemetry) is `RA2 HD 1.0.0 (VERA20K <engine version>)`
+    telemetry) is `RA2 HD 1.1.0 (VERA20K <engine version>)`
     (`util/ra2hd_app.rs`, `VERSION` and `BUILD_STAMP`; hook in
-    `app/mod.rs`), and the edition page's line reads `Red Alert 2 HD 1.0.0
+    `app/mod.rs`), and the edition page's line reads `Red Alert 2 HD 1.1.0
     (VERA20K <engine version>)`. Both packages carry the Electron RA2 HD
     app's icon (`electron/desktop/icons`) instead of upstream's red star
     (macOS, `tools/ra2hd/build_app.sh`) and the retail game's icon
@@ -1046,11 +1100,11 @@ Each topic: what it is for, where it lives, and how to check it still works.
     and play with no game folder question
     (`ra2hd/packaging/build_full.sh`). The macOS app carries the game in
     `Contents/Resources/Game`, which `util/ra2hd_app.rs` (`GAME`) names in
-    config.toml's `ra2_dir` on every launch, a moved app too, before
+    VERA.INI's `[Paths] GameDir=` on every launch, a moved app too, before
     upstream's game folder question would run; the HD movies sit in
     `Contents/Resources/RA2HD-Movies`, which the movie pack lookup also
     reads (`render/ra2hd_movies`). The Windows folder needs no new code:
-    `RA2HD.exe` with a config.toml whose `ra2_dir = "Game"` is relative to
+    `RA2HD.exe` with a VERA.INI whose `[Paths] GameDir=Game` is relative to
     it, the mod as a real `Mods\RA2HD` folder and `RA2HD-Movies` beside the
     program. Red Alert 2 Mode's `expand90.mix` is a link inside the app
     and a copy in the Windows folder (a zip keeps no links there).
@@ -1058,7 +1112,7 @@ Each topic: what it is for, where it lives, and how to check it still works.
 47. **Campaign movie waits, the campfire, the trainer pop-up and HD unit
     gaps** (phase 4,
     owner 2026-12-10). `app/ra2hd_movie_waits.rs`, with one hook each in
-    `match_runtime/sim_tick.rs`:
+    `match_runtime/sim_tick_driver.rs`:
     - A campaign mission's result waits for its radar movie and voice
       lines. The outcome router (`drive_local_player_outcome_exit`) leaves
       the published result alone while a radar movie is queued or playing,
@@ -1079,8 +1133,10 @@ Each topic: what it is for, where it lives, and how to check it still works.
       (`presentation/render/draw_passes.rs`), as the rest of the screen
       chrome does: the battlefield's buildings left their depth under them.
     - HD voxel pictures of two guns `presentation/instances/hd_units.rs`
-      keeps on their voxels, from `instances/ra2hd_hd_units.rs` (one hook
-      each in `instances/units.rs`, `ModelFacts::ra2hd_gun_pictures`):
+      kept on their voxels. Upstream draws both since v0.5.0 (#5645,
+      #5660: its own `gun_pictures`, frame by frame along the HVA), so
+      the fork's hook (`ModelFacts::ra2hd_gun_pictures`) is gone; what it
+      did:
       the Soviet Flak Track `HTK`, an offset turret (`TurretOffset=-80`)
       with a barrel, draws its picture while the barrel rests (Unlimbo
       pitches a unit's barrel by `FireAngle=`, default 8: one of the 32
@@ -1189,6 +1245,30 @@ panics in `rules/native_processing/ra2_base_defense.rs` (the map pass has
 no Projectile family); RA2 skirmish is unaffected, so RA2 Mode checks use
 a skirmish spawn until upstream fixes it.
 
+The v0.5.0 sync (2026-12-13) was done on `main` itself, by the script's
+steps run by hand (owner's choice that day), and was far larger than a
+routine one: v0.4.8 and v0.4.9 had been skipped, upstream had split its
+one crate into 47 (`src/app/*_layer`, `src/app/leaf`, the `sim` crates),
+moved the simulation to a hot entity store and dropped config.toml for
+`[Paths]` in VERA.INI. See "History". What a sync after a split like
+that needs beyond the conflicts:
+
+- A fork file compiles in the crate whose `lib.rs` declares it, and a
+  crate calls only crates below it (leaf, match, services, input,
+  presentation, menus, frontend, online, the client root). A fork file
+  whose hooks sit in two layers is split by layer (topic 29).
+- What another crate calls is `pub`, not `pub(crate)`.
+- Test modules carry their crate's group: `python -m tools.group_tests
+  tag`, then `check`.
+- The fork's tests are in many crates now: `--check` runs them with
+  `--workspace --no-fail-fast`. The whole suite (`python -m
+  tools.cargo_run -- test --workspace --lib --no-fail-fast`, about two
+  minutes) is worth running too: at this sync it found what the fork's
+  list could not, upstream's pooled-plan tests failing under the
+  `debug-tools` feature the trainer used to turn on.
+- Read what upstream's features mean again: one the fork turns on may
+  have gained a cost (topic 29's `debug-tools`).
+
 1. `tools/ra2hd/sync_upstream.sh` checks the tree is clean, enables
    `git rerere` (git then replays a conflict resolution it has seen
    before), fetches `upstream` with its tags, picks the newest release tag on
@@ -1290,3 +1370,64 @@ problem), often differently.
   by about as much in retail as in HD (upstream changed the AI, so the
   battle differs); the HD views were read and look right. From this sync
   on, `--check` keeps its captures in the runs folder for the next compare.
+- 2026-12-13 (v0.5.0, `main` itself; v0.4.8 and v0.4.9 skipped): 1315
+  upstream commits, the workspace split into 47 crates, the hot entity
+  store, config.toml dropped for VERA.INI's `[Paths]`. 97 conflicting
+  code files (192 hunks) plus the READMEs; then the port to the new
+  crates (visibility, the trainer's client split by layer, the trainer's
+  simulation code on the hot store, the first settings and the packaging
+  scripts on VERA.INI, test groups, guard pins).
+  - Upstream covers, fork code deleted: the HD glyph raster and pen
+    (topic 12, #5762), the gun pictures of topic 47 (#5645, #5660), the
+    gunless helicopter arm and the fork's airframe lookup of topic 48
+    (#5660, #5661; the rotors stay), topic 26's box cutting the text
+    under it (#5725), the whole-page doubling and render-thread
+    composing in `hd_terrain.rs` (#5729).
+  - Lost: topic 10's first-frame ease to the 900-pixel view (#5730
+    removed what it hooked). Changed: HD art turned on in a match no
+    longer waits on the first zoomed frame (topic 27); Game Options'
+    link to the trainer's page draws as an on-page button and only in a
+    solo match's pause menu; the trainer no longer turns `debug-tools`
+    on (topic 29).
+  - The critic's findings, fixed in the merge: the trainer and VERA's
+    Cheat Panel service both wrote the debug context, so every sustained
+    switch, protection and a loaded save's trainer state were cleared the
+    next frame (a hidden run showed it: Invincible on at frame 150, off at
+    the probe of frame 400); the full edition over a 1.0.0 data folder
+    lost the HD mod, because naming the bundled game folder first stopped
+    upstream's config.toml import (`use_bundled_game` now goes through
+    upstream's `select_game_folder` while that import is pending); the
+    first trainer command dropped the game's replay; the master switch
+    off reset VERA's own cheats.
+  - Checked on a Mac: `cargo check` of the workspace, `tools.group_tests
+    check`, and the whole library suite, 11940 passed, 0 failed, 956
+    ignored (those need the retail game or a GPU). With the 1.0.0 full
+    edition's game folder and mod (hidden runs of the `fast` build):
+    fidelity identical over 3100 ticks, HD mod on and off; the six
+    captures (three bases, HD and retail, 178%) read and look right; a
+    scripted trainer run in a skirmish (credits, invincible, full power,
+    fast units, minimum credits, protect, reset: each holds until Reset)
+    and in ALL01UMD (refused while the mission's opening locks input,
+    then credits and invincible hold); `--replay-verify` of the trainer
+    skirmish's replay (seven trainer commands, 1101 ticks; played without
+    the mod, whose art.ini the standalone check does not load); a save
+    and its load put the trainer's state back; the main menu's shell
+    captures, 4:3 and wide. The full edition's app (`build_app.sh
+    --no-build --no-mod` with the `fast` program, then the game, the
+    packed mod and the movies as `build_full.sh` places them), started on
+    a copy of a 1.0.0 data folder: config.toml imported, `[Paths]` names
+    the bundled game and the mod, the mod link follows the app, the
+    picker starts, and the game copy plays the opening movies and reaches
+    the main menu with the mod, its zh-CN text and the 136 HD movies
+    found. The owner then played a campaign mission and a skirmish game
+    by hand in that app: both fine, and no difference seen from topic
+    10's lost ease. Not run: the 1.0.0 program for a speed comparison,
+    the trainer with VERA's cheats on, a 1.0.0 save in this build, the
+    Windows scripts and package.
+  - After that play, in the same merge: VERA's own cheats hidden (topic
+    29), and the version 1.1.0 (topic 45: `ra2hd_app::VERSION` and the
+    splash's `BUILD_STAMP`). The whole library suite again, 11940
+    passed, 0 failed, 956 ignored; shell captures of the Options pages
+    and the skirmish Game Options box show no cheat box and no gap. The
+    READMEs' download names and the release notes still describe 1.0.0:
+    they change when 1.1.0 is published.

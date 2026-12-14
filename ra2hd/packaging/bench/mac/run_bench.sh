@@ -13,18 +13,18 @@ mod_line=""
 if [ -n "${HD_MOD:-}" ]; then
   # HD_MOD=/path/to/ModFolder: linked into this run's settings folder.
   mkdir -p "$out/Mods" && ln -s "$HD_MOD" "$out/Mods/$(basename "$HD_MOD")"
-  mod_line="mod = \"$(basename "$HD_MOD")\""
+  mod_line="Mod=$(basename "$HD_MOD")"
 fi
-cat > "$out/config.toml" <<EOF
-[paths]
-ra2_dir = "$yr"
-settings_dir = "."
-$mod_line
-[ini]
-profile = "yr"
-EOF
 hdart=no; [ "$hd" = 1 ] && hdart=yes
+# Since VERA20K v0.5.0 the startup paths are VERA.INI's [Paths] (there is no
+# config.toml); the run's folder is the working directory, so its VERA.INI
+# is the profile and the settings stay beside it.
 cat > "$out/VERA.INI" <<EOF
+[Paths]
+GameDir=$yr
+$mod_line
+[INI]
+Profile=yr
 [VERA]
 FullScreen=yes
 Zoom=${ZOOM:-200}

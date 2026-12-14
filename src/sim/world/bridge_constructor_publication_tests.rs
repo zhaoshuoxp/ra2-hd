@@ -53,8 +53,8 @@ fn fixture_with_rules(
         &mut sim.map.ice_cracks,
         terrain,
     );
-    *sim.map.overlay_grid = Some(OverlayGrid::new(33, 33));
-    *sim.native_unique_ids = Some(NativeUniqueIdCursor::test_at_current_value(1000));
+    sim.map.overlay_grid = Some(OverlayGrid::new(33, 33));
+    sim.native_unique_ids = Some(NativeUniqueIdCursor::test_at_current_value(1000));
     (sim, rules, registry)
 }
 
@@ -353,10 +353,10 @@ fn constructor_side_admission_matches_original_foot_receiver() {
         }
         .construct_bridge_overlay((16, 16), 25, -1)
         .unwrap();
-        *sim.playfield_bounds = Some(
+        sim.playfield_bounds = Some(
             crate::map::playfield::PlayfieldBounds::from_normalized_local_size(16, 0, 0, 16, 16),
         );
-        *sim.playfield_size_height = Some(16);
+        sim.playfield_size_height = Some(16);
         sim.session
             .set_binary_frame_for_test(input["frame"].as_u64().unwrap() as u32);
         // These native controls retain constructor25 topology, then supply
@@ -416,9 +416,10 @@ fn constructor_side_admission_matches_original_foot_receiver() {
             .set_sub_y_for_test(SimFixed::from_num(y % 256));
         actor.position.set_z_for_test((z / 104) as u8);
         actor.position.set_exact_z_leptons_for_test(Some(z));
-        actor.set_on_bridge(native["on_bridge"].as_bool().unwrap());
-        actor.set_in_playfield(native["in_playfield"].as_bool().unwrap());
         sim.substrate.entities.insert(actor);
+        let actor_status = sim.substrate.entities.status_mut_for_test(id).unwrap();
+        actor_status.set_on_bridge_for_test(native["on_bridge"].as_bool().unwrap());
+        actor_status.set_in_playfield_for_test(native["in_playfield"].as_bool().unwrap());
         sim.substrate
             .mission_assign_exact(
                 id,
@@ -447,14 +448,14 @@ fn constructor_side_admission_matches_original_foot_receiver() {
             sim.object_placement_scope_depth(),
             &sim.substrate.occupancy,
             &sim.substrate.raw_cell_occupation,
-            &sim.substrate.entities,
+            &sim.substrate.entities, &sim.substrate.slave_managers,
             &sim.interner,
             &sim.terrain_objects,
             &sim.session,
             &sim.debug_tools,
             &sim.fog,
             &sim.house_alliances,
-            &sim.team_script_vm,
+            &*sim.team_script_vm,
             &sim.houses,
             sim.map.resolved_terrain.as_ref(),
             sim.map.overlay_grid.as_ref(),
@@ -511,14 +512,14 @@ fn live_bridge_constructor_queue_respects_terminal_admission_and_other_objects()
     }
     let retained_cells = cells(&sim);
     let retained_dummy = dummy(&sim);
-    *sim.quit_requested = true;
+    sim.quit_requested = true;
     sim.advance_tick(&[], None, None, None, 67);
     assert_eq!(sim.substrate.pending_delete.overlay_count(), 2);
     assert_eq!(sim.load_objects.registry_counts(), [2; 5]);
     assert!(sim.substrate.entities.get(100).is_some());
     assert!(sim.substrate.pending_delete.contains_object(&100));
     assert!(sim.substrate.pending_delete.contains_object(&101));
-    *sim.quit_requested = false;
+    sim.quit_requested = false;
     sim.advance_tick(&[], None, None, None, 67);
     assert_eq!(sim.substrate.pending_delete.overlay_count(), 0);
     assert_eq!(sim.load_objects.registry_counts(), [0; 5]);
@@ -534,7 +535,7 @@ fn live_bridge_constructor_queue_respects_terminal_admission_and_other_objects()
 fn sparse_native_sight_indexes_real_cells_and_keeps_diagnostics_read_only() {
     let (mut sim, _, _) = fixture();
     sim.session.set_binary_frame_for_test(1);
-    *sim.fog = crate::sim::vision::FogState::new(33, 33);
+    sim.fog = crate::sim::vision::FogState::new(33, 33);
     let owner = sim.interner.intern("Americans");
     // A human player's house: its client map is the plane under test.
     sim.houses

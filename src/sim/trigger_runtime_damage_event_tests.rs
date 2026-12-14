@@ -51,7 +51,6 @@ fn a_wave_hit_can_ally_the_next_receiver_before_it_writes_the_shared_damage() {
         .occupancy()
         .get(17, 15)
         .unwrap()
-        .occupants
         .iter()
         .map(|slot| slot.entity_id)
         .collect();
@@ -81,7 +80,7 @@ fn a_wave_hit_can_ally_the_next_receiver_before_it_writes_the_shared_damage() {
     );
     let health: Vec<_> = occupants
         .iter()
-        .map(|&id| sim.entities().get(id).unwrap().health.current())
+        .map(|&id| sim.entities().health(id).unwrap().current())
         .collect();
     assert_eq!(health, [80, 100, 99]);
 }
@@ -104,10 +103,9 @@ fn timer(value: &Value) -> CdTimer {
 }
 
 fn install_rng_boundary(sim: &mut Simulation, states: &Value) {
-    *sim.scenario_rng =
-        SimRng::from_native_state_hex_for_test(states["scenario"].as_str().unwrap());
-    *sim.main_rng = SimRng::from_native_state_hex_for_test(states["main"].as_str().unwrap());
-    *sim.mapgen_rng = SimRng::from_native_state_hex_for_test(states["mapgen"].as_str().unwrap());
+    sim.scenario_rng = SimRng::from_native_state_hex_for_test(states["scenario"].as_str().unwrap());
+    sim.main_rng = SimRng::from_native_state_hex_for_test(states["main"].as_str().unwrap());
+    sim.mapgen_rng = SimRng::from_native_state_hex_for_test(states["mapgen"].as_str().unwrap());
 }
 
 fn rng_states(sim: &Simulation) -> Value {
@@ -199,9 +197,8 @@ fn explosion_damage_tag_chain_respects_depth_and_recovers_on_a_small_stack() {
             );
             assert_eq!(
                 sim.entities()
-                    .get(targets[count - 1])
+                    .health(targets[count - 1])
                     .unwrap()
-                    .health
                     .current(),
                 99,
                 "real damage reaches the refused Tag"
@@ -280,7 +277,7 @@ fn retail_no_dock_crash_springs_41_before_record_kill() {
         &mut FrameEffects::default(),
     );
     assert_eq!(
-        sim.entities().get(aircraft).unwrap().health.current(),
+        sim.entities().health(aircraft).unwrap().current(),
         object.strength
     );
     install_event_ingress_map(
@@ -307,7 +304,7 @@ fn retail_no_dock_crash_springs_41_before_record_kill() {
     let tag = sim.trigger_runtime.attachments[&TagAttachment::Object(aircraft)];
     sim.trigger_runtime.dispatch_trace.clear();
     sim.clear_lifecycle_test_events_for_test();
-    *sim.scenario_rng = SimRng::new(5);
+    sim.scenario_rng = SimRng::new(5);
     let (_, draws) = crate::sim::rng::trace_draws(|| {
         crate::sim::aircraft::enter_idle_mode_for(
             &mut sim,
@@ -326,9 +323,9 @@ fn retail_no_dock_crash_springs_41_before_record_kill() {
     assert_eq!(sim.lifecycle_test_events_for_test().iter().filter(|event| {
         matches!(event, LifecycleTestEvent::RecordKillBookkeeping { stable_id } if *stable_id == aircraft)
     }).count(), 1);
-    let plane = sim.entities().get(aircraft).unwrap();
-    assert_eq!(plane.health.current(), 0);
-    assert!(plane.lifecycle.object_alive() && plane.crash.is_crashing());
+    let (plane, plane_core) = sim.entities().get_with_core(aircraft).unwrap();
+    assert_eq!(plane_core.health().current(), 0);
+    assert!(plane_core.status().is_object_alive() && plane.crash.is_crashing());
     assert_eq!(
         draws.len(),
         3,
@@ -459,9 +456,9 @@ fn crash_stops_when_a_real_tag_action_uninits_before_or_during_record_kill() {
             accepted,
             "event{kind}: a callback removal still accepts Crash"
         );
-        let entity = sim.entities().get(victim).unwrap();
-        assert!(!entity.is_object_alive(), "event{kind}: real C4/UnInit");
-        assert_eq!(entity.health.current(), 0);
+        let (entity, core) = sim.entities().get_with_core(victim).unwrap();
+        assert!(!core.status().is_object_alive(), "event{kind}: real C4/UnInit");
+        assert_eq!(core.health().current(), 0);
         assert!(
             !entity.crash.is_crashing(),
             "event{kind}: no outer crash tail"
@@ -550,7 +547,7 @@ fn damage_event_predicates_match_original_discrete_controls() {
                 &sim.substrate.entities,
                 &sim.interner,
                 &sim.session,
-                &sim.team_script_vm,
+                &*sim.team_script_vm,
                 &sim.houses,
                 sim.map.resolved_terrain.as_ref(),
                 &sim.power_states,
@@ -654,7 +651,7 @@ fn damage_event_single_register_history_matches_original() {
                 &sim.interner,
                 &sim.session,
                 &mut sim.scenario_rng,
-                &sim.team_script_vm,
+                &*sim.team_script_vm,
                 &sim.houses,
                 sim.map.resolved_terrain.as_ref(),
                 &sim.power_states,

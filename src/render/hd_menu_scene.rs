@@ -29,14 +29,14 @@ use crate::ui::shell::geom::RectPx;
 /// The scene's authored size, RA2 HD's `viewBox`.
 const SCENE: (u32, u32) = (1672, 941);
 /// One turn of the sweep, RA2 HD's `hd-radar-sweep` animation.
-pub(crate) const SWEEP_SECONDS: f32 = 14.0;
+pub const SWEEP_SECONDS: f32 = 14.0;
 /// How far behind its leading edge the sweep fades out.
-pub(crate) const SWEEP_TAIL_DEGREES: f32 = 120.0;
+pub const SWEEP_TAIL_DEGREES: f32 = 120.0;
 
 /// Which edition's scene: Red Alert 2's logo on its plate, or Yuri's
 /// Revenge's badge on the clean plate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Edition {
+pub enum Edition {
     RedAlert2,
     YurisRevenge,
 }
@@ -60,7 +60,7 @@ struct Target {
     batch: BatchTexture,
 }
 
-pub(crate) struct HdMenuScene {
+pub struct HdMenuScene {
     pipeline: wgpu::RenderPipeline,
     bind_group: wgpu::BindGroup,
     uniforms: wgpu::Buffer,
@@ -71,7 +71,7 @@ pub(crate) struct HdMenuScene {
 impl HdMenuScene {
     /// The scene of `edition` from the selected mod; None where the mod has
     /// no such pictures (or they do not read).
-    pub(crate) fn load(gpu: &GpuContext, edition: Edition) -> Option<Self> {
+    pub fn load(gpu: &GpuContext, edition: Edition) -> Option<Self> {
         let dir = folder()?;
         let read = |name: &str| read_picture(&dir, &format!("{}-{name}.png", edition.prefix()));
         let (dark, lit, logo) = (read("dark")?, read("lit")?, read("logo")?);
@@ -218,7 +218,7 @@ impl HdMenuScene {
 
     /// Draw this frame's scene into a target the size of `area`, which
     /// [`Self::instance`] then puts on the page.
-    pub(crate) fn encode(
+    pub fn encode(
         &mut self,
         gpu: &GpuContext,
         batch: &BatchRenderer,
@@ -280,7 +280,7 @@ impl HdMenuScene {
 
     /// The last encoded scene's texture and its quad over `area` at
     /// `depth`; None before the first [`Self::encode`].
-    pub(crate) fn instance(
+    pub fn instance(
         &self,
         area: RectPx,
         depth: f32,
@@ -304,14 +304,14 @@ impl HdMenuScene {
 /// for an edition, again when the edition changes, and not retried for one
 /// whose pictures are missing.
 #[derive(Default)]
-pub(crate) struct HdMenuSceneSlot {
+pub struct HdMenuSceneSlot {
     scene: Option<HdMenuScene>,
     tried: Option<Edition>,
 }
 
 impl HdMenuSceneSlot {
     /// The scene of `edition`, loading it if this slot has not tried yet.
-    pub(crate) fn get(&mut self, gpu: &GpuContext, edition: Edition) -> Option<&mut HdMenuScene> {
+    pub fn get(&mut self, gpu: &GpuContext, edition: Edition) -> Option<&mut HdMenuScene> {
         if self.tried != Some(edition) {
             self.tried = Some(edition);
             self.scene = HdMenuScene::load(gpu, edition);
@@ -320,7 +320,7 @@ impl HdMenuSceneSlot {
     }
 
     /// The scene already loaded, to put on the page after [`Self::get`].
-    pub(crate) fn loaded(&self) -> Option<&HdMenuScene> {
+    pub fn loaded(&self) -> Option<&HdMenuScene> {
         self.scene.as_ref()
     }
 }
@@ -349,7 +349,7 @@ fn read_picture(dir: &Path, name: &str) -> Option<Vec<u8>> {
 
 /// The scene's shader: a full-target triangle, each pixel mapped onto the
 /// scene as RA2 HD's `xMidYMid slice` maps it.
-pub(crate) const SHADER: &str = r#"
+pub const SHADER: &str = r#"
 struct Scene {
     // The target's size in pixels, then the sweep's turn (0..1).
     size: vec2<f32>,

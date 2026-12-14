@@ -3,7 +3,7 @@
 [English](ts-sdk.md) | [简体中文](../../zh-CN/wasm-modules/ts-sdk.md)
 
 Every namespace, class and function of the TypeScript SDK for Wasm modules,
-`@vera20k/sdk` (`sdk/typescript` in the VERA20K source), and its `vera20k` command. The
+`@vera20k/sdk` (`typescript` in the [wasm-sdk](https://github.com/YuriPlanet/wasm-sdk) repository), and its `vera20k` command. The
 first part covers simulation modules (`rules.wasm`), the second client modules
 (`ui.wasm`). The [guide](guide.md) says where modules go and what the limits are;
 the tutorials walk through a [simulation module](ts-tutorial.md) and a
@@ -29,7 +29,8 @@ and `later` (not in version 1; the engine answers `hasKind` 0 and use returns
   [variables](#variables), [searches](#searches), [actions](#actions),
   [missions and house orders](#missions-and-house-orders), [rules](#rules),
   [triggers](#triggers), [events](#events), [decisions](#decisions),
-  [INI registration](#ini-registration), [notifications and messages](#notifications-and-messages)
+  [INI registration](#ini-registration), [notifications and messages](#notifications-and-messages),
+  [bots](#bots)
 - Client modules: [overview](#client-modules), [client callbacks](#client-callbacks),
   [client calls](#client-calls), [reading the game](#reading-the-game),
   [nodes](#nodes), [the player, camera and cursor](#the-player-camera-and-cursor),
@@ -39,9 +40,9 @@ and `later` (not in version 1; the engine answers `hasKind` 0 and use returns
 ## Setup
 
 Node.js 20 or later. Until the package is published, use the SDK from a copy of the
-VERA20K source: `npm install` once in `sdk/typescript`, then make projects with
-`node sdk/typescript/bin/vera20k.js init <dir>`. A project made this way depends on that
-copy (`"@vera20k/sdk": "file:…/sdk/typescript"` in its `package.json`).
+wasm-sdk repository: `npm install` once in `typescript`, then make projects with
+`node typescript/bin/vera20k.js init <dir>`. A project made this way depends on that
+copy (`"@vera20k/sdk": "file:…/wasm-sdk/typescript"` in its `package.json`).
 
 | Import | For |
 | --- | --- |
@@ -690,7 +691,7 @@ Parsing (each returns `otherwise` for a malformed value, with `lastStatus()` `No
 | `Ini.ints(text, out: StaticArray<i64>, otherwise = 0): i32` | The first `out.length` integers into `out`; returns a mask with bit `i` set when part `i` was good |
 
 See the [guide](guide.md#ini-names-a-module-registers) for the INI side and
-`sdk/typescript/examples/ini-counter` for a complete mod.
+`wasm-sdk/examples/typescript/ini-counter` for a complete mod.
 
 ## Notifications and messages
 
@@ -718,6 +719,76 @@ the game, so every machine stays in step:
 | `MAX_NOTIFY_BYTES` | 256: the largest notification; 256 a frame per module |
 
 ---
+
+## Bots
+
+A bot is a simulation module that a player seats on a computer seat
+([RFC 0001 section 6j](../rfcs/0001-wasm-extension-modules.md#6j-bot-seats); the
+[bot tutorial](bot-tutorial.md) walks through one in Rust). It is built like any
+`rules.wasm` and plays its seat's house as a player would. When the match starts, the
+house's four `ControlDomains` bits belong to the bot, so the game's AI does not run for
+it.
+
+**Its house.** The global property `SeatHouse` (240) is the house the bot plays, and 0 in
+a mod's or a map's module: `get(Global.REF, propNamed("SeatHouse"))`.
+
+A sketch that deploys its MCV and then keeps the barracks busy:
+
+```ts
+import {
+  Every, Find, Global, House, Order, Rules, Techno, get, log, onFrame,
+  onScenarioStart, propNamed,
+} from "@vera20k/sdk";
+
+// The house this bot plays; 0 for a mod's or a map's module.
+let me: House = 0;
+
+onScenarioStart(() => {
+  me = get(Global.REF, propNamed("SeatHouse"));
+  if (me == 0) log("no seat: this module is not a bot here");
+});
+
+// Once a second: deploy the MCV, then keep the barracks training.
+onFrame(new Every(15), () => {
+  if (me == 0) return;
+  const mcv = Find.objects().ownedBy(me).ofType(Rules.technoType("SMCV")).first();
+  if (mcv != 0) {
+    const units: StaticArray<Techno> = [mcv];
+    House.order(me, Order.deployMcv(units));
+    return;
+  }
+  House.order(me, Order.queueProduction(Rules.technoType("E2")));
+});
+```
+
+**What a bot may do.** Everything else returns `Refused` (the engine's names; the
+TypeScript functions are `get`, `set`, `Find`, `House.order`, `Trigger`, `Action`,
+`Modifier`, `Var`, `Rules`, `Ini` and `Notify`):
+
+| Call | Allowed | `Refused` |
+| --- | --- | --- |
+| Reads: `get`, `get_many`, `find`, `var_get`, `rules_get`, names, `has_kind`, `random`, `log` | Always | |
+| `order` | Its own house | Any other house |
+| `set` | `ControlDomains` on its own house, `Mission` on its own units, `Enabled` on its own triggers | Every other property and object |
+| `trigger_create` | Triggers whose actions are all `Module` deliveries, with no decision | Any other action, or a decision (`decide_key`) |
+| `trigger_remove`, `trigger_bind`, `trigger_unbind` | Its own triggers | Another module's triggers |
+| `action`, `modify`, `unmodify`, `var_set`, `rules_set`, `ini_register`, `send_notify` | | Always |
+
+The mod's and the map's modules cannot order, set missions on or claim a bot's house.
+A bot may write `ControlDomains` on its own house to give a domain back to the game's
+AI.
+
+**Budget and memory.** Every bot gets 500,000 operations per frame, which no
+`[VeraWasm]` key or `WasmBudget` changes, and 32 MiB of memory. Top-level code
+(`vera_init`) and `onScenarioStart` get the one-time budget of 5,000,000. A bot that uses
+`onRules` or declares `vars` in `vera.json` is not seated, and the match does not start.
+
+**When a bot stops.** A trap, a call over budget or an invalid call stops that bot alone,
+on every machine at the same frame. Every player is told the bot's file, its seat and the
+reason. Its house keeps all four domains and stands idle: its units still defend
+themselves, but the game's AI does not take over.
+
+**Logs.** A bot's lines in the chat list name it: `ts-bot.wasm (seat 3): ...`.
 
 # Client modules
 

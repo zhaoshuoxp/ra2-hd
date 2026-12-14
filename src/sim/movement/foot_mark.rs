@@ -93,96 +93,7 @@ use crate::sim::world::lifecycle::reveal::trace_lifecycle_for_test;
 use crate::sim::world::recalculate_track_cell;
 use std::sync::Arc;
 
-/// The spot an infantryman holds in its cell (0–4), which Mark puts into the
-/// cell's lists and the occupancy index projects. gamemd keeps no such field:
-/// `CellClass::PlaceInfantryInCell` (`0x00481180`) picks the spot as it
-/// places the coordinate, and the coordinate's in-cell offset carries it from
-/// then on. VERA caches the spot at each placement: Unlimbo, the walk
-/// boundary, and the crew, passenger, paradrop, parasite, tube and unload
-/// placements. `None` on every non-infantry object, and on an infantryman
-/// built in limbo until its Unlimbo places it.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(transparent)]
-pub(crate) struct InfantrySpot(Option<u8>);
-
-impl InfantrySpot {
-    /// The spot an object starts with, before any placement.
-    pub(crate) const fn new(spot: Option<u8>) -> Self {
-        Self(spot)
-    }
-
-    /// The held spot.
-    pub(crate) const fn get(self) -> Option<u8> {
-        self.0
-    }
-
-    /// Hold `spot`, the one a placement chose: PlaceInfantryInCell's search or
-    /// preference (`0x00481180`), or a map entry's authored spot.
-    pub(crate) fn hold(&mut self, spot: u8) {
-        self.0 = Some(spot);
-    }
-
-    /// Hold the spot of the in-cell offset `(sub_x, sub_y)` that an
-    /// infantryman was put at without a search: the offset's quadrant, as
-    /// PlaceInfantryInCell's priority placement returns it
-    /// ([`crate::sim::cell_kernel::infantry_preferred_spot`]).
-    pub(crate) fn hold_offset(
-        &mut self,
-        sub_x: crate::util::fixed_math::SimFixed,
-        sub_y: crate::util::fixed_math::SimFixed,
-    ) {
-        self.0 = Some(crate::sim::cell_kernel::infantry_preferred_spot(
-            crate::sim::cell_kernel::CellQueryPoint {
-                x: sub_x.to_num::<i32>(),
-                y: sub_y.to_num::<i32>(),
-            },
-        ));
-    }
-
-    /// Hold no spot: a non-infantry object, or an infantryman built in limbo
-    /// whose Unlimbo has not placed it yet.
-    pub(crate) fn release(&mut self) {
-        self.0 = None;
-    }
-}
-
-/// The Foot occupation enable (`Foot+0x6B6`, read through vt+0xC0
-/// `0x0041C070`): while it holds, Mark's Remove/AddContent write the object's
-/// raw occupation. The Foot constructor sets it (`0x004D344A`). A mover
-/// suspends it while it carries the object off its cell and resumes it on
-/// arrival; a Chrono warp, a superweapon's launch and a new locomotor resume
-/// it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(transparent)]
-pub(crate) struct OccupationEnable(bool);
-
-impl OccupationEnable {
-    /// The Foot constructor's enable (`0x004D344A`).
-    pub(crate) const fn constructed() -> Self {
-        Self(true)
-    }
-
-    /// Whether Mark writes the object's raw occupation.
-    pub(crate) const fn get(self) -> bool {
-        self.0
-    }
-
-    /// Stop Mark writing the raw occupation while a mover carries the object
-    /// off its cell: a Drive track's first paid point (`0x004B161A`, Ship
-    /// `0x006A0CDA`) and Hover's first translating frame (`0x005147D5`).
-    pub(crate) fn suspend(&mut self) {
-        self.0 = false;
-    }
-
-    /// Let Mark write the raw occupation again: a Drive track's terminal point
-    /// (`0x004B1FEF`, Ship `0x006A1632`), Hover's arrival (`0x0051451E`),
-    /// `FootClass::ChronoWarpTo` (`0x004DF93F`) and Infantry's (`0x0052307C`),
-    /// `SuperClass::Launch` (`0x006CCAB4`) and
-    /// `TechnoClass::ImbueLocomotor` (`0x007101CF`).
-    pub(crate) fn resume(&mut self) {
-        self.0 = true;
-    }
-}
+pub use vera20k_sim_world::sim::movement::state::{InfantrySpot, OccupationEnable};
 
 /// The raw occupation plane an object receiver writes at the stored
 /// Location `coord` (Unit `0x007441B0`/`0x00744210`, Infantry
@@ -312,10 +223,10 @@ fn foot_mark_remove_with(
     registry: Option<&OverlayTypeRegistry>,
     recalc: bool,
 ) -> bool {
-    let Some(entity) = substrate.entities.get_mut(id) else {
+    let Some(status) = substrate.entities.status_mut(id) else {
         return false;
     };
-    if !entity.lifecycle.admit_mark_up() {
+    if !status.lifecycle_mut().admit_mark_up() {
         return false;
     }
     techno_mark_after_object(&*substrate, interner, id, rules);
@@ -495,7 +406,7 @@ pub(crate) fn foot_pick_up(
 
 /// Mark(DOWN). `ObjectClass::Mark` (`0x005F5850`) refuses a Limbo
 /// (`+0x81`) or marked (`+0x74`) object, then stores `+0x74` (`0x005F58F7`).
-pub(crate) fn foot_mark_put(
+pub fn foot_mark_put(
     playfield_bounds: Option<PlayfieldBounds>,
     object_placement_scope_depth: u32,
     substrate: &mut ObjectSubstrate,
@@ -561,10 +472,10 @@ fn foot_mark_put_with(
     registry: Option<&OverlayTypeRegistry>,
     recalc: bool,
 ) -> bool {
-    let Some(entity) = substrate.entities.get_mut(id) else {
+    let Some(status) = substrate.entities.status_mut(id) else {
         return false;
     };
-    if !entity.lifecycle.admit_mark_down() {
+    if !status.lifecycle_mut().admit_mark_down() {
         return false;
     }
     techno_mark_after_object(&*substrate, interner, id, rules);
@@ -632,16 +543,20 @@ pub(crate) fn foot_place_down(
     else {
         return;
     };
-    let (sub_cell, insertion) = {
-        let entity = substrate.entities.get(id).expect("placed Foot");
+    let (slot, sub_cell, insertion) = {
+        let (slot, entity) = substrate
+            .entities
+            .get_in_hot_slot(id)
+            .expect("placed Foot");
         (
+            Some(slot),
             entity.sub_cell(),
             CellListInsertion::from_category(entity.category()),
         )
     };
     substrate
         .occupancy
-        .add(cell.0, cell.1, id, layer, sub_cell, insertion);
+        .add_with_slot(cell.0, cell.1, id, slot, layer, sub_cell, insertion);
     leave_player_discovery(
         object_placement_scope_depth,
         &mut substrate.entities,
@@ -698,8 +613,9 @@ pub(crate) fn foot_mark_cell(
     resolved_terrain: Option<&ResolvedTerrainGrid>,
     id: u64,
 ) -> Option<((u16, u16), MovementLayer)> {
-    let entity = entities.get(id)?;
-    let layer = crate::sim::occupancy::cell_list_layer_for_entity(entity, resolved_terrain)?;
+    let (entity, status) = entities.get_with_status(id)?;
+    let layer =
+        crate::sim::occupancy::cell_list_layer_for_entity(entity, status, resolved_terrain)?;
     let cell = (entity.position.rx(), entity.position.ry());
     if resolved_terrain.is_some_and(|terrain| {
         terrain
@@ -723,13 +639,14 @@ pub(crate) fn unit_mark_up_raw_cleared(
     terrain: Option<&ResolvedTerrainGrid>,
     id: u64,
 ) -> Vec<((u16, u16), MovementLayer)> {
-    let Some(entity) = entities.get(id) else {
+    let Some((slot, entity)) = entities.get_in_hot_slot(id) else {
         return Vec::new();
     };
+    let status = entities.status_at(slot);
     if entity.category() != EntityCategory::Unit
-        || entity.lifecycle.in_limbo()
-        || !entity.lifecycle.cell_marked()
-        || !entity.foot_occupation_enabled()
+        || status.in_limbo()
+        || !status.cell_marked()
+        || !entities.foot_occupation_enabled_at(slot)
         || foot_mark_cell(entities, terrain, id).is_none()
     {
         return Vec::new();
@@ -767,10 +684,12 @@ impl Simulation {
         put: bool,
         ares: bool,
     ) -> bool {
-        let Some(entity) = substrate.entities.get(id) else {
+        let Some((slot, entity)) = substrate.entities.get_in_hot_slot(id) else {
             return false;
         };
-        if !entity.foot_occupation_enabled() || entity.category() == EntityCategory::Infantry {
+        if !substrate.entities.foot_occupation_enabled_at(slot)
+            || entity.category() == EntityCategory::Infantry
+        {
             return false;
         }
         let coord = ground_pose::position_world_coord(&entity.position);
@@ -858,15 +777,15 @@ impl crate::sim::world::ObjectSubstrate {
     /// This is distinct from Mark4D3780, whose pickup/place callbacks run
     /// only when the native caller actually invokes Mark.
     pub(crate) fn replace_foot_marked_byte(&mut self, id: u64, marked: bool) -> bool {
-        let entity = self.entities.get_mut(id).expect("marked Foot exists");
-        entity.lifecycle.replace_cell_marked(marked)
+        let status = self.entities.status_mut(id).expect("marked Foot exists");
+        status.lifecycle_mut().replace_cell_marked(marked)
     }
 }
 
 #[cfg(any(test, feature = "test-support"))]
 impl Simulation {
     /// [`foot_mark_remove`] for a test holding the whole world.
-    pub(crate) fn foot_mark_remove_for_test(
+    pub fn foot_mark_remove_for_test(
         &mut self,
         id: u64,
         rules: &RuleSet,

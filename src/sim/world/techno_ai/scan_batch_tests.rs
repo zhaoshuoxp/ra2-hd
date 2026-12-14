@@ -12,9 +12,8 @@ use crate::sim::world::{FrameEffects, ObjectAiCtx};
 fn on_mission(sim: &mut Simulation, id: u64, mission: MissionType) {
     sim.substrate
         .entities
-        .get_mut(id)
+        .mission_mut_for_test(id)
         .unwrap()
-        .mission
         .set_current_for_test(MissionId::from_known(mission), 0);
 }
 
@@ -70,14 +69,23 @@ fn run_mission(sim: &mut Simulation, rules: &RuleSet, hunter: u64) -> Option<Tar
         &mut ObjectAiCtx::default(),
     )
     .unwrap();
-    let actor = sim.substrate.entities.get(hunter).unwrap();
-    assert!(actor.mission.dispatch_timer().delay() > 0, "Hunt ran");
-    actor.attack_target.target()
+    assert!(
+        sim.substrate
+            .entities
+            .mission(hunter)
+            .unwrap()
+            .dispatch_timer()
+            .delay()
+            > 0,
+        "Hunt ran"
+    );
+    sim.substrate.entities.attack_target_of(hunter)
 }
 
 /// An object whose scan cannot be due ([`scan_may_be_due`]) costs the pass's
-/// look-ahead one lookup by id: a guarding tank whose targeting timer still
-/// runs is passed before the Area Guard and Hunt handlers look it up again.
+/// look-ahead zero id-index lookups when `LogicVector` carries its cached
+/// `EntitySlot`: a guarding tank whose targeting timer still runs is passed
+/// before the Area Guard and Hunt handlers look it up again.
 #[test]
 fn a_tank_whose_scan_cannot_be_due_is_looked_up_once() {
     let Some(fixture) = crate::rules::retail_ini_fixture::retail_battle_rules() else {
@@ -92,15 +100,14 @@ fn a_tank_whose_scan_cannot_be_due_is_looked_up_once() {
     sim.session.set_binary_frame_for_test(100);
     sim.substrate
         .entities
-        .get_mut(tank)
+        .passive_scan_mut_for_test(tank)
         .unwrap()
-        .passive_scan
         .timer_mut_for_test()
         .arm(100, 30);
     batch_target_scans(&mut sim.scan_batch);
-    let before = sim.substrate.entities.lookups().0;
+    let before = sim.substrate.entities.lookups_for_test().0;
     sim.answer_batched_work(rules, None);
-    assert_eq!(sim.substrate.entities.lookups().0 - before, 1);
+    assert_eq!(sim.substrate.entities.lookups_for_test().0 - before, 0);
 }
 
 /// The module's sim-scale deviation: Foot::Mission_Hunt scans at its turn
@@ -145,9 +152,8 @@ fn a_hunter_sees_a_hostile_admitted_during_the_pass_at_its_next_run() {
         + batched
             .substrate
             .entities
-            .get(hunter)
+            .mission(hunter)
             .unwrap()
-            .mission
             .dispatch_timer()
             .remaining_if_pending(now)
             .expect("Hunt runs again later") as u32;
@@ -160,9 +166,8 @@ fn a_hunter_sees_a_hostile_admitted_during_the_pass_at_its_next_run() {
         let outcome = batched.advance_tick(&[], Some(rules), Some(&grid), None, 67);
         assert!(outcome.frame_committed);
     }
-    let actor = batched.substrate.entities.get(hunter).unwrap();
     assert_eq!(
-        actor.attack_target.target(),
+        batched.substrate.entities.attack_target_of(hunter),
         Some(TargetKind::Entity(hostile))
     );
     assert_eq!(
@@ -213,9 +218,9 @@ fn a_hunter_whose_house_changes_enemy_during_the_pass_scans_live() {
     batch_target_scans(&mut batched.scan_batch);
     batched.answer_batched_work(rules, None);
     let batch = batched.scan_batch.as_ref().unwrap();
-    let answered = batch.answers.iter().find(|(id, _)| *id == hunter);
+    let answered = batch.answer_for(hunter);
     assert_eq!(
-        answered.and_then(|(_, answer)| answer.as_ref()?.outcome.object()),
+        answered.and_then(|answer| answer.outcome.object()),
         Some(west),
         "the pass-start answer picks the Russians' tank"
     );
@@ -259,7 +264,12 @@ fn a_deployed_gi_rescans_live_beside_its_slots_answer() {
     sim.session.set_binary_frame_for_test(100);
     let actor = sim.substrate.entities.get_mut(gi).unwrap();
     actor.mission_leaf = crate::sim::mission::leaf::MissionLeafState::infantry_raw_for_test(0, 28);
-    actor.passive_scan.timer_mut_for_test().arm(100, 0);
+    sim.substrate
+        .entities
+        .passive_scan_mut_for_test(gi)
+        .unwrap()
+        .timer_mut_for_test()
+        .arm(100, 0);
     refresh_object_sight(
         sim.playfield_bounds(),
         sim.playfield_size_height(),
@@ -287,10 +297,8 @@ fn a_deployed_gi_rescans_live_beside_its_slots_answer() {
     sim.answer_batched_work(rules, None);
     let slot_answer = |sim: &Simulation| {
         let batch = sim.scan_batch.as_ref().unwrap();
-        let (_, answer) = batch.answers.iter().find(|(id, _)| *id == gi)?;
-        answer
-            .as_ref()
-            .map(|answer| (answer.call, answer.mask, answer.scan_coord))
+        let answer = batch.answer_for(gi)?;
+        Some((answer.call, answer.mask, answer.scan_coord))
     };
     let waiting = Some((ScanCall::Turn, ScanMission::Guard, None));
     assert_eq!(slot_answer(&sim), waiting, "the slot's answer");
@@ -305,9 +313,8 @@ fn a_deployed_gi_rescans_live_beside_its_slots_answer() {
         &mut ObjectAiCtx::default(),
     )
     .unwrap();
-    let actor = sim.substrate.entities.get(gi).unwrap();
     assert_eq!(
-        actor.attack_target.target(),
+        sim.substrate.entities.attack_target_of(gi),
         Some(TargetKind::Entity(hostile))
     );
     assert_eq!(slot_answer(&sim), waiting, "the answer waits for the slot");
@@ -324,7 +331,7 @@ fn a_save_keeps_the_setting_and_drops_the_answers() {
     let (mut sim, _) = hunting_tank_scene(rules);
     batch_target_scans(&mut sim.scan_batch);
     sim.answer_batched_work(rules, None);
-    assert!(!sim.scan_batch.as_ref().unwrap().answers.is_empty());
+    assert!(sim.scan_batch.as_ref().unwrap().has_answers());
     assert_eq!(
         crate::util::save_codec::serialize(&sim.scan_batch).unwrap(),
         vec![1]
@@ -339,7 +346,7 @@ fn a_save_keeps_the_setting_and_drops_the_answers() {
     };
     let restored = load(&sim);
     let batch = restored.scan_batch.as_ref().expect("still batching");
-    assert!(batch.answers.is_empty());
+    assert!(!batch.has_answers());
     let serial = crate::sim::arena_fixture::rival_arena(rules, 626);
     assert!(
         load(&serial).scan_batch.is_none(),
@@ -409,4 +416,359 @@ fn nested_side_by_side_hunt_scans_do_not_depend_on_the_thread_count() {
     let (one, used) = batched_frames(rules, 48, 1, 10, companies);
     assert!(used > 0, "the hunters' scans take batched answers");
     assert_eq!(batched_frames(rules, 48, 4, 10, companies), (one, used));
+}
+
+/// A `GuardRange=` unit whose mask-1 batched scan picked an enemy beyond weapon
+/// range (within guard range) reuses its batched scan while neither the scanner
+/// nor the pick has moved, and falls back to live scan if the pick moves.
+#[test]
+fn guard_range_pick_beyond_weapon_range_reuses_batched_scan_while_unmoved() {
+    let rules = RuleSet::from_ini(&crate::sim::arena_fixture::clear_ground_ini(
+        "[Warheads]\n0=AP\n\
+         [AP]\nVerses=100%,100%,100%,100%,100%,100%,100%,100%,100%,100%,100%\n\
+         [Weapons]\n0=Gun\n\
+         [Gun]\nDamage=25\nROF=30\nRange=4\nProjectile=Shell\nSpeed=100\nWarhead=AP\n\
+         [Shell]\nInviso=yes\n\
+         [VehicleTypes]\n0=GUARD\n\
+         [GUARD]\nStrength=300\nArmor=heavy\nSpeed=6\nROT=5\nSight=10\nGuardRange=9\n\
+         Primary=Gun\nSpeedType=Track\nMovementZone=Normal\n\
+         Locomotor={4A582741-9839-11D1-B709-00A024DDAFD1}\n",
+    ))
+    .expect("guard rules");
+    let mut sim = crate::sim::arena_fixture::rival_arena(&rules, 627);
+    sim.session.set_game_mode(ScenarioGameMode::Skirmish);
+    sim.session.game_options_mut_for_test().short_game = false;
+    sim.session.set_binary_frame_for_test(100);
+    let scanner = sim
+        .spawn_object("GUARD", "Americans", 10, 10, 0, &rules)
+        .unwrap();
+    // 7 cells away: beyond weapon Range=4, inside GuardRange=9.
+    let enemy = sim
+        .spawn_object("GUARD", "Russians", 17, 10, 0, &rules)
+        .unwrap();
+    on_mission(&mut sim, scanner, MissionType::Guard);
+    on_mission(&mut sim, enemy, MissionType::Sleep);
+    batch_target_scans(&mut sim.scan_batch);
+    let scan_coord = {
+        let e = sim.substrate.entities.get(scanner).unwrap();
+        let c = crate::sim::movement::ground_pose::position_world_coord(&e.position);
+        Some([c.x, c.y, c.z])
+    };
+    let run_direct = |sim: &mut Simulation| {
+        sim.answer_team_patrol_scans(&[scanner], &rules, None);
+    };
+    run_direct(&mut sim);
+    let planned = sim
+        .scan_batch
+        .as_ref()
+        .unwrap()
+        .answer_for(scanner)
+        .unwrap();
+    assert_eq!(planned.checked, Some(true));
+    // Access for an AI visit marks the scanner. Its unchanged selection
+    // and range inputs can still be checked against the worker's key.
+    let _ = sim.substrate.entities.get_mut(scanner).unwrap();
+    assert!(!sim.substrate.entities.unchanged_in_pass(scanner));
+    assert!(sim.substrate.entities.unchanged_in_pass(enemy));
+    let taken = take_batched_scan(
+        &sim.substrate.occupancy,
+        &sim.substrate.entities,
+        &sim.bombs,
+        &sim.substrate.voxel_anims,
+        &sim.interner,
+        &sim.terrain_objects,
+        &sim.session,
+        &sim.fog,
+        &sim.house_alliances,
+        &sim.active_wave_links,
+        &*sim.team_script_vm,
+        &sim.houses,
+        &mut sim.scan_batch,
+        sim.map.resolved_terrain.as_ref(),
+        sim.map.overlay_grid.as_ref(),
+        &sim.power_states,
+        ScanCall::Direct,
+        &rules,
+        scanner,
+        ScanMission::Guard,
+        scan_coord,
+    );
+    assert_eq!(
+        taken.and_then(|o| o.object()),
+        Some(enemy),
+        "unmoved GuardRange pick beyond weapon range must reuse batched direct scan"
+    );
+
+    // If the pick moves after the batch, `check_range` re-engages and rejects
+    // the stale out-of-weapon-range pick so the caller rescans live.
+    run_direct(&mut sim);
+    sim.substrate
+        .entities
+        .get_mut(enemy)
+        .unwrap()
+        .position
+        .set_rx_for_test(18);
+    let rejected = take_batched_scan(
+        &sim.substrate.occupancy,
+        &sim.substrate.entities,
+        &sim.bombs,
+        &sim.substrate.voxel_anims,
+        &sim.interner,
+        &sim.terrain_objects,
+        &sim.session,
+        &sim.fog,
+        &sim.house_alliances,
+        &sim.active_wave_links,
+        &*sim.team_script_vm,
+        &sim.houses,
+        &mut sim.scan_batch,
+        sim.map.resolved_terrain.as_ref(),
+        sim.map.overlay_grid.as_ref(),
+        &sim.power_states,
+        ScanCall::Direct,
+        &rules,
+        scanner,
+        ScanMission::Guard,
+        scan_coord,
+    );
+    assert!(
+        rejected.is_none(),
+        "moved GuardRange pick beyond weapon range must reject stale answer"
+    );
+
+    // Even while rearming, an unmoved GuardRange pick beyond weapon range is
+    // still reused (`check_range == false`), whereas a moved one is rejected
+    // via CanFireAt despite Rearm preceding T61.
+    let (entity, rearm_timer) = sim
+        .substrate
+        .entities
+        .get_mut_with_rearm_timer(scanner)
+        .unwrap();
+    entity.rearm_after_fire(rearm_timer, 100, 30);
+    run_direct(&mut sim);
+    let rearm_unmoved = take_batched_scan(
+        &sim.substrate.occupancy,
+        &sim.substrate.entities,
+        &sim.bombs,
+        &sim.substrate.voxel_anims,
+        &sim.interner,
+        &sim.terrain_objects,
+        &sim.session,
+        &sim.fog,
+        &sim.house_alliances,
+        &sim.active_wave_links,
+        &*sim.team_script_vm,
+        &sim.houses,
+        &mut sim.scan_batch,
+        sim.map.resolved_terrain.as_ref(),
+        sim.map.overlay_grid.as_ref(),
+        &sim.power_states,
+        ScanCall::Direct,
+        &rules,
+        scanner,
+        ScanMission::Guard,
+        scan_coord,
+    );
+    assert_eq!(
+        rearm_unmoved.and_then(|o| o.object()),
+        Some(enemy),
+        "rearming GuardRange scanner must still reuse unmoved pick beyond weapon range"
+    );
+    run_direct(&mut sim);
+    sim.substrate
+        .entities
+        .get_mut(enemy)
+        .unwrap()
+        .position
+        .set_rx_for_test(19);
+    let rearm_moved = take_batched_scan(
+        &sim.substrate.occupancy,
+        &sim.substrate.entities,
+        &sim.bombs,
+        &sim.substrate.voxel_anims,
+        &sim.interner,
+        &sim.terrain_objects,
+        &sim.session,
+        &sim.fog,
+        &sim.house_alliances,
+        &sim.active_wave_links,
+        &*sim.team_script_vm,
+        &sim.houses,
+        &mut sim.scan_batch,
+        sim.map.resolved_terrain.as_ref(),
+        sim.map.overlay_grid.as_ref(),
+        &sim.power_states,
+        ScanCall::Direct,
+        &rules,
+        scanner,
+        ScanMission::Guard,
+        scan_coord,
+    );
+    assert!(
+        rearm_moved.is_none(),
+        "rearming GuardRange scanner must reject moved pick beyond weapon range"
+    );
+
+    // Negative control: Hunt picks beyond weapon range by design
+    // (`check_range == false`), so a rearming Foot Hunt scan still reuses its
+    // out-of-range batched pick even if the pick moves further away.
+    sim.plan_team_patrols(&rules, None, |_, reads| {
+        let answer = reads.unwrap().direct(scanner, ScanMission::Hunt);
+        ((), PatrolScans(answer.into_iter().collect()))
+    });
+    sim.substrate
+        .entities
+        .get_mut(enemy)
+        .unwrap()
+        .position
+        .set_rx_for_test(20);
+    let hunt_taken = take_batched_scan(
+        &sim.substrate.occupancy,
+        &sim.substrate.entities,
+        &sim.bombs,
+        &sim.substrate.voxel_anims,
+        &sim.interner,
+        &sim.terrain_objects,
+        &sim.session,
+        &sim.fog,
+        &sim.house_alliances,
+        &sim.active_wave_links,
+        &*sim.team_script_vm,
+        &sim.houses,
+        &mut sim.scan_batch,
+        sim.map.resolved_terrain.as_ref(),
+        sim.map.overlay_grid.as_ref(),
+        &sim.power_states,
+        ScanCall::Direct,
+        &rules,
+        scanner,
+        ScanMission::Hunt,
+        scan_coord,
+    );
+    assert_eq!(
+        hunt_taken.and_then(|o| o.object()),
+        Some(enemy),
+        "rearming Hunt scan skips weapon-range rejection and reuses distant pick"
+    );
+}
+
+#[test]
+fn rearming_scanner_rejects_moved_batched_pick_beyond_weapon_range() {
+    let rules = RuleSet::from_ini(&crate::sim::arena_fixture::clear_ground_ini(
+        "[Warheads]\n0=AP\n\
+         [AP]\nVerses=100%,100%,100%,100%,100%,100%,100%,100%,100%,100%,100%\n\
+         [Weapons]\n0=AAGun\n\
+         [AAGun]\nDamage=30\nROF=16\nRange=12\nProjectile=AAShell\nSpeed=100\nWarhead=AP\n\
+         [AAShell]\nAA=yes\nAG=no\nInviso=yes\n\
+         [BuildingTypes]\n0=AATUR\n\
+         [AATUR]\nStrength=800\nArmor=steel\nSight=10\nPrimary=AAGun\nIsBaseDefense=yes\n\
+         Turret=yes\nROT=10\nFoundation=1x1\n\
+         [InfantryTypes]\n0=FLYER\n\
+         [FLYER]\nStrength=200\nArmor=flak\nSpeed=6\nSight=8\nCost=600\nPoints=20\nThreatPosed=20\n\
+         Primary=AAGun\nJumpJet=yes\nJumpjetHeight=500\n\
+         Locomotor={92612C46-F71F-11D1-AC9F-006008055BB5}\n",
+    ))
+    .expect("aa turret rules");
+    // Keep the Range=12 scan radius strictly on-map so detached_stamps does
+    // not drop the batched answer for off-map Dummy lookups.
+    let mut sim = crate::sim::arena_fixture::rival_arena_with_size(&rules, 628, 48);
+    sim.session.set_game_mode(ScenarioGameMode::Skirmish);
+    sim.session.game_options_mut_for_test().short_game = false;
+    sim.session.set_binary_frame_for_test(100);
+    let turret = sim
+        .spawn_object("AATUR", "Americans", 20, 20, 0, &rules)
+        .unwrap();
+    // 10 cells horizontal at height ~520 leptons (~2612 leptons 3D <= 3072).
+    let flyer = sim
+        .spawn_object_at_height("FLYER", "Russians", 30, 20, 0, 5, &rules)
+        .unwrap();
+    Simulation::aircraft_tracker_add(&sim.session, &mut sim.substrate, flyer);
+    sim.substrate
+        .display
+        .submit(flyer, Some(crate::sim::world::display_layers::DisplayLayer::TOP));
+    on_mission(&mut sim, turret, MissionType::Guard);
+    on_mission(&mut sim, flyer, MissionType::Sleep);
+    // Keep the turret actively rearming so GetFireError returns Rearm before T61.
+    let (entity, rearm_timer) = sim
+        .substrate
+        .entities
+        .get_mut_with_rearm_timer(turret)
+        .unwrap();
+    entity.rearm_after_fire(rearm_timer, 100, 16);
+    batch_target_scans(&mut sim.scan_batch);
+    let scan_coord = {
+        let (e, status) = sim.substrate.entities.get_with_status(turret).unwrap();
+        Some(direct_scan_coord(
+            sim.map.resolved_terrain.as_ref(),
+            e,
+            status.on_bridge(),
+        ))
+    };
+    let run_direct = |sim: &mut Simulation| {
+        sim.answer_team_patrol_scans(&[turret], &rules, None);
+    };
+    let take_one = |sim: &mut Simulation| {
+        take_batched_scan(
+            &sim.substrate.occupancy,
+            &sim.substrate.entities,
+            &sim.bombs,
+            &sim.substrate.voxel_anims,
+            &sim.interner,
+            &sim.terrain_objects,
+            &sim.session,
+            &sim.fog,
+            &sim.house_alliances,
+            &sim.active_wave_links,
+            &*sim.team_script_vm,
+            &sim.houses,
+            &mut sim.scan_batch,
+            sim.map.resolved_terrain.as_ref(),
+            sim.map.overlay_grid.as_ref(),
+            &sim.power_states,
+            ScanCall::Direct,
+            &rules,
+            turret,
+            ScanMission::Guard,
+            scan_coord,
+        )
+    };
+
+    // Negative control: while rearming and still in range, GetFireError returns
+    // Rearm, yet take_batched_scan still reuses the valid in-range pick.
+    run_direct(&mut sim);
+    assert!(
+        sim.scan_batch.as_ref().unwrap().has_answers(),
+        "batched direct scan must produce an answer on-map"
+    );
+    assert_eq!(
+        sim.selected_weapon_fire_error(&rules, turret, TargetKind::Entity(flyer), true),
+        FireError::Rearm
+    );
+    assert_eq!(
+        take_one(&mut sim).and_then(|o| o.object()),
+        Some(flyer),
+        "rearming scanner must still accept an in-range batched pick"
+    );
+
+    // Move the airborne target beyond Range=12 (13 cells horizontal + height
+    // ~520 leptons => ~3368 leptons 3D > 3072). GetFireError still reports
+    // Rearm before T61, so take_batched_scan must consult CanFireAt and reject
+    // the stale pick.
+    run_direct(&mut sim);
+    assert!(sim.scan_batch.as_ref().unwrap().has_answers());
+    sim.substrate
+        .entities
+        .get_mut(flyer)
+        .unwrap()
+        .position
+        .set_rx_for_test(33);
+    assert_eq!(
+        sim.selected_weapon_fire_error(&rules, turret, TargetKind::Entity(flyer), true),
+        FireError::Rearm,
+        "Rearm precedes T61 InRange in GetFireError"
+    );
+    assert!(
+        take_one(&mut sim).is_none(),
+        "rearming scanner must reject a batched pick that moved out of weapon range"
+    );
 }

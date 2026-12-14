@@ -35,7 +35,7 @@ use crate::sim::pathfinding::zone_map::ZoneGrid;
 use crate::sim::radio::{self, RadioMessage, RadioPayload, RadioResponse};
 use crate::sim::rng::SimRng;
 use crate::sim::scenario_session::ScenarioSession;
-use crate::sim::team_script_vm::TeamScriptVm;
+use crate::sim::teams::TeamRoster;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::voxel_anim::VoxelAnimStore;
 use crate::sim::world::CallFollowUps;
@@ -52,6 +52,17 @@ use crate::sim::world::planning::PlanningState;
 use crate::sim::world::planning::planning_start_actor;
 
 impl Simulation {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn assign_aircraft_destination_for_test(
+        &mut self,
+        id: u64,
+        requested: Option<NavTargetRef>,
+        rules: &RuleSet,
+        frame_effects: &mut FrameEffects<'_>,
+    ) {
+        self.assign_aircraft_destination(id, requested, rules, frame_effects)
+    }
+
     /// `AircraftClass::Assign_Destination @ 0x0041AA80` (vt+0x480), the
     /// class setter every aircraft destination goes through, ending in the
     /// Foot setter (`0x004D94B0`):
@@ -94,7 +105,7 @@ impl Simulation {
                 &self.house_alliances,
                 &mut self.lifecycle_test_events,
                 &mut self.sound_events,
-                &self.team_script_vm,
+                &*self.team_script_vm,
                 &self.houses,
                 self.map.zone_grid.as_ref(),
                 &self.map.path_grid,
@@ -110,13 +121,17 @@ impl Simulation {
             return;
         };
         let high = requested.object_id().is_some_and(|target| {
-            self.substrate.entities.get(target).is_some_and(|e| {
-                air_movement::is_high_flying(
-                    e,
-                    self.map.resolved_terrain.as_ref(),
-                    Some((rules, &self.interner)),
-                )
-            })
+            self.substrate
+                .entities
+                .get_with_status(target)
+                .is_some_and(|(e, status)| {
+                    air_movement::is_high_flying(
+                        e,
+                        status,
+                        self.map.resolved_terrain.as_ref(),
+                        Some((rules, &self.interner)),
+                    )
+                })
         });
         if high {
             foot_null_destination(
@@ -133,7 +148,7 @@ impl Simulation {
                 &self.house_alliances,
                 &mut self.lifecycle_test_events,
                 &mut self.sound_events,
-                &self.team_script_vm,
+                &*self.team_script_vm,
                 &self.houses,
                 self.map.zone_grid.as_ref(),
                 &self.map.path_grid,
@@ -148,9 +163,9 @@ impl Simulation {
             self.apply_call_follow_ups(rules, frame_effects);
             return;
         }
-        let entering = self.substrate.entities.get(id).is_some_and(|entity| {
+        let entering = self.substrate.entities.mission(id).is_some_and(|mission| {
             let enter = MissionId::from_known(MissionType::Enter);
-            entity.mission.effective() == enter || entity.mission.queued() == enter
+            mission.effective() == enter || mission.queued() == enter
         });
         let building = requested.object_id().filter(|&target| {
             self.substrate
@@ -196,7 +211,7 @@ impl Simulation {
                 &self.house_alliances,
                 &mut self.lifecycle_test_events,
                 &mut self.sound_events,
-                &self.team_script_vm,
+                &*self.team_script_vm,
                 &self.houses,
                 self.map.zone_grid.as_ref(),
                 &self.map.path_grid,
@@ -256,8 +271,10 @@ impl Simulation {
         );
         // Accepted Foot setter resets both timers even when Fly MoveTo refuses
         // (e.g. powered off). Retry count is preserved.
-        DestinationTiming::from_rules(self.session.binary_frame(), rules)
-            .accept(self.substrate.entities.get_mut(id).unwrap());
+        crate::sim::movement::movement_commands::accept_destination_timing(
+            DestinationTiming::from_rules(self.session.binary_frame(), rules),
+            self.substrate.entities.get_mut(id).unwrap(),
+        );
     }
 
     /// `0x0041AAE0..0x0041ACBE`: the class setter's dock handshake for
@@ -303,8 +320,8 @@ impl Simulation {
             object.unit_repair || object.unit_reload,
             object.helipad,
         );
-        let (Some(aircraft), Some(target)) = (
-            self.substrate.entities.get(id),
+        let (Some((aircraft, aircraft_core)), Some(target)) = (
+            self.substrate.entities.get_with_core(id),
             self.substrate.entities.get(building),
         ) else {
             return ControlFlow::Continue(Some(dock));
@@ -318,7 +335,7 @@ impl Simulation {
         // HELLO (RadioClass::Receive_Message, 0x0065A8B2), so MOVE_HERE would
         // re-enter this setter (FootClass, 0x004D91E1) without forming a link.
         // Keep the dock destination for the Foot setter and skip the handshake.
-        if !aircraft.is_alive() {
+        if !aircraft_core.is_alive() {
             archive(self, Some(dock));
             return ControlFlow::Continue(Some(dock));
         }
@@ -450,35 +467,21 @@ impl Simulation {
                     MissionType::Enter
                 }
                 None => {
-                    destination = Some(aircraft_nearest_friendly_airfield_cell(
-                        self.playfield_bounds(),
-                        self.playfield_size_height(),
-                        &self.substrate.occupancy,
-                        &self.substrate.raw_cell_occupation,
-                        &self.substrate.entities,
-                        &self.interner,
-                        &self.terrain_objects,
-                        &self.houses,
-                        self.map.zone_grid.as_ref(),
-                        self.map.path_grid.as_deref(),
-                        self.map.resolved_terrain.as_ref(),
-                        self.map.overlay_grid.as_ref(),
-                        self.session.binary_frame(),
-                        id,
-                        rules,
-                    ));
+                    destination = Some(self.aircraft_nearest_friendly_airfield_cell(id, rules));
                     MissionType::Move
                 }
             };
-            if let Some(entity) = self.substrate.entities.get_mut(id) {
+            if let Some((entity, mission_com)) = self.substrate.entities.get_mut_with_mission(id) {
                 crate::sim::mission::authority::queue_entity_mission_deferred(
                     entity,
+                    mission_com,
                     MissionId::from_known(mission),
                 );
             }
             if mission_ready_to_commence(
                 &self.substrate.occupancy,
                 &self.substrate.entities,
+                &self.substrate.miners,
                 &self.interner,
                 &self.houses,
                 self.map.resolved_terrain.as_ref(),
@@ -494,7 +497,7 @@ impl Simulation {
             // `0x0041ABC4`.
             if let Some(entity) = self.substrate.entities.get_mut(id) {
                 let note = entity.note_names();
-                entity.pending_entry.install(building, note);
+                entity.install_pending_entry(building, note);
             }
             destination = None;
         }
@@ -684,7 +687,7 @@ impl Simulation {
         timing: Option<DestinationTiming>,
         rules: &RuleSet,
     ) -> bool {
-        let Some(entity) = substrate.entities.get(id) else {
+        let Some((entity, status)) = substrate.entities.get_with_status(id) else {
             return false;
         };
         if entity
@@ -693,12 +696,12 @@ impl Simulation {
             .and_then(|l| l.fly_runtime())
             .is_some_and(|state| state.ignores_destination(request))
             || request == (DriveCoord { x: 0, y: 0, z: 0 })
-            || !air_movement::fly_coordinate_admitted(entity)
+            || !air_movement::fly_coordinate_admitted(entity, status)
         {
             return false;
         }
         let flight_level = air_movement::type_flight_level(entity, Some((rules, &*interner)));
-        let armed_flight_level = (entity.attack_target.target().is_some()
+        let armed_flight_level = (substrate.entities.attack_target_of(id).is_some()
             && entity.ammo().is_some_and(|a| a.current() != 0))
         .then_some(flight_level);
         //4CCE1C..4CCE6E stores destination before landing-base/height reads.
@@ -718,7 +721,8 @@ impl Simulation {
                 .unwrap_or(0)
             });
         }
-        let entity = substrate.entities.get(id).unwrap();
+        let (entity, core) = substrate.entities.get_with_core(id).unwrap();
+        let status = core.status();
         let begin_takeoff = entity
             .locomotor
             .as_ref()
@@ -730,8 +734,14 @@ impl Simulation {
                     Some((rules, &*interner)),
                 );
                 state.should_begin_takeoff(
-                    entity.health.current(),
-                    || air_movement::current_fly_height(entity, resolved_terrain.as_ref()),
+                    core.health().current(),
+                    || {
+                        air_movement::current_fly_height(
+                            entity,
+                            status.on_bridge(),
+                            resolved_terrain.as_ref(),
+                        )
+                    },
                     base,
                 )
             });
@@ -776,7 +786,7 @@ impl Simulation {
             );
         }
         if let Some(timing) = timing {
-            timing.accept(entity);
+            crate::sim::movement::movement_commands::accept_destination_timing(timing, entity);
         }
         true
     }
@@ -793,10 +803,10 @@ impl Simulation {
         id: u64,
         rules: &RuleSet,
     ) -> bool {
-        let Some(entity) = substrate.entities.get(id) else {
+        let Some((entity, status)) = substrate.entities.get_with_status(id) else {
             return false;
         };
-        if crate::sim::movement::locomotor_owner::owner_is_warping(entity)
+        if crate::sim::movement::locomotor_owner::owner_is_warping(entity, status)
             || entity
                 .locomotor
                 .as_ref()
@@ -842,6 +852,7 @@ impl Simulation {
 pub(crate) fn begin_fly_landing(
     occupancy: &OccupancyGrid,
     entities: &mut EntityStore,
+    miners: &crate::sim::miner::MinerStore,
     call_follow_ups: &mut CallFollowUps,
     interner: &StringInterner,
     session: &ScenarioSession,
@@ -864,11 +875,14 @@ pub(crate) fn begin_fly_landing(
     }
     //4CFA79..4CFA8E: Get_Mission excludes Enter(7), then a successful
     //planning dispatch returns before any Fly landing flags are changed.
-    let entering = entity.mission.effective().known() == Some(MissionType::Enter);
+    let entering = entities
+        .mission(id)
+        .is_some_and(|mission| mission.effective().known() == Some(MissionType::Enter));
     if !entering
         && planning_start_actor(
             occupancy,
             &mut *entities,
+            miners,
             interner,
             session,
             houses,
@@ -928,7 +942,7 @@ pub(crate) fn fly_power_off(
     session: &ScenarioSession,
     rng: &mut SimRng,
     lifecycle_test_events: &mut LifecycleTestEvents,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     zone_grid: Option<&ZoneGrid>,
     path_grid: Option<&PathGrid>,
@@ -1018,7 +1032,7 @@ pub(crate) fn fly_stop_moving(
     session: &ScenarioSession,
     rng: &mut SimRng,
     lifecycle_test_events: &mut LifecycleTestEvents,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     zone_grid: Option<&ZoneGrid>,
     path_grid: Option<&PathGrid>,
@@ -1120,7 +1134,7 @@ pub(crate) fn fly_stop_order(
     session: &ScenarioSession,
     object_placement_scope_depth: u32,
     rng: &mut SimRng,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     zone_grid: Option<&ZoneGrid>,
     path_grid: Option<&PathGrid>,
@@ -1161,8 +1175,8 @@ pub(crate) fn fly_stop_order(
         return Some(FlyStopOrder::SelfDestruct);
     }
     // Get_Mission (vt+0x184, `0x004CD0DD`).
-    let entity = entities.get(id)?;
-    let attacking = entity.mission.effective() == MissionId::from_known(MissionType::Attack);
+    let mission = entities.mission(id)?;
+    let attacking = mission.effective() == MissionId::from_known(MissionType::Attack);
     Some(FlyStopOrder::Destination(if attacking {
         Some(aircraft_nearest_friendly_airfield_cell(
             playfield_bounds,

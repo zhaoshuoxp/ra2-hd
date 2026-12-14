@@ -47,7 +47,7 @@ fn world(rules: &RuleSet) -> Simulation {
         false,
     );
     sim.session.game_options_mut_for_test().super_weapons = true;
-    *sim.map.resolved_terrain = Some(crate::map::resolved_terrain::test_grid(32, 32, |x, y| {
+    sim.map.resolved_terrain = Some(crate::map::resolved_terrain::test_grid(32, 32, |x, y| {
         super::cell_receiver_tests::test_terrain_cell(x, y)
     }));
     sim.set_playfield_bounds_for_test(Some(super::cell_receiver_tests::test_playfield_bounds()));
@@ -527,4 +527,356 @@ fn an_enemy_draws_only_the_lines_its_timer_list_draws() {
         .unwrap();
     sim.recheck_house_tech_tree(friend, &rules, &mut Default::default());
     assert_eq!(lines(&sim, friend_silo).len(), 1);
+}
+
+#[test]
+fn superweapon_views_expose_independent_building_shots_per_silo() {
+    let rules = rules();
+    let mut sim = world(&rules);
+    let owner = sim.interner.get(OWNER).unwrap();
+    let s1 = build(&mut sim, &rules, "NUKES", 10);
+    let s2 = build(&mut sim, &rules, "NUKES", 14);
+    let s3 = build(&mut sim, &rules, "NUKES", 18);
+
+    // Give each silo a distinct charge state so the Left Support Powers bar
+    // can display #1, #2, #3 independently without merging.
+    let inst = super_of_mut(&mut sim, "NukeSpecial");
+    inst.is_ready = true;
+    inst.building_charges[0].left = 0;
+    inst.building_charges[1].left = 450;
+
+    let views = superweapon_views_for_owner(&sim, &rules, &owner);
+    let nuke = views
+        .iter()
+        .find(|v| v.display_name == "NukeSpecial")
+        .expect("NukeSpecial view");
+    assert_eq!(nuke.building_shots.len(), 3);
+    let ids: Vec<u64> = nuke.building_shots.iter().map(|s| s.building_id).collect();
+    assert_eq!(
+        ids,
+        vec![s1, s2, s3],
+        "building_shots must be stably sorted by building_id"
+    );
+    assert!(nuke.building_shots[0].is_ready);
+    assert!(nuke.building_shots[1].is_ready);
+    assert!(!nuke.building_shots[2].is_ready);
+    assert_eq!(nuke.building_shots[2].frames_left, 450);
+}
+
+#[test]
+fn firing_selected_silo_out_of_order_launches_and_recharges_only_that_silo() {
+    let rules = rules();
+    let mut sim = world(&rules);
+    let owner = sim.interner.get(OWNER).unwrap();
+    let nuke_id = sim.interner.get("NukeSpecial").unwrap();
+    let nuke_recharge = rules
+        .super_weapon("NukeSpecial")
+        .unwrap()
+        .recharge_time_frames;
+
+    let s1 = build(&mut sim, &rules, "NUKES", 6);
+    let s2 = build(&mut sim, &rules, "NUKES", 10);
+    let s3 = build(&mut sim, &rules, "NUKES", 14);
+    let s4 = build(&mut sim, &rules, "NUKES", 18);
+    let s5 = build(&mut sim, &rules, "NUKES", 22);
+
+    // Charge all 5 silos to Ready.
+    let inst = super_of_mut(&mut sim, "NukeSpecial");
+    inst.is_ready = true;
+    inst.store_charge_frames(0, 0);
+    for bc in &mut inst.building_charges {
+        bc.left = 0;
+    }
+
+    // 1. Fire silo #1 -> #1 launches and enters cooldown; #2..#5 stay Ready.
+    assert!(sim.place_super_weapon(
+        &rules,
+        owner,
+        nuke_id,
+        Some(s1),
+        (20, 20),
+        None,
+        &mut Default::default(),
+    ));
+    assert_eq!(
+        sim.entities().mission(s1).unwrap().current().known(),
+        Some(crate::sim::mission::MissionType::Missile),
+        "silo #1 should physically enter MissionType::Missile"
+    );
+    // Advance one frame so the promoted ready shot (#2) ticks into `is_ready`.
+    tick(&mut sim, &rules, 1);
+    let shots_after_1 = superweapon_views_for_owner(&sim, &rules, &owner)
+        .into_iter()
+        .find(|v| v.type_id == nuke_id)
+        .unwrap()
+        .building_shots;
+    assert!(!shots_after_1[0].is_ready, "#1 must be cooling down");
+    assert!(shots_after_1[1].is_ready, "#2 must stay Ready");
+    assert!(shots_after_1[4].is_ready, "#5 must stay Ready");
+
+    // 2. Skip #2..#4 and fire silo #5 through the synchronized wire record ->
+    //    ONLY #5 launches and cools down!
+    let wire = sim
+        .encode_super_building_place_record(owner, nuke_id, s5, (24, 24), &rules)
+        .expect("wire record for silo #5");
+    let decoded_wire = crate::sim::command::SuperBuildingPlaceRecord::decode(&wire)
+        .expect("SuperBuildingPlaceRecord wire decode");
+    assert_eq!(decoded_wire.building_id, s5 as i32);
+    assert_eq!(decoded_wire.cell, (24, 24));
+    assert!(
+        sim.apply_command_with_overlays(
+            crate::sim::command::CommandSender::Player(None),
+            OWNER,
+            &crate::sim::command::Command::SynchronizedRecord { record: wire },
+            &rules,
+            None,
+            &mut Default::default(),
+        )
+        .is_ok(),
+        "synchronized wire launch of silo #5 must succeed"
+    );
+    assert_eq!(
+        sim.entities().mission(s5).unwrap().current().known(),
+        Some(crate::sim::mission::MissionType::Missile),
+        "silo #5 (not #2!) must launch the missile"
+    );
+    assert_ne!(
+        sim.entities().mission(s2).unwrap().current().known(),
+        Some(crate::sim::mission::MissionType::Missile),
+        "silo #2 must NOT have launched when player clicked #5"
+    );
+
+    tick(&mut sim, &rules, 2);
+    let shots_after_5 = superweapon_views_for_owner(&sim, &rules, &owner)
+        .into_iter()
+        .find(|v| v.type_id == nuke_id)
+        .unwrap()
+        .building_shots;
+    assert_eq!(
+        shots_after_5
+            .iter()
+            .map(|s| (s.building_id, s.is_ready))
+            .collect::<Vec<_>>(),
+        vec![(s1, false), (s2, true), (s3, true), (s4, true), (s5, false)],
+        "only #1 and #5 may be on cooldown; #2, #3, #4 must remain Ready"
+    );
+    assert_eq!(shots_after_5[4].frames_left, nuke_recharge - 1);
+
+    // 3. Re-firing #5 while #5 is still cooling down launches the next
+    //    charged shot instead, as SPECIAL_PLACE would; #5 keeps cooling.
+    assert!(sim.place_super_weapon(
+        &rules,
+        owner,
+        nuke_id,
+        Some(s5),
+        (24, 24),
+        None,
+        &mut Default::default(),
+    ));
+    let launched: Vec<u64> = [s2, s3, s4]
+        .into_iter()
+        .filter(|&id| {
+            sim.entities().mission(id).unwrap().current().known()
+                == Some(crate::sim::mission::MissionType::Missile)
+        })
+        .collect();
+    assert_eq!(launched.len(), 1, "one of #2..#4 launched in #5's place");
+    tick(&mut sim, &rules, 3);
+    let shots_after_fallback = superweapon_views_for_owner(&sim, &rules, &owner)
+        .into_iter()
+        .find(|v| v.type_id == nuke_id)
+        .unwrap()
+        .building_shots;
+    assert!(!shots_after_fallback[0].is_ready, "#1 still cooling");
+    assert!(!shots_after_fallback[4].is_ready, "#5 still cooling");
+    assert_eq!(shots_after_fallback[4].frames_left, nuke_recharge - 2);
+    for shot in &shots_after_fallback[1..4] {
+        assert_eq!(
+            shot.is_ready,
+            shot.building_id != launched[0],
+            "only the silo that launched is cooling"
+        );
+    }
+}
+
+/// One silo's shot is the stock SPECIAL_PLACE's (0x12). With a second, every
+/// launch from the bar names its building (0x35), the charge owner's too: the
+/// owner can change before the order runs.
+#[test]
+fn with_two_silos_every_bar_launch_names_its_building() {
+    let rules = rules();
+    let mut sim = world(&rules);
+    let s1 = build(&mut sim, &rules, "NUKES", 6);
+    assert_eq!(super_of(&sim, "NukeSpecial").charge_owner(), Some(s1));
+    assert!(
+        !super_of(&sim, "NukeSpecial").launch_names_its_building(),
+        "one silo: the stock event"
+    );
+    build(&mut sim, &rules, "NUKES", 10);
+    assert!(super_of(&sim, "NukeSpecial").launch_names_its_building());
+}
+
+/// Two charged silos at the given cells, the superweapon ready.
+fn two_charged_silos(rules: &RuleSet) -> (Simulation, u64, u64) {
+    let mut sim = world(rules);
+    let s1 = build(&mut sim, rules, "NUKES", 6);
+    let s2 = build(&mut sim, rules, "NUKES", 10);
+    let inst = super_of_mut(&mut sim, "NukeSpecial");
+    inst.is_ready = true;
+    inst.store_charge_frames(0, 0);
+    for charge in &mut inst.building_charges {
+        charge.left = 0;
+    }
+    (sim, s1, s2)
+}
+
+/// Two charged silos; the player picks #2, which is lost before its
+/// synchronized launch (0x35) runs: #1's shot goes instead of a refusal.
+#[test]
+fn a_lost_armed_silo_launches_the_next_charged_shot() {
+    let rules = rules();
+    let (mut sim, s1, s2) = two_charged_silos(&rules);
+    let owner = sim.interner.get(OWNER).unwrap();
+    let nuke_id = sim.interner.get("NukeSpecial").unwrap();
+    let wire = sim
+        .encode_super_building_place_record(owner, nuke_id, s2, (24, 24), &rules)
+        .expect("wire record for silo #2");
+    remove(&mut sim, &rules, s2);
+    assert!(
+        sim.apply_command_with_overlays(
+            crate::sim::command::CommandSender::Player(None),
+            OWNER,
+            &crate::sim::command::Command::SynchronizedRecord { record: wire },
+            &rules,
+            None,
+            &mut Default::default(),
+        )
+        .is_ok(),
+        "the lost silo's launch falls back to #1"
+    );
+    assert_eq!(
+        sim.entities().mission(s1).unwrap().current().known(),
+        Some(crate::sim::mission::MissionType::Missile),
+        "silo #1 launches in #2's place"
+    );
+}
+
+/// The chosen silo is lost and the other is still charging: the launch is
+/// refused, as a stock click on an uncharged superweapon is.
+#[test]
+fn a_lost_armed_silo_with_no_charged_shot_left_is_refused() {
+    let rules = rules();
+    let (mut sim, s1, s2) = two_charged_silos(&rules);
+    let owner = sim.interner.get(OWNER).unwrap();
+    let nuke_id = sim.interner.get("NukeSpecial").unwrap();
+    let recharge = rules
+        .super_weapon("NukeSpecial")
+        .unwrap()
+        .recharge_time_frames;
+    let inst = super_of_mut(&mut sim, "NukeSpecial");
+    inst.is_ready = false;
+    inst.store_charge_frames(recharge, 0);
+    remove(&mut sim, &rules, s2);
+    assert!(!sim.place_super_weapon(
+        &rules,
+        owner,
+        nuke_id,
+        Some(s2),
+        (24, 24),
+        None,
+        &mut Default::default(),
+    ));
+    assert_ne!(
+        sim.entities().mission(s1).unwrap().current().known(),
+        Some(crate::sim::mission::MissionType::Missile),
+        "nothing launches"
+    );
+}
+
+/// The ready charge owner (`#1`) is lost while `#2` is still charging:
+/// promoting `#2` clears readiness so the fallback refuses the launch and
+/// `#2` keeps recharging rather than firing uncharged.
+#[test]
+fn losing_ready_charge_owner_clears_readiness_when_survivor_is_charging() {
+    let rules = rules();
+    let (mut sim, s1, s2) = two_charged_silos(&rules);
+    let owner = sim.interner.get(OWNER).unwrap();
+    let nuke_id = sim.interner.get("NukeSpecial").unwrap();
+    let recharge = rules
+        .super_weapon("NukeSpecial")
+        .unwrap()
+        .recharge_time_frames;
+    let inst = super_of_mut(&mut sim, "NukeSpecial");
+    assert_eq!(inst.charge_owner(), Some(s1));
+    inst.building_charges[0].left = recharge;
+    remove(&mut sim, &rules, s1);
+    let promoted = super_of(&sim, "NukeSpecial");
+    assert_eq!(promoted.charge_owner(), Some(s2));
+    assert!(!promoted.is_ready, "charging survivor is not ready");
+    let before = promoted.charge_remaining(sim.session.binary_frame() as i32);
+    assert!(before > 0);
+    assert!(!sim.place_super_weapon(
+        &rules,
+        owner,
+        nuke_id,
+        Some(s1),
+        (24, 24),
+        None,
+        &mut Default::default(),
+    ));
+    assert_ne!(
+        sim.entities().mission(s2).unwrap().current().known(),
+        Some(crate::sim::mission::MissionType::Missile),
+        "uncharged survivor must not launch"
+    );
+    tick(&mut sim, &rules, 3);
+    let after = super_of(&sim, "NukeSpecial").charge_remaining(sim.session.binary_frame() as i32);
+    assert!(
+        after < before,
+        "promoted survivor continues recharging ({before} -> {after})"
+    );
+}
+
+/// Two peers of a network match. One encodes the per-building launch (0x35)
+/// for frame 10, as the command delay stamps it; the other admits its bytes
+/// as received. Each holds the order until frame 10, by when the chosen silo
+/// is lost, and both launch the other silo and keep the same state hash.
+#[test]
+fn a_per_building_launch_keeps_two_peers_in_step() {
+    use crate::sim::command::{CommandEnvelope, CommandRecord};
+    let rules = rules();
+    let (mut sender, s1, s2) = two_charged_silos(&rules);
+    let (mut receiver, receiver_s1, receiver_s2) = two_charged_silos(&rules);
+    assert_eq!((s1, s2), (receiver_s1, receiver_s2));
+    assert_eq!(sender.state_hash(), receiver.state_hash());
+    let owner = sender.interner.get(OWNER).unwrap();
+    let nuke_id = sender.interner.get("NukeSpecial").unwrap();
+    let mut wire = sender
+        .encode_super_building_place_record(owner, nuke_id, s2, (24, 24), &rules)
+        .expect("wire record for silo #2");
+    wire.set_frame_stamp(10);
+    let received = CommandRecord::admit_exact(wire.as_bytes()).expect("admitted as received");
+    for (sim, record) in [(&mut sender, wire), (&mut receiver, received)] {
+        sim.session.set_binary_frame_for_test(9);
+        let envelope = CommandEnvelope::synchronized(record, 0);
+        assert_eq!(
+            sim.apply_due_commands(&[envelope], &rules, 1, &mut FrameEffects::default())
+                .0,
+            0,
+            "held until its frame"
+        );
+        remove(sim, &rules, s2);
+        sim.session.set_binary_frame_for_test(10);
+        assert_eq!(
+            sim.apply_due_commands(&[], &rules, 1, &mut FrameEffects::default())
+                .0,
+            1
+        );
+        assert_eq!(
+            sim.entities().mission(s1).unwrap().current().known(),
+            Some(crate::sim::mission::MissionType::Missile),
+            "silo #1 launches in #2's place"
+        );
+    }
+    assert_eq!(sender.state_hash(), receiver.state_hash());
 }

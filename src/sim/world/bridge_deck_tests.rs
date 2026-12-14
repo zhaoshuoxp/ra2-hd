@@ -36,8 +36,8 @@ fn structural_fallout_retires_effect_only_ground_victim() {
     let clear = terrain.cell_mut_for_test(4, 4).unwrap();
     clear.speed_costs.foot = Some(crate::util::native_x87::NativeF32Bits::ONE);
     clear.base_speed_costs.foot = Some(crate::util::native_x87::NativeF32Bits::ONE);
-    *sim.map.resolved_terrain = Some(terrain);
-    *sim.map.bridge_state = Some(BridgeRuntimeState::default());
+    sim.map.resolved_terrain = Some(terrain);
+    sim.map.bridge_state = Some(BridgeRuntimeState::default());
     let owner = sim.interner.intern("Americans");
     sim.houses
         .register(HouseState::new(owner, 0, None, true, 1000, 10));
@@ -50,7 +50,7 @@ fn structural_fallout_retires_effect_only_ground_victim() {
         &[(4, 3), (4, 4), (4, 5)],
         0xD4,
     );
-    assert!(!sim.substrate.entities.get(victim).unwrap().on_bridge());
+    assert!(!sim.substrate.entities.on_bridge(victim));
     sim.substrate
         .entities
         .get_mut(victim)
@@ -68,9 +68,9 @@ fn structural_fallout_retires_effect_only_ground_victim() {
         None,
         &mut crate::sim::world::FrameEffects::default(),
     );
-    let object = sim.substrate.entities.get(victim).unwrap();
-    assert!(!object.lifecycle.object_alive());
-    assert!(object.death.is_dying() && !object.seldom.selection.is_selected());
+    let (object, object_status) = sim.substrate.entities.get_with_status(victim).unwrap();
+    assert!(!object_status.is_object_alive());
+    assert!(object_status.is_dying() && !object.seldom.selection.is_selected());
     assert!(!sim.substrate.occupancy.contains_entity(4, 4, victim));
     assert!(!sim.live_object_order_snapshot().contains(&victim));
     assert_eq!(
@@ -109,7 +109,7 @@ fn structural_drop_in_owns_order_footprints_and_restore_without_teardown_side_ef
     let mut sim = Simulation::with_seed(31);
     intern_rule_type_ids(&mut sim.interner, &rules);
     resolve_type_handles(&mut sim.interner, &mut sim.rule_handles, &rules);
-    *sim.map.resolved_terrain = Some(water_below_bridge_terrain(4));
+    sim.map.resolved_terrain = Some(water_below_bridge_terrain(4));
     for (x, y) in [(4, 3), (4, 4), (4, 5), (3, 4)] {
         let cell = sim
             .map
@@ -130,7 +130,7 @@ fn structural_drop_in_owns_order_footprints_and_restore_without_teardown_side_ef
         &[(4, 3), (4, 4), (4, 5)],
         0xD4,
     );
-    *sim.map.bridge_state = Some(BridgeRuntimeState::default());
+    sim.map.bridge_state = Some(BridgeRuntimeState::default());
     let mut construct = |name: &str, x: u16, marked: bool| {
         let id = sim
             .construct_object_limbo_at_height(
@@ -145,7 +145,11 @@ fn structural_drop_in_owns_order_footprints_and_restore_without_teardown_side_ef
             )
             .unwrap();
         {
-            let actor = sim.substrate.entities.get_mut(id).unwrap();
+            let (actor, actor_status) = sim
+                .substrate
+                .entities
+                .get_mut_with_status_for_test(id)
+                .unwrap();
             actor.position.put_location(DriveCoord {
                 x: i32::from(x) * 256 + 128,
                 y: 1152,
@@ -154,7 +158,7 @@ fn structural_drop_in_owns_order_footprints_and_restore_without_teardown_side_ef
             // The unmarked twin retains the supplied legacy level as well as
             // exact Location; it deliberately never enters Unlimbo below.
             actor.position.set_z_for_test(4);
-            actor.set_on_bridge(true);
+            actor_status.set_on_bridge_for_test(true);
         }
         if marked {
             sim.reveal(id);
@@ -168,9 +172,8 @@ fn structural_drop_in_owns_order_footprints_and_restore_without_teardown_side_ef
     assert!(
         sim.substrate
             .entities
-            .get(building)
+            .status(building)
             .unwrap()
-            .lifecycle
             .cell_marked()
     );
     assert_eq!(
@@ -202,18 +205,16 @@ fn structural_drop_in_owns_order_footprints_and_restore_without_teardown_side_ef
         save_codec::serialize(drive.selected_drive_runtime().unwrap().retained().unwrap()).unwrap();
     sim.substrate
         .entities
-        .get_mut(newer)
-        .unwrap()
-        .set_foot_occupation_enabled(false);
+        .set_foot_occupation_enabled_for_test(newer, false);
     let next_order = sim.substrate.next_air_tracker_order.current();
-    let raw_before = (*sim.substrate.raw_cell_occupation).clone();
+    let raw_before = sim.substrate.raw_cell_occupation.clone();
     let mut smudge = crate::sim::smudge_grid::SmudgeGrid::new(10, 10);
     let decal = crate::sim::smudge_grid::SmudgeCell {
         type_id: Some(1),
         frame_offset: 0,
     };
     smudge.test_force_set(3, 4, decal);
-    *sim.map.smudge_grid = Some(smudge);
+    sim.map.smudge_grid = Some(smudge);
 
     // Supplied structural47DD70 callback. Concrete ground overlays205..232
     // do not call this owner; the former hut fixture invented that dependency.
@@ -232,8 +233,8 @@ fn structural_drop_in_owns_order_footprints_and_restore_without_teardown_side_ef
         assert_eq!(cell.snapshot_layer(MovementLayer::Ground), expected);
     }
     for id in [newer, older, building] {
-        let object = sim.substrate.entities.get(id).unwrap();
-        assert!(!object.on_bridge() && object.lifecycle.cell_marked());
+        let (object, object_status) = sim.substrate.entities.get_with_status(id).unwrap();
+        assert!(!object_status.on_bridge() && object_status.cell_marked());
         assert_eq!(
             object.position.z(),
             4,
@@ -246,14 +247,14 @@ fn structural_drop_in_owns_order_footprints_and_restore_without_teardown_side_ef
         assert!(object.was_dropped_as_bomb() && object.is_falling_down());
     }
     assert_eq!(sim.substrate.next_air_tracker_order.current(), next_order);
-    let twin = sim.substrate.entities.get(unmarked).unwrap();
-    assert!(twin.on_bridge() && twin.lifecycle.in_limbo() && !twin.lifecycle.cell_marked());
+    let (twin, twin_status) = sim.substrate.entities.get_with_status(unmarked).unwrap();
+    assert!(twin_status.on_bridge() && twin_status.in_limbo() && !twin_status.cell_marked());
     assert_eq!(twin.position.z(), 4);
     assert_ne!(
-        *sim.substrate.raw_cell_occupation, raw_before,
+        sim.substrate.raw_cell_occupation, raw_before,
         "the stationary Unit's raw receiver clears its old deck occupation"
     );
-    let raw_after = (*sim.substrate.raw_cell_occupation).clone();
+    let raw_after = sim.substrate.raw_cell_occupation.clone();
     assert_eq!(
         save_codec::serialize(
             sim.substrate
@@ -275,13 +276,7 @@ fn structural_drop_in_owns_order_footprints_and_restore_without_teardown_side_ef
         "relayer is not a building placement"
     );
 
-    assert!(
-        !sim.substrate
-            .entities
-            .get(newer)
-            .unwrap()
-            .foot_occupation_enabled()
-    );
+    assert!(!sim.substrate.entities.foot_occupation_enabled(newer));
     let bytes = crate::sim::snapshot::GameSnapshot::save(&sim, 0, 0, "bridge-deck", 0);
     let mut restored = crate::sim::snapshot::GameSnapshot::load(&bytes)
         .unwrap()
@@ -305,15 +300,8 @@ fn structural_drop_in_owns_order_footprints_and_restore_without_teardown_side_ef
             .snapshot_layer(MovementLayer::Ground),
         vec![building]
     );
-    assert!(
-        !restored
-            .substrate
-            .entities
-            .get(newer)
-            .unwrap()
-            .foot_occupation_enabled()
-    );
-    assert_eq!(*restored.substrate.raw_cell_occupation, raw_after);
+    assert!(!restored.substrate.entities.foot_occupation_enabled(newer));
+    assert_eq!(restored.substrate.raw_cell_occupation, raw_after);
     assert_eq!(
         restored.substrate.next_air_tracker_order.current(),
         next_order,
@@ -354,7 +342,7 @@ fn bridge_hut_scene(
             .unwrap()
             .place_overlay(17, y, 0xD4, 0);
     }
-    *sim.map.bridge_state = Some(BridgeRuntimeState::from_resolved_terrain_with_map_size(
+    sim.map.bridge_state = Some(BridgeRuntimeState::from_resolved_terrain_with_map_size(
         sim.map.resolved_terrain.as_ref().unwrap(),
         true,
         300,
@@ -441,7 +429,7 @@ fn a_bombed_bridge_hut_drops_its_bridge() {
                 &mut crate::sim::world::FrameEffects::default(),
             );
             assert_eq!(
-                sim.substrate.entities.get(hut).unwrap().health.current(),
+                sim.substrate.entities.health(hut).unwrap().current(),
                 1000 - 450,
                 "the hut takes the blast"
             );
@@ -466,13 +454,9 @@ fn a_detonated_bridge_huts_collapse_reaches_the_frames_end() {
     use crate::sim::command::{Command, CommandEnvelope};
     let (mut sim, rules, registry, hut) = bridge_hut_scene(true);
     let russians = sim.interner.get("Russians").unwrap();
-    let record = crate::sim::world::encode_detonate_record(
-        &sim.bombs,
-        &sim.session,
-        &sim.houses,
-        hut,
-    )
-    .unwrap();
+    let record =
+        crate::sim::world::encode_detonate_record(&sim.bombs, &sim.session, &sim.houses, hut)
+            .unwrap();
     sim.queue_command(CommandEnvelope::new(
         russians,
         sim.session.tick() + 1,

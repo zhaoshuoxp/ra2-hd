@@ -32,6 +32,16 @@ impl RuleSet {
             .is_some_and(|country| country.multiplay_passive)
     }
 
+    /// Phobos `HouseTypeExt::DisguiseBlinkingVisibility`, or `None` when the
+    /// country has no override and `[General]` should decide.
+    pub fn country_disguise_blinking_visibility(
+        &self,
+        id: &str,
+    ) -> Option<crate::rules::phobos_shields::AffectedHouse> {
+        self.country_rules(id)
+            .and_then(|country| country.disguise_blinking_visibility)
+    }
+
     /// Ares `File.Flag=` (stock/unknown defaults included). None in a stock
     /// game, where the shell keeps its fixed flag table.
     pub fn country_flag(&self, id: &str) -> Option<&str> {
@@ -218,7 +228,7 @@ impl RuleSet {
 
     /// Ares capture1004524F..10045275 reads CountryExt+1BC when present,
     /// otherwise the live HouseType+1A6 MultiplayPassive byte.
-    pub(crate) fn country_can_be_driven(&self, id: &str) -> bool {
+    pub fn country_can_be_driven(&self, id: &str) -> bool {
         self.country_rules(id).is_some_and(|country| {
             country
                 .veteran_types
@@ -230,7 +240,7 @@ impl RuleSet {
     /// Ares `HouseClass_Update_DamageDelay @ 100247A0`: CountryExt+1BA
     /// `Degrades=` when set; `None` leaves the HouseType's
     /// `!MultiplayPassive` default to the caller.
-    pub(crate) fn country_degrades(&self, id: &str) -> Option<bool> {
+    pub fn country_degrades(&self, id: &str) -> Option<bool> {
         self.country_rules(id)
             .and_then(|country| country.veteran_types.degrades_override())
     }
@@ -238,7 +248,7 @@ impl RuleSet {
     /// CountryExt+1C0 `StartInMultiplayer.Types=` of the country itself
     /// (MPGameMode_SpawnStartingUnits_Types 1001F220 reads House+34's ext);
     /// `None` when unset.
-    pub(crate) fn country_start_in_multiplayer_types(
+    pub fn country_start_in_multiplayer_types(
         &self,
         id: &str,
     ) -> Option<&[crate::rules::superweapon_type::TechnoTypeReference]> {
@@ -248,13 +258,13 @@ impl RuleSet {
 
     /// The country's `StartInMultiplayer.WithConst=` (CountryExt+1D0), which
     /// MPGameMode_SpawnBaseUnit_BuildConst (1001F0B0) tests.
-    pub(crate) fn country_start_in_multiplayer_with_const(&self, id: &str) -> bool {
+    pub fn country_start_in_multiplayer_with_const(&self, id: &str) -> bool {
         self.country_rules(id)
             .is_some_and(|country| country.veteran_types.start_in_multiplayer_with_const())
     }
 
     /// Victim CountryExt+1D1 gate in Ares bounty payout10043279..10043289.
-    pub(crate) fn country_gives_bounty(&self, id: &str) -> bool {
+    pub fn country_gives_bounty(&self, id: &str) -> bool {
         self.country_rules(id)
             .is_some_and(|country| country.veteran_types.gives_bounty())
     }
@@ -262,7 +272,7 @@ impl RuleSet {
     /// HouseType511850 scalar fields used by SetDifficulty4F6EC0. Unknown
     /// countries retain its constructor's neutral doubles. Category cost,
     /// speed and armor getters use their own independent fields.
-    pub(crate) fn country_difficulty_biases(&self, id: &str) -> CountryDifficultyBiases {
+    pub fn country_difficulty_biases(&self, id: &str) -> CountryDifficultyBiases {
         self.country_rules(id)
             .map_or_else(CountryDifficultyBiases::default, |country| {
                 let bits = |value: f64| NativeF64Bits::from_bits(value.to_bits());
@@ -292,7 +302,7 @@ impl RuleSet {
 
     /// A country's `Cost*Mult=` floats (`HouseType+0x114..+0x124`), the
     /// constructor's 1.0 for an unknown country.
-    pub(crate) fn country_cost_mults(&self, id: &str) -> [NativeF32Bits; 5] {
+    pub fn country_cost_mults(&self, id: &str) -> [NativeF32Bits; 5] {
         self.country_rules(id)
             .map_or([NativeF32Bits::ONE; 5], |country| country.cost_mults)
     }
@@ -307,7 +317,7 @@ impl RuleSet {
     /// `HouseClass::GetArmorMultForType @ 0x0050BD30` for a house of country
     /// `id`: its per-category float for `object` (a `BuildCat=Combat`
     /// building takes `ArmorDefensesMult=`), 1.0 for an unknown country.
-    pub(crate) fn country_armor_mult_for_type(&self, id: &str, object: &ObjectType) -> f32 {
+    pub fn country_armor_mult_for_type(&self, id: &str, object: &ObjectType) -> f32 {
         let Some(country) = self.country_rules(id) else {
             return 1.0;
         };
@@ -325,11 +335,7 @@ impl RuleSet {
     /// `HouseClass @ 0x0050C0A0` for a house of country `id`: its
     /// `BuildTime*Mult=` for `object`'s class (a `BuildCat=Combat` building
     /// takes the defenses one), 1.0 for an unknown country.
-    pub(crate) fn country_build_time_mult_for_type(
-        &self,
-        id: &str,
-        object: &ObjectType,
-    ) -> NativeF32Bits {
+    pub fn country_build_time_mult_for_type(&self, id: &str, object: &ObjectType) -> NativeF32Bits {
         let Some(country) = self.country_rules(id) else {
             return NativeF32Bits::ONE;
         };
@@ -388,12 +394,12 @@ impl RuleSet {
     /// caller-1 to entry0; known tokens use the shared alias-before-ID5117D0
     /// lookup. Unknown nonempty tokens need the native factory branch and
     /// return None here, never an invented entry0 binding.
-    pub(crate) fn scenario_country_name(&self, country: Option<&str>) -> Option<&str> {
+    pub fn scenario_country_name(&self, country: Option<&str>) -> Option<&str> {
         let index = match country {
             Some(name) => self.country_index_of_name(name)?,
             None => CountryIdx(0),
         };
-        self.country_name(index)
+        self.country_key(index)
     }
 
     /// `HouseTypeClass__FindIndexOfName @ 0x005117D0` as a registered Country.
@@ -406,7 +412,7 @@ impl RuleSet {
     /// the first Country of the scan for every alias and identity, so a
     /// lookup compares no names. A debug build under the live-read check runs
     /// the scan beside it.
-    pub(crate) fn country_index_of_name(&self, name: &str) -> Option<CountryIdx> {
+    pub fn country_index_of_name(&self, name: &str) -> Option<CountryIdx> {
         // The shared owner answers `<random>` with -2 before its scan.
         let found = (!name.eq_ignore_ascii_case("<random>"))
             .then(|| {
@@ -467,6 +473,13 @@ impl RuleSet {
 
     /// Resolve a country index back to its source spelling.
     pub fn country_name(&self, index: CountryIdx) -> Option<&str> {
+        let key = self.country_key(index)?;
+        Some(key.split_once('\0').map_or(key, |(name, _)| name))
+    }
+
+    /// The country identity a house retains, including the slot when two
+    /// countries have the same stored name. Map names cannot contain NUL.
+    pub fn country_key(&self, index: CountryIdx) -> Option<&str> {
         self.country_ids.get(index.0 as usize).map(String::as_str)
     }
 
@@ -509,22 +522,20 @@ impl RuleSet {
 
     /// Phobos `WarheadTypeExt::AllowDamageOnSelf.Get([General] ...)`: the
     /// warhead's own nullable value, then the global, defaulting to false.
-    #[cfg(feature = "phobos")]
+    /// The whole answer is off when the Phobos switch is off, including a
+    /// `[General] Phobos=no` game whose sections still carry the keys.
     pub fn allow_damage_on_self_for(&self, warhead: &WarheadType) -> bool {
-        warhead
-            .allow_damage_on_self()
-            .unwrap_or(self.general.allow_damage_on_self)
-    }
-
-    /// Phobos is compiled out: the native `DamageSelf` gate stays final.
-    #[cfg(not(feature = "phobos"))]
-    pub fn allow_damage_on_self_for(&self, _warhead: &WarheadType) -> bool {
-        false
+        self.phobos()
+            && warhead
+                .allow_damage_on_self()
+                .unwrap_or(self.general.allow_damage_on_self)
     }
 
     /// Phobos `WarheadTypeExt::DecloakDamagedTargets.Get([General] ...)`: the
     /// warhead's own nullable value, then the global, defaulting to true.
-    #[cfg(feature = "phobos")]
+    /// This is the effective key value; the native uncloak slot applies it
+    /// only while the Phobos switch is on and keeps the retail unconditional
+    /// call otherwise. The shield path applies it under the same switch.
     pub fn decloak_damaged_targets_for(&self, warhead: &WarheadType) -> bool {
         warhead
             .decloak_damaged_targets()
@@ -534,23 +545,92 @@ impl RuleSet {
     /// Phobos `InfantryAutoDeploy`, resolved the way `InfantryClass::
     /// Approach_Target`'s hook resolves it: the TechnoType's own value, then
     /// `[General]`, defaulting to `false` (the retail YR behaviour). `true`
-    /// re-enables the deploy arm at original `0x00522434`.
-    #[cfg(feature = "phobos")]
+    /// re-enables the deploy arm at original `0x00522434`. The whole feature
+    /// stays off while the Phobos switch is off.
     pub fn infantry_auto_deploy_for(&self, ty: &ObjectType) -> bool {
-        ty.infantry_auto_deploy()
-            .unwrap_or(self.general.infantry_auto_deploy)
+        self.phobos()
+            && ty.category == crate::rules::object_type::ObjectCategory::Infantry
+            && ty
+                .infantry_auto_deploy()
+                .unwrap_or(self.general.infantry_auto_deploy)
+    }
+
+    /// Phobos `Ammo.AddOnDeploy`: a Vehicle type's signed rounds on a completed
+    /// simple-deploy deploy or undeploy, effective only while the Phobos switch
+    /// is on. Other TechnoTypes have no UnitTypeExt and answer 0.
+    pub fn ammo_add_on_deploy_for(&self, ty: &ObjectType) -> i32 {
+        if self.phobos() && ty.category == crate::rules::object_type::ObjectCategory::Vehicle {
+            ty.ammo_add_on_deploy
+        } else {
+            0
+        }
+    }
+
+    /// Phobos `FootExt::CannotMove` treats a VehicleType whose `Speed` is zero
+    /// as permanently stationary (`src/Ext/Foot/Body.cpp`). The game reads
+    /// `TechnoTypeClass+0x678`; the movement hooks are
+    /// `UnitClass_AssignDestination_DisallowMoving @ 0x00741AA7` and
+    /// `UnitClass_RotationAI_DisallowMoving @ 0x00736B60`. The Phobos switch
+    /// gates the behaviour, but this keyless feature has no own key.
+    pub fn fixed_vehicle_for(&self, ty: &ObjectType) -> bool {
+        self.phobos()
+            && ty.category == crate::rules::object_type::ObjectCategory::Vehicle
+            && ty.speed == 0
+    }
+
+    /// Phobos `NoTurret.TrackTarget`: the VehicleType's nullable override, then
+    /// `[General]`, effective only while the Phobos switch is on. The two
+    /// consumers are `UnitClass_GetFireError @ 0x007410BB` and
+    /// `UnitClass_UpdateFiring_OmniFireTurnToTarget @ 0x00736E6E`.
+    pub fn no_turret_track_target_for(&self, ty: &ObjectType) -> bool {
+        self.phobos()
+            && ty.category == crate::rules::object_type::ObjectCategory::Vehicle
+            && ty
+                .no_turret_track_target
+                .unwrap_or(self.general.no_turret_track_target)
+    }
+
+    /// Phobos `ApproachTarget.PursuitTarget`: the type's value, effective
+    /// only while the Phobos switch is on.
+    pub fn approach_target_pursuit_for(&self, ty: &ObjectType) -> bool {
+        self.phobos() && ty.approach_target_pursuit_target()
+    }
+
+    /// Phobos `ApproachTarget.StopWhenInRange`: the type's nullable, then
+    /// `[General]`, effective only while the Phobos switch is on.
+    pub fn approach_target_stop_when_in_range_for(&self, ty: &ObjectType) -> bool {
+        self.phobos()
+            && ty
+                .approach_target_stop_when_in_range()
+                .unwrap_or(self.general.approach_target_stop_when_in_range)
     }
 
     /// Phobos `ProneSpeed`, resolved the way the hook at original `0x00521D94`
     /// resolves it: the InfantryType's own value, then the global that the
-    /// type's `Crawls=` selects.
-    #[cfg(feature = "phobos")]
-    pub fn prone_speed_for(&self, ty: &ObjectType) -> f64 {
-        ty.prone_speed().unwrap_or(if ty.crawls {
-            self.general.prone_speed_crawls
-        } else {
-            self.general.prone_speed_no_crawls
+    /// type's `Crawls=` selects. `None` while the Phobos switch is off, so a
+    /// game without any key keeps the retail integer arms.
+    pub fn prone_speed_for(&self, ty: &ObjectType) -> Option<f64> {
+        self.phobos().then(|| {
+            ty.prone_speed().unwrap_or(if ty.crawls {
+                self.general.prone_speed_crawls
+            } else {
+                self.general.prone_speed_no_crawls
+            })
         })
+    }
+
+    /// Phobos `SecondaryFireSequenceLandOnly`, resolved the way
+    /// `InfantryClass_DoAction_Water` (`0x51D7E0`) resolves it: the infantry
+    /// image's ART value, then `[General]`, defaulting to true. `true` sends a
+    /// swimming man's `SecondaryFire`/`SecondaryProne` request to `WetAttack`;
+    /// `false` keeps the retail YR behaviour of playing the land sequence
+    /// above water. The whole feature stays off while Phobos is off.
+    pub fn secondary_fire_sequence_land_only_for(&self, ty: &ObjectType) -> bool {
+        self.phobos()
+            && ty.category == crate::rules::object_type::ObjectCategory::Infantry
+            && ty
+                .secondary_fire_sequence_land_only()
+                .unwrap_or(self.general.secondary_fire_sequence_land_only)
     }
 
     /// Phobos `MindControl.IgnoreSize`: the type's own nullable, then
@@ -586,26 +666,33 @@ impl RuleSet {
     /// when CanBeSelectedNow (vt+0x13C) answers true or its type has
     /// `UndeploysInto=` (`0x00732C61..0x00732C83`). A building's
     /// CanBeSelectedNow (`0x00459C00`) first asks `0x00465D40`, true only for
-    /// a 1x1 `UndeploysInto=` type, so retail admits exactly the
-    /// `UndeploysInto=` buildings. Phobos's hook makes `0x00465D40` answer true
-    /// during the ID match under `BuildingTypeSelectable`, with Ares loaded.
-    /// RESIDUAL: with the switch on, native still applies CanBeSelectedNow's
-    /// TechnoClass checks (`0x006FC030`); this admits every building of the
-    /// type.
+    /// a 1x1 `UndeploysInto=` type, so retail YR admits exactly the
+    /// `UndeploysInto=` buildings. RA2's ID match (game.exe `0x006F7610`)
+    /// compares IDs only, and its candidate filter (`0x006F6FE0`) has no
+    /// building test, so in RA2 mode every building of a listed type is
+    /// admitted. Phobos's hook makes `0x00465D40` answer true
+    /// during the ID match under `BuildingTypeSelectable`, with Ares and Phobos
+    /// running, which gives YR the same practical answer.
+    /// RESIDUAL: with the Phobos switch on, native still applies
+    /// CanBeSelectedNow's TechnoClass checks (`0x006FC030`); this admits every
+    /// building of the type.
     pub fn structure_type_selectable(&self, id: &str) -> bool {
-        #[cfg(feature = "phobos")]
-        {
-            if self.ares && self.general.building_type_selectable {
-                return true;
-            }
+        if self.ra2() {
+            return true;
         }
-        self.object(id)
-            .is_some_and(|object| object.undeploys_into.is_some())
+        if self.ares && self.phobos && self.general.building_type_selectable {
+            return true;
+        }
+        // VERA `PerFactoryQueues=yes`: T also selects factories of a type.
+        self.object(id).is_some_and(|object| {
+            object.is_1x1_with_undeploy()
+                || object.undeploys_into.is_some()
+                || (self.general.per_factory_queues && object.has_factory())
+        })
     }
 
     /// Phobos `[AudioVisual] MissingCameo=`: the file a cameo with no art
     /// falls back to.
-    #[cfg(feature = "phobos")]
     pub fn missing_cameo(&self) -> &str {
         &self.general.missing_cameo
     }
@@ -620,22 +707,161 @@ impl RuleSet {
             .unwrap_or(index == 0)
     }
 
+    /// Phobos `Sidebar.WeedsCounter.*` for a native side index. A side outside
+    /// `[Sides]` keeps the constructor defaults.
+    pub fn side_weeds_counter(
+        &self,
+        index: i32,
+    ) -> crate::rules::phobos_weeds_counter::WeedsCounterSideSettings {
+        usize::try_from(index)
+            .ok()
+            .and_then(|index| self.side_weeds_counter.get(index).copied())
+            .unwrap_or_default()
+    }
+
     /// Phobos `FlyNoWobbles`, resolved the way the hook at original `0x4CF8B1`
     /// resolves it: the TechnoType's own value, then `[AudioVisual]`, then the
     /// retail rule that branch reads in an unmodified game (`IsDropship`).
-    /// `true` skips the `FlyLocomotionClass::Draw_Point` wobble.
-    #[cfg(feature = "phobos")]
+    /// `true` skips the `FlyLocomotionClass::Draw_Point` wobble. Phobos off
+    /// keeps the retail `IsDropship` branch even when a layer carries the key.
     pub fn fly_no_wobbles_for(&self, ty: &ObjectType) -> bool {
-        crate::rules::phobos_fly_wobble::resolve(
+        crate::rules::phobos_fly_wobble::resolve_enabled(
+            self.phobos(),
             ty.fly_no_wobbles(),
             self.fly_no_wobbles,
             ty.is_dropship(),
         )
     }
 
+    /// Phobos `FiringForceScatter`, resolved the way the Mission_Attack hooks
+    /// at `0x0041847E`, `0x004186DD`, `0x0041882C`, `0x0041893B`,
+    /// `0x00418A4A` and `0x00418B46` resolve it: the AircraftType's own
+    /// value, then `[General] AircraftFiringForceScatter`, whose constructor
+    /// default is true. `false` skips the forced Scatter; Phobos off keeps
+    /// retail.
+    pub fn firing_force_scatter_for(&self, ty: &ObjectType) -> bool {
+        crate::rules::phobos_firing_force_scatter::resolve(
+            self.phobos(),
+            ty.firing_force_scatter(),
+            self.aircraft_firing_force_scatter,
+        )
+    }
+
+    /// Phobos `AircraftTypeExt::CurleyShuffle`, resolved the way the
+    /// Mission_Attack hooks at `0x4183C3`, `0x418671`, `0x418733` and
+    /// `0x418782` resolve it: the aircraft type's own nullable value, then
+    /// `[General] CurleyShuffle`. With Phobos off the type key is inert and the
+    /// retail global answers.
+    pub fn curley_shuffle_for(&self, ty: &ObjectType) -> bool {
+        crate::rules::phobos_aircraft_curley_shuffle::resolve(
+            self.phobos(),
+            ty.curley_shuffle,
+            self.general.curley_shuffle,
+        )
+    }
+
+    /// Phobos `AircraftTypeExt::ParadropDelay`, resolved the way the hook at
+    /// `0x00415A00` resolves it: the AircraftType's own nullable value, then
+    /// `[General] ParadropDelay=`, whose constructor default is the original
+    /// Overfly visit's five frames. `None` keeps the global, as an unresolvable
+    /// type does. With Phobos off the hook never runs and the answer stays five.
+    pub fn paradrop_delay_for(&self, ty: Option<&ObjectType>) -> i32 {
+        if !self.phobos() {
+            return 5;
+        }
+        ty.and_then(|ty| ty.paradrop_delay())
+            .unwrap_or(self.general.paradrop_delay)
+    }
+
+    /// Phobos `AircraftTypeExt::ParadropEndDelay`, resolved the same way; a
+    /// negative answer is the caller's `INT32_MAX` case. `None` keeps the
+    /// global, as an unresolvable type does.
+    pub fn paradrop_end_delay_for(&self, ty: Option<&ObjectType>) -> i32 {
+        if !self.phobos() {
+            return 5;
+        }
+        ty.and_then(|ty| ty.paradrop_end_delay())
+            .unwrap_or(self.general.paradrop_end_delay)
+    }
+
+    /// Phobos `GetLandingAnim` (`Ext/Techno/Hooks.cpp:2187-2237`, hooks at
+    /// original `0x4CEB59`, `0x4CEB7E` and `0x4CEC31`): an AircraftType's own
+    /// `LandingAnim` wins; otherwise `IsDropship` and `Carryall` select their
+    /// global arms, and the generic arm covers the rest. A name absent from
+    /// the `[Animations]` catalog counts as unset, so a typo falls through to
+    /// `DROPLAND`/`CARYLAND` instead of suppressing the fallback. Phobos off
+    /// plays exactly the retail mapping.
+    pub fn landing_anim_for<'a>(&'a self, ty: &'a ObjectType) -> Option<&'a str> {
+        if !self.phobos() {
+            return if ty.is_dropship() {
+                Some("DROPLAND")
+            } else if ty.category == ObjectCategory::Aircraft && ty.carryall {
+                Some("CARYLAND")
+            } else {
+                None
+            };
+        }
+        let known = |name: Option<&'a str>| name.filter(|name| self.has_anim_type(name));
+        if ty.category == ObjectCategory::Aircraft
+            && let Some(animation) = known(ty.landing_anim())
+        {
+            return Some(animation);
+        }
+        if ty.is_dropship() {
+            return Some(
+                known(self.general.default_landing_anim_dropship.as_deref()).unwrap_or("DROPLAND"),
+            );
+        }
+        if ty.category == ObjectCategory::Aircraft && ty.carryall {
+            return Some(
+                known(self.general.default_landing_anim_carryall.as_deref()).unwrap_or("CARYLAND"),
+            );
+        }
+        known(self.general.default_landing_anim.as_deref())
+    }
+
+    /// Phobos `CrashSpin.Multiplier` (hook `0x4DECBB`, `Ext/Techno/Hooks.Misc.cpp:978-999`):
+    /// 1.0 unless the type's key is active. The caller owns the Fly-only
+    /// consumer and the `<=0` skip-the-whole-spin-block semantics.
+    pub fn crash_spin_multiplier_for(&self, ty: &ObjectType) -> f32 {
+        if self.phobos() {
+            ty.crash_spin_multiplier()
+        } else {
+            1.0
+        }
+    }
+
+    /// Phobos `[General] FixRepairStepCost`: share the type's cost over the
+    /// fractional `Strength / RepairStep` step count instead of the truncated
+    /// integer one retail `0x007120D0` uses. Only while Phobos plays and the
+    /// key is on; with Phobos on and the key off,
+    /// `sim::production::repair_step_cost` still takes the hook's integer
+    /// fallback rather than retail's x87 path.
+    pub fn fix_repair_step_cost(&self) -> bool {
+        self.phobos() && self.general.fix_repair_step_cost
+    }
+
+    /// Phobos `[General] ReadyToNextMission.MovingCheck`: whether a moving
+    /// Unit or Infantry still defers its next mission. Retail always does;
+    /// with Phobos playing, the key's default `false` lets it commence in
+    /// motion and `true` restores the retail defer.
+    pub fn ready_to_next_mission_moving_check(&self) -> bool {
+        !self.phobos() || self.general.ready_to_next_mission_moving_check
+    }
+
+    /// Phobos `DamagedSpeed`, resolved the way the Drive `0x004B3DF0` / Ship
+    /// `0x006A343F` hook resolves it: the type's own value, then
+    /// `[General] DamagedSpeed`, then the stock `0.75`. Phobos off keeps the
+    /// stock multiplier even when a layer carries the keys.
+    pub fn damaged_speed_for(&self, ty: &ObjectType) -> NativeF64Bits {
+        if !self.phobos() {
+            return crate::rules::phobos_damaged_speed::DEFAULT_DAMAGED_SPEED;
+        }
+        ty.damaged_speed().unwrap_or(self.general.damaged_speed)
+    }
+
     /// Phobos `[SIDE] SuperWeaponSidebar.*PCX=` for a native side index.
     /// Missing sides have no artwork, which is valid.
-    #[cfg(feature = "phobos")]
     pub fn side_sw_sidebar_art(
         &self,
         index: i32,
@@ -718,7 +944,7 @@ impl RuleSet {
     /// `[Side] Crew=` else `AlliedCrew`/`SovietCrew`/`ThirdCrew` by array
     /// index. `Some(None)` is an explicit `none` (no crew), distinct from an
     /// unset key (caller falls back as native `SideExt::GetCrew @ 0x1002DE60`).
-    pub(crate) fn side_crew(&self, side: i32) -> Option<Option<&str>> {
+    pub fn side_crew(&self, side: i32) -> Option<Option<&str>> {
         if self.ares || side >= 3 {
             let extension = self.side_extension(side)?;
             Some(match &extension.crew {
@@ -736,7 +962,7 @@ impl RuleSet {
 
     /// `[Side] Engineer=` else global `[General] Engineer=`
     /// (`SideExt::GetEngineer @ 0x1002DEE0`).
-    pub(crate) fn side_engineer(&self, side: i32) -> Option<Option<&str>> {
+    pub fn side_engineer(&self, side: i32) -> Option<Option<&str>> {
         let extension = self.side_extension(side)?;
         Some(match &extension.engineer {
             Some(value) => value.as_deref(),
@@ -746,7 +972,7 @@ impl RuleSet {
 
     /// `[Side] Technician=` else global `[General] Technician=`
     /// (`SideExt::GetTechnician @ 0x1002E170`).
-    pub(crate) fn side_technician(&self, side: i32) -> Option<Option<&str>> {
+    pub fn side_technician(&self, side: i32) -> Option<Option<&str>> {
         if self.ares || side >= 3 {
             let extension = self.side_extension(side)?;
             Some(match &extension.technician {
@@ -760,7 +986,7 @@ impl RuleSet {
 
     /// `[Side] DefaultDisguise=` else the stock side disguise by array index
     /// (`SideExt::GetDisguise @ 0x1002DEA0`).
-    pub(crate) fn side_disguise(&self, side: i32) -> Option<Option<&str>> {
+    pub fn side_disguise(&self, side: i32) -> Option<Option<&str>> {
         if self.ares || side >= 3 {
             let extension = self.side_extension(side)?;
             Some(match &extension.default_disguise {
@@ -776,7 +1002,7 @@ impl RuleSet {
 
     /// `[Side] SurvivorDivisor=` else `Allied/Soviet/ThirdSurvivorDivisor`
     /// (`SideExt::GetSurvivorDivisor @ 0x1002E130`).
-    pub(crate) fn side_survivor_divisor(&self, side: i32) -> Option<i32> {
+    pub fn side_survivor_divisor(&self, side: i32) -> Option<i32> {
         if self.ares || side >= 3 {
             let extension = self.side_extension(side)?;
             Some(extension.survivor_divisor.unwrap_or(match side {
@@ -808,7 +1034,7 @@ impl RuleSet {
     /// `[Side] AI.BaseDefenseCounts=` else the side-index difficulty vector;
     /// a fourth or later side takes the Allied vector
     /// (`SideExt::GetBaseDefenseCounts @ 0x1002DD40`).
-    pub(crate) fn side_base_defense_counts(&self, side: i32) -> Option<&[i32]> {
+    pub fn side_base_defense_counts(&self, side: i32) -> Option<&[i32]> {
         if self.ares || side >= 3 {
             let extension = self.side_extension(side)?;
             Some(
@@ -830,7 +1056,7 @@ impl RuleSet {
     /// otherwise the side-index lists, with a fourth or later side taking the
     /// Allied pair (`SideExt::GetParaDropTypes @ 0x1002E060`,
     /// `GetParaDropNum @ 0x1002DFB0`).
-    pub(crate) fn side_paradrop(&self, side: i32) -> Option<(&[String], &[i32])> {
+    pub fn side_paradrop(&self, side: i32) -> Option<(&[String], &[i32])> {
         if self.ares || side >= 3 {
             let extension = self.side_extension(side)?;
             if let (Some(types), Some(counts)) =
@@ -854,7 +1080,7 @@ impl RuleSet {
     /// index (`none`, or PDPLANE unregistered at initialization), where
     /// `HouseTypeExt::GetParadropPlane @ 0x1001BCB0` falls back to
     /// `FindIndex("PDPLANE")` rather than cancelling the drop.
-    pub(crate) fn side_paradrop_aircraft(&self, side: i32) -> Option<&str> {
+    pub fn side_paradrop_aircraft(&self, side: i32) -> Option<&str> {
         if self.ares || side >= 3 {
             self.side_extension(side)?
                 .paradrop_aircraft
@@ -869,7 +1095,7 @@ impl RuleSet {
     /// `[General] Parachute=`/NPSE `VehicleParachute=` owner in charge.
     /// `Some(None)` is an explicit `none`, which the canopy consumer resolves
     /// to `PARACH` (`HouseTypeExt::GetParachuteAnim @ 0x1001BBC0`).
-    pub(crate) fn side_parachute_override(&self, side: i32) -> Option<Option<&str>> {
+    pub fn side_parachute_override(&self, side: i32) -> Option<Option<&str>> {
         if self.ares || side >= 3 {
             let extension = self.side_extension(side)?;
             extension
@@ -906,7 +1132,7 @@ impl RuleSet {
 
     /// `[Side] HunterSeeker=` (SideExt+0x94), the fallback UnitType of
     /// SW_HunterSeeker::Activate10072885.
-    pub(crate) fn side_hunter_seeker(&self, side: i32) -> Option<&str> {
+    pub fn side_hunter_seeker(&self, side: i32) -> Option<&str> {
         self.side_extension(side)?
             .hunter_seeker
             .as_ref()?
@@ -969,19 +1195,180 @@ impl RuleSet {
             .map(|side| side.map_or(-1, |index| i32::from(index.0)))
     }
 
-    /// The country's `UIName=` string-table key, then its plain `Name=`.
-    /// Callers resolve the key through the CSF table; the plain name is the
-    /// fallback when there is no key or the key is missing from the table.
+    /// The country's localized and plain names. When a house needs a
+    /// distinct slot, keep its internal suffix out of display fallbacks.
     pub fn country_display_name_sources(&self, id: &str) -> (Option<&str>, Option<&str>) {
-        match self.country_rules(id) {
-            Some(rules) => (rules.ui_name.as_deref(), rules.name.as_deref()),
-            None => (None, None),
-        }
+        let Some(rules) = self.country_rules(id) else {
+            return (None, None);
+        };
+        let plain = rules.name.as_deref().or_else(|| {
+            if id.contains('\0') {
+                self.country_name(self.country_index(id)?)
+            } else {
+                None
+            }
+        });
+        (rules.ui_name.as_deref(), plain)
     }
 
     /// Case-insensitive country lookup (gamemd parity), exact key first.
     pub(super) fn country_rules(&self, id: &str) -> Option<&CountryRules> {
         let index = self.country_index(id)?;
-        self.countries.get(self.country_name(index)?)
+        self.countries.get(self.country_key(index)?)
+    }
+}
+
+#[cfg(all(test, tests_rules_o_z))]
+mod tests {
+    use crate::rules::ini_parser::IniFile;
+
+    use super::*;
+
+    fn landing_rules(audio_visual: &str, typed_extra: &str) -> RuleSet {
+        RuleSet::from_ini(&IniFile::from_str(&format!(
+            "[AudioVisual]\n{audio_visual}\
+             [AircraftTypes]\n0=PLAIN\n1=DROP\n2=CARRY\n3=TYPED\n\
+             [VehicleTypes]\n0=GROUND\n\
+             [Animations]\n0=GENLAND\n1=DROPGEN\n2=CARRYGEN\n3=TYPELAND\n4=VEHLAND\n\
+             [PLAIN]\nStrength=100\n\
+             [DROP]\nStrength=100\nIsDropship=yes\n\
+             [CARRY]\nStrength=100\nCarryall=yes\n\
+             [TYPED]\nStrength=100\nIsDropship=yes\n{typed_extra}\
+             [GROUND]\nStrength=100\nLandingAnim=VEHLAND\n"
+        )))
+        .expect("landing rules")
+    }
+
+    fn animation<'a>(rules: &'a RuleSet, id: &str) -> Option<&'a str> {
+        rules.landing_anim_for(rules.object(id).expect(id))
+    }
+
+    /// ReadAudioVisual runs independently of `[General]`; a file with only
+    /// `[AudioVisual]` must still carry its landing keys.
+    #[test]
+    fn audio_visual_landing_keys_read_without_general_section() {
+        let ini = IniFile::from_str(
+            "[AudioVisual]\nDefaultLandingAnim=GENLAND\nDefaultLandingAnim.Dropship=DROPGEN\n",
+        );
+        let audio = ini.section_or_empty("AudioVisual");
+        assert!(audio.is_present("DefaultLandingAnim"));
+        assert!(audio.is_present("DefaultLandingAnim.Dropship"));
+        assert_eq!(audio.raw_value("DefaultLandingAnim"), Some("GENLAND"));
+        let general = crate::rules::ruleset::general::GeneralRules::from_ini(&ini);
+        assert_eq!(general.default_landing_anim.as_deref(), Some("GENLAND"));
+        assert_eq!(
+            general.default_landing_anim_dropship.as_deref(),
+            Some("DROPGEN")
+        );
+    }
+
+    /// With no Phobos key, the retail DROPLAND/CARYLAND mapping is unchanged.
+    #[test]
+    fn retail_landing_animations_stay_when_phobos_is_off() {
+        let rules = landing_rules("", "");
+        assert!(!rules.phobos());
+        assert_eq!(animation(&rules, "PLAIN"), None);
+        assert_eq!(animation(&rules, "DROP"), Some("DROPLAND"));
+        assert_eq!(animation(&rules, "CARRY"), Some("CARYLAND"));
+        assert_eq!(animation(&rules, "TYPED"), Some("DROPLAND"));
+    }
+
+    /// A type key wins over every global arm; otherwise dropship and carryall
+    /// select their own global defaults and the generic key covers the rest.
+    #[test]
+    fn custom_landing_animations_follow_type_then_specific_global() {
+        let rules = landing_rules(
+            "DefaultLandingAnim=GENLAND\n\
+             DefaultLandingAnim.Dropship=DROPGEN\n\
+             DefaultLandingAnim.Carryall=CARRYGEN\n",
+            "LandingAnim=TYPELAND\n",
+        );
+        assert!(rules.phobos());
+        assert_eq!(
+            rules.general.default_landing_anim.as_deref(),
+            Some("GENLAND")
+        );
+        assert_eq!(
+            rules.general.default_landing_anim_dropship.as_deref(),
+            Some("DROPGEN")
+        );
+        assert_eq!(animation(&rules, "TYPED"), Some("TYPELAND"));
+        assert_eq!(animation(&rules, "DROP"), Some("DROPGEN"));
+        assert_eq!(animation(&rules, "CARRY"), Some("CARRYGEN"));
+        assert_eq!(animation(&rules, "PLAIN"), Some("GENLAND"));
+        assert_eq!(
+            animation(&rules, "GROUND"),
+            Some("GENLAND"),
+            "a VehicleType LandingAnim is ignored, as Phobos reads AircraftType only"
+        );
+    }
+
+    /// A name absent from the `[Animations]` catalog counts as unset: it must
+    /// not suppress the stock `DROPLAND`/`CARYLAND` fallback.
+    #[test]
+    fn unknown_landing_names_fall_through_to_the_stock_arms() {
+        let rules = landing_rules(
+            "DefaultLandingAnim=TYPO\n\
+             DefaultLandingAnim.Dropship=TYPO\n\
+             DefaultLandingAnim.Carryall=TYPO\n",
+            "LandingAnim=TYPO\n",
+        );
+        assert!(rules.phobos());
+        assert_eq!(animation(&rules, "PLAIN"), None);
+        assert_eq!(animation(&rules, "DROP"), Some("DROPLAND"));
+        assert_eq!(animation(&rules, "CARRY"), Some("CARYLAND"));
+        assert_eq!(
+            animation(&rules, "TYPED"),
+            Some("DROPLAND"),
+            "an unknown type key leaves the dropship arm"
+        );
+    }
+
+    /// `<default>`/`none` clear the nullable keys; the generic key's
+    /// `<default>` keeps the constructor's unset value.
+    #[test]
+    fn landing_names_clear_on_default_and_none() {
+        let rules = landing_rules(
+            "DefaultLandingAnim=<default>\n\
+             DefaultLandingAnim.Dropship=none\n\
+             DefaultLandingAnim.Carryall=<none>\n",
+            "LandingAnim=<default>\n",
+        );
+        assert_eq!(animation(&rules, "PLAIN"), None);
+        assert_eq!(animation(&rules, "DROP"), Some("DROPLAND"));
+        assert_eq!(animation(&rules, "CARRY"), Some("CARYLAND"));
+        assert_eq!(animation(&rules, "TYPED"), Some("DROPLAND"));
+    }
+
+    /// `[General] Phobos=no` keeps the keys dormant: the type key and the
+    /// global arms all fall back to the retail mapping.
+    #[test]
+    fn master_switch_off_keeps_retail_with_custom_landing_keys() {
+        let rules = RuleSet::from_ini(&IniFile::from_str(
+            "[General]\nPhobos=no\n\
+             [AudioVisual]\nDefaultLandingAnim=GENLAND\n\
+             DefaultLandingAnim.Dropship=DROPGEN\n\
+             [AircraftTypes]\n0=PLAIN\n1=TYPED\n\
+             [PLAIN]\nStrength=100\n\
+             [TYPED]\nStrength=100\nIsDropship=yes\nLandingAnim=TYPELAND\n",
+        ))
+        .expect("switch-off rules");
+        assert!(!rules.phobos());
+        assert_eq!(animation(&rules, "PLAIN"), None);
+        assert_eq!(animation(&rules, "TYPED"), Some("DROPLAND"));
+    }
+
+    /// Westwood INI stores no empty value, so an empty key is absent: the
+    /// generic arm stays off and the untouched specific arms keep retail.
+    #[test]
+    fn empty_global_landing_animation_keys_are_absent() {
+        let rules = landing_rules("DefaultLandingAnim=\nDefaultLandingAnim.Dropship=\n", "");
+        assert_eq!(animation(&rules, "PLAIN"), None);
+        assert_eq!(animation(&rules, "DROP"), Some("DROPLAND"));
+        assert_eq!(
+            animation(&rules, "CARRY"),
+            Some("CARYLAND"),
+            "an untouched carryall arm keeps its retail default"
+        );
     }
 }

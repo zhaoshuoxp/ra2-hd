@@ -27,11 +27,28 @@ pub(crate) fn body_palette_light(
     )
 }
 
+/// The cell a body draw reads its light at: the one under `drawn`, a
+/// smoothed body's displayed point, else `own`, the object's own cell. See
+/// [`body_extra_light_at`] for why a smoothed body reads where it is drawn.
+pub(crate) fn body_light_cell(
+    own: (u16, u16),
+    drawn: Option<crate::sim::components::DriveCoord>,
+) -> (u16, u16) {
+    drawn.map_or(own, |at| {
+        (
+            crate::util::lepton::lepton_to_cell_packed(at.x) as u16,
+            crate::util::lepton::lepton_to_cell_packed(at.y) as u16,
+        )
+    })
+}
+
 /// The light a Techno's body draw adds to its cell's intensity:
 /// UnitClass::DrawIt's bridge/side-cell arm and ExtraUnitLight=,
 /// InfantryClass::DrawIt's side/height arm and ExtraInfantryLight=
 /// (`0x00518F90`), [`aircraft_extra_light`]
-/// for an aircraft, and none for a building's voxel turret.
+/// for an aircraft, and none for a building's voxel turret. It reads the
+/// map at the object's own points; [`body_extra_light_at`] reads it where a
+/// smoothed body is drawn.
 ///
 /// The caller supplies its frame's isolated query; drawing never stamps the
 /// simulation's shared fallback Cell. Native controls: tools/unit_light.json.
@@ -43,7 +60,26 @@ pub(crate) fn body_extra_light(
     sim: &Simulation,
     cells: Option<&NativeCellQuery<'_>>,
 ) -> i32 {
+    body_extra_light_at(entity, None, rules, sim, cells)
+}
+
+/// [`body_extra_light`] for a body drawn at `drawn`, a smoothed frame's
+/// displayed point (`UnitMotion::world_coord`). gamemd draws a body at its
+/// Location and reads the map there: Unit DrawIt takes that Location's cell
+/// (vt+0x1B8 at `0x0073CF26`), its height above the ground (GetHeight
+/// vt+0x1C8 at `0x0073CF74`) and looks up its world point (`0x0073CFA0`).
+/// Smoothing draws a body between its ticks, so every read here takes the
+/// drawn point instead, its height too ([`body_light_height`]). `None`
+/// reads at the object's own points, as [`body_extra_light`] does.
+pub(crate) fn body_extra_light_at(
+    entity: &crate::app::presentation::frame::ObjectRecord,
+    drawn: Option<crate::sim::components::DriveCoord>,
+    rules: &RuleSet,
+    sim: &Simulation,
+    cells: Option<&NativeCellQuery<'_>>,
+) -> i32 {
     use crate::map::entities::EntityCategory;
+    let height = body_light_height(entity, drawn, cells);
     match entity.category() {
         EntityCategory::Unit => {
             use crate::map::bridge_facts::{
@@ -59,6 +95,8 @@ pub(crate) fn body_extra_light(
                 // native draw still adds ExtraUnitLight.
                 return phobos_jumpjet_level_intensity(
                     entity,
+                    drawn,
+                    height,
                     sim,
                     cells,
                     rules.general.jumpjet_level_light_multiplier,
@@ -71,7 +109,7 @@ pub(crate) fn body_extra_light(
             // Unit73CF1D retains Object41BEA0's packed cell before the
             // GetHeight73CF74 and world-coordinate lookup73CFA0. Keep the
             // two query forms distinct, including their signed narrowing.
-            let location = entity.hud.location;
+            let location = drawn.unwrap_or(entity.hud.location);
             let (x, y) = (location.x, location.y);
             let packed = (
                 crate::util::lepton::lepton_to_cell_packed(x),
@@ -81,7 +119,6 @@ pub(crate) fn body_extra_light(
             let flags = cells.flags(current);
             // Only a structural bridge cell reads the height.
             let above_deck = || {
-                let height = entity.place.flight_height;
                 if entity.on_bridge() {
                     height >= 0
                 } else if let Some(deck) = ground_pose::corrected_deck_z(cells.terrain(), current) {
@@ -120,7 +157,7 @@ pub(crate) fn body_extra_light(
             if cells.flags(draw_cell) & BRIDGE_FLAG_EXTRA_SIDE != 0
                 && !air_movement::object_flight_predicate(
                     entity.lifecycle.cell_marked(),
-                    || entity.place.flight_height,
+                    || height,
                     true,
                 )
             {
@@ -142,6 +179,8 @@ pub(crate) fn body_extra_light(
                 // top scalar at the physical Location cell.
                 return phobos_jumpjet_level_intensity(
                     entity,
+                    drawn,
+                    height,
                     sim,
                     cells,
                     rules.general.jumpjet_level_light_multiplier,
@@ -154,7 +193,7 @@ pub(crate) fn body_extra_light(
             // Infantry DrawIt51933B..5193C5: OnBridge bypasses the side
             // test. Map565730 reads the physical world-coordinate Cell,
             // independently of the navigation Cell's top intensity.
-            let location = entity.hud.location;
+            let location = drawn.unwrap_or(entity.hud.location);
             let side = !entity.on_bridge()
                 && cells.flags(cells.lookup_world(location.x, location.y)) & BRIDGE_FLAG_EXTRA_SIDE
                     != 0;
@@ -169,7 +208,6 @@ pub(crate) fn body_extra_light(
                 //OnBridge deck. Signed height/208 truncates toward zero;
                 //an ordinary deck height0 adds no Level. The shared weather
                 //owner selects Ion, Dominator, Nuke fade-in, then Normal.
-                let height = entity.place.flight_height;
                 let level = sim
                     .session()
                     .lighting()
@@ -194,7 +232,7 @@ pub(crate) fn body_extra_light(
             let level = phobos_aircraft_level(sim);
             let level_intensity = phobos_level_intensity(
                 level,
-                entity.place.flight_height,
+                height,
                 0,
                 rules.general.aircraft_level_light_multiplier,
             );
@@ -205,11 +243,34 @@ pub(crate) fn body_extra_light(
         }
         EntityCategory::Aircraft => aircraft_extra_light(
             rules.general.extra_aircraft_light,
-            entity.place.flight_height,
+            height,
             crate::sim::superweapon::lightning_storm::raging(sim.lightning_storm()),
             &sim.session().lighting(),
         ),
         _ => 0,
+    }
+}
+
+/// The height above the ground a body's light reads: GetHeight
+/// (`0x005F5F40`, the Location less the ground and an OnBridge deck) at
+/// `drawn`, else the object's own. A body its tick has on the ground stays
+/// there: its drawn point runs straight between two ticks' points, which
+/// across a ramp's edge can sit a few leptons off the ground (the SHP draw's
+/// `ShpPlacement` keeps a ground foot on the floor for the same reason).
+fn body_light_height(
+    entity: &crate::app::presentation::frame::ObjectRecord,
+    drawn: Option<crate::sim::components::DriveCoord>,
+    cells: Option<&NativeCellQuery<'_>>,
+) -> i32 {
+    match (drawn, cells) {
+        (Some(point), Some(_)) if entity.place.flight_height != 0 => {
+            crate::sim::movement::air_movement::object_height_in_query(
+                point,
+                entity.on_bridge(),
+                cells,
+            )
+        }
+        _ => entity.place.flight_height,
     }
 }
 
@@ -245,9 +306,12 @@ fn phobos_level_intensity(level: i32, height: i32, bridge_height: i32, multiplie
 
 /// `GetJumpjetIntensity` (`Hooks.Tint.cpp` 29-45): the scenario's active
 /// profile level, the bridge test's four-level bonus, and the truncated
-/// height term. The cell term is supplied by the caller's palette top scalar.
+/// term of `height`, the height above the ground. The cell term is supplied
+/// by the caller's palette top scalar.
 fn phobos_jumpjet_level_intensity(
     unit: &crate::app::presentation::frame::ObjectRecord,
+    drawn: Option<crate::sim::components::DriveCoord>,
+    height: i32,
     sim: &Simulation,
     cells: Option<&NativeCellQuery<'_>>,
     multiplier: f64,
@@ -258,13 +322,12 @@ fn phobos_jumpjet_level_intensity(
             .profile(sim.lighting_cell_profile())
             .level_units,
     );
-    let bridge_height = if cells.is_some_and(|cells| phobos_is_on_bridge(unit, cells)) {
+    let bridge_height = if cells.is_some_and(|cells| phobos_is_on_bridge(unit, drawn, cells)) {
         crate::util::lepton::BRIDGE_DECK_HEIGHT_LEVELS
     } else {
         0
     };
-    let level_intensity =
-        phobos_level_intensity(level, unit.place.flight_height, bridge_height, multiplier);
+    let level_intensity = phobos_level_intensity(level, height, bridge_height, multiplier);
     level_intensity.wrapping_add(bridge_height.wrapping_mul(level))
 }
 
@@ -401,7 +464,6 @@ fn rgb565_word([red, green, blue]: [u8; 3]) -> u16 {
 
 /// `TechnoExt::ApplyCustomTintValues`'s viewer bucket: the owner's own draw
 /// takes Owner, an ally's Allies and anyone else's Enemies.
-#[cfg(feature = "phobos")]
 fn tint_bucket(
     owner: crate::sim::intern::InternedId,
     viewer: Option<crate::sim::intern::InternedId>,
@@ -428,37 +490,28 @@ pub(crate) fn shield_tint(
     simulation: &Simulation,
     rules: &RuleSet,
 ) -> (u16, i32) {
-    #[cfg(feature = "phobos")]
-    {
-        let Some(shield) = entity.shield().filter(|shield| shield.is_active()) else {
-            return (0, 0);
-        };
-        let Some(shield_type) = rules.shield_type(shield.type_name()) else {
-            return (0, 0);
-        };
-        if !shield_type.has_tint() {
-            return (0, 0);
-        }
-        let bucket = viewer_bucket(entity, simulation);
-        if !shield_type.tint_visible_to_houses().contains(bucket) {
-            return (0, 0);
-        }
-        let word = shield_type
-            .tint_color()
-            .map_or(0, |(red, green, blue)| rgb565_word([red, green, blue]));
-        let intensity = (shield_type.tint_intensity() * 1000.0) as i32;
-        (word, intensity)
+    let Some(shield) = entity.shield().filter(|shield| shield.is_active()) else {
+        return (0, 0);
+    };
+    let Some(shield_type) = rules.shield_type(shield.type_name()) else {
+        return (0, 0);
+    };
+    if !shield_type.has_tint() {
+        return (0, 0);
     }
-    #[cfg(not(feature = "phobos"))]
-    {
-        let _ = (entity, simulation, rules);
-        (0, 0)
+    let bucket = viewer_bucket(entity, simulation);
+    if !shield_type.tint_visible_to_houses().contains(bucket) {
+        return (0, 0);
     }
+    let word = shield_type
+        .tint_color()
+        .map_or(0, |(red, green, blue)| rgb565_word([red, green, blue]));
+    let intensity = (shield_type.tint_intensity() * 1000.0) as i32;
+    (word, intensity)
 }
 
 /// `ApplyCustomTintValues`'s viewer bucket: the current player sees its own
 /// objects as Owner, an ally's as Allies and anyone else's as Enemies.
-#[cfg(feature = "phobos")]
 fn viewer_bucket(
     entity: &crate::app::presentation::frame::ObjectRecord,
     simulation: &Simulation,
@@ -492,7 +545,6 @@ fn viewer_bucket(
 /// the owner's custom tint to an owner-attached animation; building slot anims
 /// already take it, ordinary attached anims (AttachEffect and parachutes) do
 /// not yet.
-#[cfg(feature = "phobos")]
 pub(crate) fn attach_effect_tint(
     entity: &crate::app::presentation::frame::ObjectRecord,
     simulation: &Simulation,
@@ -571,7 +623,6 @@ pub(crate) fn custom_tint(
     rules: &RuleSet,
 ) -> (u16, i32) {
     let base = shield_tint(entity, simulation, rules);
-    #[cfg(feature = "phobos")]
     let base = {
         let (effect_word, effect_intensity) = attach_effect_tint(entity, simulation, rules);
         (base.0 | effect_word, base.1 + effect_intensity)
@@ -675,26 +726,24 @@ pub(crate) fn techno_effect_light_without_tint(
     )
 }
 
-/// The Unit whose `DeployAnim` is `anim`, when Phobos' `AnimClass_Draw_TintColor`
-/// (`0x423420`) would take its Unit branch. `pUnit->DeployAnim == pThis` is
-/// the identity check; a Unit's ordinary owned anim is not enough.
+/// The Unit whose retained deployment animation is `anim`, when Phobos
+/// applies vehicle tinting and deployment lighting to the animation instead
+/// of ordinary animation lighting. An ordinary owned animation on the same
+/// vehicle does not qualify.
 pub(crate) fn phobos_deploying_anim_unit<'a>(
     anim: &crate::sim::anim_class::AnimObject,
     frame: &'a crate::app::presentation::frame::PresentationFrame,
-    sim: &Simulation,
     rules: &RuleSet,
 ) -> Option<&'a crate::app::presentation::frame::ObjectRecord> {
     if !rules.phobos() {
         return None;
     }
     let owner = anim.owner_entity()?;
-    let unit = sim.entities().get(owner)?;
-    if unit.category() != crate::map::entities::EntityCategory::Unit
-        || unit.deploy_anim() != Some(anim.stable_id())
-    {
+    if frame.deploy_animation(owner) != Some(anim.stable_id()) {
         return None;
     }
-    frame.object(owner)
+    let unit = frame.object(owner)?;
+    (unit.category() == crate::map::entities::EntityCategory::Unit).then_some(unit)
 }
 
 /// `GetDeployingAnimIntensity` (`Hooks.Tint.cpp`): a deployment animation
@@ -754,6 +803,8 @@ fn deploying_anim_intensity(
     if is_jumpjet_locomotor(unit) {
         phobos_jumpjet_level_intensity(
             unit,
+            None,
+            unit.place.flight_height,
             sim,
             cells,
             rules.general.jumpjet_level_light_multiplier,
@@ -798,10 +849,11 @@ fn unit_cell_intensity(
 /// the west neighbour direction 6.
 fn phobos_is_on_bridge(
     unit: &crate::app::presentation::frame::ObjectRecord,
+    drawn: Option<crate::sim::components::DriveCoord>,
     cells: &NativeCellQuery<'_>,
 ) -> bool {
     use crate::map::bridge_facts::{BRIDGE_FLAG_DIRECTION_ZERO, BRIDGE_FLAG_STRUCTURAL};
-    let location = unit.hud.get_coords;
+    let location = drawn.unwrap_or(unit.hud.get_coords);
     let own = cells.lookup_world(location.x, location.y);
     let own_flags = cells.flags(own);
     let contains_bridge = own_flags & BRIDGE_FLAG_STRUCTURAL != 0;
@@ -1311,11 +1363,12 @@ fn airstrike_colour_word(
 }
 
 use crate::sim::light_sources::{LightingEvent, PaletteUpdate};
+use crate::sim::radiation::RadSiteId;
 use crate::sim::scenario_session::ScenarioLightingState;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone)]
-pub(crate) struct MatchLighting {
+pub struct MatchLighting {
     grid: CellLightGrid,
     config: LightingConfig,
     /// Replica of the simulation's building light sources
@@ -1324,8 +1377,9 @@ pub(crate) struct MatchLighting {
     /// [`Self::install`] and [`Self::refresh`] re-derive it from the simulation
     /// and relight only what differs.
     buildings: BTreeMap<u64, PointLight>,
-    /// Replica of the simulation's radiation light sites, kept like `buildings`.
-    radiation: BTreeMap<(u16, u16), PointLight>,
+    /// Replica of the simulation's radiation light sites, kept like `buildings`
+    /// but keyed by site identity: Phobos can hold several sites on one center.
+    radiation: BTreeMap<RadSiteId, PointLight>,
     profile: CellRelightProfile,
     /// The scenario lighting state (`ScenarioSession::lighting`) as the last
     /// global relight or [`Self::refresh`] applied it. Writes that refresh no
@@ -1367,19 +1421,19 @@ impl Default for MatchLighting {
 }
 
 impl MatchLighting {
-    pub(crate) fn saved_config(&self) -> &LightingConfig {
+    pub fn saved_config(&self) -> &LightingConfig {
         &self.config
     }
 
-    pub(crate) fn grid(&self) -> &CellLightGrid {
+    pub fn grid(&self) -> &CellLightGrid {
         &self.grid
     }
 
-    pub(crate) fn anim_intensities(&self) -> &BTreeMap<u64, i32> {
+    pub fn anim_intensities(&self) -> &BTreeMap<u64, i32> {
         &self.anim_intensities
     }
 
-    pub(crate) fn restore_anim_intensities(&mut self, saved: Vec<(u64, i32)>) {
+    pub fn restore_anim_intensities(&mut self, saved: Vec<(u64, i32)>) {
         self.anim_intensities = saved.into_iter().collect();
     }
 
@@ -1387,7 +1441,7 @@ impl MatchLighting {
     /// precede ordinary event publication. Replay that pending prefix into a
     /// temporary copy of this owner, leaving live state and the queue alone.
     /// AnimSave4253B0 -> AbstractSave410320 retains FC in the raw object.
-    pub(crate) fn saved_at(
+    pub fn saved_at(
         mut self,
         sim: &Simulation,
     ) -> (lighting::SavedCellLighting, Vec<(u64, i32)>) {
@@ -1403,7 +1457,7 @@ impl MatchLighting {
         (cells, anims)
     }
 
-    pub(crate) fn install(
+    pub fn install(
         &mut self,
         mut grid: CellLightGrid,
         config: LightingConfig,
@@ -1465,9 +1519,9 @@ impl MatchLighting {
     /// Replay native source/global ordering before a draw. Source changes can
     /// coalesce only between global operations or retained Anim reads; their dirty-area union
     /// survives even if the source registry returns to identical final values.
-    pub(crate) fn apply_events(&mut self, terrain: &ResolvedTerrainGrid, events: &[LightingEvent]) {
+    pub fn apply_events(&mut self, terrain: &ResolvedTerrainGrid, events: &[LightingEvent]) {
         let mut dirty = BTreeSet::new();
-        let mut rad_centers: Vec<(u16, u16)> = Vec::new();
+        let mut rad_sites: Vec<(RadSiteId, (u16, u16))> = Vec::new();
         for event in events {
             match event {
                 LightingEvent::RetainAnimIntensity { anim, cell } => {
@@ -1488,14 +1542,18 @@ impl MatchLighting {
                     self.queue_area(old.as_ref(), self.detail_level, &mut dirty);
                     self.queue_area(source.as_ref(), self.detail_level, &mut dirty);
                 }
-                LightingEvent::Radiation { center, source } => {
+                LightingEvent::Radiation {
+                    site,
+                    center,
+                    source,
+                } => {
                     let old = match source {
-                        Some(source) => self.radiation.insert(*center, source.clone()),
-                        None => self.radiation.remove(center),
+                        Some(source) => self.radiation.insert(*site, source.clone()),
+                        None => self.radiation.remove(site),
                     };
                     self.queue_area(old.as_ref(), 2, &mut dirty);
                     self.queue_area(source.as_ref(), 2, &mut dirty);
-                    rad_centers.push(*center);
+                    rad_sites.push((*site, *center));
                 }
                 LightingEvent::CellLevels { cells } => {
                     self.commit_source_cells(terrain, &mut dirty);
@@ -1545,10 +1603,11 @@ impl MatchLighting {
         // A radiation site's light is the only app input a mod's type can
         // recolor, so report what the grid actually holds once the frame's
         // area is committed.
-        for center in rad_centers {
-            let source = self.radiation.get(&center);
+        for (site, center) in rad_sites {
+            let source = self.radiation.get(&site);
             log::debug!(
-                "lighting radiation {:?}: source={:?} cell={:?}",
+                "lighting radiation {:?} at {:?}: source={:?} cell={:?}",
+                site,
                 center,
                 source.map(|source| (source.tint, source.intensity)),
                 self.grid.tint_at(center),
@@ -1606,7 +1665,7 @@ impl MatchLighting {
     /// the scenario lighting from the simulation, relight what differs, then
     /// follow the detail option. Match frames never call this
     /// ([`Self::after_pass`]).
-    pub(crate) fn refresh(
+    pub fn refresh(
         &mut self,
         terrain: &ResolvedTerrainGrid,
         sim: &Simulation,
@@ -1629,17 +1688,23 @@ impl MatchLighting {
                 });
             }
         }
-        for center in self
+        for site in self
             .radiation
             .keys()
             .chain(radiation.keys())
             .copied()
             .collect::<BTreeSet<_>>()
         {
-            if self.radiation.get(&center) != radiation.get(&center) {
+            if self.radiation.get(&site) != radiation.get(&site) {
+                let center = sim
+                    .radiation()
+                    .sites()
+                    .find(|site_record| site_record.id() == site)
+                    .map_or((0, 0), |site_record| site_record.center());
                 events.push(LightingEvent::Radiation {
+                    site,
                     center,
-                    source: radiation.get(&center).cloned(),
+                    source: radiation.get(&site).cloned(),
                 });
             }
         }
@@ -1684,7 +1749,7 @@ impl MatchLighting {
     /// The detail option: Display4AE450 ->545000 destroys only Cell Converts.
     /// The synchronous native iterator resample preserves ColorSchemes and
     /// every already copied Anim+FC.
-    pub(crate) fn set_detail_level(
+    pub fn set_detail_level(
         &mut self,
         terrain: &ResolvedTerrainGrid,
         sim: &Simulation,
@@ -1723,7 +1788,7 @@ impl MatchLighting {
     /// ClearScene539760 restores normal mode without replacing its RGB.
     /// The process value is projected on a clone, including pending writes;
     /// failed preparation cannot mutate outgoing Cells, events or Converts.
-    pub(crate) fn normal_scheme_for_user_load(
+    pub fn normal_scheme_for_user_load(
         &self,
         outgoing: Option<&Simulation>,
         incoming_theater: &str,
@@ -1743,7 +1808,7 @@ impl MatchLighting {
 
 /// Only incoming allocated Cell value authority is admitted. Native CellSave
 /// retains104/108/10A; pointers and outgoing palette history are separate.
-pub(crate) fn validate_saved_lighting(
+pub fn validate_saved_lighting(
     saved: &lighting::SavedCellLighting,
     sim: &Simulation,
 ) -> Result<(), crate::sim::snapshot::saved_local_view::SavedLocalViewError> {
@@ -1766,12 +1831,12 @@ pub(crate) fn validate_saved_lighting(
     Ok(())
 }
 
-fn source_maps(sim: &Simulation) -> (BTreeMap<u64, PointLight>, BTreeMap<(u16, u16), PointLight>) {
+fn source_maps(sim: &Simulation) -> (BTreeMap<u64, PointLight>, BTreeMap<RadSiteId, PointLight>) {
     (
         sim.lighting_sources().buildings().clone(),
         sim.radiation()
             .sites()
-            .filter_map(|site| site.light_source().map(|source| (site.center(), source)))
+            .filter_map(|site| site.light_source().map(|source| (site.id(), source)))
             .collect(),
     )
 }
@@ -1800,16 +1865,16 @@ fn scenario_profile(
 /// Fully-derived render-facing lighting view. The simulation owns only the
 /// scenario controller and source inputs; the per-cell grid remains app state.
 #[derive(Debug, PartialEq)]
-pub(crate) struct DerivedLightingView {
+pub struct DerivedLightingView {
     pub(crate) profile: CellRelightProfile,
     pub(crate) alternate_rgb: Option<[i32; 3]>,
     pub(crate) constructor_rgb: Option<[i32; 3]>,
-    pub(crate) point_lights: Vec<PointLight>,
+    pub point_lights: Vec<PointLight>,
     pub(crate) detail_level: u32,
 }
 
 /// Derive the complete visible lighting input from one committed world view.
-pub(crate) fn derive_lighting_view(
+pub fn derive_lighting_view(
     lighting_config: &LightingConfig,
     simulation: Option<&Simulation>,
     detail_level: u32,
@@ -1863,7 +1928,7 @@ pub(crate) fn build_lighting_grid_from_view(
 
 /// Rebuild transient app lighting from the selected scenario profile plus the
 /// current live building and radiation sources.
-pub(crate) fn rebuild_lighting_grid_from_sim(
+pub fn rebuild_lighting_grid_from_sim(
     resolved_terrain: &ResolvedTerrainGrid,
     lighting_config: &LightingConfig,
     simulation: Option<&Simulation>,

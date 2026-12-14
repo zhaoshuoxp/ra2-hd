@@ -88,7 +88,7 @@ pub enum CommandDispatchMode {
 impl CommandDispatchMode {
     /// Execute_DoList `0x0064C579..0x0064C5A9`: a network game consumes a
     /// late event without executing it, except FRAMEINFO.
-    pub(crate) fn skips_late(self, opcode: Option<u8>) -> bool {
+    pub fn skips_late(self, opcode: Option<u8>) -> bool {
         self == Self::Network && opcode != Some(FRAMEINFO_EVENT_OPCODE)
     }
 }
@@ -549,7 +549,7 @@ impl<T: DoListEvent, const CAPACITY: usize> DoList<T, CAPACITY> {
                     }
                     Some(PAGE_USER_OPCODE) => {}
                     Some(OPTIONS_OPCODE) if !house.current_player => {}
-                    Some(MEGAMISSION_OPCODE) => {
+                    Some(MEGAMISSION_OPCODE | crate::sim::command::MoveTogetherRecord::OPCODE) => {
                         if stage_megamission(&mut staged, entry, stage_capacity) {
                             staged_late.push(is_late);
                         } else {
@@ -613,7 +613,7 @@ impl<T: DoListEvent, const CAPACITY: usize> DoList<T, CAPACITY> {
     }
 }
 
-#[cfg(all(test, tests_sim_c_g))]
+#[cfg(all(test, tests_sim_world))]
 mod tests {
     use super::*;
     use std::convert::Infallible;

@@ -12,15 +12,10 @@
 //! search and "分散" assignment are convenience heuristics whose balance has
 //! not been considered for networked play.
 
-use crate::app::PlatformState;
-use crate::app::diagnostics::state::DiagnosticsState;
-use crate::app::frontend::state::FrontendState;
-use crate::app::input::commands::{preferred_local_owner_name, schedule_command};
+use crate::app::input::commands::CommandBus;
 use crate::app::input::dispatch::selected_stable_ids_in_order;
-use crate::app::match_runtime::state::MatchState;
-use crate::app::persistence::options_profile::RetailOptionsProfile;
-use crate::app::renderer_state::RendererState;
-use crate::app::strings::Strings;
+use crate::app::input::state::MatchInputState;
+use crate::app::match_runtime::session::SessionMode;
 use crate::app::ui_sound::UiSounds;
 use crate::map::entities::EntityCategory;
 use crate::rules::object_type::ObjectType;
@@ -90,9 +85,9 @@ fn surface_selection(sim: &Simulation, rules: &RuleSet, selected: &[u64]) -> Vec
     selected
         .iter()
         .filter_map(|&id| {
-            let entity = sim.entities().get(id)?;
-            if !entity.is_alive()
-                || entity.death.is_dying()
+            let (entity, core) = sim.entities().get_with_core(id)?;
+            if !core.is_alive()
+                || core.status().is_dying()
                 || entity.category() == EntityCategory::Structure
                 || entity.movement_layer_or_ground()
                     == crate::sim::movement::locomotor::MovementLayer::Air
@@ -203,8 +198,12 @@ struct ReactorTarget {
 /// be fed.
 fn nearby_reactors(sim: &Simulation, rules: &RuleSet, actors: &[Actor]) -> Vec<ReactorTarget> {
     let mut out = Vec::new();
-    for entity in sim.entities().values_of_category(EntityCategory::Structure) {
-        if !entity.is_alive() || entity.death.is_dying() {
+    for (_, entity, core) in sim
+        .entities()
+        .iter_with_core()
+        .filter(|&(_, entity, _)| entity.category() == EntityCategory::Structure)
+    {
+        if !core.is_alive() || core.status().is_dying() {
             continue;
         }
         let Some(object) = object_of(sim, entity, rules) else {
@@ -297,8 +296,12 @@ fn nearby_targets(
     admit: impl Fn(&GameEntity, &ObjectType) -> bool,
 ) -> Vec<Target> {
     let mut out = Vec::new();
-    for entity in sim.entities().values_of_category(EntityCategory::Structure) {
-        if !entity.is_alive() || entity.death.is_dying() {
+    for (_, entity, core) in sim
+        .entities()
+        .iter_with_core()
+        .filter(|&(_, entity, _)| entity.category() == EntityCategory::Structure)
+    {
+        if !core.is_alive() || core.status().is_dying() {
             continue;
         }
         let Some(object) = object_of(sim, entity, rules) else {
@@ -493,11 +496,10 @@ fn plan_mode(sim: &Simulation, rules: &RuleSet, actors: &[Actor], mode: SmartMod
             // Exclude the actors from the candidate set *before* spreading so
             // the nearest eligible object can actually be picked.
             let mut targets: Vec<Target> = Vec::new();
-            for entity in sim.entities().values() {
-                if !entity.is_alive() || entity.death.is_dying() {
+            for (id, entity, core) in sim.entities().iter_with_core() {
+                if !core.is_alive() || core.status().is_dying() {
                     continue;
                 }
-                let id = entity.stable_id();
                 if actors.iter().any(|actor| actor.id == id) {
                     continue;
                 }
@@ -623,26 +625,20 @@ fn plan_mode(sim: &Simulation, rules: &RuleSet, actors: &[Actor], mode: SmartMod
 
 /// The Ctrl+D press. Single-player only; resolves one mode from the whole
 /// selection and schedules its orders with the shared unified feedback line.
-pub(crate) fn hotkey_pressed(
-    platform: &PlatformState,
-    renderer: &RendererState,
-    diag: &DiagnosticsState,
-    frontend: &FrontendState,
-    match_state: &mut MatchState,
-    rules_source: crate::app::shell_rules::RulesSource,
-    shell_rules: &crate::app::shell_rules::ShellRules,
-    strings: &Strings,
+pub fn hotkey_pressed(
+    input: &MatchInputState,
+    session_mode: SessionMode,
+    bus: &mut CommandBus<'_>,
     sounds: &mut UiSounds,
-    settings: &RetailOptionsProfile,
 ) {
-    if !match_state.session_mode().is_single_player() {
+    if !session_mode.is_single_player() {
         return;
     }
-    let Some(owner) = preferred_local_owner_name(match_state) else {
+    let Some(owner) = bus.local_owner() else {
         return;
     };
     let orders = {
-        let Some(runtime) = match_state.sim_runtime.runtime() else {
+        let Some(runtime) = bus.sim_runtime.runtime() else {
             return;
         };
         let sim = &runtime.simulation;
@@ -650,8 +646,8 @@ pub(crate) fn hotkey_pressed(
         let selected = selected_stable_ids_in_order(
             Some(sim),
             Some(rules),
-            &match_state.input.selection_order,
-            match_state.input.selection_order_pending,
+            input.selection_order(),
+            input.selection_order_pending(),
         );
         let actors = surface_selection(sim, rules, &selected);
         match detect_mode(sim, rules, &actors) {
@@ -664,34 +660,10 @@ pub(crate) fn hotkey_pressed(
     }
     let count = orders.len();
     for order in orders {
-        schedule_command(
-            platform,
-            renderer,
-            diag,
-            frontend,
-            match_state,
-            rules_source,
-            shell_rules,
-            strings,
-            sounds,
-            settings,
-            &owner,
-            order,
-        );
+        bus.schedule(sounds, &owner, order);
     }
-    crate::app::input::messages::post_eva_auto_loaded(
-        platform,
-        renderer,
-        diag,
-        frontend,
-        match_state,
-        rules_source,
-        shell_rules,
-        strings,
-        sounds,
-        settings,
-        count,
-    );
+    let mut ctx = bus.message_ctx();
+    crate::app::input::messages::post_eva_auto_loaded(&mut ctx, sounds, count);
     log::info!("Smart command: issued {count} orders");
 }
 

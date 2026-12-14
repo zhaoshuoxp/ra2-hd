@@ -150,11 +150,13 @@ fn running_match_result(
     sim: Option<&crate::sim::world::Simulation>,
 ) -> Option<(ExternalMatchResult, Option<Vec<String>>)> {
     let sim = sim.filter(|sim| sim.session().started())?;
-    let local = sim
-        .session()
-        .current_house()
-        .and_then(|owner| sim.houses().get(&owner));
+    let local_owner = sim.session().current_house();
+    let local_observer = local_owner.is_some_and(|owner| sim.session().is_observer_house(owner));
+    let local = local_owner.and_then(|owner| sim.houses().get(&owner));
     let result = match (result, local) {
+        (ExternalMatchResult::Quit | ExternalMatchResult::Disconnected, _) if local_observer => {
+            result
+        }
         (ExternalMatchResult::Quit | ExternalMatchResult::Disconnected, Some(house))
             if house.has_won() =>
         {
@@ -413,6 +415,16 @@ impl SpawnSlowPc {
     }
 }
 
+/// Without a room, each network player supplies the same subset of their own
+/// rules to the probe and the launch. The building queue needs a room host.
+pub(super) fn unhosted_network_rules(
+    own: &crate::rules::personal_rules::PersonalRules,
+) -> crate::skirmish_launch::HostRules {
+    let mut rules = crate::skirmish_launch::HostRules::from_own(own);
+    rules.building_production_queue = false;
+    rules
+}
+
 impl App {
     /// CnCNet runs the executable with its game directory as cwd and writes
     /// spawn.ini immediately before launch. Read once, before window creation.
@@ -464,37 +476,40 @@ impl App {
 
     pub(super) fn start_spawn_session(state: &mut AppState, request: SpawnRequest) -> Result<()> {
         ensure!(
-            state.frontend.main_menu_shell_error.is_none(),
+            state.frontend.main_menu.shell_error().is_none(),
             "retail assets are unavailable: {}",
             state
                 .frontend
-                .main_menu_shell_error
-                .as_deref()
+                .main_menu.shell_error()
                 .unwrap_or_default()
         );
+        request.check_room_read()?;
         let mut request = request.admit_loaded_modes(state.maps.modes())?;
         request.check_country_limits(state.process_assets.reads_ares_way())?;
         if let SpawnGame::Network(network) = &mut request.game {
-            // VERA: a launcher's room has no host to share rules: each
+            // VERA: a room's rules are its host's, which `[Relay] Room`
+            // put in the session (docs/en/spawn.md "Online rooms"). A
+            // launcher's room without it has no host to share rules: each
             // player plays their own, which its ExpectedRulesDigest and the
-            // start agreement (`lan_service::install_gameplay`) compare. The
-            // Building Production Queue stays off: the launcher's probe
-            // leaves it out (`spawn_probe::existing_personal_rules`), and a
-            // direct launch whose players differ would only time out.
-            // `HostRules` has no Original AI, so computers play VERA AI.
-            let mut rules =
-                crate::skirmish_launch::HostRules::from_own(state.process_assets.personal_rules());
-            rules.building_production_queue = false;
+            // start agreement (`lan_service::install_gameplay`) compare.
+            if !network.plays_room() {
+                network.session.options.host_rules =
+                    unhosted_network_rules(state.process_assets.personal_rules());
+            }
             // The expectations below hash the rules this match plays.
             state.process_assets.use_personal_rules(
-                rules
+                network
+                    .session
+                    .options
+                    .host_rules
                     .personal_rules()
-                    .map_err(|error| anyhow::anyhow!("the player's rules do not read: {error}"))?,
+                    .map_err(|error| anyhow::anyhow!("the room's rules do not read: {error}"))?,
             );
-            network.session.options.host_rules = rules;
         }
         if let SpawnGame::Network(network) = &request.game {
             match &network.transport {
+                // Only `--probe --start` reads a preview, and never plays it.
+                SpawnTransport::Preview => anyhow::bail!("a preview launch file is never played"),
                 // Browsers cannot open the UDP sockets direct play needs.
                 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
                 SpawnTransport::Direct(_) => anyhow::bail!(
@@ -528,6 +543,7 @@ impl App {
             anyhow::bail!("{reason}");
         }
         Self::check_spawn_expectations(&state.config, &state.process_assets, &request)?;
+        let expected = request.expected.clone();
         let mut progress = ExternalLaunchProgress::default();
         if let SpawnGame::Network(network) = &request.game {
             progress.source_index = Some(network.session.local_player_index);
@@ -543,12 +559,18 @@ impl App {
                     }
                 }
                 SpawnTransport::Direct(_) => progress.mode = ExternalLaunchMode::Direct,
+                SpawnTransport::Preview => unreachable!("a preview was refused above"),
             }
         }
         state.external_launch.begin(progress);
-        state.settings.choose_game_speed(request.game_speed);
-        Self::destroy_current_shell_dialog(&mut state.frontend, &mut state.dialogs);
-        state.frontend.shell_first_paint_slide = None;
+        state.settings.use_launch_speed(request.game_speed);
+        state.settings.use_launch_cheats(request.offline_cheats);
+        super::shell_movies_credits::destroy_current_shell_dialog(
+            &mut state.frontend.chrome,
+            &mut state.frontend.main_menu,
+            &mut state.dialogs,
+        );
+        state.frontend.chrome.set_first_paint_slide(None);
         let mut clock = SpawnSeedClock { seed: request.seed };
         match request.game {
             SpawnGame::Skirmish(session) => {
@@ -573,8 +595,8 @@ impl App {
                 let side = campaign.side;
                 let campaign_id = campaign.campaign_id;
                 let startup = campaign.prepare_startup(catalog, request.game_speed, &mut clock)?;
-                state.settings.choose_difficulty(startup.difficulty());
-                state.frontend.shell_route = crate::app::shell_route::ShellRoute::MainMenu;
+                state.settings.use_launch_difficulty(startup.difficulty());
+                state.frontend.chrome.set_shell_route(crate::app::shell_route::ShellRoute::MainMenu);
                 log::info!(
                     "CnCNet campaign: scenario={}, side={}, difficulty={}, client_campaign_id={}",
                     startup.scenario(),
@@ -601,7 +623,7 @@ impl App {
                             direct.local_port,
                             request.game_speed
                         );
-                        return crate::app::lan_service::begin_direct_spawn(
+                        return crate::app::lan_service_driver::begin_direct_spawn(
                             state.config.game_config(),
                             &mut state.frontend,
                             &state.shell_layout,
@@ -616,6 +638,7 @@ impl App {
                     SpawnTransport::Direct(_) => {
                         unreachable!("browser direct launches were rejected above")
                     }
+                    SpawnTransport::Preview => unreachable!("a preview was refused above"),
                 };
                 log::info!(
                     "Relay spawn: match={}, source={}, humans={}, ai={}, speed={}, watch={}",
@@ -626,7 +649,17 @@ impl App {
                     request.game_speed,
                     relay.watch
                 );
-                crate::app::shell_wol::begin_spawned_match(state, network.session, relay, seed)?;
+                let mode = network.session.mode.override_file.clone();
+                // A room's rules digest is compared once its official rules
+                // are in (`begin_spawned_match`).
+                crate::app::shell_wol_driver::begin_spawned_match(
+                    state,
+                    network.session,
+                    relay,
+                    seed,
+                    &expected,
+                )
+                .map_err(|error| Self::name_rules_parts(error, &state.process_assets, &mode))?;
             }
         }
         Ok(())
@@ -646,8 +679,13 @@ impl App {
             SpawnGame::Campaign(_) => None,
         };
         let map = session.and_then(|session| session.selected_map_file.as_deref());
-        let checked = request.expected.mismatch(
-            &crate::app::shell_network_setup::agreement::version(),
+        // A room's digest covers its official rules, which are not in yet.
+        let mut expected = request.expected.clone();
+        if matches!(&request.game, SpawnGame::Network(network) if network.plays_room()) {
+            expected.rules_digest = None;
+        }
+        let checked = expected.mismatch(
+            &crate::app::network_build_version(),
             || {
                 let session = session.context("launch has no game mode")?;
                 process_assets
@@ -671,24 +709,35 @@ impl App {
                 )
             },
         );
-        checked.map_err(|mut error| {
-            if let (Some(mismatch), Some(session)) = (
-                error.downcast_mut::<crate::app::frontend::cncnet_spawn::RulesMismatch>(),
-                session,
-            ) {
-                match process_assets.multiplayer_rules_parts(&[session.mode.override_file.as_str()])
-                {
-                    Ok(mut parts) => {
-                        mismatch.parts = parts.pop();
-                        if let Some(parts) = &mismatch.parts {
-                            log::info!("Rules parts: {}", parts.json());
-                        }
-                    }
-                    Err(parts_error) => log::warn!("No rules parts: {parts_error}"),
-                }
+        checked.map_err(|error| match session {
+            Some(session) => {
+                Self::name_rules_parts(error, process_assets, &session.mode.override_file)
             }
-            error
+            None => error,
         })
+    }
+
+    /// A refusal for `ExpectedRulesDigest` names this game's rules parts for
+    /// `mode` (docs/en/spawn.md, "Rules parts"); any other error passes.
+    fn name_rules_parts(
+        mut error: anyhow::Error,
+        process_assets: &crate::app::process_assets::ProcessAssets,
+        mode: &str,
+    ) -> anyhow::Error {
+        if let Some(mismatch) =
+            error.downcast_mut::<crate::app::frontend::cncnet_spawn::RulesMismatch>()
+        {
+            match process_assets.multiplayer_rules_parts(&[mode]) {
+                Ok(mut parts) => {
+                    mismatch.parts = parts.pop();
+                    if let Some(parts) = &mismatch.parts {
+                        log::info!("Rules parts: {}", parts.json());
+                    }
+                }
+                Err(parts_error) => log::warn!("No rules parts: {parts_error}"),
+            }
+        }
+        error
     }
 
     /// Sample the running match for the launch report (docs/en/spawn.md):
@@ -776,15 +825,29 @@ impl App {
             ExternalMatchResult::Quit,
         );
         crate::web::request_exit(state.external_launch.error());
-        crate::app::shell_wol::discard_spawned_visit(&mut state.frontend);
+        crate::app::shell_wol_driver::discard_spawned_visit(&mut state.frontend);
         if state.match_state.lan_service.is_some() {
-            crate::app::lan_service::close(&state.frontend, &mut state.match_state);
+            let fallback_name = state
+                .frontend
+                .multiplayer_shell_runtime
+                .local_participant()
+                .name;
+            crate::app::lan_service::close(
+                &mut state.match_state.lan_service,
+                state.match_state.live_network.as_mut(),
+                &state.match_state.session,
+                &fallback_name,
+            );
         }
         if state.match_state.session.network_return_context().is_some() {
             state.match_state.session.leave_network();
         }
         state.frontend.network_setup_protocol = None;
-        Self::destroy_current_shell_dialog(&mut state.frontend, &mut state.dialogs);
+        super::shell_movies_credits::destroy_current_shell_dialog(
+            &mut state.frontend.chrome,
+            &mut state.frontend.main_menu,
+            &mut state.dialogs,
+        );
         state.exit.begin_browser_exit();
     }
 
@@ -811,7 +874,7 @@ impl App {
                     .and_then(|value| value.trim().parse().ok())
             });
             let on_score = matches!(
-                state.frontend.screen,
+                state.frontend.chrome.screen(),
                 crate::ui::game_screen::GameScreen::MissionResult { .. }
             );
             if let Some(leave_at) = leave_at {
@@ -868,15 +931,16 @@ impl App {
     fn apply_spawn_action(state: &mut AppState, action: SpawnAction) -> bool {
         use crate::ui::game_screen::GameScreen;
         use crate::ui::shell::abort::{AbortButton, AbortSecondary};
-        match &state.frontend.screen {
+        match &state.frontend.chrome.screen() {
             GameScreen::InGame => {
                 if !state.match_state.sim_runtime.is_installed()
                     || state.match_state.scenario_exit.is_some()
                     || state.match_state.scenario_outcome.is_some()
                     || Self::house_outcome_wait_pending(&state.match_state.sim_runtime)
                     || crate::app::match_runtime::network_failure::pending(
-                        &state.frontend.screen,
-                        &state.match_state,
+                        state.frontend.chrome.screen(),
+                        state.match_state.control.frame_stopped(),
+                        &state.match_state.sim_runtime,
                     )
                 {
                     return false;
@@ -884,8 +948,8 @@ impl App {
                 // The player's route: open the abort box (its init picks
                 // Observe/Leave from the live match), then press a button.
                 let rules_source = crate::app::shell_rules::RulesSource::of(
-                    state.frontend.shell_route,
-                    &state.frontend.screen,
+                    state.frontend.chrome.shell_route(),
+                    state.frontend.chrome.screen(),
                 );
                 Self::enter_in_game_menu_state(
                     &mut state.platform,
@@ -905,17 +969,17 @@ impl App {
                     &mut state.settings,
                     crate::ui::pause_menu::InGameMenuState::AbortConfirm,
                 );
-                let secondary = state.match_state.match_presentation.abort_secondary;
+                let secondary = state.match_state.menus.abort_secondary();
                 match action {
                     SpawnAction::Leave => {
                         log::info!(
                             "Spawn action: pressing Leave (abort box secondary {secondary:?})"
                         );
                         let rules_source = crate::app::shell_rules::RulesSource::of(
-                            state.frontend.shell_route,
-                            &state.frontend.screen,
+                            state.frontend.chrome.shell_route(),
+                            state.frontend.chrome.screen(),
                         );
-                        crate::app::input::abort::activate(
+                        crate::app::menus_driver::activate_abort(
                             &mut state.platform,
                             &state.config,
                             &state.renderer,
@@ -938,10 +1002,10 @@ impl App {
                     SpawnAction::Resign if secondary == AbortSecondary::Observe => {
                         log::info!("Spawn action: resigning through the abort box's Observe");
                         let rules_source = crate::app::shell_rules::RulesSource::of(
-                            state.frontend.shell_route,
-                            &state.frontend.screen,
+                            state.frontend.chrome.shell_route(),
+                            state.frontend.chrome.screen(),
                         );
-                        crate::app::input::abort::activate(
+                        crate::app::menus_driver::activate_abort(
                             &mut state.platform,
                             &state.config,
                             &state.renderer,
@@ -966,8 +1030,8 @@ impl App {
                             "Spawn action: resign unavailable (abort box secondary {secondary:?}); nothing pressed"
                         );
                         let rules_source = crate::app::shell_rules::RulesSource::of(
-                            state.frontend.shell_route,
-                            &state.frontend.screen,
+                            state.frontend.chrome.shell_route(),
+                            state.frontend.chrome.screen(),
                         );
                         Self::enter_in_game_menu_state(
                             &mut state.platform,
@@ -1000,7 +1064,11 @@ impl App {
                     if state.frontend.shell_exit.take().is_some() {
                         log::warn!("Spawn action: the score page's slide stalled; leaving at once");
                         Self::leave_mission_result_screen(state);
-                    } else if Self::score_shell_active(&state.shell_art, &state.frontend) {
+                    } else if super::shell_main_menu::score_shell_active(
+                        &state.shell_art,
+                        &state.frontend.chrome,
+                        &state.frontend.scores,
+                    ) {
                         Self::leave_shell_dialog(
                             state,
                             crate::app::frontend::shell_transition::ShellSlideKind::Score,
@@ -1065,7 +1133,7 @@ impl App {
         }
         external_launch.record_result(|| {
             // A watcher has no result: the followed player's is not its own.
-            if crate::app::match_runtime::watching::active(match_state) {
+            if match_state.is_watching() {
                 return None;
             }
             let sim = match_state
@@ -1235,5 +1303,32 @@ mod tests {
         assert!(opponents_left(&launch, &[0, 1]));
         // Only the ally remains with the local player: still opponents gone.
         assert!(opponents_left(&launch, &[0]));
+    }
+
+    #[test]
+    fn seated_observer_quit_keeps_quit_instead_of_lost() {
+        use crate::sim::house_state::HouseState;
+        use crate::sim::world::Simulation;
+
+        let mut sim = Simulation::with_seed(17);
+        let observer = sim.intern("Observer");
+        sim.register_house(HouseState::new(observer, 0, Some(observer), true, 0, 10));
+        sim.houses_mut_for_test()
+            .get_mut(&observer)
+            .unwrap()
+            .set_is_defeated_for_test(true);
+        sim.session_mut_for_test()
+            .set_current_house_for_test(Some(observer));
+        sim.session_mut_for_test()
+            .install_observer_houses_for_test(vec![observer]);
+        sim.publish_scenario_started();
+
+        let session = crate::app::match_runtime::session::MatchSession::default();
+        let (quit, _) =
+            running_match_result(ExternalMatchResult::Quit, &session, Some(&sim)).unwrap();
+        assert_eq!(quit, ExternalMatchResult::Quit);
+        let (disc, _) =
+            running_match_result(ExternalMatchResult::Disconnected, &session, Some(&sim)).unwrap();
+        assert_eq!(disc, ExternalMatchResult::Disconnected);
     }
 }

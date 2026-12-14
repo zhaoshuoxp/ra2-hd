@@ -33,7 +33,7 @@ mod effects;
 mod pickup;
 mod runtime;
 mod speed;
-mod state;
+pub(crate) use vera20k_sim_world::sim::crates::state;
 
 #[cfg(test)]
 pub(crate) use pickup::multiplayer_eligible_slot;
@@ -44,6 +44,8 @@ pub(crate) use speed::apply_speed_crate;
 pub(crate) use effects::{Multiplier, apply_multiplier_crate};
 
 pub(crate) use effects::CrateMultipliers;
+pub(crate) use effects::{HEAL_PERIOD, with_crate_heal};
+pub use effects::{UPGRADE_KINDS, UpgradeKind};
 pub(crate) use pickup::{crate_pickup_due, pickup_crate};
 pub(crate) use runtime::tick_crate_regeneration;
 pub(crate) use state::CrateSlotUpdates;
@@ -73,7 +75,7 @@ pub use crate::sim::overlay_mark_host::RuntimeOverlayError;
 use crate::sim::overlay_mark_host::{OverlayRecalc, SimulationMarkHost};
 use crate::sim::pathfinding::zone_map::ZoneGrid;
 use crate::sim::projectile::ProjectileStore;
-use crate::sim::scenario_post_map::refresh_bridge_runtime_after_crate_mark;
+use crate::sim::world::bridge_orchestrator::refresh_bridge_runtime_after_crate_mark;
 use crate::sim::scenario_session::ScenarioSession;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::wave::WaveStore;
@@ -381,8 +383,33 @@ fn place_one_random_crate(
     let Some(frame) = crate_random_frame(playfield_bounds, playfield_size_height) else {
         return Ok(OneCrateResult::HardRejected);
     };
+    let mut sample_playfield = rules.phobos();
     for _ in 0..MAX_PLACEMENT_ATTEMPTS {
-        let drawn = draw_crate_candidate(&mut *rng, frame);
+        // Phobos' `MapClass_PlaceRandomCrate_Sampling @ 0x56BD8B` replaces the
+        // stock `MapRect` draw with a diamond draw over `MapClass::VisibleRect`
+        // (`MapClass+0xFC`, the map's `[Map] LocalSize=` playfield rectangle).
+        // VERA samples that same playfield uniformly by rejecting draws over
+        // the stock `MapRect` square until one lies inside `IsCellInPlayfield`,
+        // removing the border bias the stock draw plus snap produces; stock
+        // play keeps the stock draw.
+        let drawn = if sample_playfield {
+            if let Some(cell) = draw_playfield_candidate(
+                &mut *rng,
+                frame,
+                playfield_bounds,
+                playfield_size_height,
+                map.resolved_terrain.as_ref(),
+            ) {
+                cell
+            } else {
+                // Stop retrying the playfield rejection search once a malformed
+                // or tiny playfield misses, so outer attempts stay bounded.
+                sample_playfield = false;
+                draw_crate_candidate(&mut *rng, frame)
+            }
+        } else {
+            draw_crate_candidate(&mut *rng, frame)
+        };
 
         // The drawn cell's own land type selects the snap, before any snapping
         // happens. A draw outside the grid takes the land branch, matching the
@@ -393,6 +420,16 @@ fn place_one_random_crate(
             map.resolved_terrain.as_ref(),
             drawn,
         );
+        // Phobos `MapClass_PlaceRandomCrate_Sampling @ 0x56BD8B`: a drawn
+        // Water cell is skipped outright when `CrateOnlyOnLand` is on, before
+        // any snapping. The draw above is already Phobos' playfield sample
+        // when the switch is on.
+        if rules.phobos()
+            && rules.crate_rules.crate_only_on_land
+            && movement_surface == CrateSurface::Water
+        {
+            continue;
+        }
 
         let Some(cell) = snap_to_passable(
             playfield_bounds,
@@ -665,6 +702,48 @@ fn crate_random_frame(
         width,
         height,
     })
+}
+
+/// How many draws a Phobos game may spend finding a cell inside the playfield.
+/// Rejection keeps the distribution uniform; a playfield that never accepts
+/// (none exist in a valid map) stops the tick rather than looping forever.
+const PLAYFIELD_DRAWS: u32 = 4096;
+
+/// `MapClass_PlaceRandomCrate_Sampling @ 0x56BD8B`: draw uniformly over the
+/// scenario's playfield cells (`[Map] LocalSize=`). The stock `MapRect` square
+/// also covers cells outside `IsCellInPlayfield`, and the later `NearByLocation`
+/// pulls them back to the border, so the stock sampler overweights the edge.
+/// Rejection over that same square gives every playfield cell the same chance.
+/// `None` when the playfield is absent, empty, or too small to hit in
+/// [`PLAYFIELD_DRAWS`]; the caller then falls back to the stock draw.
+fn draw_playfield_candidate(
+    rng: &mut crate::sim::rng::SimRng,
+    frame: CrateRandomFrame,
+    playfield_bounds: Option<crate::sim::cell_rect::PlayfieldBounds>,
+    playfield_size_height: Option<i32>,
+    terrain: Option<&crate::map::resolved_terrain::ResolvedTerrainGrid>,
+) -> Option<(i32, i32)> {
+    let bounds = playfield_bounds?;
+    playfield_size_height?;
+    if bounds.off_104 <= 0 || bounds.off_108 < 0 {
+        return None;
+    }
+    for _ in 0..PLAYFIELD_DRAWS {
+        let (x, y) = draw_crate_candidate(rng, frame);
+        // A Size diamond reaches past the `[Map] Size` grid edges; those
+        // coordinates have no CellClass and the Mark would only ghost them.
+        let on_grid = match terrain {
+            None => true,
+            Some(terrain) => match (u16::try_from(x), u16::try_from(y)) {
+                (Ok(x), Ok(y)) => terrain.cell(x, y).is_some(),
+                _ => false,
+            },
+        };
+        if on_grid && cell_is_in_playfield_height_aware((x, y), playfield_bounds, terrain) {
+            return Some((x, y));
+        }
+    }
+    None
 }
 
 /// `MapClass__PlaceCrateAtRandomCell @ 0x0056BD8B..0x0056BDD3` always draws
@@ -1425,7 +1504,7 @@ pub(crate) mod tests {
     pub(crate) fn sim_with_grid(seed: u64) -> Simulation {
         let mut sim = Simulation::new();
         sim.session.set_seed_for_test(seed);
-        *sim.scenario_rng = crate::sim::rng::SimRng::new(seed);
+        sim.scenario_rng = crate::sim::rng::SimRng::new(seed);
         sim.session.set_map_width_for_test(MAP);
         sim.session.set_map_height_for_test(MAP);
         // Production installs MapClass authority before Post_Map_Init reaches
@@ -1440,8 +1519,8 @@ pub(crate) mod tests {
         }));
         sim.set_playfield_size_height_for_test(Some(20));
         sim.session.game_options_mut_for_test().crates = true;
-        *sim.map.overlay_grid = Some(OverlayGrid::new(MAP, MAP));
-        *sim.map.resolved_terrain = Some(uniform_terrain(false));
+        sim.map.overlay_grid = Some(OverlayGrid::new(MAP, MAP));
+        sim.map.resolved_terrain = Some(uniform_terrain(false));
         sim
     }
 
@@ -1470,6 +1549,7 @@ pub(crate) mod tests {
         cells_with_overlay(overlays, registry, "WOOD")
     }
 
+    #[cfg(tests_sim_c_g)]
     #[test]
     fn scenario_start_crate_missing_map_size_authority_invents_no_rectangle() {
         let rules = crate_ruleset("CrateMinimum=1\nCrateMaximum=1\n");
@@ -1487,9 +1567,118 @@ pub(crate) mod tests {
         assert!(sim.crate_authority().slots()[0].is_empty());
     }
 
+    /// Phobos `MapClass_PlaceRandomCrate_Sampling @ 0x56BD8B`: with
+    /// `CrateOnlyOnLand` on, a drawn Water cell is skipped instead of snapped;
+    /// a stock game still places a water crate there.
+    #[cfg(tests_sim_c_g)]
+    #[test]
+    fn phobos_crate_only_on_land_skips_every_water_draw() {
+        let grid = PathGrid::test_all_passable(MAP, MAP);
+        for (extra, expected) in [
+            ("CrateMinimum=1\nCrateMaximum=1\n", 1),
+            ("CrateMinimum=1\nCrateMaximum=1\nCrateOnlyOnLand=yes\n", 0),
+        ] {
+            let rules = crate_ruleset(extra);
+            let registry = rules.overlay_registry();
+            let mut sim = sim_with_grid(0x0BAD_5EED);
+            crate::sim::world::install_fixture_path_grid(&mut sim.map.path_grid, Some(&grid));
+            sim.map.resolved_terrain = Some(uniform_terrain(true));
+
+            let result = place_scenario_start_crates(&mut sim, &rules, registry, 1);
+
+            assert_eq!(result.accepted, expected, "{extra}");
+            assert_eq!(result.visible, expected, "{extra}");
+        }
+    }
+
+    /// Phobos' sampler is unconditional while Phobos plays: rejection over the
+    /// stock `MapRect` square against `IsCellInPlayfield` gives every playfield
+    /// cell the same chance, instead of the border bias the stock draw plus
+    /// snap produces.
+    #[cfg(tests_sim_c_g)]
+    #[test]
+    fn phobos_crates_sample_the_playfield_uniformly() {
+        let size = i32::from(MAP);
+        // A LocalSize that keeps the whole playfield inside the 40x40 fixture
+        // terrain: the Size diamond of a 40-cell map reaches past coordinate
+        // 40, but these crate draws must land on cells the fixture has.
+        let bounds = PlayfieldBounds::from_raw_local_size(size, size, [0, 0, 20, 20]);
+        let rules = crate_ruleset("CrateMinimum=1\nCrateMaximum=12\nCrateOnlyOnLand=no\n");
+        let registry = rules.overlay_registry();
+        let grid = PathGrid::test_all_passable(MAP, MAP);
+        let mut sim = sim_with_grid(0x0BAD_5EED);
+        sim.set_playfield_bounds_for_test(Some(bounds));
+        sim.set_playfield_size_height_for_test(Some(size));
+        crate::sim::world::install_fixture_path_grid(&mut sim.map.path_grid, Some(&grid));
+        assert!(rules.phobos(), "crate keys must turn Phobos on");
+
+        let mut rng = sim.scenario_rng.clone();
+        let frame = crate_random_frame(Some(bounds), Some(size)).expect("map rect");
+        let mut distinct = std::collections::BTreeSet::new();
+        for _ in 0..64 {
+            let cell = draw_playfield_candidate(
+                &mut rng,
+                frame,
+                Some(bounds),
+                Some(size),
+                sim.map.resolved_terrain.as_ref(),
+            )
+            .expect("playfield cell");
+            assert!(cell_is_in_playfield_height_aware(
+                cell,
+                Some(bounds),
+                sim.map.resolved_terrain.as_ref()
+            ));
+            distinct.insert(cell);
+        }
+        assert!(
+            distinct.len() > 8,
+            "the sampler is not spreading: {distinct:?}"
+        );
+
+        let result = place_scenario_start_crates(&mut sim, &rules, registry, 12);
+
+        assert_eq!(result.accepted, 12, "{result:?}");
+        let cells = cells_with_overlay(sim.map.overlay_grid.as_ref(), registry, "WOOD");
+        assert_eq!(cells.len(), 12, "{cells:?}");
+        for &(x, y) in &cells {
+            assert!(
+                cell_is_in_playfield_height_aware(
+                    (i32::from(x), i32::from(y)),
+                    Some(bounds),
+                    sim.map.resolved_terrain.as_ref()
+                ),
+                "placed ({x}, {y}) outside the playfield"
+            );
+        }
+    }
+
+    /// `[General] Phobos=no` is the outer answer: the key is read but must not
+    /// skip a water draw.
+    #[cfg(tests_sim_c_g)]
+    #[test]
+    fn phobos_master_switch_off_keeps_crate_only_on_land_off() {
+        let rules = crate_ruleset(
+            "CrateMinimum=1\nCrateMaximum=1\nCrateOnlyOnLand=yes\n[General]\nPhobos=no\n",
+        );
+        let registry = rules.overlay_registry();
+        let grid = PathGrid::test_all_passable(MAP, MAP);
+        let mut sim = sim_with_grid(0x0BAD_5EED);
+        crate::sim::world::install_fixture_path_grid(&mut sim.map.path_grid, Some(&grid));
+        sim.map.resolved_terrain = Some(uniform_terrain(true));
+
+        let result = place_scenario_start_crates(&mut sim, &rules, registry, 1);
+
+        assert_eq!(
+            result.visible, 1,
+            "Phobos=no must keep the stock water crate"
+        );
+    }
+
     /// `MapClass::Place_Crate @ 0x0056BEC0`: one commit at the snapped
     /// requested cell with only the slot timer's draw; a fixed powerup lands
     /// in the overlay data byte, the random one (`0x14`) leaves the Mark's.
+    #[cfg(tests_sim_c_g)]
     #[test]
     fn place_crate_commits_at_the_requested_cell_with_one_timer_draw() {
         let rules = crate_ruleset("");
@@ -1516,6 +1705,7 @@ pub(crate) mod tests {
     ///483558..483570 therefore refuses every nonzero raw occupation bit.
     /// The scenario-start snap never returns an occupied Cell, so this enters
     /// at the slot.
+    #[cfg(tests_sim_c_g)]
     #[test]
     fn crate_slot_any_raw_ground_occupation_bit_ghosts() {
         let rules = crate_ruleset("CrateMinimum=1\nCrateMaximum=1\n");
@@ -1554,6 +1744,7 @@ pub(crate) mod tests {
     /// Non-crate5FD03D uses both ignore flags1; SceneInit5FCFE7 skips
     /// passability and5FD079 skips Overrides. Exercise the actual shared
     /// constructor and lifecycle, without the crate caller's scope bracket.
+    #[cfg(tests_sim_c_g)]
     #[test]
     fn ordinary_overlay_constructor_keeps_its_own_ignore_and_scope_policy() {
         // The flagged ordinary overlay may enter germination even though this
@@ -1720,6 +1911,7 @@ pub(crate) mod tests {
         }
     }
 
+    #[cfg(tests_sim_c_g)]
     #[test]
     fn crate_placement_forced_post_precheck_failures_are_timed_ghosts() {
         let rules = crate_ruleset("CrateMinimum=1\nCrateMaximum=1\nCrateRegen=3\n");
@@ -1751,6 +1943,7 @@ pub(crate) mod tests {
         }
     }
 
+    #[cfg(tests_sim_c_g)]
     #[test]
     fn wall_crate_mark_clears_and_restores_nested_placement_scope_on_refusal() {
         let registry = dense_registry(0, &[(0, "WALLCRATE", "Wall=yes\nLand=Wall\n")]);
@@ -1817,6 +2010,7 @@ pub(crate) mod tests {
         (rules, registry)
     }
 
+    #[cfg(tests_sim_c_g)]
     #[test]
     fn restored_crate_regeneration_keeps_light_independent_of_depth() {
         use crate::sim::scenario_session::{ScenarioLightingProfile, ScenarioLightingState};
@@ -1924,6 +2118,7 @@ pub(crate) mod tests {
         }
     }
 
+    #[cfg(tests_sim_c_g)]
     #[test]
     fn ordinary_cell_anim_spawns_after_visible_or_failed_ordinary_mark() {
         let (rules, registry) = cell_anim_crate_rules_and_registry();
@@ -2035,6 +2230,7 @@ pub(crate) mod tests {
     /// whose CliffBack test reads cell (0, 1)'s missing neighbours (-1, 1)
     /// and (-1, 2). An ordinary Overlay whose projection waits for its batch
     /// makes those reads inside Mark all the same, and the batch makes none.
+    #[cfg(tests_sim_c_g)]
     #[test]
     fn a_deferred_ordinary_recalc_keeps_its_neighbour_reads_inside_mark() {
         let registry = OverlayTypeRegistry::from_ini(
@@ -2152,5 +2348,93 @@ pub(crate) mod tests {
             )),
         ));
         grid
+    }
+
+    #[cfg(tests_sim_c_g)]
+    #[test]
+    fn crate_authority_every_raw_word_changes_the_hash() {
+        use crate::sim::crates::state::CrateSlot;
+        use crate::sim::world::Simulation;
+
+        let baseline_current = Simulation::new().state_hash();
+        for slot in [
+            CrateSlot {
+                start_frame: 8,
+                ..CrateSlot::default()
+            },
+            CrateSlot {
+                aux: 9,
+                ..CrateSlot::default()
+            },
+            CrateSlot {
+                duration: -10,
+                ..CrateSlot::default()
+            },
+            CrateSlot {
+                cell_x: -11,
+                ..CrateSlot::default()
+            },
+            CrateSlot {
+                cell_y: 12,
+                ..CrateSlot::default()
+            },
+        ] {
+            let mut changed = Simulation::new();
+            *changed.crate_authority_mut_for_test().slot_mut_for_test(73) = slot;
+            assert_ne!(baseline_current, changed.state_hash());
+        }
+    }
+
+    #[cfg(tests_sim_c_g)]
+    #[test]
+    fn crate_authority_is_excluded_from_retail_multiplayer_checksum() {
+        use crate::sim::crates::state::CrateSlot;
+        use crate::sim::world::Simulation;
+
+        let mut baseline = Simulation::with_seed(0x1414);
+        let mut changed = Simulation::with_seed(0x1414);
+        *changed.crate_authority_mut_for_test().slot_mut_for_test(4) = CrateSlot {
+            start_frame: i32::MAX,
+            aux: u32::MAX,
+            duration: i32::MIN,
+            cell_x: -7,
+            cell_y: 31,
+        };
+        assert_eq!(
+            crate::sim::multiplayer_checksum::compute_retail_multiplayer_checksum(
+                &baseline.substrate.logic,
+                &baseline.substrate.display,
+                &baseline.substrate.entities,
+                &baseline.substrate.anims,
+                &baseline.substrate.voxel_anims,
+                &baseline.substrate.spotlights,
+                &baseline.substrate.particle_systems,
+                &baseline.terrain_objects,
+                &mut baseline.scenario_rng,
+                &baseline.projectiles,
+                &baseline.waves,
+                &baseline.houses,
+                baseline.map.smudge_grid.as_ref(),
+                baseline.session.binary_frame()
+            )
+            .expect("baseline checksum"),
+            crate::sim::multiplayer_checksum::compute_retail_multiplayer_checksum(
+                &changed.substrate.logic,
+                &changed.substrate.display,
+                &changed.substrate.entities,
+                &changed.substrate.anims,
+                &changed.substrate.voxel_anims,
+                &changed.substrate.spotlights,
+                &changed.substrate.particle_systems,
+                &changed.terrain_objects,
+                &mut changed.scenario_rng,
+                &changed.projectiles,
+                &changed.waves,
+                &changed.houses,
+                changed.map.smudge_grid.as_ref(),
+                changed.session.binary_frame()
+            )
+            .expect("changed checksum")
+        );
     }
 }

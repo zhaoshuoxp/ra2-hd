@@ -4,7 +4,7 @@
 
 | | |
 | --- | --- |
-| RFC version | 0.3.1 |
+| RFC version | 0.5.1 |
 | Status | Preview: implemented, not frozen |
 | Created | 2026-11-16 |
 | APIs | `vera:sim@1.0`, `vera:client@1.0` (preview) |
@@ -13,7 +13,7 @@
 
 ## Summary
 
-Mods and maps can ship a simulation module, `rules.wasm`, and a UI module, `ui.wasm`. The engine loads compiled modules in a sandbox. Simulation modules change gameplay through properties, variables, events and actions. Client modules build interfaces with nodes. Official SDKs target TypeScript and Rust: the Rust SDK ships with 0.1.0 and the TypeScript SDK is in progress. Other languages can target the [module ABI](#5a-languages-and-sdks). The [API appendix](0001-wasm-extension-modules-api.md) specifies function signatures, fixed layouts and numeric IDs. A module can register its own mechanics as INI names for modders who write no code (section 6h), and can play for a computer house or for the local player (section 6i).
+Mods and maps can ship a simulation module, `rules.wasm`, and a UI module, `ui.wasm`. The engine loads compiled modules in a sandbox. Simulation modules change gameplay through properties, variables, events and actions. Client modules build interfaces with nodes. Official SDKs target TypeScript and Rust: the Rust SDK ships with 0.1.0 and the TypeScript SDK is in progress. Other languages can target the [module ABI](#5a-languages-and-sdks). The [API appendix](0001-wasm-extension-modules-api.md) specifies function signatures, fixed layouts and numeric IDs. A module can register its own mechanics as INI names for modders who write no code (section 6h), and can play for a computer house or for the local player (section 6i). Players can also seat a bot module of their own choosing on a computer seat, so bots written by different people play each other in one match (section 6j).
 
 ## Goals
 
@@ -38,7 +38,7 @@ Mods and maps can ship a simulation module, `rules.wasm`, and a UI module, `ui.w
 
 | Term | Meaning |
 | --- | --- |
-| Reference / handle | A reference identifies an object, type, cell, waypoint or global state. A simulation object handle is a creation serial that is never reused. Client nodes use local serials. Zero is null. |
+| Reference / handle | A reference identifies an object, type, cell, waypoint or global state. A simulation object handle is a creation serial that is never reused; trigger and modifier handles come from a band of their own (appendix, References). Client nodes use local serials. Zero is null. |
 | Trigger / tag | A trigger contains events, filters and actions. Stock maps attach triggers to objects or cells through tags. Modules can also bind them directly. |
 | Module trigger | A trigger created by a module, bound through `Wasm.Tags` or `trigger_bind`, or carrying a module action or decision handler. |
 | Safe point | A point before a calculation, after its completion or after a batch commits, at which a trigger's immediate actions may run (section 5). |
@@ -151,7 +151,7 @@ vera20k_sdk::on_frame!(every = 15, check_waves);   // One on_frame! per module
 vera20k_sdk::on_events!(GI_PANIC => gi_panic);     // Dispatches on_events records by key
 ```
 
-Each SDK builds `rules.wasm` or `ui.wasm` with one command (the Rust SDK: `cargo build --release` for the wasm32 target with the allowlisted features). Functions such as `Techno.setMission` and `Trigger.on` are meant to be generated from the appendix tables. In 0.1.0 the Rust SDK is written by hand, and an engine test checks its property constants against the engine's property table (section 12). Each wrapper makes only the host calls listed in [appendix section 3](0001-wasm-extension-modules-api.md#3-sdk-mappings), usually exactly one (section 5a). The Rust SDK's crate is `vera20k-sdk`. The TypeScript package is `@vera20k/sdk`, available in the source tree under `sdk/typescript`.
+Each SDK builds `rules.wasm` or `ui.wasm` with one command (the Rust SDK: `cargo build --release` for the wasm32 target with the allowlisted features). Functions such as `Techno.setMission` and `Trigger.on` are meant to be generated from the appendix tables. In 0.1.0 the Rust SDK is written by hand, and an engine test checks its property constants against the engine's property table (section 12). Each wrapper makes only the host calls listed in [appendix section 3](0001-wasm-extension-modules-api.md#3-sdk-mappings), usually exactly one (section 5a). The Rust SDK's crate is `vera20k-sdk`. The TypeScript package is `@vera20k/sdk`, in the [wasm-sdk](https://github.com/YuriPlanet/wasm-sdk) repository under `typescript`.
 
 ### Example: launch a nuke when the first unit fires
 
@@ -211,6 +211,8 @@ Mods and maps use the same API and SDKs. The engine assigns their permissions.
 | Operation budget | Declared in the mod's `[VeraWasm]`, capped by the engine | Smaller by default, can be raised by the mod's `[VeraWasm]` |
 | Size | Subject to file size limits | Subject to an embedding limit |
 | UI | Can replace or rearrange the match interface | Overlay only unless the mod grants more access |
+
+A third source, the bot module, plays one computer seat the players chose it for. It comes from neither the mod nor the map and has its own permissions (section 6j).
 
 The mod controls map modules in the `[VeraWasm]` section of its `rulesmd.ini`.
 
@@ -277,7 +279,7 @@ Clients use the same operation-based meter, which also works on a browser's main
 - Projectiles on its module-controlled trajectories switch to a straight line toward their targets.
 - Preserve completed effects, including modifiers (which expire normally), variables and properties written, rules, triggers it created (disabled), and work already completed by the failing call.
 - Keep the INI names it registered. INI references to them do not become errors. No module raises its module events any more, though other sources still can (section 6h).
-- Release every house domain it claimed. Native AI resumes from the next frame (section 6i).
+- Release every house domain it claimed. Native AI resumes from the next frame (section 6i). A bot module keeps its seat's claims instead, so its house stands idle (section 6j).
 - Keep its memory frozen at the point it stopped, in snapshots and the state hash, so saves and reconnects reproduce it.
 
 **Error model.** Normal gameplay failures return a status and leave the module running.
@@ -299,7 +301,7 @@ Every machine runs identical module bytes. Results therefore depend only on how 
 
 - Enforce the Wasm feature allowlist. One bytecode rewrite (section 3) determines NaNs, operation counts and stack limits, independently of engine fuel, NaN switches or stack size.
 - Backend and thread are not simulation semantics. The same module, state and input yield the same memory, globals, operation count, stopping point and host call sequence on native engines, browsers, the main thread and the simulation worker.
-- Provide no clock, host entropy or WASI. `random(lo, hi)` draws from a stream dedicated to the module, derived from the scenario seed and module slot (mod or map). Module draws never shift the native stream. A module that makes no draws leaves native random results unchanged. Actions that run native code draw from the native stream as that code normally would. Each table entry states whether it draws from this stream (`native`). The native code determines how many draws it makes.
+- Provide no clock, host entropy or WASI. `random(lo, hi)` draws from a stream dedicated to the module, derived from the scenario seed and module slot (mod, map or bot seat). Module draws never shift the native stream. A module that makes no draws leaves native random results unchanged. Actions that run native code draw from the native stream as that code normally would. Each table entry states whether it draws from this stream (`native`). The native code determines how many draws it makes.
 - In `on_decide`, `random` draws from a substream derived from (scenario seed, module slot, frame, event kind, subject creation serial). An absent subject uses serial 0. Adding the event's house and `id` to the key for an absent subject, so production permissions for different houses and types have separate substreams, is not implemented in 0.1.0: such requests of one kind in one frame share a substream. Further requests with the same key in the same frame continue that substream. Each `on_decide` call carries one record (section 6f), so the host always knows which request a draw belongs to. The number of decision calls never changes the position of the module's main stream.
 - **Seed derivation.** The module main stream, decision substreams and native streams use distinct domain tags. Mix the tag and each component separately and completely before truncating to the stream's seed width. Truncation must not lose the tag, and streams must not coincide through XOR of their components.
 - Compare names (type IDs, section names, variable names) case-insensitively by folding ASCII `A` through `Z`, matching gamemd INI handling. Strings cross the boundary in UTF-8.
@@ -351,7 +353,7 @@ Delivery events report what has already happened. A module action cannot cancel 
 
 **Chains.** Immediate actions can chain within one frame. Damage raises `TakeDamage`, whose trigger can deal damage through an atomic action and raise `TakeDamage` again.
 
-- If a chain involves a module trigger, a new VERA event or an atomic action, cap its depth, counted over the whole call stack across modules, and the number of such firings per frame, counted separately per source (mod, map). A trigger firing two more could otherwise produce 2^depth firings. The first firing from an engine event or from an action module code runs directly, and a firing deferred from the previous frame, start chains and do not count. Section 15.4 gives the preview limits. One source exhausting its count does not affect the other. Not implemented in 0.1.0: one per-frame count covers both sources (the cap on pending deferred firings is per source).
+- If a chain involves a module trigger, a new VERA event or an atomic action, cap its depth, counted over the whole call stack across modules, and the number of such firings per frame, counted separately per source (mod, map). A trigger firing two more could otherwise produce 2^depth firings. The first firing from an engine event or from an action module code runs directly, and a firing deferred from the previous frame, start chains and do not count. A firing of a trigger whose actions are all `Module` deliveries never counts or waits: it runs nothing at once, so it cannot extend a chain, and a module that only watches leaves the other modules' chains as they are. Section 15.4 gives the preview limits. One source exhausting its count does not affect the other. Not implemented in 0.1.0: one per-frame count covers both sources (the cap on pending deferred firings is per source).
 - Defer a trigger that would exceed either limit. Each source has a cap on pending deferred firings: past it, disable and report that module, or, if the source has no running module, drop the excess and report once. Fire a deferred trigger with its complete original payload, including the event's own house, at the start of the next frame's module phase, before queued actions. Run stock and atomic actions then and include module actions in that frame's batch. Drop it if disabled or deleted in the meantime. Recheck filters and take the subject's current house. Actions on a vanished subject return `Gone`. Save and hash pending deferred triggers.
 - Chains made entirely of stock events and stock actions run as in the original game, without deferral (goal 5).
 
@@ -384,7 +386,7 @@ The module contract is the Wasm interface of functions and tables in the appendi
   - The SDK supplies type aliases for `i64`, `i32`, `f32` and references (`Techno`, `House`, `Node`, etc.). Its `tsconfig` excludes `lib.dom`, avoiding a collision with DOM `Node`.
   - Top-level code becomes the initialization function (section 3).
 
-  The same source can be type-checked with `tsc` and compiled with AssemblyScript. Buildable examples live under `sdk/typescript/examples`.
+  The same source can be type-checked with `tsc` and compiled with AssemblyScript. Buildable examples live under `wasm-sdk/examples/typescript`.
 - **Rust SDK.** Intended for authors seeking full control and higher performance. The engine's own compatibility tests also use it. References are newtypes and can have methods such as `techno.health()`.
 - **Build output.** Both SDKs' build commands produce modules that pass the load checks. When the TypeScript SDK compiles with AssemblyScript, it exports top-level code as the initialization function instead of emitting a `start` section, emits no default `env.abort`, `env.trace` or `env.seed` import, and writes the `vera.*` custom sections after compiling. When a Rust module uses the standard library, the Rust SDK runs wasm-opt after the build to rewrite the reference-types encoding brought in by the precompiled standard library into an allowlisted encoding. `no_std` modules skip this step. The 0.1.0 Rust SDK and its examples are `no_std` and the wasm-opt step is not implemented. Even in a `no_std` module, `core::fmt` brings in an encoding the load checks refuse.
 - **Other mod languages.** C, C++, Python, .NET (including C#), Go, Ruby, Elixir, Perl and Zig can all target the same ABI. Each toolchain must emit a Wasm core module meeting section 3's restrictions, with imports and exports matching the appendix signatures. Community SDKs can generate wrappers from the tables in section 12. Toolchains requiring an interpreter or runtime must include it in the module and meet the import and size limits below.
@@ -556,7 +558,7 @@ Validation:
 - Search the whole map, a cell plus radius, or a rectangle. Filter by type or house and optional clauses in trigger layout, with the candidate as `Subject`.
 - Results follow creation serial independently of engine storage order. Cells use cell index, houses use house array order, modifiers use insertion order and types use type ID.
 - SDK `.first()` takes the first match. `.page(buffer, after)` fills an existing buffer with one host call per page. Continue from the previous page's last sort position even if that object was deleted. Each page reads the world at call time, so newly added matches after the cursor may appear in later pages.
-- Map and cell queries use cell reference properties: terrain type, height, overlay, ore, passability by movement type, revealed state, placement and CellTag.
+- Map and cell queries use cell reference properties: terrain type, height, overlay, ore, passability by movement type, revealed state, placement, CellTag and waypoint. An area's centre may be a cell or a waypoint reference.
 - Earlier probes for firing on the current target, primary weapon range and placement become derived or viewpoint properties: `TargetInRange`, `CanFireAtTarget`, `Placeable`. Probes for arbitrary weapons and targets are deferred. Use `find` with `Placeable=1` and module code to locate the nearest legal cell.
 
 See the [property tables](0001-wasm-extension-modules-api.md#7-properties) and [search scopes](0001-wasm-extension-modules-api.md#82-search-scopes-find). Client reads expose only what the local player's own interface can show (section 10).
@@ -743,7 +745,7 @@ A module can operate a house as a player would: a simulation module takes over a
 - A claim belongs to the module that wrote it. At any time one domain of a house can be claimed by only one module. Another module writing a claimed bit gets `Refused`. When a module is disabled, every bit it claimed is cleared and native AI resumes from the next frame (section 3).
 - Claim state is saved and included in the state hash and the multiplayer sync check.
 
-**Lobby seats.** When a mod writes `Controller=yes` in `[VeraWasm]`, the lobby offers a "mod AI" option for every computer seat. A house given that option starts the scenario with all four `ControlDomains` bits, owned by the mod module, so native AI never runs. Map modules cannot be controllers. In 0.1.0 the engine seats "mod AI" houses from the launch settings, but the lobby does not offer the option yet.
+**Lobby seats.** When a mod writes `Controller=yes` in `[VeraWasm]`, the lobby offers a "mod AI" option for every computer seat. A house given that option starts the scenario with all four `ControlDomains` bits, owned by the mod module, so native AI never runs. Map modules cannot be controllers. In 0.1.0 the engine seats "mod AI" houses from the launch settings, but the lobby does not offer the option yet. To seat a module that the players choose per seat, rather than the mod's, use a bot seat (section 6j).
 
 **Budget and memory.** Each house in which a module claims any domain counts as one seat for that module: budget B = `Budget` + seat count × `SeatBudget`, with the seat count computed from the claim state at the start of each frame (section 15.4). There is no per-house export: the module staggers its seats' work itself in `on_frame`. The mod module's memory limit grows with the number of "mod AI" seats in the room (section 15.4) and is allocated accordingly at instantiation. Claiming an ordinary computer house during a match does not change the memory limit.
 
@@ -752,12 +754,62 @@ A module can operate a house as a player would: a simulation module takes over a
 **Reads**
 
 - Object viewpoint property `Visible`: the viewpoint house can see the object at this moment, accounting for fog, cloaking and detection, consistent with that player's client. Setting `viewpoint` to the house in `find` and adding the clause `Visible=1` shows the module only the objects that seat should see. The engine does not enforce this. The module decides whether to use only visible information.
+- **Seat sight.** The engine keeps a sight map for every house in which a module claims a domain, as it keeps one for each player: the same sight sources (`Sight=` and its height bonus, `RevealToAll=`, `AllyReveal=`, Spy Satellites, Psychic Reveal and being fired upon), the same hostile Gap Generators and the same detection of cloaked and disguised objects. `Visible` and the cell property `Revealed` for that house's viewpoint answer from it what that player's screen would show. A house claimed during a match takes its map at once, from what its objects and allies see then, and so does a claimed house loaded from a save made before 0.4.1. The map is simulation state, saved and in the state hash like a player's map, and so is what a hostile Gap Generator keeps for it (the building's record of the maps it shrouds). Its changes raise no discovery and no other event, and its walks write no state the match reads: they never change the match, only what the module can read. A seat stays one to the end of the match: once its claims are released its map still follows its sight. A computer house no module has claimed is no viewer: no map follows its sight, so its `Revealed` and `Visible` do not tell what it sees. In 0.4.1, map trigger actions and team script actions that reveal, shroud or grow the shroud for the player (stock trigger actions 16, 17, 31, 51, 101 and the waypoint-zone reveal, script actions 35 and 36), the timed shroud regrowth and the talk-bubble reveal still reach only the players' maps.
 - Object property `Engage` (derived, high cost, `EngageResult`): whether a shooter can strike a candidate object, and if not, why. Set `viewpoint` in `find` to the shooter object (`Query.viewpoint` may be an object reference). It reuses the engine's existing fire permission and damage checks.
-- Production, destination, weapon cooldown, deployment, connected zones and other read properties are in appendix section 7. The engine offers no query for what native AI would choose. For building placement use `find` with a `Placeable=1` clause.
+- Production, destination, weapon cooldown, deployment, connected zones and other read properties are in appendix section 7. `find` over objects lists objects off the map too (in a factory, a transport or a garrison); the object property `OnMap` tells them apart. The engine offers no query for what native AI would choose. For building placement use `find` with a `Placeable=1` clause.
 
 **Client driving the local player.** It uses `client_send_order`: orders are validated like player input, enter the command stream and are recorded by replays. The room switch "Allow automation" sets the global property `AutomationAllowed`. While it is 0, client module orders return `Refused`. In 0.1.0 the engine reads the switch from the room's settings (off by default), but the lobby does not offer it yet. Rate limits are in section 15.4. Client modules have no per-frame export: the SDK compares `client_frame()` in the render function and runs decisions only when the simulation frame changes.
 
 **Engine-side micro routines** (kiting, retreat, focus fire, actions `AttachRoutine` and `DetachRoutine`) are left for later. When they are done, they reuse the routines from upstream PR #5049, first converted to simulation state that is saved and hashed.
+
+### 6j. Bot seats
+
+A bot module is a simulation module (`vera:sim@1.0`, the same ABI and SDKs as `rules.wasm`) that a player chooses for one computer seat. Each bot plays only its own seat, so two people's bots can play each other in one match while others watch. A bot comes from neither the mod nor the map and works under any mod or map. The mod's and the map's modules run as usual beside it.
+
+**Choosing a bot.** A bot is a `.wasm` file in the `Bots` folder of the player's settings folder. Skirmish lists each file as a computer seat choice beside Easy, Normal and Hard. A launcher seats a bot with `spawn.ini` (`[HouseBots]`, [External launches](../spawn.md#bot-seats)). The launch records each bot seat with the file's name and the SHA-256 of its bytes. A seat can hold one bot, and two seats can hold the same file: each seat gets its own instance.
+
+**Its own slot.** Each bot seat is its own module slot, after the mod's and the map's, in seat order.
+
+- Its random stream comes from the scenario seed and its seat (section 4), so bots on different seats draw different numbers and draw nothing from the native stream or each other's.
+- Its budget is 500,000 operations per frame (section 15.4), whatever the mod's `[VeraWasm]` or the player's `WasmBudget` says. Every bot gets the same budget, so a match measures the bots and not their budgets. Its memory limit is 32 MiB.
+- `vera_init` runs when the match's modules are installed, and `on_scenario_start` on its first frame, after its seat's house exists. A bot never runs at the rules stage. A bot that exports `on_rules` or declares `vera.vars` variables cannot be seated, and the match does not start.
+
+**The seat.** When the houses exist, the bot's house gets all four `ControlDomains` bits, owned by the bot, so native AI never runs for it. The global property `SeatHouse` gives a bot its house reference. Mod and map modules read 0. A bot may write `ControlDomains` on its own house only, for example to leave `Production` to native AI. No other module may claim a domain on a bot's house or send it orders.
+
+**What a bot may do.** A bot plays as a player does and changes nothing else:
+
+| Allowed | Refused (`Refused`) |
+| --- | --- |
+| Every read: `get`, `find`, `var_get`, `rules_get`, names, `has_kind` | `action`, `modify`, `unmodify`, `var_set`, `rules_set`, `ini_register`, `send_notify` |
+| `order` for its own house | `order` for any other house |
+| `set` of `ControlDomains` on its own house and `Mission` on its own objects | Every other `set` |
+| Triggers whose actions are all `Module` deliveries and that decide nothing (`decide_key` −1), with their bindings | Any other trigger: one with another action, or a decision handler |
+| `random`, `log` | |
+
+A bot reads the whole simulation, as section 6i describes. The engine does not hide what the bot's seat cannot see. A fair bot limits itself with `Visible` and `Revealed` for its own viewpoint, which the seat's sight map answers (section 6i, "Seat sight"). Two bots playing for a prize should agree on that in their rules.
+
+**A bot that stops.** A trap, exceeded budget or other fault (section 3) stops that bot alone on every machine in the same frame. Players are told the seat, the bot's file and the reason. Its house keeps its claims and stands idle. Units still defend themselves, but native AI does not take over, so the result counts against the bot. The other bots and modules play on.
+
+**Agreeing on the bytes.** Every machine must run the same bot bytes.
+
+- The launch carries each bot seat's file name and SHA-256. In a network match the launch, and so every seat's digest, is what every player's game admits together, so machines holding different bytes do not start.
+- Each game reads the bot from its own `Bots` folder ([External launches](../spawn.md#bot-seats)) and checks the bytes against the digest before loading. A missing file or a different digest refuses the match. The player is told which seat and file.
+- The state hash also covers each bot's code (the SHA-256 of its bytes), so games whose launches name different digests for a seat differ at the start check and do not start together.
+- In 0.5.0 a game downloads no bot. Every player of a network match needs the files beforehand, as with the official online rulesets.
+
+**Saves, the state hash and replays.**
+
+- A save carries each bot's bytes, memory, globals, random stream, status and seat, like any module (section 15.1, item 7). Loading it needs no `Bots` folder.
+- The state hash and the multiplayer sync check cover each bot's memory digests and random stream, and its seat's claims; the state hash also covers its code. A seat claimed by a bot folds into the claim state as the mod's and the map's do. A match without bots hashes as before.
+- A replay records each bot seat's file name and digest. Playing it back reads the files from `Bots` and refuses a missing or different file, as a launch does.
+
+**Network rooms.** A launcher's network match seats bots from `spawn.ini`; with `[Relay] Room`, the room's own launch seats them and `spawn.ini` may only repeat them. VERA's own LAN and online rooms do not offer bot seats in 0.5.0.
+
+**Residuals in 0.5.0.**
+
+- Bot `log` lines share the per-frame quota of lines shown to players (section 15.4) with every module, so a busy bot can hide another's lines for that frame. The log file keeps all of them. Each shown line names its bot's file and seat.
+- Each bot costs what a module costs: up to 500,000 operations, 32 MiB with its page digests, and its trigger polls each frame. Seven bots is seven times that, which the 20,000-unit performance baseline (section 15) has not measured.
+- Visibility is the bot's own business, as above.
 
 ### 7. Runtime triggers and tags
 
@@ -954,6 +1006,7 @@ onMessage((sender: House, data: Uint8Array): void => {
 - Saves and replays record game version, module hashes and API version. A mismatch against the installed mod or map rejects the save or replay and identifies the modules. Older versions reject saves and replays from newer versions with a message.
 - Rooms require the same game version for all players. Mixed-version rooms cannot start.
 - Offline, older pre-module releases can run a module map without its modules. They ignore `[VeraWasm*]` sections and module trigger actions do nothing. Already released builds cannot be changed, so this is a documented legacy limitation. For subsequent builds the release immediately preceding module support adds a map key `[Basic] VeraMinVersion=` (name tentative) that rejects maps requiring a newer version with a message naming it. Module maps set this key.
+- Bot seats (section 6j) travel in the launch as each seat's file name and SHA-256, never as bytes. A game whose bot file is missing or different refuses the match. A build without bot seats does not read `spawn.ini`'s `[HouseBots]` and seats its own AI instead; its start state differs from a newer game's, so a network match between them is refused at the start check.
 - Update [Networking](../Networking.md) to cover released games, mixed-version rooms and rollbacks.
 
 ### 12. Versions and ABI
@@ -1028,7 +1081,7 @@ Review each of the following as an implementation acceptance criterion.
 These are proposed defaults, with values in section 15.4, fixed per API major (section 12) once measurements confirm them (open question 7).
 
 - **Per-frame operation budget.** Each module gets one budget per frame regardless of record count. The slowest machine sets lockstep speed, metering slows module code, and browsers may be slower still. Size the budget for the slowest supported platform: the proposal is about 2 ms of operations there. Defer excess work to the next frame, leaving records queued (section 5). Disable and report a module that cannot keep up within the backlog cap.
-- **Memory limits.** Map modules: 16 MiB. Mod modules: 32 MiB, plus 8 MiB for each "mod AI" seat in the room (section 6i). The rewrite caps memory at this limit (section 3).
+- **Memory limits.** Map modules: 16 MiB. Mod modules: 32 MiB, plus 8 MiB for each "mod AI" seat in the room (section 6i). Bot modules: 32 MiB each (section 6j). The rewrite caps memory at this limit (section 3).
 - **Raise events by binding scope.** High-frequency events and decidable events scoped to objects or types fire only for corresponding bindings. Global decisions follow the event table (sections 5 and 6a). The cost overlay warns on `bindAllTypes` (section 13).
 - **Charge derived properties.** Charge the owning module for evaluating derived properties such as `NearbyEnemyCount` and `TargetInRange` in a filter (section 6a). The property tables mark costly derived properties. In 0.1.0 every host call costs 50 operations plus its work: 10 per value `get_many` reads and per reference `find` returns, 2 per candidate `find` examines plus 6 per clause, and 60 more per candidate for a clause on a "derived, high" property.
 
@@ -1044,11 +1097,11 @@ These are preview defaults, not frozen values. Values marked "measure" freeze wi
 
 | Item | Value | Basis |
 | --- | --- | --- |
-| Frame budget B | Mod 500,000 by default, capped at 500,000. Map 100,000 by default, up to 500,000 set by the mod. Each claimed seat adds `SeatBudget` (500,000 by default, capped at 500,000): B = Budget + seat count × SeatBudget. Any budget configured below 20,000 refuses the match. | Measure: calibrate host costs first. A 1-versus-7 match in the browser build is the worst case (open question 7). |
+| Frame budget B | Mod 500,000 by default, capped at 500,000. Map 100,000 by default, up to 500,000 set by the mod. Each claimed seat adds `SeatBudget` (500,000 by default, capped at 500,000): B = Budget + seat count × SeatBudget. Any budget configured below 20,000 refuses the match. Each bot seat 500,000, fixed (section 6j). | Measure: calibrate host costs first. A 1-versus-7 match in the browser build is the worst case (open question 7). |
 | Player-set budget | `[VERA] WasmBudget=` in `VERA.INI` overrides the mod's `Budget=` (with the same cap and floor). Single player uses it directly. Online, the host's value becomes a room setting, compared with the other room settings, and a mismatch prevents the match from starting. | The budget is simulation semantics and must be identical on every machine |
 | Decision budget | B/2 per frame, at most 20,000 per call. `Defeat` separately B/4 per frame. | Measure |
 | One-time budgets | `vera_init`, `on_rules` and `on_scenario_start` 5,000,000 each. The scenario-start INI records (section 6h) share the budget of `on_scenario_start`. `client_init` and `client_on_start` 5,000,000 each. At most 16,384 writes per `on_rules` layer (not enforced in 0.1.0). | Measure |
-| Memory | Map 16 MiB, mod 32 MiB, plus 8 MiB per "mod AI" seat | Measure: page digests ≤ 0.5 ms per frame at the limit |
+| Memory | Map 16 MiB, mod 32 MiB, plus 8 MiB per "mod AI" seat. Each bot 32 MiB | Measure: page digests ≤ 0.5 ms per frame at the limit |
 | Module size (decompressed) | 8 MiB for every module, mod or map. The draft's 2 MiB per map module is not applied in 0.1.0. | Map transfer limit is 8 MiB |
 | Load-time shape | 20,000 functions. 1 MiB body. 4,096 entries each in `vera.vars` and `vera.notify`. Not checked in 0.1.0: 1,024 locals per function, 256 distinct imports, 1,024 exports, 1,024 mutable globals, 65,536 table entries, 10,000 types, 10,000 of each segment kind and 4,096 entries in `vera.actions`. | Measure worst compile time |
 | Call stack | 8,192 weighted slots: each call weighs 4 plus its parameters and declared locals, so at most 2,048 calls. No separate level limit. | A Chrome Web Worker held about 10,500 empty frames, Wasmtime's 512 KiB stack more than 2,048 |
@@ -1140,8 +1193,14 @@ Question numbers are unchanged so earlier discussion still resolves. **Decided**
 
 ## Revision history
 
+- **0.5.1** (2026-12-11): Trigger and modifier handles leave the objects' creation counter: each is bit 45 over (frame << 16) \| n ([appendix, References](0001-wasm-extension-modules-api.md#references)). A handle drawn from the counter renumbered every object made after it, and serials steer play (an object's random draws in its turn come from a stream its serial keys), so a module that only watched played a different match: a bot whose `Killed` trigger did nothing on its records ended its matches otherwise than without the trigger. Making a trigger or modifier no longer renumbers later objects, and a trigger whose actions are all `Module` deliveries no longer counts toward, or waits at, the chain caps (section 5, "Chains"), so a trigger that only delivers records leaves the match as it plays without it. Saves keep the handles they hold. The count of a frame's handles is not saved: after a load, a handle drawn in the save's frame and already gone can be drawn again.
+- **0.5.0** (2026-12-09): Bot seats (section 6j). Players can seat a bot module on any computer seat. It is a simulation module of its own, with its own slot, random stream, 500,000-operation budget and 32 MiB of memory. It holds all four `ControlDomains` bits of its seat and may only read, order its own house and claim its own house's domains. A bot that stops keeps its claims, so its house stands idle. New global property `SeatHouse` (240). Launches, saves and replays carry each bot seat's file name and SHA-256, and a missing or different file refuses the match. Skirmish offers bots in the `Bots` folder, and `spawn.ini` seats them with `[HouseBots]`.
+- **0.4.3** (2026-12-06): New object property `OnMap` (239): the object stands on the map, alive and not in limbo. `find` over objects also lists objects in their factory, in a transport or in a garrison; an `OnMap=1` clause leaves them out.
+- **0.4.2** (2026-12-06): Waypoints as places. A `find` area may centre on a waypoint reference, as functions taking cells already did (a waypoint the map does not set answers `NotFound`). New cell property `Cell` (the shared ID of the object property): a cell's own reference, so reading it on a waypoint reference gives the waypoint's cell, such as a multiplayer start. The cell property `Waypoint` reads an index of the waypoint table instead of trying every waypoint slot, so a search over the map with a `Waypoint` clause costs what its candidates are charged.
+- **0.4.1** (2026-12-06): Seat sight (section 6i). A house in which a module claims a domain keeps a sight map as a player does, to the end of the match, so `Visible` and `Revealed` answer for it what that player would see. Before, no map followed a computer house's sight: `Revealed` and `Visible` did not tell what it saw (a computer house's `Revealed` read 0 around its own base).
+- **0.4.0** (2026-12-05): Picture files on client nodes. An `Art` naming a `.png` or `.webp` (a module node's, a map part's, a decoration's, a marker's or a status template's) shows that PNG, APNG or WebP as the file shows it: found as interface art is (the mod's files first, then the game's, a `.png` that is not there looked for as `.webp`; never bytes from the module), its straight RGBA with no palette, light or house colour, partly covered pixels blended on the stored colour bytes as an image editor's layer is, whole UI scales exact and the steps between area-weighted. Button pictures may have `NAME.hover.png`, `NAME.pressed.png` and `NAME.disabled.png` looks. Animations play by their own frame times; new node properties `ArtFrame` (235), `ArtFrames` (236), `ArtSpeed` (237) and `ArtLoop` (238) and client event `ArtEnded` (9) control them.
 - **0.3.1** (2026-12-03): Client module budgets. The mod's `ui.wasm` gets 500,000 operations per render frame by default and at most; a map's keeps 100,000. The mod's `rulesmd.ini` sets them with `[VeraWasm] UIBudget=` and `MapUIBudget=`, read like `Budget=` and `MapBudget=` (below 20,000 refuses the match).
-- **0.3.0** (2026-11-30): House production control. A house takes modifiers: `BuildTimeMultiplier` (231) scales its build times. New house properties `IgnorePrerequisites` (232), which lifts the tech level, country and prerequisite gates for that house, and `InstantProduction` (233), a mask of factory kinds whose builds finish at once. `ProductionAllowed` answers 2 to grant one type past those gates. New viewpoint property `ProductionQueued` (234) on TechnoTypes. `rules_set` writes `[General] BuildSpeed=` and `BuildTimeMultiplier=` during a match. A client module may send one order per input event without `AutomationAllowed`. New local action `BeginPlacement` (9) and client event `PlacementEnded` (8). The developer trainer's Instant Build and Tech All use the same completion and CanBuild paths; that shared code is in every build, while the trainer itself stays a `debug-tools` tool. Example `sdk/examples/house-control`.
+- **0.3.0** (2026-11-30): House production control. A house takes modifiers: `BuildTimeMultiplier` (231) scales its build times. New house properties `IgnorePrerequisites` (232), which lifts the tech level, country and prerequisite gates for that house, and `InstantProduction` (233), a mask of factory kinds whose builds finish at once. `ProductionAllowed` answers 2 to grant one type past those gates. New viewpoint property `ProductionQueued` (234) on TechnoTypes. `rules_set` writes `[General] BuildSpeed=` and `BuildTimeMultiplier=` during a match. A client module may send one order per input event without `AutomationAllowed`. New local action `BeginPlacement` (9) and client event `PlacementEnded` (8). The developer trainer's Instant Build and Tech All use the same completion and CanBuild paths; that shared code is in every build, while the trainer itself stays a `debug-tools` tool. Example `wasm-sdk/examples/rust/house-control`.
 - **0.2.0** (2026-11-27): Battlefield visuals. Modifiable properties `TintColor` (override of `0xRRGGBB`) and `TintIntensity` (additions) become preview and tint objects for every viewer beside the Phobos tints. `AttachAnim` takes its frame count (negative: until the new action `DetachAnim`, 1046). A `DoorOpen` write holds a war factory's or gate's drawn door open or shut; the door itself runs on. New object property `ImageOverride` (230, preview) draws one object as another TechnoType of its category, buildings excepted. Client node kinds `Decoration` (8) and `MapMarker` (9) become preview; a marker takes `Items` (its line's cells), `Width` (a ground circle) and `Hold` (battlefield, radar or both); `Palette` and `Anim` stay `later`. New client import `client_status` (21) and the `[VeraStatus]` sections of `veraui.ini` and maps register status templates over the battlefield ([status templates](../wasm-modules/status-templates.md)), whose `HideNative=` may hide the original's health strip, pips, marks and group numbers for mods and `MapUI=full` maps.
 - **0.1.0** (2026-11-26): Aligned the text with the engine now that phase 1, the control points and phase 2 are merged: where they differed, the text now follows the code, and design not yet built is kept and marked "not implemented in 0.1.0". New event and action kinds are numbered from 1000 (the drafts' 100000 + n is 1000 + n, map action `Module` is 1036), the type binding key is `Wasm.Tags`, the appendix lists property IDs, client event, action and node kind numbers and the real reference encodings of houses and superweapons, and section 15.4 gives the limits the engine enforces (among them 256 triggers per module, 1,024 records per frame, 256 chained firings per frame, 8,192 weighted stack slots, 8 MiB per module). Marked as not implemented: `[VeraVars]`, map action 1036, the bulk-memory restriction, `TargetArmor`, several load-time shape limits, the modifier layer cap, refusing a module map without `VeraMinVersion`, the `asset` commands for `ui.wasm`, and the lobby's `Api=` check and 6i options. Open questions 1 (the browser's own WebAssembly engine) and 5 (numbering) are settled. The Rust example uses the real SDK, and the TypeScript SDK is noted as in progress.
 - **0.0.22** (2026-11-25): Added unit control-point events (appendix 4.3, 4.5): the decision-only `FireAllowed`, `Retaliate`, `DestinationSet`, `CrushAllowed`, `HarvestCell` and `DeployAllowed` (preview) and the delivered `Deployed`, `Promoted`, `ExperienceGained`, `Cloaked` and `Decloaked` (v1) and `MissionChanged` (later), numbered from 100044. `TargetChanged`, `Detonated`, `Crushed`, `SpiedBy` and `ThievedBy` become v1. `Birth` covers deploys, survivors and crew, the garrison passenger events cover leaving, and `FatalDamage` covers deaths without a damage commit. `SpeedMultiplier` also scales flying, jumpjet and rocket movement.

@@ -150,7 +150,12 @@ fn scene(rules: &RuleSet) -> (Simulation, PathGrid, [u64; 3]) {
 
 /// One `WebLauncher` bullet from `firer` bursting on `target`.
 fn web(sim: &mut Simulation, rules: &RuleSet, firer: u64, target: u64) {
-    let coords = object_get_coords(sim.entities().get(target).unwrap(), sim.resolved_terrain());
+    let (target_entity, target_status) = sim.entities().get_with_status(target).unwrap();
+    let coords = object_get_coords(
+        target_entity,
+        target_status.on_bridge(),
+        sim.resolved_terrain(),
+    );
     let payload = ProjectilePayload::new(10, sim.interner.intern("WebMass"), None, false)
         .with_installed_weapon(Some(sim.interner.intern("WebLauncher")));
     let detonation = ProjectileDetonation {
@@ -177,12 +182,7 @@ fn web_left(sim: &Simulation, id: u64) -> i32 {
 }
 
 fn doing(sim: &Simulation, id: u64) -> i32 {
-    sim.entities()
-        .get(id)
-        .unwrap()
-        .infantry_sprite_pose()
-        .unwrap()
-        .0
+    sim.entities().infantry_sprite_pose(id).unwrap().0
 }
 
 /// The burst webs the man it hits without harming him and leaves one web
@@ -195,12 +195,15 @@ fn a_web_holds_a_man_unharmed_and_spares_the_web_immune() {
     web(&mut sim, &rules, spider, man);
 
     let frame = sim.session.binary_frame() as i32;
-    let man_entity = sim.entities().get(man).unwrap();
-    assert_eq!(man_entity.health.current(), 125, "a web does no damage");
+    assert_eq!(
+        sim.entities().health(man).unwrap().current(),
+        125,
+        "a web does no damage"
+    );
     assert_eq!(web_left(&sim, man), 60);
     assert_eq!(doing(&sim, man), DO_STRUGGLE);
-    assert!(man_entity.is_immobilized(frame));
-    assert_eq!(sim.entities().get(cyborg).unwrap().health.current(), 300);
+    assert!(sim.entities().is_immobilized(man, frame));
+    assert_eq!(sim.entities().health(cyborg).unwrap().current(), 300);
     assert_eq!(web_left(&sim, cyborg), 0, "IsWebImmune");
 
     let systems: Vec<_> = sim.particle_systems().iter().map(|(_, sys)| sys).collect();
@@ -261,13 +264,13 @@ fn a_web_gun_is_chosen_only_against_a_man_it_can_web() {
     let rules = rules();
     let (mut sim, _, [spider, man, cyborg]) = scene(&rules);
     let choose = |sim: &Simulation, target| {
-        let firer = sim.entities().get(spider).unwrap();
+        let (firer, firer_hot) = sim.entities().get_with_hot(spider).unwrap();
         let object = rules.object("SPIDER").unwrap();
         select_weapon_against(
             &rules,
             firer,
             object,
-            &attacker_facts(firer, object),
+            &attacker_facts(firer, firer_hot.mission(), object),
             Some(&TargetKind::Entity(target)),
             &sim.substrate.entities,
             &sim.terrain_objects,
@@ -294,7 +297,7 @@ fn each_cell_is_webbed_right_after_its_particle_is_made() {
     use crate::sim::rng::SimRng;
     let rules = rules_from(&RULES.replace("WebDurationVariation=0", "WebDurationVariation=7"));
     let (mut sim, _, [spider, man, _]) = scene(&rules);
-    *sim.scenario_rng = SimRng::with_next_draws_for_test(&[0, 0, 0, 3, 0, 0, 0, 0]);
+    sim.scenario_rng = SimRng::with_next_draws_for_test(&[0, 0, 0, 3, 0, 0, 0, 0]);
     web(&mut sim, &rules, spider, man);
     let variation = SimRng::with_next_draws_for_test(&[3]).next_range_i32_inclusive(-7, 7);
     assert_eq!(web_left(&sim, man), 60 + variation);
@@ -306,7 +309,8 @@ fn each_cell_is_webbed_right_after_its_particle_is_made() {
 fn a_web_particle_without_a_webby_warhead_leaves_its_cell_unharmed() {
     let rules = rules();
     let (mut sim, grid, [_, man, _]) = scene(&rules);
-    let coords = object_get_coords(sim.entities().get(man).unwrap(), sim.resolved_terrain());
+    let (man_entity, man_status) = sim.entities().get_with_status(man).unwrap();
+    let coords = object_get_coords(man_entity, man_status.on_bridge(), sim.resolved_terrain());
     let point = glam::IVec3::new(coords.x, coords.y, coords.z);
     let system = spawn_particle_system(
         &mut sim.substrate,
@@ -350,5 +354,5 @@ fn a_web_particle_without_a_webby_warhead_leaves_its_cell_unharmed() {
             .len(),
         1
     );
-    assert_eq!(sim.entities().get(man).unwrap().health.current(), 125);
+    assert_eq!(sim.entities().health(man).unwrap().current(), 125);
 }

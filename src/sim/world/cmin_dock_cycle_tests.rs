@@ -44,15 +44,20 @@ fn step(s: &mut Scene) -> Vec<TransmitRecord> {
 fn frame(s: &mut Scene) -> Sample {
     let sounds_before = s.sim.sound_events.len();
     let transmits = step(s);
-    let miner = s.sim.substrate.entities.get(s.miner).unwrap();
-    let state = miner.miner().unwrap();
+    let (miner, miner_hot) = s.sim.substrate.entities.get_with_hot(s.miner).unwrap();
+    let state = s.sim.miner_of(miner).unwrap();
     Sample {
         cell: (miner.position.rx(), miner.position.ry()),
-        mission: miner.mission.current(),
+        mission: miner_hot.mission().current(),
         contact: miner.seldom.radio_contacts.slot(0),
         tethered: miner.seldom.tether.partner().is_some(),
         unloading: state.unload_active(),
-        facing: miner.body_facing_current(s.sim.session.binary_frame()),
+        facing: s
+            .sim
+            .substrate
+            .entities
+            .body_facing_current(s.miner, s.sim.session.binary_frame())
+            .unwrap(),
         ore: state
             .cargo()
             .iter()
@@ -188,14 +193,16 @@ fn fixture_scene(cell: (u16, u16)) -> Scene {
 /// Take the scene's second refinery (NW (20, 20)) offline, so CAN_LOAD
 /// refuses it and the scene has one dock.
 fn one_dock(s: &mut Scene) {
-    s.sim
+    let (other, status) = s
+        .sim
         .substrate
         .entities
-        .get_mut(s.other)
-        .unwrap()
-        .set_temporal_for_test(crate::sim::temporal::TemporalState::warped_by_for_test(
-            s.miner,
-        ));
+        .get_mut_with_status_for_test(s.other)
+        .unwrap();
+    other.set_temporal_for_test(
+        status,
+        crate::sim::temporal::TemporalState::warped_by_for_test(s.miner),
+    );
 }
 
 /// A second full Chrono Miner in Mission_Harvest's FINDING_HOME state.
@@ -209,9 +216,11 @@ fn spawn_returning_cmin(s: &mut Scene, cell: (u16, u16)) -> u64 {
         .substrate
         .mission_assign_exact(id, MissionId::from_known(MissionType::Harvest), now)
         .unwrap();
-    let entity = s.sim.substrate.entities.get_mut(id).unwrap();
-    entity
-        .mission
+    s.sim
+        .substrate
+        .entities
+        .mission_mut_for_test(id)
+        .unwrap()
         .set_handler_state(MinerState::ReturnToRefinery.cursor());
     s.sim.substrate.update_miner(id, |record| {
         record.set_cargo_for_test(vec![
@@ -370,16 +379,7 @@ fn selling_the_refinery_mid_unload_hands_the_chrono_miner_to_harvest() {
         }
     }
     assert!(unloading, "the miner starts unloading");
-    let before = s
-        .sim
-        .substrate
-        .entities
-        .get(s.miner)
-        .unwrap()
-        .miner()
-        .unwrap()
-        .cargo()
-        .len();
+    let before = s.sim.miner(s.miner).unwrap().cargo().len();
     let refinery = s.refinery;
     let type_id = s
         .sim
@@ -407,19 +407,12 @@ fn selling_the_refinery_mid_unload_hands_the_chrono_miner_to_harvest() {
     );
     assert_eq!(tick.executed_commands, 1);
     assert!(
-        s.sim
-            .substrate
-            .entities
-            .get(s.miner)
-            .unwrap()
-            .miner()
-            .unwrap()
-            .unload_active(),
+        s.sim.miner(s.miner).unwrap().unload_active(),
         "the order's frame changes nothing"
     );
     step(&mut s);
-    let miner = s.sim.substrate.entities.get(s.miner).unwrap();
-    let state = miner.miner().unwrap();
+    let (miner, miner_hot) = s.sim.substrate.entities.get_with_hot(s.miner).unwrap();
+    let state = s.sim.miner_of(miner).unwrap();
     assert!(!state.unload_active(), "RUN_AWAY dropped the latch");
     assert!(miner.seldom.tether.partner().is_some());
     assert_eq!(
@@ -429,7 +422,7 @@ fn selling_the_refinery_mid_unload_hands_the_chrono_miner_to_harvest() {
     );
     assert_eq!(state.cargo().len(), before, "nothing more was dumped");
     assert_eq!(
-        miner.mission.current(),
+        miner_hot.mission().current(),
         MissionId::from_known(MissionType::Harvest)
     );
     assert_eq!((miner.position.rx(), miner.position.ry()), PAD);
@@ -445,5 +438,5 @@ fn selling_the_refinery_mid_unload_hands_the_chrono_miner_to_harvest() {
         "OVER_OUT released the miner"
     );
     assert_eq!(miner.seldom.radio_contacts.slot(0), None);
-    assert_eq!(miner.miner().unwrap().cargo().len(), before);
+    assert_eq!(s.sim.miner_of(miner).unwrap().cargo().len(), before);
 }

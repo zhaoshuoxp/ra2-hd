@@ -54,11 +54,17 @@ fn events<'a>(row: &'a Value, kind: &str) -> Vec<&'a Value> {
 /// A factory (`Factory=`), a plain building and one Foot type of each kind;
 /// both buildings sell (a Buildup control).
 fn rules() -> RuleSet {
-    let mut rules = RuleSet::from_ini(&IniFile::from_str(
-        "[InfantryTypes]\n0=FOOT\n[VehicleTypes]\n0=WHEELS\n[AircraftTypes]\n0=WINGS\n\
+    rules_with_general("")
+}
+
+/// [`rules`] with extra `[General]` lines; a Phobos key turns Phobos on.
+fn rules_with_general(general: &str) -> RuleSet {
+    let mut rules = RuleSet::from_ini(&IniFile::from_str(&format!(
+        "[General]\n{general}\n\
+         [InfantryTypes]\n0=FOOT\n[VehicleTypes]\n0=WHEELS\n[AircraftTypes]\n0=WINGS\n\
          [BuildingTypes]\n0=FACTORY\n1=PLAIN\n\
-         [FACTORY]\nFactory=UnitType\n[PLAIN]\n[FOOT]\n[WHEELS]\n[WINGS]\n",
-    ))
+         [FACTORY]\nFactory=UnitType\n[PLAIN]\n[FOOT]\n[WHEELS]\n[WINGS]\n"
+    )))
     .unwrap();
     for building in ["FACTORY", "PLAIN"] {
         rules.set_buildup_control_for_test(building, [0, 17, 3]);
@@ -93,7 +99,7 @@ fn spawn(
 ) -> u64 {
     let id = sim.next_stable_object_id();
     let type_ref = sim.interner.intern(type_id);
-    let mut entity = GameEntity::new_at_frame_zero_for_test(
+    let entity = GameEntity::new_at_frame_zero_for_test(
         id,
         10,
         10,
@@ -107,9 +113,10 @@ fn spawn(
         5,
         false,
     );
-    entity.lifecycle.set_in_limbo_for_test(false);
-    entity.lifecycle.set_cell_marked_for_test(true);
-    sim.substrate.entities.insert(entity);
+    sim.substrate.entities.insert_pair(entity);
+    let status = sim.substrate.entities.status_mut_for_test(id).unwrap();
+    status.lifecycle_mut_for_test().set_in_limbo_for_test(false);
+    status.lifecycle_mut_for_test().set_cell_marked_for_test(true);
     set_next_stable_object_id_for_test(&mut sim.substrate.next_stable_object_id, id + 1);
     id
 }
@@ -125,16 +132,88 @@ fn spawn_building(
     let id = spawn(sim, owner, type_id, EntityCategory::Structure, health);
     sim.substrate
         .entities
-        .get_mut(id)
+        .status_mut_for_test(id)
         .unwrap()
-        .lifecycle
+        .lifecycle_mut_for_test()
         .set_in_limbo_for_test(limbo);
     append_house_base_building_for_test(&sim.substrate, &mut sim.houses, id);
     id
 }
 
 fn selling(sim: &Simulation, id: u64) -> bool {
-    sim.substrate.entities.get(id).unwrap().building_down()
+    let (entity, hot) = sim.substrate.entities.get_with_hot(id).unwrap();
+    entity.building_down(hot.mission())
+}
+
+/// A computer house past the attack-suppression window, with one live
+/// `PLAIN` building and one `WHEELS`, its base block armed.
+fn last_legs_fixture(general: &str) -> (Simulation, RuleSet, InternedId, u64) {
+    let rules = rules_with_general(general);
+    let (mut sim, names) = houses(true, 1);
+    let owner = names[0];
+    let building = spawn_building(&mut sim, owner, "PLAIN", 1000, false);
+    spawn(&mut sim, owner, "WHEELS", EntityCategory::Unit, 400);
+    let house = sim.houses.get_mut(&owner).unwrap();
+    house.strategy_emergency_mut().set_mode_for_test(0);
+    house.strategy_emergency_mut().note_building_attack(0);
+    // Fire_Sale returns early for a house that tracks no building.
+    house.tracking_mut_for_test().set_buildings_for_test(1);
+    house.tracking_mut_for_test().set_economy_for_test(1, 1, 0);
+    (sim, rules, owner, building)
+}
+
+/// Phobos `[General] AIFireSale=` and `AIAllToHunt=` (`src/Ext/House/Hooks.cpp`)
+/// gate the two calls of `0x004FD8FB..0x004FD904` one each: the sale can stop
+/// while the hunt still runs, and the hunt can stop while buildings still sell.
+#[test]
+fn last_legs_keys_gate_their_own_call() {
+    for (general, sells, hunts) in [
+        ("", true, true),
+        ("AIFireSale=no", false, true),
+        ("AIAllToHunt=no", true, false),
+        ("AIFireSale=no\nAIAllToHunt=no", false, false),
+    ] {
+        let (mut sim, rules, owner, building) = last_legs_fixture(general);
+        assert_eq!(rules.phobos(), !general.is_empty(), "{general}");
+        sim.session.set_binary_frame_for_test(1000);
+        building_strategy(
+            &mut sim,
+            &rules,
+            owner,
+            None,
+            &mut crate::sim::world::FrameEffects::default(),
+        );
+        assert_eq!(selling(&sim, building), sells, "{general}: Fire_Sale");
+        assert_eq!(
+            sim.houses[&owner].strategy_emergency().all_to_hunt_bias(),
+            hunts,
+            "{general}: All_To_Hunt"
+        );
+    }
+}
+
+/// Phobos `[General] AIFireSaleDelay=30` arms the per-house timer on the first
+/// last-legs tick and sells one the frame it runs out; `All_To_Hunt` keeps
+/// running while the sale waits.
+#[test]
+fn ai_fire_sale_delay_arms_the_timer_before_it_sells() {
+    let (mut sim, rules, owner, building) = last_legs_fixture("AIFireSaleDelay=30");
+    assert!(rules.phobos());
+    for (frame, sells) in [(1000, false), (1029, false), (1030, true)] {
+        sim.session.set_binary_frame_for_test(frame);
+        building_strategy(
+            &mut sim,
+            &rules,
+            owner,
+            None,
+            &mut crate::sim::world::FrameEffects::default(),
+        );
+        assert_eq!(selling(&sim, building), sells, "frame {frame}: Fire_Sale");
+        assert!(
+            sim.houses[&owner].strategy_emergency().all_to_hunt_bias(),
+            "frame {frame}: All_To_Hunt still runs"
+        );
+    }
 }
 
 #[test]
@@ -218,7 +297,7 @@ fn post_map_ai_hate_delays_defer_enemy_selection_across_save_load() {
 
     // Native scenario restore reseeds this stream; keep the hash comparison
     // focused on retained state rather than that independent load effect.
-    *sim.scenario_rng = SimRng::new(0);
+    sim.scenario_rng = SimRng::new(0);
     let bytes = crate::sim::snapshot::GameSnapshot::save(&sim, 0, 0, "hate-delay", 0);
     let mut restored = crate::sim::snapshot::GameSnapshot::load(&bytes)
         .unwrap()
@@ -334,7 +413,7 @@ fn the_strategy_matches_native() {
             [0x218, 1, 7],
             "{label}"
         );
-        *sim.scenario_rng = SimRng::answering(1, 7, int(&draws[0][4]));
+        sim.scenario_rng = SimRng::answering(1, 7, int(&draws[0][4]));
         let mut expected = sim.scenario_rng.clone();
         expected.next_range_i32_inclusive(1, 7);
 
@@ -431,7 +510,7 @@ fn ra2_no_factory_block_needs_a_tracked_building() {
         tracking.set_economy_for_test(1, 1, 0);
         // Past the 900 frames that hold a house attacked at frame 0 in state 3.
         sim.session.set_binary_frame_for_test(1000);
-        *sim.scenario_rng = SimRng::answering(1, 7, 1);
+        sim.scenario_rng = SimRng::answering(1, 7, 1);
         building_strategy(
             &mut sim,
             &rules,
@@ -1107,4 +1186,247 @@ fn ra2_ai_nearest_enemy_measures_game_exe_centres() {
         true,
     );
     assert_eq!(alone[&owner].enemy_house(), None, "no centre");
+}
+
+/// The enemy the rescan picked when it looked every peer up and measured
+/// it before reading its anger: what [`update_anger_nodes`] must still pick.
+fn enemy_by_full_rescan(
+    sim: &Simulation,
+    owner: InternedId,
+    nearest_enemy: Option<NearestEnemy<'_>>,
+) -> Option<InternedId> {
+    let house = &sim.houses[&owner];
+    let origin = nearest_enemy
+        .filter(|nearest| nearest.has_centre(house))
+        .map(|nearest| (nearest, nearest.centre(house)));
+    let mut best_score = 0;
+    let mut best_distance = i32::MAX;
+    let mut best_house = None;
+    for &candidate_id in sim.houses.order() {
+        if candidate_id == owner {
+            continue;
+        }
+        let Some(candidate) = sim.houses.get(&candidate_id) else {
+            continue;
+        };
+        let score = house
+            .grudge_scores()
+            .get(&candidate_id)
+            .copied()
+            .unwrap_or(0);
+        let distance = origin.map_or(0, |(nearest, origin)| nearest.distance(origin, candidate));
+        let nearer_tie = nearest_enemy.is_some()
+            && best_house.is_some()
+            && score == best_score
+            && distance < best_distance;
+        if (score > best_score || nearer_tie)
+            && !candidate.is_defeated()
+            && !sim
+                .house_alliances
+                .is_allied(&sim.interner, owner, candidate_id)
+        {
+            best_score = score;
+            best_distance = distance;
+            best_house = Some(candidate_id);
+        }
+    }
+    best_house
+}
+
+/// The rescan reads a peer's anger first and passes one that cannot win
+/// before its lookup or before its distance's root: it picks the enemy the
+/// full rescan picks, ties included, and its peers' centres stamp the
+/// shared Dummy as they did, centres off the map included.
+#[test]
+fn anger_rescan_reading_anger_first_picks_as_the_full_rescan() {
+    let grid = crate::map::resolved_terrain::test_flat_ground_grid(213);
+    let dummy = grid.shared_cell_dummy();
+    let yr_nearest = NearestEnemy {
+        terrain: Some(&grid),
+        ra2: false,
+    };
+    let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+    let mut next = |bound: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % bound
+    };
+    for case in 0..120 {
+        let (mut sim, names) = houses(true, 8);
+        let owner = names[0];
+        let owner_name = sim.interner.resolve(owner).to_string();
+        for (index, &id) in names.iter().enumerate() {
+            // A centre on the map, none, or one off it (a Dummy lookup).
+            let centre = match next(4) {
+                0 => None,
+                1 => Some((250 + next(9) as u16, 240)),
+                _ => Some((1 + next(200) as u16, 1 + next(200) as u16)),
+            };
+            let house = sim.houses.get_mut(&id).unwrap();
+            house.set_base_center_for_test(centre);
+            if index == 0 {
+                continue;
+            }
+            house.set_is_defeated_for_test(next(5) == 0);
+            // Few scores, so equal anger is common; a zero may be stored.
+            let score = [-3, 0, 0, 1, 2, 5, 5, 7][next(8) as usize];
+            if score != 0 || next(2) == 0 {
+                sim.houses
+                    .get_mut(&owner)
+                    .unwrap()
+                    .grudge_scores_mut_for_test()
+                    .insert(id, score);
+            }
+            if next(4) == 0 {
+                let ally = sim.interner.resolve(id).to_string();
+                sim.house_alliances_mut_for_test()
+                    .entry(owner_name.clone())
+                    .or_default()
+                    .insert(ally);
+            }
+        }
+        for nearest in [None, Some(yr_nearest), Some(RA2_NEAREST)] {
+            dummy.stamp_coord(-7, -7);
+            let expected = enemy_by_full_rescan(&sim, owner, nearest);
+            let stamped = dummy.snapshot();
+            dummy.stamp_coord(-7, -7);
+            let mut rescanned = sim.houses.clone();
+            update_anger_nodes(
+                &mut rescanned,
+                &sim.house_alliances,
+                &sim.interner,
+                owner,
+                owner,
+                0,
+                RulePolicy::stock_multiplayer(),
+                false,
+                nearest,
+            );
+            assert_eq!(
+                rescanned[&owner].enemy_house(),
+                expected,
+                "case {case}, nearest {}",
+                nearest.is_some()
+            );
+            assert_eq!(dummy.snapshot(), stamped, "case {case}: the Dummy's stamps");
+        }
+    }
+}
+
+/// Phobos `AIBiasSpawnCell` (`0x4FD538`): the nearest pick repeats native's
+/// `Health > 0` filter, so a zero-health yard nearer the spawn does not take
+/// the centre from the living yard. `ConYards` holds buildings, so a unit whose
+/// type carries `ConstructionYard=` is neither counted nor picked.
+#[test]
+fn the_spawn_bias_skips_a_zero_health_yard() {
+    let rules = RuleSet::from_ini_with_fixed_art_for_test(
+        &IniFile::from_str(
+            "[General]\n[AI]\nAIBiasSpawnCell=yes\n[InfantryTypes]\n[VehicleTypes]\n0=YARDU\n\
+             [AircraftTypes]\n[BuildingTypes]\n0=YARDA\n1=YARDB\n\
+             [YARDA]\nConstructionYard=yes\n[YARDB]\nConstructionYard=yes\n\
+             [YARDU]\nConstructionYard=yes\n",
+        ),
+        &IniFile::from_str("[YARDA]\nFoundation=4x4\n[YARDB]\nFoundation=4x4\n[YARDU]\n"),
+    )
+    .unwrap();
+    assert!(rules.general.ai_bias_spawn_cell);
+    let mut sim = Simulation::new();
+    sim.session.set_game_mode(ScenarioGameMode::Skirmish);
+    let owner = sim.interner.intern("AIHouse");
+    let house = HouseState::new(owner, 0, None, false, 0, 10);
+    sim.houses.register(house);
+    // `HouseClass::GetSpawnPosition` reads the start-slot table the launch
+    // recorded; it is part of session state, so a load keeps it.
+    sim.session
+        .start_slot_houses_mut_for_test()
+        .insert(0, owner);
+    let waypoint = crate::map::waypoints::Waypoint {
+        index: 0,
+        rx: 5,
+        ry: 5,
+    };
+    sim.session
+        .install_waypoints(&[(0u32, waypoint)].into_iter().collect());
+    for (id, name, rx, ry, health) in [(1u64, "YARDB", 6u16, 6u16, 0i32), (2, "YARDA", 22, 22, 500)]
+    {
+        let kind = sim.interner.intern(name);
+        sim.substrate
+            .entities
+            .insert_pair(GameEntity::new_at_frame_zero_for_test(
+                id,
+                rx,
+                ry,
+                0,
+                0,
+                owner,
+                Health::new(health),
+                kind,
+                EntityCategory::Structure,
+                0,
+                5,
+                false,
+            ));
+        sim.substrate
+            .entities
+            .status_mut_for_test(id)
+            .unwrap()
+            .lifecycle_mut_for_test()
+            .set_in_limbo_for_test(false);
+    }
+
+    // A unit on the spawn cell whose type carries the flag: native's
+    // `ConYards` holds no units, so this must not count or become the centre.
+    sim.substrate
+        .entities
+        .insert_pair(GameEntity::new_at_frame_zero_for_test(
+            3,
+            5,
+            5,
+            0,
+            0,
+            owner,
+            Health::new(500),
+            sim.interner.intern("YARDU"),
+            EntityCategory::Unit,
+            0,
+            5,
+            false,
+        ));
+    sim.substrate
+        .entities
+        .status_mut_for_test(3)
+        .unwrap()
+        .lifecycle_mut_for_test()
+        .set_in_limbo_for_test(false);
+
+    bias_base_center_to_spawn(&mut sim, &rules, owner);
+
+    assert_eq!(
+        sim.houses[&owner].base_center(),
+        Some((22, 22)),
+        "the living yard takes the centre, not the nearer zero-health yard or unit"
+    );
+}
+
+#[test]
+fn next_gen_holds_off_the_native_fire_sale_while_assessing_a_setback() {
+    use crate::rules::vera_ai::AiProfile;
+    use crate::sim::house_state::HouseDifficulty;
+
+    let (mut sim, rules, owner, building) = last_legs_fixture("VeraAI=yes");
+    let house = sim.houses.get_mut(&owner).unwrap();
+    house.set_difficulty_for_test(HouseDifficulty::Hard);
+    house.play_ai_profile(AiProfile::Adaptive, &rules, 0, 0);
+    assert!(house.plays_commander());
+    sim.session.set_binary_frame_for_test(4000);
+    building_strategy(
+        &mut sim,
+        &rules,
+        owner,
+        None,
+        &mut crate::sim::world::FrameEffects::default(),
+    );
+    assert!(!selling(&sim, building));
+    assert!(!sim.houses[&owner].strategy_emergency().all_to_hunt_bias());
 }

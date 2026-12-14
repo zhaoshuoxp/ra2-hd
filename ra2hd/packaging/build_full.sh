@@ -10,10 +10,10 @@
 #   RA2HD.app      Contents/Resources/Mods/RA2HD (the packed mod),
 #                  Contents/Resources/Game (the game folder) and
 #                  Contents/Resources/RA2HD-Movies; the program sets
-#                  config.toml's ra2_dir to the bundled game on every launch
-#                  (src/util/ra2hd_app.rs, GAME)
-#   RA2HD/         RA2HD.exe with config.toml (ra2_dir "Game", relative to
-#                  it), VERA.INI, Mods\RA2HD, Game and RA2HD-Movies beside it
+#                  VERA.INI's [Paths] GameDir to the bundled game on every
+#                  launch (src/util/ra2hd_app.rs, GAME)
+#   RA2HD/         RA2HD.exe with VERA.INI ([Paths] GameDir=Game, relative to
+#                  it), Mods\RA2HD, Game and RA2HD-Movies beside it
 #   RA2HD-<version>-Full-macOS-arm64.zip, RA2HD-<version>-Full-Windows-x64.zip
 #                  (stored, not compressed), unless --no-zip
 #
@@ -87,22 +87,21 @@ cp -c "$win/Mods/RA2HD/expandmd90.mix" "$win/Mods/RA2HD/expand90.mix"
 cp -cR "$game" "$win/Game"
 cp -cR "$movies" "$win/RA2HD-Movies"
 find "$win" -name .DS_Store -delete
-printf '%s\r\n' \
-  "# RA2 HD fork: the full edition's config (ra2hd/packaging/build_full.sh)." \
-  "# Relative paths are this file's folder's." \
-  '[paths]' 'ra2_dir = "Game"' 'settings_dir = "."' 'mod = "RA2HD"' \
-  '[ini]' 'profile = "yr"' > "$win/config.toml"
-# The first settings windows\playable.ps1 writes (the macOS app's, with
-# Ares off: the game folder carries Ares.dll).
+# Since VERA20K v0.5.0 one VERA.INI holds the startup paths ([Paths],
+# relative to the file's folder) and the settings; there is no config.toml.
+# The first settings are the ones windows\playable.ps1 writes (the macOS
+# app's, with Ares off: the game folder carries Ares.dll).
 printf '%s\r\n' \
   "; RA2 HD fork: the full edition's first settings (ra2hd/packaging/build_full.sh)." \
+  '[Paths]' 'GameDir=Game' 'Mod=RA2HD' \
+  '[INI]' 'Profile=yr' \
   '[VERA]' 'HdArt=yes' 'HdArtDensity=2' 'WideMainMenu=yes' 'HdRadar=yes' 'VSync=yes' \
   'AutosaveMinutes=10' 'OriginalAI=yes' 'Ares=Off' > "$win/VERA.INI"
 printf '%s\r\n' \
   "RA2 HD $version, full edition (private: carries the original game's files)." \
   '' \
   'Double-click RA2HD.exe. If Windows SmartScreen stops it, choose More info,' \
-  'then Run anyway. Keep the folder together: config.toml names Game, Mods' \
+  'then Run anyway. Keep the folder together: VERA.INI names Game, Mods' \
   'and RA2HD-Movies beside the program. Settings and saves stay in this folder.' \
   > "$win/README.txt"
 

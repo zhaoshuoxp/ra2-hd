@@ -10,6 +10,15 @@ Part of the [NPExt bug-fix chains](npatch-features.md).
   Mutator over an occupied cell allocated a fresh brute on every completed
   frame and never destroyed the refused one — unbounded object growth while
   the cell stayed blocked. The anim still steps its stage back and retries.
+  VERA plays this fix in every game but an Ares one (which ends the anim
+  instead), with NPatch or without, YR or RA2 Mode. The failed brute's stable
+  ID and constructor draw stay spent as natively; only the leaked object goes,
+  with its planning token and its place in its house's tracked counts. The
+  leak reached play in three ways, which the fix removes: the growing count
+  (the owner's infantry total could pass the squad crate's limit of 100 or
+  keep trigger event 56 from firing), the owner's Blowup_All (defeat,
+  Flag_To_Die or trigger action 119), which also killed every leaked brute,
+  and a Wasm module's poll bound to the brute's type, which counted them.
 - #2956 (NPExt changelog item 19, parts 1–3): a unit the Magnetron lifts
   is not self-propelled — held locomotion plays no move sounds, flies on
   its ordinary `Speed=` instead of the type's higher `JumpjetSpeed=`, and a
@@ -21,6 +30,14 @@ Part of the [NPExt bug-fix chains](npatch-features.md).
   held-aircraft death claim is wrong: native takes the Aircraft death
   explosion (`0x0041661F`), then `Crash` (`0x00416694`) and the Jumpjet
   drop (`0x0054AF33..0x0054AF60`), and VERA already falls that way.
+- #2958 (NPExt changelog item 29): a `Crashable=` transport such as the
+  Night Hawk destroyed on the ground lets its passengers out like any other
+  transport. Natively `UnitClass::ReceiveDamage` stops every `Crashable=`
+  type's passenger escape (`0x00737FB0`) and leaves them to its Crash, which
+  refuses a unit on the ground (`0x004DEBB6`), so its UnInit kills the cargo
+  with no kill credit (`KillPassengers(NULL)`, `0x005F660D`). An airborne
+  one still crashes with them. [Fix Original Gameplay
+  Bugs](original-bug-fixes.md) plays it too.
 - #2967 (NPExt changelog item 52): a manual garrison release with no ring
   exit is a no-op under NPatch instead of `KillOccupants(NULL)`
   (`SellBuilding @ 0x004580A9`, no-exit arm `0x00458180..0x00458190`), so a

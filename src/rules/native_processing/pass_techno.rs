@@ -87,8 +87,8 @@ impl RulesPassProcessor {
                 // runs later in the same type read: `InsigniaType=` resolves
                 // against the `[InsigniaTypes]` state this pass allocated, and
                 // its weapon loop uses this pass's native `WeaponCount` and
-                // `Gunner` values.
-                #[cfg(feature = "phobos")]
+                // `Gunner` values. The readers open the per-game switch, so a
+                // retail type adds no name.
                 if self.phobos_insignia_types.is_some() {
                     let catalog = self.phobos_insignia_types.take();
                     let member = &self.families[&family][index];
@@ -133,7 +133,15 @@ impl RulesPassProcessor {
                     .read_ini(&raw, fixed_art, ObjectImageKind::Ordinary, theater);
                 // Phobos ArtImageSwap names a TechnoType's visuals from its
                 // own ART `Image=` while its flags stay on that section.
-                if art_image_swap && phobos_art_image_swap && family != RulesTypeFamily::Building {
+                // ReplaceImageAircraft (hooks 0x41CD54/0x41CE7E) runs only
+                // when `Voxel=` is set; a non-voxel aircraft keeps its rules
+                // image, unlike an Infantry or Unit, which also swaps SHP.
+                let art_image_swap_family = match family {
+                    RulesTypeFamily::Infantry | RulesTypeFamily::Vehicle => true,
+                    RulesTypeFamily::Aircraft => member.object_image.voxel(),
+                    _ => false,
+                };
+                if art_image_swap && phobos_art_image_swap && art_image_swap_family {
                     member.object_image.apply_phobos_art_image_swap(fixed_art);
                 }
                 // TechnoRead7157B5..715825 loads current Image.SHP once
@@ -644,14 +652,70 @@ impl RulesPassProcessor {
                         read_member(&mut self.families, family, index)
                             .unit_shp
                             .read_pass(fixed_art.section_or_empty(&image), has_turret);
-                        #[cfg(feature = "phobos")]
-                        {
-                            let _phobos = crate::rules::ares_switch::not_ares_reads();
-                            // `UnitTypeExt::LoadFromINI` reads the three
-                            // `OreGathering.*` vectors in this order at the end
-                            // of the UnitType body. An absent key retains the
-                            // whole list; a present one replaces it, dropping
-                            // any `Anims=` token the AnimType array lacks.
+                        // `UnitTypeExt::LoadFromINI` (Body.cpp 53-60) reads the
+                        // deploy keys in this order. `DeployingAnims` replaces
+                        // the whole list only when the key is present.
+                        let anims = crate::rules::phobos_switch::phobos_read(|| {
+                            self.resolve_existing_list_from(
+                                &raw,
+                                "DeployingAnims",
+                                RulesTypeFamily::Animation,
+                                0x800,
+                            )
+                        });
+                        crate::rules::phobos_switch::phobos_read(|| {
+                            let member = &mut read_member(&mut self.families, family, index)
+                                .techno_references;
+                            member.is_simple_deployer_consider_pathfinding = raw.read_bool(
+                                "IsSimpleDeployer.ConsiderPathfinding",
+                                member.is_simple_deployer_consider_pathfinding,
+                            );
+                            member.is_simple_deployer_disallowed_land_types = raw
+                                .read_string_with(
+                                    "IsSimpleDeployer.DisallowedLandTypes",
+                                    2048,
+                                    member.is_simple_deployer_disallowed_land_types,
+                                    |current, text| {
+                                        parse_disallowed_land_types(text).or(current)
+                                    },
+                                );
+                            let previous_deploy_dir = member.deploy_dir;
+                            let deploy_dir =
+                                raw.read_phobos_nullable_int("DeployDir", previous_deploy_dir);
+                            // `Nullable<FacingType>` accepts 0-7 and -1 (no
+                            // restriction); other values leave the previous
+                            // layer's value in place.
+                            if matches!(deploy_dir, Some(-1..=7)) {
+                                member.deploy_dir = deploy_dir;
+                            }
+                            member.deploying_anim_keep_unit_visible = raw.read_bool(
+                                "DeployingAnim.KeepUnitVisible",
+                                member.deploying_anim_keep_unit_visible,
+                            );
+                            member.deploying_anim_reverse_for_undeploy = raw.read_bool(
+                                "DeployingAnim.ReverseForUndeploy",
+                                member.deploying_anim_reverse_for_undeploy,
+                            );
+                            member.deploying_anim_use_unit_drawer = raw.read_bool(
+                                "DeployingAnim.UseUnitDrawer",
+                                member.deploying_anim_use_unit_drawer,
+                            );
+                            member.deploying_anim_allow_any_direction = raw.read_bool(
+                                "DeployingAnim.AllowAnyDirection",
+                                member.deploying_anim_allow_any_direction,
+                            );
+                        });
+                        if let Some(anims) = anims {
+                            read_member(&mut self.families, family, index)
+                                .techno_references
+                                .deploying_anims = anims;
+                        }
+                        // `UnitTypeExt::LoadFromINI` reads the three
+                        // `OreGathering.*` vectors in this order at the end
+                        // of the UnitType body. An absent key retains the
+                        // whole list; a present one replaces it, dropping
+                        // any `Anims=` token the AnimType array lacks.
+                        let gathering = crate::rules::phobos_switch::phobos_read(|| {
                             let mut gathering =
                                 self.family_mut(family)[index].ore_gathering.clone();
                             if let Some(anims) = self.resolve_existing_list_from(
@@ -663,17 +727,18 @@ impl RulesPassProcessor {
                                 gathering.anims = anims;
                             }
                             if let Some(tiberiums) =
-                                raw.read_ares_int_list("OreGathering.Tiberiums")
+                                raw.read_phobos_int_list("OreGathering.Tiberiums")
                             {
                                 gathering.tiberiums = tiberiums;
                             }
                             if let Some(frames) =
-                                raw.read_ares_int_list("OreGathering.FramesPerDir")
+                                raw.read_phobos_int_list("OreGathering.FramesPerDir")
                             {
                                 gathering.frames_per_dir = frames;
                             }
-                            self.family_mut(family)[index].ore_gathering = gathering;
-                        }
+                            gathering
+                        });
+                        self.family_mut(family)[index].ore_gathering = gathering;
                     }
                     RulesTypeFamily::Infantry => {
                         if let Some(weapon) = self.resolve_scalar_from(
@@ -1010,6 +1075,15 @@ impl RulesPassProcessor {
             }
         }
         self.family_mut(family)[index].weapon_slots = slots;
+        // Phobos `TechnoTypeExt::LoadFromINIFile` reads `WeaponGroupAs1..N`
+        // after the type body's `WeaponCount`; only a `Gunner` type reads
+        // them, so a stock type records no key.
+        let weapon_count = self.family_mut(family)[index].weapon_slots.weapon_count;
+        crate::rules::phobos_switch::phobos_read(|| {
+            self.family_mut(family)[index]
+                .gunner_turrets
+                .read_weapon_group_as(raw, weapon_count)
+        });
 
         // Ares reads Dock at 0x7125DF instead (above).
         if !ares_way
@@ -1049,6 +1123,9 @@ impl RulesPassProcessor {
                 .techno_references
                 .destroy_anim = anims;
         }
+        let reference = &mut self.family_mut(family)[index].techno_references;
+        reference.destroy_anim_random =
+            raw.read_phobos_nullable_bool("DestroyAnim.Random", reference.destroy_anim_random);
         if let Some(system) = self.resolve_scalar_from(
             raw,
             "NaturalParticleSystem",
@@ -1177,4 +1254,33 @@ impl RulesPassProcessor {
             0x80,
         )
     }
+}
+
+/// Phobos `LandTypeFlags` token list (`none` or a comma list of `LandType`
+/// names). Unknown or blank text keeps the previous value.
+fn parse_disallowed_land_types(text: &str) -> Option<u16> {
+    let mut flags = 0u16;
+    for token in text.split(',') {
+        let token = token.trim();
+        if token.is_empty() {
+            continue;
+        }
+        flags |= match token.to_ascii_lowercase().as_str() {
+            "none" => 0,
+            "clear" => 1 << 0,
+            "road" => 1 << 1,
+            "water" => 1 << 2,
+            "rock" => 1 << 3,
+            "wall" => 1 << 4,
+            "tiberium" => 1 << 5,
+            "beach" => 1 << 6,
+            "rough" => 1 << 7,
+            "ice" => 1 << 8,
+            "railroad" => 1 << 9,
+            "tunnel" => 1 << 10,
+            "weeds" => 1 << 11,
+            _ => return None,
+        };
+    }
+    Some(flags)
 }

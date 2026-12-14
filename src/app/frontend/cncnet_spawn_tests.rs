@@ -36,6 +36,27 @@ HouseAllyOne=0
 ";
 
 #[test]
+fn vera_seat_from_launcher_preserves_brutal_and_rejects_unknown_codes() {
+    let text = SKIRMISH.replace("Multi3=2", "Multi3=3");
+    let SpawnGame::Skirmish(session) = SpawnRequest::parse(&text).unwrap().game else {
+        panic!("expected skirmish")
+    };
+    assert_eq!(session.opponents[0].difficulty, AiDifficulty::Hard);
+    assert_eq!(session.opponents[1].difficulty, AiDifficulty::Vera);
+    assert_eq!(session.opponents[1].difficulty.as_i32(), 0);
+    assert!(SpawnRequest::parse(&SKIRMISH.replace("Multi3=2", "Multi3=4")).is_err());
+}
+
+#[test]
+fn offline_cheats_are_explicit_and_optional() {
+    assert_eq!(SpawnRequest::parse(SKIRMISH).unwrap().offline_cheats, None);
+    for (flag, value) in [("Yes", true), ("No", false)] {
+        let text = SKIRMISH.replace("GameSpeed=1", &format!("OfflineCheats={flag}"));
+        assert_eq!(SpawnRequest::parse(&text).unwrap().offline_cheats, Some(value));
+    }
+}
+
+#[test]
 fn client_skirmish_preserves_roster_options_and_native_indices() {
     let request = SpawnRequest::parse(SKIRMISH).unwrap();
     assert_eq!(request.seed, Some(0x8000_0000));
@@ -100,6 +121,41 @@ fn client_campaign_uses_human_difficulty_and_not_catalog_index() {
         .is_err(),
         "PlayerAlwaysOnNormal must not silently change computer difficulty"
     );
+}
+
+/// A single-player launch whose one human watches, as the Skirmish page's
+/// Observer: two AI or more play each other, and the spectator takes the
+/// observer's colour and no start. One AI alone is no match to watch.
+#[test]
+fn a_lone_spectator_watches_two_ai_offline() {
+    let watching = SKIRMISH
+        .replace("[SpawnLocations]\nMulti1=3\n", "[SpawnLocations]\n")
+        .replace(
+            "[Multi1_Alliances]\nHouseAllyOne=1\n[Multi2_Alliances]\nHouseAllyOne=0\n",
+            "",
+        )
+        + "[IsSpectator]\nMulti1=yes\n";
+    let request = SpawnRequest::parse(&watching).unwrap();
+    let SpawnGame::Skirmish(session) = request.game else {
+        panic!("expected an offline skirmish")
+    };
+    assert!(session.local_player().is_observer());
+    assert_eq!(
+        session.local_slot().color_index,
+        crate::rules::skirmish_colors::OBSERVER_PRIORITY
+    );
+    assert_eq!(
+        session.local_slot().start_position,
+        LaunchStartPosition::Auto
+    );
+    assert_eq!(session.opponents.len(), 2);
+    let lone_ai = watching
+        .replace("AIPlayers=2", "AIPlayers=1")
+        .replace("Multi3=2\n", "")
+        .replace("Multi3=9\n", "")
+        .replace("Multi3=5\n", "");
+    let error = SpawnRequest::parse(&lone_ai).unwrap_err().to_string();
+    assert!(error.contains("at least two AI players"), "{error}");
 }
 
 /// `[MPColors] Color=` carries the client's colour index: YR's eight
@@ -210,6 +266,31 @@ fn one_human_with_ai_uses_the_certified_relay_transport() {
     assert!(matches!(network.transport, SpawnTransport::Relay(_)));
 }
 
+/// docs/en/spawn.md "Shared starts": two humans on one start control one
+/// House. With no AI, Cooperative's partners still make the two playing
+/// participants a launch needs, as a VERA room's Start Game counts them;
+/// in Battle the one House alone is refused.
+#[test]
+fn cooperative_partners_on_one_start_count_as_two_players() {
+    let battle = network_spawn(
+        2,
+        0,
+        &format!(
+            "{}[SpawnLocations]\nMulti1=0\nMulti2=0\n",
+            relay_section(0, 0b11)
+        ),
+    );
+    let cooperative = battle.replacen("[Settings]\n", "[Settings]\nGameMode=3\n", 1);
+    let session = parse_network(&cooperative).session;
+    let leaders: Vec<_> = session
+        .humans_with_house_leaders()
+        .map(|(.., leader)| leader)
+        .collect();
+    assert_eq!(leaders, [0, 0]);
+    let refused = SpawnRequest::parse(&battle).unwrap_err();
+    assert!(format!("{refused:#}").contains("at least two playing participants"));
+}
+
 #[test]
 fn network_ai_houses_follow_every_human() {
     let session = parse_network(
@@ -292,4 +373,563 @@ fn a_resume_names_the_agreed_timing_of_every_player() {
     );
     let short = text.replacen("[Relay]\n", "[Relay]\nResumePings=12\nResumeCursor=2\n", 1);
     assert!(relay(&short).is_err());
+}
+
+/// docs/en/spawn.md "Online rooms": a new launch reads its launcher's
+/// session events after the launcher's own reading ended.
+#[test]
+fn a_launch_reads_the_session_events_after_the_launchers_cursor() {
+    let text = network_spawn(2, 1, &relay_section(1, 0b11));
+    let relay = |text: &str| {
+        let SpawnGame::Network(network) = SpawnRequest::parse(text)?.game else {
+            panic!("network spawn")
+        };
+        let SpawnTransport::Relay(relay) = network.transport else {
+            panic!("relay transport")
+        };
+        Ok::<_, anyhow::Error>(relay)
+    };
+    assert_eq!(relay(&text).unwrap().cursor, 0);
+    assert!(!relay(&text).unwrap().back_to_room);
+    let read_on = text.replacen("[Relay]\n", "[Relay]\nCursor=4096\nBackToRoom=Yes\n", 1);
+    let parsed_read_on = relay(&read_on).unwrap();
+    assert_eq!(parsed_read_on.cursor, 4096);
+    assert!(parsed_read_on.back_to_room);
+    let explicit_no = text.replacen("[Relay]\n", "[Relay]\nBackToRoom=No\n", 1);
+    assert!(!relay(&explicit_no).unwrap().back_to_room);
+    let resumed_back = text.replacen(
+        "[Relay]\n",
+        "[Relay]\nResumePings=12,30\nResumeCursor=2\nBackToRoom=Yes\n",
+        1,
+    );
+    let parsed_resumed_back = relay(&resumed_back).unwrap();
+    assert!(parsed_resumed_back.back_to_room);
+    assert_eq!(
+        parsed_resumed_back.resume,
+        Some(RelayResume {
+            pings: vec![12, 30],
+            cursor: 2,
+        })
+    );
+    let watch_ticket = {
+        use crate::net::udp::{RelayWatchTicket, test_support::SecretKey};
+        use base64::Engine;
+        let ticket = RelayWatchTicket {
+            room: [0x11; 16],
+            watcher: [0x22; 16],
+            expires: 300,
+            nonce: [4; 16],
+            delay_seconds: 0,
+        }
+        .sign(&SecretKey::new([9; 32]))
+        .unwrap();
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(ticket)
+    };
+    let watch_text = text
+        .lines()
+        .map(|line| {
+            if line.starts_with("Ticket=") {
+                format!("Ticket={watch_ticket}")
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    assert!(relay(&watch_text).unwrap().watch);
+    let watch_back = watch_text.replacen("[Relay]\n", "[Relay]\nBackToRoom=Yes\n", 1);
+    assert!(
+        relay(&watch_back)
+            .unwrap_err()
+            .to_string()
+            .contains("BackToRoom cannot go with a watch ticket")
+    );
+    for bad in [
+        "Cursor=-1\n",
+        "Cursor=x\n",
+        "BackToRoom=maybe\n",
+        // A returning process reads from its own cursor.
+        "Cursor=5\nResumePings=12,30\nResumeCursor=2\n",
+    ] {
+        let text = text.replacen("[Relay]\n", &format!("[Relay]\n{bad}"), 1);
+        assert!(relay(&text).is_err(), "{bad}");
+    }
+}
+
+/// docs/en/spawn.md "Online rooms": `[Relay] Room` names the room's options
+/// beside the launch file, and the launch plays them whole, the rules
+/// spawn.ini has no keys for among them, under the room's map name.
+#[test]
+fn a_room_file_puts_the_rooms_rules_in_the_launch() {
+    use crate::map::source::test_support::TestDirectory;
+    let fixture: serde_json::Value = serde_json::from_str(crate::test_fixture::text(
+        "tests/fixtures/lobby/official_ruleset.json",
+    ))
+    .unwrap();
+    let example: serde_json::Value = serde_json::from_str(crate::test_fixture::text(
+        "tools/map_observation.command-bar.example.json",
+    ))
+    .unwrap();
+    let mut launch = example["launch"].clone();
+    // The room seats spawn.ini's two people, beside the example's computer
+    // player.
+    let person = |name: &str, row: u8, color: u8| {
+        let mut human = example["launch"]["humans"][0].clone();
+        human["name"] = name.into();
+        human["raw_slot_index"] = row.into();
+        human["slot"]["color_index"] = color.into();
+        human["slot"]["start_position"] = "Auto".into();
+        human
+    };
+    launch["humans"] = serde_json::json!([person("P0", 0, 0), person("P1", 1, 2)]);
+    launch["opponents"][0]["raw_slot_index"] = 2.into();
+    launch["selected_map_file"] = "Room Map.map".into();
+    launch["options"]["host_rules"] = serde_json::json!({"terrain_deformation": true});
+    launch["options"]["no_harvester_auto_attack"] = true.into();
+    launch["options"]["bans"] =
+        serde_json::json!({"yuri": true, "france": false, "spy": false, "stolen_tech": true});
+    let room = serde_json::json!({
+        "official_ruleset": fixture["pin"],
+        "revision": 3,
+        "options": {"launch": launch},
+    });
+    let directory = TestDirectory::new("spawn-room");
+    directory.write("room.json", room.to_string().as_bytes());
+    directory.write("spawnmap.ini", b"[Basic]\nName=Test\n");
+    let text = network_spawn(2, 1, &relay_section(1, 0b11)).replacen(
+        "[Relay]\n",
+        "[Relay]\nRoom=room.json\n",
+        1,
+    );
+    directory.write("spawn.ini", text.as_bytes());
+    let request = SpawnRequest::read(&directory.path().join("spawn.ini")).unwrap();
+    request.check_room_read().unwrap();
+    let SpawnGame::Network(network) = request.game else {
+        panic!("network spawn")
+    };
+    assert!(network.plays_room());
+    let options = network.session.options.clone();
+    assert!(options.host_rules.terrain_deformation);
+    assert!(options.no_harvester_auto_attack);
+    assert!(options.bans.yuri && options.bans.stolen_tech);
+    // Over spawn.ini's own defaults (no AIDifficulty, Credits or ShortGame).
+    assert_eq!(options.default_ai_difficulty, 0);
+    assert_eq!(options.starting_credits, 5000);
+    assert!(options.short_game);
+    // The launch's own map file, under the room's name.
+    assert!(
+        network
+            .session
+            .selected_map_file
+            .as_deref()
+            .is_some_and(|file| file.ends_with("spawnmap.ini"))
+    );
+    let SpawnTransport::Relay(relay) = network.transport else {
+        panic!("relay transport")
+    };
+    let room = relay.room.expect("the room was read");
+    assert_eq!(room.map_name(), Some("Room Map.map"));
+    assert_eq!(room.official_ruleset.version, "test-yr-1");
+    assert_eq!(options, room.launch.options);
+
+    // Its text alone cannot play the room.
+    assert!(
+        SpawnRequest::parse(&text)
+            .unwrap()
+            .check_room_read()
+            .is_err()
+    );
+    // Only a file beside the launch file, and one that is there.
+    for bad in ["../room.json", "rooms/room.json", "missing.json"] {
+        let text = text.replacen("Room=room.json", &format!("Room={bad}"), 1);
+        directory.write("bad-spawn.ini", text.as_bytes());
+        assert!(
+            SpawnRequest::read(&directory.path().join("bad-spawn.ini")).is_err(),
+            "{bad}"
+        );
+    }
+}
+
+/// A room's bot seats play (RFC 0001 6j), as its seats do: a launcher's
+/// spawn.ini may leave `[HouseBots]` out, or name the room's bots on its
+/// computer players in order, which it numbers after its people where the
+/// room's host seated the computer player first. Other bots are refused.
+#[test]
+fn a_room_file_seats_the_rooms_bots() {
+    use crate::map::source::test_support::TestDirectory;
+    let fixture: serde_json::Value = serde_json::from_str(crate::test_fixture::text(
+        "tests/fixtures/lobby/official_ruleset.json",
+    ))
+    .unwrap();
+    let example: serde_json::Value = serde_json::from_str(crate::test_fixture::text(
+        "tools/map_observation.command-bar.example.json",
+    ))
+    .unwrap();
+    let mut launch = example["launch"].clone();
+    let person = |name: &str, row: u8, color: u8| {
+        let mut human = example["launch"]["humans"][0].clone();
+        human["name"] = name.into();
+        human["raw_slot_index"] = row.into();
+        human["slot"]["color_index"] = color.into();
+        human["slot"]["start_position"] = "Auto".into();
+        human
+    };
+    launch["humans"] = serde_json::json!([person("P0", 0, 0), person("P1", 2, 2)]);
+    launch["opponents"][0]["raw_slot_index"] = 1.into();
+    launch["selected_map_file"] = "Room Map.map".into();
+    let digest = "ab".repeat(32);
+    launch["bot_seats"] =
+        serde_json::json!([{"raw_slot_index": 1, "file": "alpha.wasm", "sha256": digest}]);
+    let room = serde_json::json!({
+        "official_ruleset": fixture["pin"],
+        "revision": 3,
+        "options": {"launch": launch},
+    });
+    let directory = TestDirectory::new("spawn-room-bots");
+    directory.write("room.json", room.to_string().as_bytes());
+    directory.write("spawnmap.ini", b"[Basic]\nName=Test\n");
+    let base = network_spawn(2, 1, &relay_section(1, 0b11))
+        .replacen("[Settings]\n", "[Settings]\nAIPlayers=1\n", 1)
+        .replacen("[Relay]\n", "[Relay]\nRoom=room.json\n", 1);
+    let read = |extra: &str| {
+        directory.write("spawn.ini", (base.clone() + extra).as_bytes());
+        SpawnRequest::read(&directory.path().join("spawn.ini"))
+    };
+    let bots = |request: SpawnRequest| match request.game {
+        SpawnGame::Network(network) => network.session.bot_seats().to_vec(),
+        _ => panic!("network spawn"),
+    };
+    let room_bots = [BotSeat {
+        raw_slot_index: 1,
+        file: "alpha.wasm".into(),
+        sha256: digest.clone(),
+    }];
+    // spawn.ini's computer player, after its two people.
+    let computer =
+        "[HouseHandicaps]\nMulti3=1\n[HouseCountries]\nMulti3=0\n[HouseColors]\nMulti3=4\n";
+    assert_eq!(bots(read(computer).unwrap()), room_bots);
+    let same =
+        format!("{computer}[HouseBots]\nMulti3=alpha.wasm\n[HouseBotDigests]\nMulti3={digest}\n");
+    assert_eq!(bots(read(&same).unwrap()), room_bots);
+    let other = same.replace(&digest, &"cd".repeat(32));
+    let error = format!("{:#}", read(&other).unwrap_err());
+    assert!(
+        error.contains("Room seats the bots Computer1 alpha.wasm"),
+        "{error}"
+    );
+}
+
+/// A launcher writes the room's people in SourceIndex order and its
+/// computer players after them, as `spawn.ini` can (docs/en/spawn.md).
+/// The room's host seated them otherwise: a computer player on row 1
+/// before Guest joined on row 2, and Watcher past the map's four starts
+/// with the observer's colour. The game plays the room's seats, which
+/// every in-game player's start check and Houses follow.
+#[test]
+fn a_room_file_seats_the_rooms_people() {
+    use crate::map::source::test_support::TestDirectory;
+    let fixture: serde_json::Value = serde_json::from_str(crate::test_fixture::text(
+        "tests/fixtures/lobby/official_ruleset.json",
+    ))
+    .unwrap();
+    let example: serde_json::Value = serde_json::from_str(crate::test_fixture::text(
+        "tools/map_observation.command-bar.example.json",
+    ))
+    .unwrap();
+    let mut launch = example["launch"].clone();
+    let player = |name: &str, row: u8, color: u8, country: u8, observer: bool| {
+        let role = if observer {
+            serde_json::json!("Observer")
+        } else {
+            serde_json::json!({"Player": {"group": 0}})
+        };
+        serde_json::json!({
+            "name": name, "raw_slot_index": row, "role": role,
+            "slot": {"color_index": color, "color_random": false, "country": country,
+                     "country_random": false, "start_position": "Auto", "team": "None"},
+        })
+    };
+    launch["humans"] = serde_json::json!([
+        player("Host", 0, 2, 0, false),
+        player("Guest", 2, 5, 5, false),
+        player("Watcher", 4, 8, 0, true),
+    ]);
+    launch["opponents"][0]["raw_slot_index"] = 1.into();
+    let room =
+        serde_json::json!({"official_ruleset": fixture["pin"], "options": {"launch": launch}});
+    let directory = TestDirectory::new("spawn-room-seats");
+    directory.write("room.json", room.to_string().as_bytes());
+    directory.write("spawnmap.ini", b"[Basic]\nName=Test\n");
+    let text = format!(
+        "[Settings]\nName=Guest\nSide=5\nColor=5\nSourceIndex=1\nPlayerCount=3\nSeed=77\n\
+         SpecialHouseIsAlly=No\nAIPlayers=1\n\
+         [Other1]\nName=Host\nSide=0\nColor=2\nSourceIndex=0\n\
+         [Other2]\nName=Watcher\nSide=0\nColor=8\nSourceIndex=2\n\
+         [IsSpectator]\nMulti3=yes\n\
+         [HouseHandicaps]\nMulti4=2\n[HouseCountries]\nMulti4=0\n[HouseColors]\nMulti4=1\n\
+         [SpawnLocations]\nMulti4=2\n\
+         {}Room=room.json\n",
+        relay_section(1, 0b111)
+    );
+    directory.write("spawn.ini", text.as_bytes());
+    let request = SpawnRequest::read(&directory.path().join("spawn.ini")).unwrap();
+    let SpawnGame::Network(network) = request.game else {
+        panic!("network spawn")
+    };
+    let session = network.session;
+    let SpawnTransport::Relay(relay) = network.transport else {
+        panic!("relay transport")
+    };
+    let room = relay.room.expect("the room was read");
+    assert_eq!(session.humans, room.launch.humans);
+    assert_eq!(session.opponents, room.launch.opponents);
+    assert_eq!(session.local_player_index, 1);
+    let rows: Vec<_> = session
+        .humans
+        .iter()
+        .map(|human| human.raw_slot_index)
+        .collect();
+    assert_eq!(rows, [Some(0), Some(2), Some(4)]);
+    assert_eq!(session.opponents[0].raw_slot_index, 1);
+    assert_eq!(session.humans[2].slot.color_index, 8);
+    // Houses in the room's colour order, the host's first and the
+    // spectator's after the players'.
+    let roster = session.pre_fill_house_roster();
+    let order: Vec<_> = roster
+        .human_nodes()
+        .iter()
+        .map(|node| node.priority)
+        .collect();
+    assert_eq!(order, [2, 5, 8]);
+}
+
+#[test]
+fn a_classic_ra2_room_file_sets_ra2_edition_and_stock_ra2_mode() {
+    use crate::map::source::test_support::TestDirectory;
+    let fixture: serde_json::Value = serde_json::from_str(crate::test_fixture::text(
+        "tests/fixtures/lobby/official_ruleset.json",
+    ))
+    .unwrap();
+    let example: serde_json::Value = serde_json::from_str(crate::test_fixture::text(
+        "tools/map_observation.command-bar.example.json",
+    ))
+    .unwrap();
+    let mut pin = fixture["pin"].clone();
+    pin["version"] = "ra2-1.006-v1".into();
+    pin["files"][0]["name"] = "rules.ini".into();
+    pin["files"][1]["name"] = "art.ini".into();
+    pin["files"][2]["name"] = "ai.ini".into();
+    pin["files"][3]["name"] = "mpbattle.ini".into();
+
+    let mut launch = example["launch"].clone();
+    let person = |name: &str, row: u8, color: u8| {
+        let mut human = example["launch"]["humans"][0].clone();
+        human["name"] = name.into();
+        human["raw_slot_index"] = row.into();
+        human["slot"]["color_index"] = color.into();
+        human["slot"]["start_position"] = "Auto".into();
+        human
+    };
+    launch["humans"] = serde_json::json!([person("P0", 0, 0), person("P1", 1, 2)]);
+    launch["opponents"][0]["raw_slot_index"] = 2.into();
+    launch["mode"]["override_file"] = "MPBattle.ini".into();
+    let room = serde_json::json!({
+        "official_ruleset": pin,
+        "revision": 1,
+        "options": {"launch": launch},
+    });
+    let directory = TestDirectory::new("spawn-room-ra2");
+    directory.write("room.json", room.to_string().as_bytes());
+    directory.write("spawnmap.ini", b"[Basic]\nName=Test\n");
+    let text = network_spawn(2, 1, &relay_section(1, 0b11)).replacen(
+        "[Relay]\n",
+        "[Relay]\nRoom=room.json\n",
+        1,
+    );
+    directory.write("spawn.ini", text.as_bytes());
+
+    let request = SpawnRequest::read(&directory.path().join("spawn.ini")).unwrap();
+    assert_eq!(request.room_ra2_mode(), Some(true));
+    let SpawnGame::Network(network) = request.game else {
+        panic!("network spawn")
+    };
+    assert_eq!(network.session.mode.override_file, "MPBattle.ini");
+
+    // Classic RA2 FreeForAll (GameMode=2, MPFreeForAll.ini) allows alliances/teams.
+    let mut ffa_pin = fixture["pin"].clone();
+    ffa_pin["version"] = "ra2-1.006-v1".into();
+    ffa_pin["files"][0]["name"] = "rules.ini".into();
+    ffa_pin["files"][1]["name"] = "art.ini".into();
+    ffa_pin["files"][2]["name"] = "ai.ini".into();
+    ffa_pin["files"][3]["name"] = "mpfreeforall.ini".into();
+    let mut ffa_launch = launch.clone();
+    ffa_launch["mode"]["id"] = 2.into();
+    ffa_launch["mode"]["class"] = "FreeForAll".into();
+    ffa_launch["mode"]["override_file"] = "MPFreeForAll.ini".into();
+    ffa_launch["mode"]["allies_allowed"] = true.into();
+    let ffa_room = serde_json::json!({
+        "official_ruleset": ffa_pin,
+        "revision": 2,
+        "options": {"launch": ffa_launch},
+    });
+    directory.write("room-ffa.json", ffa_room.to_string().as_bytes());
+    let ffa_text = format!(
+        "{}[HouseTeams]\nMulti1=0\nMulti2=1\n",
+        network_spawn(2, 1, &relay_section(1, 0b11))
+            .replacen("[Settings]\n", "[Settings]\nGameMode=2\n", 1)
+            .replacen("[Relay]\n", "[Relay]\nRoom=room-ffa.json\n", 1)
+    );
+    directory.write("spawn-ffa.ini", ffa_text.as_bytes());
+    let ffa_request = SpawnRequest::read(&directory.path().join("spawn-ffa.ini")).unwrap();
+    assert_eq!(ffa_request.room_ra2_mode(), Some(true));
+    let SpawnGame::Network(ffa_net) = ffa_request.game else {
+        panic!("network spawn")
+    };
+    assert_eq!(ffa_net.session.mode.override_file, "MPFreeForAll.ini");
+}
+
+#[test]
+fn a_room_file_allows_bare_retail_map_name_without_staged_file() {
+    use crate::map::source::test_support::TestDirectory;
+    let fixture: serde_json::Value = serde_json::from_str(crate::test_fixture::text(
+        "tests/fixtures/lobby/official_ruleset.json",
+    ))
+    .unwrap();
+    let example: serde_json::Value = serde_json::from_str(crate::test_fixture::text(
+        "tools/map_observation.command-bar.example.json",
+    ))
+    .unwrap();
+    let mut launch = example["launch"].clone();
+    let person = |name: &str, row: u8, color: u8| {
+        let mut human = example["launch"]["humans"][0].clone();
+        human["name"] = name.into();
+        human["raw_slot_index"] = row.into();
+        human["slot"]["color_index"] = color.into();
+        human["slot"]["start_position"] = "Auto".into();
+        human
+    };
+    launch["humans"] = serde_json::json!([person("P0", 0, 0), person("P1", 1, 2)]);
+    launch["opponents"][0]["raw_slot_index"] = 2.into();
+    launch["selected_map_file"] = "HECK.MAP".into();
+    let room = serde_json::json!({
+        "official_ruleset": fixture["pin"],
+        "revision": 1,
+        "options": {"launch": launch},
+    });
+    let directory = TestDirectory::new("spawn-room-retail-map");
+    directory.write("room.json", room.to_string().as_bytes());
+    // Intentionally do NOT stage HECK.MAP beside spawn.ini.
+    let text = network_spawn(2, 1, &relay_section(1, 0b11))
+        .replacen("[Settings]\n", "[Settings]\nScenario=HECK.MAP\n", 1)
+        .replacen("[Relay]\n", "[Relay]\nRoom=room.json\n", 1);
+    directory.write("spawn.ini", text.as_bytes());
+
+    let request = SpawnRequest::read(&directory.path().join("spawn.ini")).unwrap();
+    assert_eq!(request.room_ra2_mode(), Some(false));
+    let SpawnGame::Network(network) = request.game else {
+        panic!("network spawn")
+    };
+    assert_eq!(
+        network.session.selected_map_file.as_deref(),
+        Some("HECK.MAP")
+    );
+
+    // A missing staged spawnmap.ini or an unrelated map name is still refused.
+    for bad in ["spawnmap.ini", "OTHER.MAP"] {
+        let bad_text = text.replacen("Scenario=HECK.MAP\n", &format!("Scenario={bad}\n"), 1);
+        directory.write("bad.ini", bad_text.as_bytes());
+        let err = SpawnRequest::read(&directory.path().join("bad.ini"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("client map not found"), "{bad}: {err}");
+    }
+}
+
+/// `[HouseBots]` seats a bot module on a computer player, with its digest
+/// from `[HouseBotDigests]` (RFC 0001 6j); the launch carries both, so every
+/// network peer's launch names the same bytes. A human's seat, or a bot
+/// without its digest, is refused.
+#[test]
+fn house_bots_seat_a_bot_with_its_digest() {
+    let digest = "AB".repeat(32);
+    let bots = format!("[HouseBots]\nMulti3=alpha.wasm\n[HouseBotDigests]\nMulti3={digest}\n");
+    let request = SpawnRequest::parse(&(SKIRMISH.to_owned() + &bots)).unwrap();
+    let SpawnGame::Skirmish(session) = request.game else {
+        panic!("expected skirmish")
+    };
+    assert_eq!(
+        session.bot_seats(),
+        [BotSeat {
+            raw_slot_index: 2,
+            file: "alpha.wasm".into(),
+            sha256: "ab".repeat(32),
+        }]
+    );
+    let json = serde_json::to_value(&*session).unwrap();
+    assert_eq!(json["bot_seats"][0]["file"], "alpha.wasm");
+    assert_eq!(
+        serde_json::from_value::<SkirmishLaunchSession>(json).unwrap(),
+        *session
+    );
+    let SpawnGame::Skirmish(plain) = SpawnRequest::parse(SKIRMISH).unwrap().game else {
+        panic!("expected skirmish")
+    };
+    assert!(
+        serde_json::to_value(&*plain)
+            .unwrap()
+            .get("bot_seats")
+            .is_none()
+    );
+
+    let human = bots.replace("Multi3", "Multi1");
+    assert!(SpawnRequest::parse(&(SKIRMISH.to_owned() + &human)).is_err());
+    let no_digest = "[HouseBots]\nMulti3=alpha.wasm\n";
+    assert!(SpawnRequest::parse(&(SKIRMISH.to_owned() + no_digest)).is_err());
+    // A key in another case is refused, not read as no bot.
+    let lower = bots.replace("Multi3", "multi3");
+    assert!(SpawnRequest::parse(&(SKIRMISH.to_owned() + &lower)).is_err());
+}
+
+/// docs/en/spawn.md "Start probe": a preview reads the launch and its map as
+/// the launch does, without the relay grant a lobby renders it before it
+/// grants one, and never as a room.
+#[test]
+fn a_preview_reads_the_launch_without_its_transport() {
+    use crate::map::source::test_support::TestDirectory;
+    let directory = TestDirectory::new("spawn-preview");
+    directory.write("spawnmap.ini", b"[Basic]\nName=Test\n");
+    directory.write(
+        "spawn.ini",
+        network_spawn(2, 1, &relay_section(1, 0b11)).as_bytes(),
+    );
+    let placeholder = "[Relay]\nAddress=127.0.0.1:1\nMatchId=preview\nPlayerId=preview\n\
+                       Ticket=preview\nPacketKey=preview\nPayloadKey=preview\n\
+                       OrderingCertificate=preview\nServiceUrl=https://match.example.com/\n\
+                       Token=preview\n";
+    directory.write("preview.ini", network_spawn(2, 1, placeholder).as_bytes());
+    assert!(SpawnRequest::read(&directory.path().join("preview.ini")).is_err());
+    let read = SpawnRequest::read(&directory.path().join("spawn.ini")).unwrap();
+    let preview = SpawnRequest::read_preview(&directory.path().join("preview.ini")).unwrap();
+    preview.check_room_read().unwrap();
+    let (SpawnGame::Network(read), SpawnGame::Network(preview)) = (read.game, preview.game) else {
+        panic!("network launches")
+    };
+    assert!(matches!(preview.transport, SpawnTransport::Preview));
+    assert_eq!(
+        preview.session.selected_map_file,
+        read.session.selected_map_file
+    );
+    assert_eq!(
+        preview.session.local_player_index,
+        read.session.local_player_index
+    );
+    assert_eq!(preview.session.humans.len(), read.session.humans.len());
+    assert_eq!(preview.session.mode.id, read.session.mode.id);
+
+    let room = placeholder.replacen("[Relay]\n", "[Relay]\nRoom=room.json\n", 1);
+    directory.write("room-preview.ini", network_spawn(2, 1, &room).as_bytes());
+    let refused =
+        SpawnRequest::read_preview(&directory.path().join("room-preview.ini")).unwrap_err();
+    assert!(format!("{refused:#}").contains("cannot play [Relay] Room"));
 }

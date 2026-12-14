@@ -40,10 +40,10 @@ use super::{
     SHELL_SWATCH_DEPTH,
 };
 use crate::app::frontend::shell_art::ShellArt;
-use crate::app::input::ime::ImeState;
+use crate::app::types::ImeState;
 use crate::app::strings::Strings;
 use crate::render::batch::SpriteInstance;
-use crate::render::bit_font::BitFont;
+use crate::render::bit_font::{BitFont, TextWeight};
 use crate::render::hud_paint::{HudPaint, Material, rgba_tint};
 use crate::render::main_menu_shell_chrome::{MainMenuShellChromeEntry, WolPageArt};
 use crate::render::shell_paint::{self, ModalButton, ModalDepths};
@@ -57,38 +57,67 @@ use crate::ui::shell::geom::{
     FAMILY_CAPTION_W, RectPx, SDBTNANM_CELL_W_NARROW, ShellAlign, ShellScale,
 };
 use crate::ui::shell::pause_menu::PauseMenuButtonState;
+/// Modal popup draw depths above covered dialogs and below their controls.
+pub const POPUP_DEPTHS: ModalDepths = ModalDepths {
+    background: 0.00060,
+    button: 0.00057,
+    text: 0.00038,
+};
+
+/// Draws an icon entry from `art` centred vertically inside `rect`, offset `x` columns in.
+pub fn push_icon(
+    out: &mut Vec<SpriteInstance>,
+    art: &WolPageArt,
+    file: &str,
+    rect: RectPx,
+    x: i32,
+    scale: ShellScale,
+) {
+    let Some((_, entry)) = art.icons.iter().find(|(name, _)| name == file) else {
+        return;
+    };
+    let (_, h) = entry.native_size();
+    let base = scale.base_rect(rect);
+    let [px, py] = scale.scale_point([base.x + x, base.y + (base.h - h) / 2]);
+    shell_paint::push_entry_grown(out, *entry, px, py, scale, SHELL_CONTROL_DEPTH - 0.00003);
+}
+
 use crate::ui::sidebar::SidebarTheme;
 use vera20k_gui::shell::bar;
 use vera20k_gui::shell::trackbar::value_text_rect;
 
+const ROOM_DISABLED_BUTTON_FACE_RGB: [f32; 3] = [60.0 / 255.0; 3];
+const ROOM_DISABLED_BUTTON_BEVEL_LIGHT_RGB: [f32; 3] = [88.0 / 255.0; 3];
+const ROOM_DISABLED_BUTTON_BEVEL_DARK_RGB: [f32; 3] = [34.0 / 255.0; 3];
+
 /// A list's rows as the host keeps them: each row's text and packed
 /// `00BBGGRR` colour (`u32::MAX` for the node's own).
-pub(crate) type HostRows = Vec<(String, u32)>;
+pub type HostRows = Vec<(String, u32)>;
 
 /// A multi-cell list row (`0x4A8`'s columns): texts and page-art pictures
 /// `x` base pixels into the row; a `filled` row shows the selection fill
 /// (a multi-select list's, `LBS_MULTIPLESEL`).
 #[derive(Default)]
-pub(crate) struct CellRow {
+pub struct CellRow {
     /// `(x, w, text, align, rgb)`; a `w` of 0 runs to the row's end, two short.
-    pub(crate) texts: Vec<(i32, i32, String, ShellAlign, [f32; 3])>,
+    pub texts: Vec<(i32, i32, String, ShellAlign, [f32; 3])>,
     /// `(x, PCX)`, centred vertically.
-    pub(crate) icons: Vec<(i32, &'static str)>,
-    pub(crate) filled: bool,
+    pub icons: Vec<(i32, &'static str)>,
+    pub filled: bool,
     /// The texts' `x` and `w` are window pixels into the row rather than
     /// base pixels grown with the page (the Mods list's).
-    pub(crate) window: bool,
+    pub window: bool,
 }
 
 impl CellRow {
-    pub(crate) fn text(&mut self, x: i32, w: i32, text: &str, align: ShellAlign, rgb: [f32; 3]) {
+    pub fn text(&mut self, x: i32, w: i32, text: &str, align: ShellAlign, rgb: [f32; 3]) {
         self.texts.push((x, w, text.to_owned(), align, rgb));
     }
 }
 
 /// How a dialog's buttons paint.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ButtonArt {
+pub enum ButtonArt {
     /// Not at all: the host paints them, or a slide's column covers them.
     Host,
     /// The right panel's owner-draw type-1 buttons (`0x00612B70`, SDBTNANM),
@@ -112,6 +141,10 @@ pub(crate) enum ButtonArt {
     /// Owner-draw type-3 buttons (MNBTTN), pushed under the pointer, with
     /// their caption centred.
     Modal,
+    /// [`Self::Modal`]'s MNBTTN art 3-sliced into the button's rect (its
+    /// bevel ends kept, its middle stretched), so a button is as wide as its
+    /// word (VERA's roster headers).
+    ModalSliced,
     /// [`Self::Modal`]'s art with its caption centred on the whole rect,
     /// pressed or not (VERA's team bar).
     ModalCentred,
@@ -152,6 +185,10 @@ pub(crate) enum ButtonArt {
     ModalBox,
 }
 
+/// The native columns MNBTTN keeps at its left and right when a Join button
+/// is 3-sliced to its word.
+const JOIN_BUTTON_CAPS: (i32, i32) = (12, 12);
+
 impl ButtonArt {
     /// The button that shows pushed: the Modal and Side buttons' only while
     /// the pointer is still on it (`held`, 612B70), the others' while their
@@ -159,6 +196,7 @@ impl ButtonArt {
     fn pushed(self, held: Option<NodeId>, captured: Option<NodeId>) -> Option<NodeId> {
         match self {
             ButtonArt::Modal
+            | ButtonArt::ModalSliced
             | ButtonArt::ModalCentred
             | ButtonArt::ModalSqueezed
             | ButtonArt::ModalType2
@@ -186,7 +224,7 @@ impl ButtonArt {
                 && standard_panel_art
                 && scale.base_rect(rect).w >= SDBTNANM_CELL_W_NARROW);
         match (self, own_align) {
-            (ButtonArt::Modal, _) => (
+            (ButtonArt::Modal | ButtonArt::ModalSliced, _) => (
                 crate::app::frontend::shell_pass::owner_draw_button_label_rect(rect, pressed),
                 centred,
             ),
@@ -210,19 +248,19 @@ impl ButtonArt {
 /// The type-2 buttons' art for [`ButtonArt::Side`]: an in-game dialog's
 /// ([`super::in_game_shell::InGamePaint::side_buttons`]).
 #[derive(Clone, Copy)]
-pub(crate) struct SideButtons {
+pub struct SideButtons {
     /// SIDEBTTN released, pressed and lit (`InGameShellArt::buttons`).
-    pub(crate) frames: [Option<SidebarChromeEntry>; 3],
+    pub frames: [Option<SidebarChromeEntry>; 3],
     /// The side whose colour a disabled or lit caption takes.
-    pub(crate) theme: SidebarTheme,
+    pub theme: SidebarTheme,
     /// The art is cut to it: the shell's screen.
-    pub(crate) clip: RectPx,
+    pub clip: RectPx,
 }
 
 /// What a node paints as, by its `Id`, in place of its kind
 /// ([`GuiStyle::frame_of`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum FrameArt {
+pub enum FrameArt {
     /// A group box (`0x0061E700`): the bevel from half a font cell below the
     /// node's top, its caption (`Label`, `Text` or `text_of`) 10 px in and
     /// one cell tall, cut out of the top edge; the caption in its `Align`
@@ -233,9 +271,10 @@ pub(crate) enum FrameArt {
     /// native's extra pixel and the two-pixel border). `outer_light` puts
     /// the light colour on the outer ring (a sunken field).
     Plain { outer_light: bool },
-    /// A one-pixel outline in one colour on the node's rect (VERA's roster's
-    /// group and team bar boxes).
-    Outline { rgb: [f32; 3] },
+    /// A two-pixel groove on the node's rect, the owner-draw bevel's light
+    /// outer line and dark inner one; `inner` replaces the dark line with a
+    /// highlight while the box is lit (VERA's room roster frames).
+    Groove { inner: Option<[f32; 3]> },
     /// The node's rect filled in one colour at `depth` (VERA's roster's
     /// band behind the local player's row).
     Fill { rgb: [f32; 3], depth: f32 },
@@ -264,7 +303,7 @@ pub(crate) enum FrameArt {
 
 /// How an edit paints in place of a NewEdit ([`GuiStyle::edit_face_of`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum EditFace {
+pub enum EditFace {
     /// VERA's search line ([`push_search_line`]), on a framed edit
     /// (`TextInset`).
     SearchLine,
@@ -277,7 +316,7 @@ pub(crate) enum EditFace {
 
 /// How a dialog's combos paint their face.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ComboArt {
+pub enum ComboArt {
     /// The owner-draw face, arrow and caption.
     Plain,
     /// [`Self::Plain`] in the owner-draw two-pixel bevel, with a list of
@@ -303,12 +342,18 @@ pub(crate) enum ComboArt {
 /// from the shell art other than an `Art` flag, by the host's word
 /// ([`GuiStyle::picture_of`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Picture {
+pub enum Picture {
     /// A player's WOL badge, fitted to the node.
     Badge(&'static str),
     /// The LAN host or accepted icon (host first), clipped and centred;
     /// neither shows none.
     Status { host: bool, accepted: bool },
+    /// The amber hourglass of a busy player, frame `frame` of four, at whole
+    /// pixel scale clipped and centred in the node (VERA's room roster).
+    Hourglass(usize),
+    /// The ping bars of `level` (0 unknown, all grey, to 4), drawn as the
+    /// hourglass.
+    Ping(u8),
     /// C2/C9's emote pictures (`wodact` released, `wouact` pressed).
     Emote,
     /// An image button's PCX faces on the page art ([`GuiStyle::art`]),
@@ -343,125 +388,149 @@ fn right_panel_caption_rect(rect: RectPx, pressed: bool, scale: ShellScale) -> R
 
 /// What a dialog's widgets take from their host rather than their props.
 #[derive(Clone, Copy)]
-pub(crate) struct GuiStyle<'a> {
+pub struct GuiStyle<'a> {
     /// A focused edit shows the open IME composition.
-    pub(crate) ime: bool,
+    pub ime: bool,
     /// The buttons' art and caption.
-    pub(crate) buttons: ButtonArt,
+    pub buttons: ButtonArt,
+    /// Grey the disabled MNBTTN face for room Join/Watch controls only.
+    pub grey_disabled_sliced_buttons: bool,
     /// A button's own art by its `Id`, in place of `buttons`.
-    pub(crate) art_of: Option<&'a dyn Fn(i32) -> Option<ButtonArt>>,
+    pub art_of: Option<&'a dyn Fn(i32) -> Option<ButtonArt>>,
     /// The host's text for a node by its `Id` (a status, a name), in place
     /// of its `Label` or `Text`.
-    pub(crate) text_of: Option<&'a dyn Fn(i32) -> Option<String>>,
+    pub text_of: Option<&'a dyn Fn(i32) -> Option<String>>,
     /// The rows of a host-counted (`RowCount`) list by its `Id`; a list
     /// without paints nothing, its host paints it. A host-counted combo's
     /// open list shows them too.
-    pub(crate) rows_of: Option<&'a dyn Fn(i32) -> Option<HostRows>>,
+    pub rows_of: Option<&'a dyn Fn(i32) -> Option<HostRows>>,
     /// The multi-cell rows of a host-counted list by its `Id`, in place of
     /// `rows_of`'s, with their icons on `art`.
-    pub(crate) cells_of: Option<&'a dyn Fn(i32) -> Option<Vec<CellRow>>>,
-    pub(crate) art: Option<&'a WolPageArt>,
+    pub cells_of: Option<&'a dyn Fn(i32) -> Option<Vec<CellRow>>>,
+    pub art: Option<&'a WolPageArt>,
     /// The host's enable for a node by its `Id`, in place of its `Enabled`
     /// (a button the host greys while it still takes presses).
-    pub(crate) enabled_of: Option<&'a dyn Fn(i32) -> Option<bool>>,
+    pub enabled_of: Option<&'a dyn Fn(i32) -> Option<bool>>,
     /// Whether a button shows pushed by its `Id`, in place of its art's
     /// rule ([`ButtonArt::pushed`]): a host whose buttons keep the pushed
     /// look off the pointer, or lose it under a box.
-    pub(crate) pressed_of: Option<&'a dyn Fn(i32) -> Option<bool>>,
+    pub pressed_of: Option<&'a dyn Fn(i32) -> Option<bool>>,
     /// Lists paint as the shell dialogs' own ([`super::controls::list_view_controls`]:
     /// frame, selection, the control scrollbar) rather than as the WOL
     /// pages' over their art ([`super::list::paint_list`]).
-    pub(crate) control_lists: bool,
+    pub control_lists: bool,
     /// The combos' faces.
-    pub(crate) combos: ComboArt,
+    pub combos: ComboArt,
     /// The open lists are Skirmish `0x102`'s: a thumb as wide as its
     /// scrollbar, and rows cut short of it (`0x0060DF38`). The other pages'
     /// lists keep the thumb a pixel in from each side and their rows whole.
-    pub(crate) skirmish_lists: bool,
+    pub skirmish_lists: bool,
     /// An edit's caret shows (it has the focus, in its blink) by the host's
     /// word, for a tree the shell controller does not own.
-    pub(crate) caret_of: Option<&'a dyn Fn(NodeId) -> bool>,
+    pub caret_of: Option<&'a dyn Fn(NodeId) -> bool>,
     /// The fill behind a framed edit (`TextInset`), for one no art backs.
-    pub(crate) edit_fill: Option<[f32; 3]>,
+    pub edit_fill: Option<[f32; 3]>,
     /// The glyph scale of every caption, value and row, when not the
     /// `scale` the widgets paint at (VERA's room's smaller text).
-    pub(crate) text_factor: Option<f32>,
+    pub text_factor: Option<f32>,
     /// The glyph scale of a combo face's caption, when not the `scale` the
     /// widgets paint at (VERA's team bar lists' words at the roster's size,
     /// over open lists in `text_factor`'s).
-    pub(crate) face_factor: Option<f32>,
+    pub face_factor: Option<f32>,
     /// The colour of a text with no `Color` (VERA's room's green).
-    pub(crate) rgb: [f32; 3],
+    pub rgb: [f32; 3],
     /// [`ButtonArt::Side`]'s art.
-    pub(crate) side: Option<SideButtons>,
+    pub side: Option<SideButtons>,
+    /// The statics belong to an active-game dialog.
+    pub in_game_menu: bool,
+    /// The bottom strip that backs a status static, in shell layout pixels.
+    pub status_strip: Option<RectPx>,
     /// A node that paints as a frame by its `Id` ([`FrameArt`]).
-    pub(crate) frame_of: Option<&'a dyn Fn(i32) -> Option<FrameArt>>,
+    pub frame_of: Option<&'a dyn Fn(i32) -> Option<FrameArt>>,
     /// A disabled checkbox shows its face dimmed (`0x006163A0`); off, a
     /// checkbox's `Enabled` greys only its caption.
-    pub(crate) dim_disabled_checkboxes: bool,
+    pub dim_disabled_checkboxes: bool,
     /// A text that reveals as a kind-1 static does by its `Id` (a heading),
     /// in place of its colour.
-    pub(crate) reveal_of: Option<&'a dyn Fn(i32) -> Option<PathAReveal>>,
+    pub reveal_of: Option<&'a dyn Fn(i32) -> Option<PathAReveal>>,
     /// The host's colour for a text, or a [`ComboArt::Cell`], by its `Id`
     /// (a team's tint, a caption lit under the pointer), in place of its
     /// `Color`.
-    pub(crate) rgb_of: Option<&'a dyn Fn(i32) -> Option<[f32; 3]>>,
+    pub rgb_of: Option<&'a dyn Fn(i32) -> Option<[f32; 3]>>,
+    /// A face caption's host colour by its `Id`, independent of a cell's
+    /// highlight/ring colour (for example a busy roster name).
+    pub text_rgb_of: Option<&'a dyn Fn(i32) -> Option<[f32; 3]>>,
     /// The picture an `Image` node or an image button shows by its `Id`,
     /// in place of its `Art` flag.
-    pub(crate) picture_of: Option<&'a dyn Fn(i32) -> Option<Picture>>,
+    pub picture_of: Option<&'a dyn Fn(i32) -> Option<Picture>>,
     /// An edit has the focus by the host's word (its dialog's own focus,
     /// under a box over it too), in place of the gui's.
-    pub(crate) focus_of: Option<&'a dyn Fn(NodeId) -> bool>,
+    pub focus_of: Option<&'a dyn Fn(NodeId) -> bool>,
     /// The edits show this input-method target's composition, focused or
     /// not, in place of the open one in the focused edit.
-    pub(crate) ime_target: Option<crate::app::input::ime::ImeTarget>,
+    pub ime_target: Option<crate::app::types::ImeTarget>,
     /// Combo faces show their caption whole in the arrow-reserved text
     /// rect, clipped there, rather than squeezed and cut (BC6's).
-    pub(crate) clipped_faces: bool,
+    pub clipped_faces: bool,
+    /// A text is squeezed to its node's width (and only then cut) instead of
+    /// overflowing: VERA's roster's column headings, each over its own cell.
+    pub fit_text: bool,
+    /// A combo's colour swatch is a 12x12 chip in the field, not the whole
+    /// field stretched (VERA's roster's Colour cell).
+    pub square_swatch: bool,
+    /// A combo's face is a horizontal 3-slice of the widest face art that
+    /// fits, keeping its bevel ends, rather than the whole face stretched
+    /// (VERA's roster's cells).
+    pub slice_face: bool,
     /// Owner-draw combos, by id, whose face centres its caption left of the
     /// arrow. None on every page but VERA's wide Skirmish.
-    pub(crate) centred_faces: Option<&'a dyn Fn(i32) -> bool>,
+    pub centred_faces: Option<&'a dyn Fn(i32) -> bool>,
     /// A NewEdit paints this many base pixels inside its node's rect (in
     /// its one-pixel resource frame, BC6's chat); the node keeps the whole
     /// rect for its hits and its caret's scrolling.
-    pub(crate) edit_inset: Option<i32>,
+    pub edit_inset: Option<i32>,
+    /// Physical-pixel right-edge correction for scaled NewEdit frame art.
+    pub edit_frame_right_px: i32,
     /// An edit's hint by its `Id` while it shows nothing (the host's word),
     /// with its left inset in base pixels: drawn in the edit's rect less
-    /// that inset, vertically centred in the style's colour, after the
-    /// edit's own paint (VERA's search boxes).
-    pub(crate) hint_of: Option<&'a dyn Fn(i32) -> Option<(String, i32)>>,
+    /// that inset, vertically centred in the style's colour (or `hint_rgb`),
+    /// after the edit's own paint (VERA's search boxes).
+    pub hint_of: Option<&'a dyn Fn(i32) -> Option<(String, i32)>>,
+    /// Optional colour for an edit's empty hint (`hint_of`), when distinct
+    /// from active text (`rgb`).
+    pub hint_rgb: Option<[f32; 3]>,
     /// An edit's face by its `Id`, in place of the NewEdit's ([`EditFace`]).
-    pub(crate) edit_face_of: Option<&'a dyn Fn(i32) -> Option<EditFace>>,
+    pub edit_face_of: Option<&'a dyn Fn(i32) -> Option<EditFace>>,
     /// A list's message by its `Id` while it holds no rows (why it is
     /// empty), wrapped down the list from its first row.
-    pub(crate) empty_of: Option<&'a dyn Fn(i32) -> Option<String>>,
+    pub empty_of: Option<&'a dyn Fn(i32) -> Option<String>>,
     /// The lists' rows and scrollbar track are backed with the panel
     /// colour, for lists no art backs ([`super::list::paint_list`]'s
     /// `solid_fill`).
-    pub(crate) solid_lists: bool,
+    pub solid_lists: bool,
     /// Where row `row` of a list (by its `Id`) starts its text, in base
     /// pixels into the row, in place of its `TextInset`: rounded once at
     /// the page's scale onto the row's left, and run to the list window's
     /// right edge (rows wrapped narrower than the list, such as hanging
     /// lines under a bullet).
-    pub(crate) indent_of: Option<&'a dyn Fn(i32, usize) -> Option<i32>>,
+    pub indent_of: Option<&'a dyn Fn(i32, usize) -> Option<i32>>,
     /// The picture an `Image` node shows from its page's own art by its
     /// `Id` ([`PageArt`]), onto [`Material::PageArt`], before `picture_of`.
-    pub(crate) page_art_of: Option<&'a dyn Fn(i32) -> Option<PageArt>>,
+    pub page_art_of: Option<&'a dyn Fn(i32) -> Option<PageArt>>,
     /// A message box's depths and greyed caption colour
     /// ([`ButtonArt::ModalBox`]); its body `Text` paints at its own depth.
-    pub(crate) shell_box: Option<BoxStyle>,
+    pub shell_box: Option<BoxStyle>,
 }
 
 /// What a message box's widgets take from the box ([`GuiStyle::shell_box`]).
 #[derive(Clone, Copy)]
-pub(crate) struct BoxStyle {
+pub struct BoxStyle {
     /// Its buttons' art (`button`) and captions (`text`).
-    pub(crate) depths: ModalDepths,
+    pub depths: ModalDepths,
     /// Its body's.
-    pub(crate) body_depth: f32,
+    pub body_depth: f32,
     /// A greyed button's caption colour.
-    pub(crate) disabled_rgb: [f32; 3],
+    pub disabled_rgb: [f32; 3],
 }
 
 impl Default for GuiStyle<'_> {
@@ -469,6 +538,7 @@ impl Default for GuiStyle<'_> {
         GuiStyle {
             ime: true,
             buttons: ButtonArt::Host,
+            grey_disabled_sliced_buttons: false,
             art_of: None,
             text_of: None,
             rows_of: None,
@@ -485,17 +555,25 @@ impl Default for GuiStyle<'_> {
             face_factor: None,
             rgb: SHELL_LABEL_TEXT_RGB,
             side: None,
+            in_game_menu: false,
+            status_strip: None,
             frame_of: None,
             dim_disabled_checkboxes: false,
             reveal_of: None,
             rgb_of: None,
+            text_rgb_of: None,
             picture_of: None,
             focus_of: None,
             ime_target: None,
             clipped_faces: false,
+            fit_text: false,
+            square_swatch: false,
+            slice_face: false,
             centred_faces: None,
             edit_inset: None,
+            edit_frame_right_px: 0,
             hint_of: None,
+            hint_rgb: None,
             edit_face_of: None,
             empty_of: None,
             solid_lists: false,
@@ -509,7 +587,7 @@ impl Default for GuiStyle<'_> {
 impl GuiStyle<'_> {
     /// The WOL and online boxes': MNBTTN buttons, the shell dialogs'
     /// lists, edits without the IME composition.
-    pub(crate) fn popup() -> Self {
+    pub fn popup() -> Self {
         GuiStyle {
             ime: false,
             buttons: ButtonArt::Modal,
@@ -587,7 +665,29 @@ fn text(
     rgb: [f32; 3],
     depth: f32,
 ) -> ShellTextDraw {
-    shell_text::draw_in_rect_scaled(
+    weighted_text(
+        bit_font,
+        value,
+        rect,
+        align,
+        factor,
+        rgb,
+        depth,
+        TextWeight::Regular,
+    )
+}
+
+fn weighted_text(
+    bit_font: &BitFont,
+    value: &str,
+    rect: RectPx,
+    align: ShellAlign,
+    factor: f32,
+    rgb: [f32; 3],
+    depth: f32,
+    weight: TextWeight,
+) -> ShellTextDraw {
+    shell_text::draw_in_rect_weighted(
         bit_font,
         value,
         rect_to_text_rect(rect),
@@ -596,6 +696,164 @@ fn text(
         [0.0; 2],
         depth,
         factor,
+        weight,
+    )
+}
+
+/// Find the ink at display resolution before placing a one-line Noto static.
+/// The Path A reveal uses the full caption's scale and position every frame.
+fn fit_ink_line(
+    font: &BitFont,
+    label: &str,
+    pen: [f32; 2],
+    mut glyph: f32,
+    rgb: [f32; 3],
+    depth: f32,
+    available: [f32; 2],
+    weight: TextWeight,
+) -> Option<(f32, Vec<SpriteInstance>, [f32; 2], [f32; 2])> {
+    if available[0] <= 0.0 || available[1] <= 0.0 {
+        return None;
+    }
+    for _ in 0..5 {
+        let instances = font.build_text_weighted(label, pen, glyph, depth, rgb, [0.0; 2], weight);
+        let mut min = instances.first()?.position;
+        let mut max = min;
+        for item in &instances {
+            for axis in 0..2 {
+                min[axis] = min[axis].min(item.position[axis]);
+                max[axis] = max[axis].max(item.position[axis] + item.size[axis]);
+            }
+        }
+        let fit = (available[0] / (max[0] - min[0])).min(available[1] / (max[1] - min[1]));
+        if fit >= 1.0 {
+            return Some((glyph, instances, min, max));
+        }
+        glyph *= fit * 0.98;
+    }
+    None
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NotoLine {
+    Title,
+    Status,
+    Label,
+}
+
+fn noto_ink_line(
+    font: &BitFont,
+    label: &str,
+    rect: RectPx,
+    look: TextLook,
+    depth: f32,
+    reveal: Option<PathAReveal>,
+    line: NotoLine,
+    weight: TextWeight,
+) -> ShellTextDraw {
+    let scissor = shell_text::ScissorRect::of(rect_to_text_rect(rect), font.raster());
+    let left = scissor.x as f32;
+    let top = scissor.y as f32;
+    let width = scissor.w as f32;
+    let height = scissor.h as f32;
+    let pen = [rect.x as f32, rect.y as f32];
+    let title = line == NotoLine::Title;
+    let fit = |caption: &str, glyph| {
+        let available = if title {
+            [width * 0.87, height * 0.83]
+        } else {
+            [width, height]
+        };
+        fit_ink_line(
+            font, caption, pen, glyph, look.rgb, depth, available, weight,
+        )
+    };
+    const REFERENCE: &str = "Game Options";
+    let fitted = if title {
+        let preferred = look.glyph * 1.35;
+        let reference = fit(REFERENCE, preferred);
+        if label == REFERENCE {
+            reference
+        } else {
+            fit(label, reference.map_or(preferred, |(glyph, ..)| glyph))
+        }
+    } else {
+        fit(label, look.glyph)
+    };
+    let Some((glyph, mut instances, min, max)) = fitted else {
+        return ShellTextDraw {
+            instances: Vec::new(),
+            scissor,
+        };
+    };
+    let x_offset = if title || look.align.contains(ShellAlign::H_CENTER) {
+        left + (width - min[0] - max[0]) * 0.5
+    } else if look.align.contains(ShellAlign::H_RIGHT) {
+        left + width - max[0]
+    } else {
+        0.0_f32.clamp(left - min[0], left + width - max[0])
+    };
+    let y_offset = if line == NotoLine::Label {
+        // A short row shares the baseline of a full cell aligned to its
+        // bottom. Only glyphs still outside the clip can shift that baseline.
+        let line_height = font.cell_height() * glyph * font.raster().scale;
+        let spare_height = height - line_height;
+        let nominal = if spare_height > 0.0 && look.align.contains(ShellAlign::V_CENTER) {
+            spare_height * 0.5
+        } else {
+            spare_height.min(0.0)
+        };
+        nominal.clamp(top - min[1], top + height - max[1])
+    } else {
+        top + (height - min[1] - max[1]) * 0.5
+    };
+    if let Some(reveal) = reveal {
+        instances = font
+            .build_text_path_a_weighted(label, pen, glyph, depth, [0.0; 2], 0, reveal, weight)
+            .0;
+    }
+    for item in &mut instances {
+        item.position[0] += x_offset.round();
+        item.position[1] += y_offset.round();
+    }
+    ShellTextDraw { instances, scissor }
+}
+
+/// Fit the Noto status on one line and centre the ink in LSPACER's metal rail.
+pub fn in_game_status_text(
+    font: &BitFont,
+    label: &str,
+    strip: RectPx,
+    look: TextLook,
+    depth: f32,
+    reveal: Option<PathAReveal>,
+) -> ShellTextDraw {
+    let label = if label.contains(['\r', '\n']) {
+        Cow::Owned(label.replace(['\r', '\n'], " "))
+    } else {
+        Cow::Borrowed(label)
+    };
+    // The art's 32-row canvas starts curving into the rail at x=17 and
+    // contains seven rows above the metal and four below it.
+    let left = strip.h * 17 / 32;
+    let right = strip.h * 8 / 32;
+    let top = strip.h * 7 / 32;
+    let bottom = strip.h * 4 / 32;
+    let rect = RectPx::new(
+        strip.x + left,
+        strip.y + top,
+        strip.w - left - right,
+        strip.h - top - bottom,
+    );
+    noto_ink_line(
+        font,
+        &label,
+        rect,
+        look,
+        depth,
+        reveal,
+        NotoLine::Status,
+        TextWeight::Bold,
     )
 }
 
@@ -607,7 +865,7 @@ fn items(gui: &Gui, node: NodeId, prop: Prop) -> &[String] {
 }
 
 /// The widgets under `root`, in paint order. Invisible subtrees are skipped.
-pub(crate) fn paint_gui_children(
+pub fn paint_gui_children(
     ime: &ImeState,
     bit_font: &BitFont,
     shell_art: &ShellArt,
@@ -637,7 +895,7 @@ pub(crate) fn paint_gui_children(
 /// paint with the widgets' sprites but before their text (an open list in
 /// a box): the captions of the nodes an overlay meets are left out, so they
 /// don't show through it.
-pub(crate) fn paint_gui_styled(
+pub fn paint_gui_styled(
     ime: &ImeState,
     bit_font: &BitFont,
     shell_art: &ShellArt,
@@ -660,7 +918,7 @@ pub(crate) fn paint_gui_styled(
 
 /// [`paint_gui_styled`] appended to `paint`'s lanes; nothing without the
 /// shell control art.
-pub(crate) fn paint_gui_styled_into(
+pub fn paint_gui_styled_into(
     paint: &mut HudPaint,
     ime: &ImeState,
     bit_font: &BitFont,
@@ -696,7 +954,7 @@ pub(crate) fn paint_gui_styled_into(
 /// The widgets of `ids` under `root` in that order rather than the tree's
 /// (a screen whose paint order is not its hit order), each with its own
 /// subtree.
-pub(crate) fn paint_gui_ids(
+pub fn paint_gui_ids(
     ime: &ImeState,
     bit_font: &BitFont,
     shell_art: &ShellArt,
@@ -717,7 +975,7 @@ pub(crate) fn paint_gui_ids(
 }
 
 /// [`paint_gui_ids`] appended to `paint`'s lanes.
-pub(crate) fn paint_gui_ids_into(
+pub fn paint_gui_ids_into(
     paint: &mut HudPaint,
     ime: &ImeState,
     bit_font: &BitFont,
@@ -754,7 +1012,7 @@ pub(crate) fn paint_gui_ids_into(
 
 /// [`paint_gui_styled`] on `atlas`, for a renderer that already has the
 /// shell chrome in hand (the Skirmish family's).
-pub(crate) fn paint_gui_with(
+pub fn paint_gui_with(
     ime: &ImeState,
     bit_font: &BitFont,
     shell_art: &ShellArt,
@@ -794,7 +1052,7 @@ pub(crate) fn paint_gui_with(
 /// paints: [`ButtonArt::Side`] and [`ButtonArt::Column`] buttons, captions
 /// and texts.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn paint_gui_into(
+pub fn paint_gui_into(
     paint: &mut HudPaint,
     ime: &ImeState,
     bit_font: &BitFont,
@@ -817,6 +1075,7 @@ pub(crate) fn paint_gui_into(
     // Shell passes draw in queue order (no depth test).
     let depth = SHELL_CONTROL_TEXT_DEPTH;
     let glyph = style.text_factor.unwrap_or(scale.factor());
+    let noto_statics = (style.in_game_menu || style.status_strip.is_some()) && font.uses_noto();
     // The pushed button of the dialog `root` belongs to.
     let mut dialog_root = root;
     while let Ok(Some(parent)) = gui.tree().parent(dialog_root) {
@@ -840,6 +1099,14 @@ pub(crate) fn paint_gui_into(
         };
         let Ok(rect) = gui.tree().screen_rect(node) else {
             return;
+        };
+        // 0x694 and 0x695 are the shared panel title and status statics.
+        let weight = if kind == NodeKind::Button
+            || kind == NodeKind::Text && matches!(id(node), Some(0x694 | 0x695))
+        {
+            TextWeight::Bold
+        } else {
+            TextWeight::Regular
         };
         let covered = super::text_covered_by_overlay(rect, overlays);
         let enabled = match style
@@ -874,7 +1141,7 @@ pub(crate) fn paint_gui_into(
             let caption = label.as_deref().map(|label| (label, !covered));
             paint.draw(Material::Controls, |controls, texts| {
                 push_frame(
-                    controls, texts, font, white, rect, frame, caption, look, scale,
+                    controls, texts, font, white, rect, frame, caption, look, scale, weight,
                 )
             });
             return;
@@ -984,9 +1251,9 @@ pub(crate) fn paint_gui_into(
                             };
                             let centred = ShellAlign::H_CENTER | ShellAlign::V_CENTER;
                             let depth = look.depths.text;
-                            paint
-                                .texts
-                                .push(text(bit_font, &label, at, centred, glyph, rgb, depth));
+                            paint.texts.push(weighted_text(
+                                bit_font, &label, at, centred, glyph, rgb, depth, weight,
+                            ));
                         }
                         return;
                     }
@@ -1073,6 +1340,56 @@ pub(crate) fn paint_gui_into(
                             ))
                         });
                     }
+                    (ButtonArt::ModalSliced, Some(atlas)) => {
+                        // The same MNBTTN frames, 3-sliced into the rect so
+                        // the button is as wide as its word.
+                        let frames = super::type3_button_frames(atlas);
+                        if let Some(entry) = frames.select(pressed, enabled) {
+                            paint.draw(Material::Controls, |out, _| {
+                                shell_paint::push_entry_sliced(
+                                    out,
+                                    entry,
+                                    rect,
+                                    JOIN_BUTTON_CAPS,
+                                    scale,
+                                    SHELL_CONTROL_DEPTH,
+                                )
+                            });
+                        }
+                        // The room's MNBTTN art has no disabled frame. Replace
+                        // only its Join/Watch face with neutral grey and a
+                        // neutral bevel; a translucent wash leaves the art's
+                        // peach tint visible and can erase label contrast.
+                        if style.grey_disabled_sliced_buttons && !enabled {
+                            paint.draw(Material::Controls, |out, _| {
+                                super::chrome::push_solid_rect_px(
+                                    out,
+                                    atlas.white_pixel,
+                                    rect,
+                                    ROOM_DISABLED_BUTTON_FACE_RGB,
+                                    SHELL_CONTROL_DEPTH - 0.00001,
+                                );
+                                super::chrome::push_bevel_ring_px(
+                                    out,
+                                    atlas.white_pixel,
+                                    rect,
+                                    ROOM_DISABLED_BUTTON_BEVEL_LIGHT_RGB,
+                                    ROOM_DISABLED_BUTTON_BEVEL_DARK_RGB,
+                                    SHELL_CONTROL_DEPTH - 0.00002,
+                                );
+                                if rect.w > 2 && rect.h > 2 {
+                                    super::chrome::push_bevel_ring_px(
+                                        out,
+                                        atlas.white_pixel,
+                                        RectPx::new(rect.x + 1, rect.y + 1, rect.w - 2, rect.h - 2),
+                                        ROOM_DISABLED_BUTTON_BEVEL_DARK_RGB,
+                                        ROOM_DISABLED_BUTTON_BEVEL_LIGHT_RGB,
+                                        SHELL_CONTROL_DEPTH - 0.00003,
+                                    );
+                                }
+                            });
+                        }
+                    }
                     (ButtonArt::Plate, Some(atlas)) => {
                         paint.draw(Material::Controls, |out, _| {
                             super::chrome::push_solid_rect(
@@ -1094,19 +1411,25 @@ pub(crate) fn paint_gui_into(
                 let Some(label) = caption(node).filter(|t| !covered && !t.is_empty()) else {
                     return;
                 };
-                let rgb = text_rgb(
-                    gui,
-                    node,
-                    enabled || art == ButtonArt::PanelCentred,
-                    style.rgb,
-                    Some(shell_paint::SHELL_TEXT_RGB_DISABLED),
-                );
+                let room_disabled =
+                    art == ButtonArt::ModalSliced && style.grey_disabled_sliced_buttons && !enabled;
+                let rgb = if room_disabled {
+                    style.rgb
+                } else {
+                    text_rgb(
+                        gui,
+                        node,
+                        enabled || art == ButtonArt::PanelCentred,
+                        style.rgb,
+                        Some(shell_paint::SHELL_TEXT_RGB_DISABLED),
+                    )
+                };
                 let own_align = gui.get(node, Prop::Align).ok().flatten().map(|_| align);
                 let (at, align) =
                     art.caption_rect(rect, pressed, own_align, scale, standard_panel_art);
-                paint
-                    .texts
-                    .push(text(bit_font, &label, at, align, glyph, rgb, depth));
+                paint.texts.push(weighted_text(
+                    bit_font, &label, at, align, glyph, rgb, depth, weight,
+                ));
             }
             // A checkbox that shows as the host's picture (the observer
             // image): no face or caption.
@@ -1351,9 +1674,18 @@ pub(crate) fn paint_gui_into(
                     .hint_of
                     .zip(id(node))
                     .and_then(|(hint_of, id)| hint_of(id));
+                let hint_rgb = style.hint_rgb.unwrap_or(rgb);
                 let hint = hint.filter(|_| !covered).map(|(hint, x)| {
                     let at = scale.derive_rect(rect, |r| RectPx::new(r.x + x, r.y, r.w - x, r.h));
-                    text(bit_font, &hint, at, ShellAlign::V_CENTER, glyph, rgb, depth)
+                    text(
+                        bit_font,
+                        &hint,
+                        at,
+                        ShellAlign::V_CENTER,
+                        glyph,
+                        hint_rgb,
+                        depth,
+                    )
                 });
                 let face = style
                     .edit_face_of
@@ -1427,6 +1759,7 @@ pub(crate) fn paint_gui_into(
                             caret,
                             rgb,
                             depth,
+                            style.edit_frame_right_px,
                             scale,
                         )
                     });
@@ -1473,8 +1806,62 @@ pub(crate) fn paint_gui_into(
                         .reveal_of
                         .zip(id(node))
                         .and_then(|(reveal_of, id)| reveal_of(id));
+                    let rgb = || {
+                        style
+                            .rgb_of
+                            .zip(id(node))
+                            .and_then(|(rgb_of, id)| rgb_of(id))
+                            .unwrap_or_else(|| text_rgb(gui, node, enabled, style.rgb, None))
+                    };
+                    if noto_statics {
+                        use crate::ui::shell::in_game_shell::{FOOTER, TITLE};
+
+                        let look = TextLook {
+                            align,
+                            glyph,
+                            rgb: rgb(),
+                        };
+                        if id(node) == Some(i32::from(FOOTER))
+                            && let Some(strip) = style.status_strip
+                        {
+                            paint.texts.push(in_game_status_text(
+                                font, &label, strip, look, depth, reveal,
+                            ));
+                            return;
+                        }
+                        if style.in_game_menu
+                            && !label.contains(['\r', '\n'])
+                            && !align.contains(ShellAlign::NATURAL_WRAP)
+                        {
+                            let line = if id(node) == Some(i32::from(TITLE)) {
+                                NotoLine::Title
+                            } else {
+                                NotoLine::Label
+                            };
+                            paint.texts.push(noto_ink_line(
+                                font, &label, at, look, depth, reveal, line, weight,
+                            ));
+                            return;
+                        }
+                    }
+                    if style.fit_text && reveal.is_none() {
+                        let fit = (at.w as f32 / scale.factor()).round().max(0.0) as u32;
+                        fit_owner_draw_label(font, &label, fit, |label| {
+                            paint.texts.push(weighted_text(
+                                bit_font,
+                                label,
+                                at,
+                                align,
+                                glyph,
+                                rgb(),
+                                depth,
+                                weight,
+                            ));
+                        });
+                        return;
+                    }
                     paint.texts.push(match reveal {
-                        Some(reveal) => shell_text::draw_in_rect_path_a_scaled(
+                        Some(reveal) => shell_text::draw_in_rect_path_a_weighted(
                             font,
                             &label,
                             rect_to_text_rect(at),
@@ -1483,14 +1870,10 @@ pub(crate) fn paint_gui_into(
                             depth,
                             reveal,
                             glyph,
+                            weight,
                         ),
                         None => {
-                            let rgb = style
-                                .rgb_of
-                                .zip(id(node))
-                                .and_then(|(rgb_of, id)| rgb_of(id))
-                                .unwrap_or_else(|| text_rgb(gui, node, enabled, style.rgb, None));
-                            text(bit_font, &label, at, align, glyph, rgb, depth)
+                            weighted_text(bit_font, &label, at, align, glyph, rgb(), depth, weight)
                         }
                     });
                 }
@@ -1530,13 +1913,27 @@ pub(crate) fn paint_gui_into(
                 };
                 if let Some(entry) = atlas.lan_player_side(name) {
                     paint.draw(Material::Controls, |out, _| {
-                        super::chrome::push_flag_entry_clipped_centered(
-                            out,
-                            entry,
-                            rect,
-                            scale,
-                            SHELL_CONTROL_DEPTH,
-                        )
+                        // Side PCXs are 47x23 composite badges. Fit the whole
+                        // emblem-and-flag art into its slot; the earlier
+                        // emblem-only crop hid the side's flag. Other images
+                        // (including the animated hourglass) keep their paths.
+                        if side_badge_uses_full_art(entry) {
+                            super::chrome::push_entry_fitted(
+                                out,
+                                entry,
+                                rect,
+                                scale,
+                                SHELL_CONTROL_DEPTH,
+                            );
+                        } else {
+                            super::chrome::push_flag_entry_clipped_centered(
+                                out,
+                                entry,
+                                rect,
+                                scale,
+                                SHELL_CONTROL_DEPTH,
+                            );
+                        }
                     });
                 }
             }
@@ -1576,18 +1973,22 @@ pub(crate) fn paint_gui_into(
     });
 }
 
+fn side_badge_uses_full_art(entry: SkirmishShellChromeEntry) -> bool {
+    entry.pixel_size[0] >= 47.0 && entry.pixel_size[1] >= 23.0
+}
+
 /// A text's alignment, glyph scale and colour.
 #[derive(Clone, Copy)]
-pub(crate) struct TextLook {
-    pub(crate) align: ShellAlign,
-    pub(crate) glyph: f32,
-    pub(crate) rgb: [f32; 3],
+pub struct TextLook {
+    pub align: ShellAlign,
+    pub glyph: f32,
+    pub rgb: [f32; 3],
 }
 
 /// A checkbox node's face: dual-state (message 0x4E5) when it carries its
 /// partner flag (0x4E6) in `Selected`, 0 or 1 ([`CheckboxFace::dual_state`]),
 /// else checked or not by `Checked`.
-pub(crate) fn checkbox_face(gui: &Gui, node: NodeId) -> CheckboxFace {
+pub fn checkbox_face(gui: &Gui, node: NodeId) -> CheckboxFace {
     let checked = flag(gui, node, Prop::Checked, false);
     match gui.get(node, Prop::Selected).ok().flatten() {
         Some(Value::Int(partner)) => CheckboxFace::dual_state(checked, *partner != 0),
@@ -1598,11 +1999,11 @@ pub(crate) fn checkbox_face(gui: &Gui, node: NodeId) -> CheckboxFace {
 
 /// Type2 chooses released0 / pressed1 / timer-highlight2 (612EE8..612F5B).
 /// Disabled buttons retain their SHP frame;612F5F changes their text color only.
-pub(crate) fn button_frame(state: PauseMenuButtonState) -> usize {
+pub fn button_frame(state: PauseMenuButtonState) -> usize {
     vera20k_gui::shell::button::owner_button_frame(state.pressed, state.highlighted)
 }
 
-pub(crate) fn button_text_rgb(theme: SidebarTheme, enabled: bool) -> [f32; 3] {
+pub fn button_text_rgb(theme: SidebarTheme, enabled: bool) -> [f32; 3] {
     if enabled {
         return SHELL_LABEL_TEXT_RGB;
     }
@@ -1616,7 +2017,7 @@ pub(crate) fn button_text_rgb(theme: SidebarTheme, enabled: bool) -> [f32; 3] {
     rgb.map(|value| value as f32 / 255.0)
 }
 
-pub(crate) fn button_text_rect(rect: RectPx, pressed: bool) -> RectPx {
+pub fn button_text_rect(rect: RectPx, pressed: bool) -> RectPx {
     // Common native type2 text tail61358D..6135EE: fixed right/bottom, and
     // the pressed state moves left/top by2/4 within that same rectangle.
     let dx = if pressed { 2 } else { 0 };
@@ -1633,7 +2034,7 @@ pub(crate) fn button_text_rect(rect: RectPx, pressed: bool) -> RectPx {
 /// it) at its canvas size on `rect`, cut to the clip, then the caption, if
 /// any, centred in the type-2 rect in the type-2 colour.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn push_side_button(
+pub fn push_side_button(
     art: &mut Vec<SpriteInstance>,
     texts: &mut Vec<ShellTextDraw>,
     font: &BitFont,
@@ -1653,7 +2054,7 @@ pub(crate) fn push_side_button(
     let rgb = button_text_rgb(side.theme, look.enabled && !look.highlighted);
     let scale = crate::ui::shell::geom::RETAIL_SCALE;
     let (at, align) = ButtonArt::Side.caption_rect(rect, look.pressed, None, scale, false);
-    texts.push(shell_text::draw_in_rect_scaled(
+    texts.push(shell_text::draw_in_rect_weighted(
         font,
         caption,
         rect_to_text_rect(at),
@@ -1662,13 +2063,14 @@ pub(crate) fn push_side_button(
         [0.0; 2],
         SHELL_CONTROL_TEXT_DEPTH,
         glyph,
+        TextWeight::Bold,
     ));
 }
 
 /// A [`FrameArt`] on `rect`, and a group's caption when it has one and it
 /// shows (`caption.1`); the caption's width cuts the frame either way.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn push_frame(
+pub fn push_frame(
     controls: &mut Vec<SpriteInstance>,
     texts: &mut Vec<ShellTextDraw>,
     font: &BitFont,
@@ -1678,16 +2080,18 @@ pub(crate) fn push_frame(
     caption: Option<(&str, bool)>,
     look: TextLook,
     scale: ShellScale,
+    weight: TextWeight,
 ) {
     use super::controls::{group_box_geometry, push_group_or_plain_frame};
     match frame {
         FrameArt::Group => {
             let cell = font.cell_height() as i32;
             let (frame, caption_rect) = group_box_geometry(rect, cell, scale);
-            let width = caption.map(|(caption, _)| font.text_width(caption) as i32);
+            let width =
+                caption.map(|(caption, _)| font.text_width_weighted(caption, weight) as i32);
             push_group_or_plain_frame(controls, white, frame, width, false, scale);
             if let Some((caption, true)) = caption {
-                texts.push(shell_text::draw_in_rect_scaled(
+                texts.push(shell_text::draw_in_rect_weighted(
                     font,
                     caption,
                     rect_to_text_rect(caption_rect),
@@ -1696,14 +2100,32 @@ pub(crate) fn push_frame(
                     [0.0; 2],
                     SHELL_CONTROL_TEXT_DEPTH,
                     look.glyph,
+                    weight,
                 ));
             }
         }
         FrameArt::Plain { outer_light } => {
             push_group_or_plain_frame(controls, white, rect, None, outer_light, scale)
         }
-        FrameArt::Outline { rgb } => {
-            super::chrome::push_rect_outline_px(controls, white, rect, rgb, SHELL_CONTROL_DEPTH)
+        FrameArt::Groove { inner } => {
+            use crate::app::frontend::skirmish_shell_render::{
+                OWNERDRAW_BEVEL_DARK_RGB_FROM_PACKED_00807A68,
+                OWNERDRAW_BEVEL_LIGHT_RGB_FROM_PACKED_00C5BEA7,
+            };
+            super::chrome::push_rect_outline_px(
+                controls,
+                white,
+                rect,
+                OWNERDRAW_BEVEL_LIGHT_RGB_FROM_PACKED_00C5BEA7,
+                SHELL_CONTROL_DEPTH,
+            );
+            super::chrome::push_rect_outline_px(
+                controls,
+                white,
+                RectPx::new(rect.x + 1, rect.y + 1, rect.w - 2, rect.h - 2),
+                inner.unwrap_or(OWNERDRAW_BEVEL_DARK_RGB_FROM_PACKED_00807A68),
+                SHELL_CONTROL_DEPTH,
+            );
         }
         FrameArt::Fill { rgb, depth } => {
             super::chrome::push_solid_rect_px(controls, white, rect, rgb, depth)
@@ -1727,7 +2149,9 @@ pub(crate) fn push_frame(
             percent,
         } => {
             if let Some(white) = white {
-                use crate::app::loading::pump::{LoadingProgressState, push_progress_meter};
+                use crate::app::loading::{
+                    progress_state::LoadingProgressState, render::push_progress_meter,
+                };
                 let mut progress = LoadingProgressState::standard_skirmish();
                 progress.advance_progress(u32::from(percent));
                 let inset = (3.0 * scale.factor()).round();
@@ -1754,7 +2178,7 @@ pub(crate) fn push_frame(
 
 /// VERA's download boxes show how much has arrived: `track` outlined in
 /// `rgb`, filled two pixels in for `done` of `total` of its inner width.
-pub(crate) fn push_progress(
+pub fn push_progress(
     out: &mut Vec<SpriteInstance>,
     white: Option<SkirmishShellChromeEntry>,
     track: RectPx,
@@ -1822,6 +2246,16 @@ fn push_picture(
                 push_flag_entry_clipped_centered(out, entry, rect, scale, SHELL_CONTROL_DEPTH);
             }
         }
+        Picture::Hourglass(frame) => {
+            if let Some(entry) = atlas.hourglass(frame) {
+                push_flag_entry_clipped_centered(out, entry, rect, scale, SHELL_CONTROL_DEPTH);
+            }
+        }
+        Picture::Ping(level) => {
+            if let Some(entry) = atlas.ping(level) {
+                push_flag_entry_clipped_centered(out, entry, rect, scale, SHELL_CONTROL_DEPTH);
+            }
+        }
         // On the page art: [`push_page_icon`].
         Picture::Icon { .. } | Picture::Glyph(_) => {}
         Picture::Emote => {
@@ -1848,7 +2282,7 @@ fn push_picture(
 /// `Image` node shows ([`GuiStyle::page_art_of`]); the host draws
 /// [`Material::PageArt`] with that art's texture.
 #[derive(Clone, Copy)]
-pub(crate) enum PageArt {
+pub enum PageArt {
     /// A PCX static (`0x108`'s band bars): at its native size
     /// centred in its window on the 800x600 page, then grown with the page.
     Pcx(MainMenuShellChromeEntry),
@@ -1895,15 +2329,15 @@ fn push_page_icon(
 
 /// A `Bar` node's fill share (0..=100) and colours.
 #[derive(Clone, Copy)]
-pub(crate) struct BarLook {
-    pub(crate) percent: i32,
-    pub(crate) outline: [f32; 3],
-    pub(crate) fill: [f32; 3],
+pub struct BarLook {
+    pub percent: i32,
+    pub outline: [f32; 3],
+    pub fill: [f32; 3],
 }
 
 /// 0x0064A7B0's bar on `rect`: the one-pixel outline, then the fill
 /// ([`bar::fill_rect`]) just over it.
-pub(crate) fn push_bar(
+pub fn push_bar(
     out: &mut Vec<SpriteInstance>,
     white: Option<SkirmishShellChromeEntry>,
     rect: RectPx,
@@ -1916,23 +2350,23 @@ pub(crate) fn push_bar(
 }
 
 /// A search line's caret width, in base pixels, as a NewEdit's.
-pub(crate) const SEARCH_CARET_W: i32 = 2;
+pub const SEARCH_CARET_W: i32 = 2;
 
 /// A search line ([`EditFace::SearchLine`]): its rect, its `TextInset`
 /// (base pixels), the fill no art backs and its text's look.
 #[derive(Clone, Copy)]
-pub(crate) struct SearchLine {
-    pub(crate) rect: RectPx,
-    pub(crate) inset: RectPx,
-    pub(crate) fill: Option<[f32; 3]>,
-    pub(crate) look: TextLook,
+pub struct SearchLine {
+    pub rect: RectPx,
+    pub inset: RectPx,
+    pub fill: Option<[f32; 3]>,
+    pub look: TextLook,
 }
 
 /// The end of `shown` a search line on `rect` (less `inset`, base pixels)
 /// shows with the caret after it, and the caret's rect on the window: a
 /// long text scrolls its start out of the field. Widths are 800x600
 /// numbers.
-pub(crate) fn search_line_tail<'a>(
+pub fn search_line_tail<'a>(
     font: &BitFont,
     shown: &'a str,
     rect: RectPx,
@@ -1984,7 +2418,7 @@ fn push_search_line(
     if let Some(fill) = fill {
         super::chrome::push_solid_rect(out, atlas, rect, fill, depth);
     }
-    super::list::paint_list_frame(out, atlas, rect);
+    super::chrome::push_ownerdraw_two_pixel_bevel_frame(out, atlas, rect, depth);
     let Some(shown) = shown.filter(|shown| !shown.is_empty()) else {
         return;
     };
@@ -2051,7 +2485,7 @@ fn paint_cells(
     if let Some(art) = style.art {
         paint.draw(Material::Icons, |out, _| {
             for (x, file) in cells.icons {
-                super::wol_lobby::push_icon(out, art, file, row, x, scale);
+                push_icon(out, art, file, row, x, scale);
             }
         });
     }
@@ -2095,11 +2529,86 @@ fn push_cell(
     if !caption {
         return;
     }
-    let align = ShellAlign(int(gui, node, Prop::Align, ShellAlign::V_CENTER.0 as i32) as u8);
+    let align = one_line_combo_text_align(ShellAlign(int(
+        gui,
+        node,
+        Prop::Align,
+        ShellAlign::V_CENTER.0 as i32,
+    ) as u8));
     let depth = SHELL_CONTROL_TEXT_DEPTH;
-    paint
-        .texts
-        .push(text(bit_font, item, rect, align, glyph, rgb, depth));
+    // Roster values are one line. Keep the value readable and mark clipped
+    // names explicitly instead of allowing long names to wrap into the next
+    // row. `rect` already includes the side-picture / ping insets.
+    let width = scale.base_rect(rect).w.max(0) as u32;
+    if is_roster_side_cell(gui, node) {
+        // At compact resolution, use the short face label when the full name
+        // cannot fit. The open choice list still displays the canonical name.
+        let face = roster_side_face_label(item, rect.w.max(0) as u32, bit_font);
+        paint.texts.push(text(
+            bit_font,
+            face.as_ref(),
+            rect,
+            align,
+            glyph,
+            rgb,
+            depth,
+        ));
+        return;
+    }
+    let label = if bit_font.text_width(item) > width {
+        let ellipsis = "…";
+        let prefix_width = width.saturating_sub(bit_font.text_width(ellipsis));
+        format!(
+            "{}{}",
+            bit_font.truncate_to_width(item, prefix_width),
+            ellipsis
+        )
+    } else {
+        item.to_owned()
+    };
+    fit_owner_draw_label(bit_font, &label, width, |label| {
+        paint
+            .texts
+            .push(text(bit_font, label, rect, align, glyph, rgb, depth));
+    });
+}
+
+fn one_line_combo_text_align(align: ShellAlign) -> ShellAlign {
+    align | ShellAlign::SINGLE_LINE
+}
+
+fn combo_face_text_align(gui: &Gui, node: NodeId, align: ShellAlign) -> ShellAlign {
+    if is_roster_side_cell(gui, node) {
+        one_line_combo_text_align(align)
+    } else {
+        align
+    }
+}
+
+/// The closed compact Side face may use a short alias, but the selected
+/// choice and popup always retain the full faction name. Keeping glyphs at
+/// their native size avoids breaking the thin strokes of the bitmap font.
+fn roster_side_face_label<'a>(
+    label: &'a str,
+    width: u32,
+    font: &BitFont,
+) -> std::borrow::Cow<'a, str> {
+    const COMPACT_GREAT_BRITAIN: &str = "Britain";
+    if label == "Great Britain"
+        && font.text_width(label) > width
+        && font.text_width(COMPACT_GREAT_BRITAIN) <= width
+    {
+        std::borrow::Cow::Borrowed(COMPACT_GREAT_BRITAIN)
+    } else {
+        std::borrow::Cow::Borrowed(label)
+    }
+}
+
+fn is_roster_side_cell(gui: &Gui, node: NodeId) -> bool {
+    gui.id_of(node)
+        .and_then(|id| u16::try_from(id).ok())
+        .and_then(crate::ui::multiplayer_setup::SetupColumn::decode)
+        .is_some_and(|(column, _)| column == crate::ui::multiplayer_setup::SetupColumn::Country)
 }
 
 /// The open popup and any rows supplied by its host.
@@ -2148,6 +2657,9 @@ fn paint_combo(
     let selected_item = selected.and_then(|row| items.get(row)).map(String::as_str);
     let font = bit_font;
     if style.combos == ComboArt::Cell {
+        // A cell with a TextInset (the Side cell's picture) draws its text
+        // inside it.
+        let rect = inset(gui, node, rect, scale).unwrap_or(rect);
         // The room's face caption already comes from the selected choice.
         let host = if caption && face_swatch.is_none() {
             style
@@ -2178,6 +2690,17 @@ fn paint_combo(
             swatch: face_swatch,
             open: popup_rows.is_some(),
             disabled: !enabled,
+            square_swatch: style.square_swatch,
+            ring: enabled
+                .then(|| {
+                    style
+                        .rgb_of
+                        .zip(gui.id_of(node))
+                        .and_then(|(rgb_of, id)| rgb_of(id))
+                        .or((popup_rows.is_some()).then_some([1.0, 1.0, 1.0]))
+                })
+                .flatten(),
+            slice_face: style.slice_face,
         };
         paint.draw(Material::Controls, |out, _| {
             paint_control(out, &atlas.control_chrome(), control, scale)
@@ -2188,27 +2711,33 @@ fn paint_combo(
             (Some(face), _) | (None, Some(Value::Text(face))) => Some(face.as_str()),
             _ => selected_item,
         };
-        let rgb = text_rgb(
-            gui,
-            node,
-            enabled,
-            SHELL_LABEL_TEXT_RGB,
-            Some(combo_face_text_color(true)),
-        );
+        let host_rgb = style
+            .text_rgb_of
+            .zip(gui.id_of(node))
+            .and_then(|(text_rgb_of, id)| text_rgb_of(id));
+        let rgb = host_rgb.unwrap_or_else(|| {
+            text_rgb(
+                gui,
+                node,
+                enabled,
+                SHELL_LABEL_TEXT_RGB,
+                Some(combo_face_text_color(true)),
+            )
+        });
         if let Some(face) = face.filter(|_| caption && style.clipped_faces) {
             // Whole, clipped at the arrow reserve.
             let at = crate::ui::skirmish_shell::combo_text_rect(rect, scale);
             let glyph = style.face_factor.unwrap_or(scale.factor());
             let depth = SHELL_CONTROL_TEXT_DEPTH;
-            let align = ShellAlign::V_CENTER;
+            let align = combo_face_text_align(gui, node, ShellAlign::V_CENTER);
             paint
                 .texts
                 .push(text(bit_font, face, at, align, glyph, rgb, depth));
         } else if let Some(face) = face.filter(|_| caption) {
             // Cut to gamemd's arrow reserve (`0x00617250`), squeezed first;
             // drawn in the face less its `TextInset` when it has one.
-            let centred = (style.centred_faces.zip(gui.id_of(node)))
-                .is_some_and(|(centred, id)| centred(id));
+            let centred =
+                (style.centred_faces.zip(gui.id_of(node))).is_some_and(|(centred, id)| centred(id));
             let (at, align) = if centred {
                 let at = crate::ui::skirmish_shell::combo_centred_text_rect(rect, scale);
                 (at, ShellAlign::H_CENTER | ShellAlign::V_CENTER)
@@ -2217,17 +2746,34 @@ fn paint_combo(
                     .unwrap_or_else(|| combo_face_text_draw_rect(rect, scale));
                 (at, ShellAlign::V_CENTER)
             };
-            fit_owner_draw_label(font, face, combo_face_text_fit_width(rect, scale), |face| {
-                paint.texts.push(text(
+            let align = combo_face_text_align(gui, node, align);
+            if is_roster_side_cell(gui, node) {
+                // Preserve the canonical label in the open list, while the
+                // closed face can use a readable short label at compact size.
+                let face = roster_side_face_label(face, at.w.max(0) as u32, bit_font);
+                let draw = text(
                     bit_font,
-                    face,
+                    face.as_ref(),
                     at,
                     align,
                     style.face_factor.unwrap_or(scale.factor()),
                     rgb,
                     SHELL_CONTROL_TEXT_DEPTH,
-                ));
-            });
+                );
+                paint.texts.push(draw);
+            } else {
+                fit_owner_draw_label(font, face, combo_face_text_fit_width(rect, scale), |face| {
+                    paint.texts.push(text(
+                        bit_font,
+                        face,
+                        at,
+                        align,
+                        style.face_factor.unwrap_or(scale.factor()),
+                        rgb,
+                        SHELL_CONTROL_TEXT_DEPTH,
+                    ));
+                });
+            }
         }
     }
     let Some((drop_down, host_rows)) = popup_rows else {
@@ -2390,7 +2936,7 @@ fn paint_combo(
                 bit_font,
                 item,
                 at,
-                ShellAlign::V_CENTER,
+                one_line_combo_text_align(ShellAlign::V_CENTER),
                 glyph,
                 rgb,
                 SHELL_DROPDOWN_TEXT_DEPTH,
@@ -2404,7 +2950,7 @@ fn paint_combo(
     }
 }
 
-#[cfg(all(test, tests_app_frontend))]
+#[cfg(all(test, tests_app_frontend_render))]
 mod tests {
     use super::*;
     use crate::ui::shell::geom::RETAIL_SCALE;
@@ -2412,6 +2958,180 @@ mod tests {
 
     fn font() -> BitFont {
         crate::render::bit_font::tests::make_test_font(&[(u16::from(b'A'), 6)], 4)
+    }
+
+    #[test]
+    fn roster_combo_cell_text_is_single_line_and_keeps_vertical_alignment() {
+        let glyphs: Vec<_> = "GreatBritain".chars().map(|ch| (ch as u16, 6)).collect();
+        let font = crate::render::bit_font::tests::make_test_font(&glyphs, 3);
+        let align = one_line_combo_text_align(ShellAlign::V_CENTER);
+        let compact_width = font.text_width("Britain");
+        let face = roster_side_face_label("Great Britain", compact_width, &font);
+
+        assert!(align.contains(ShellAlign::SINGLE_LINE));
+        assert!(align.contains(ShellAlign::V_CENTER));
+        assert_eq!(face, "Britain");
+        assert!(font.text_width(face.as_ref()) <= compact_width);
+    }
+
+    #[test]
+    fn roster_side_cell_preserves_full_label_for_single_line_fit() {
+        let mut gui = Gui::new(2);
+        let side = gui
+            .create_tree(
+                &NodeSpec::new(NodeKind::Combo).id(i32::from(
+                    crate::ui::multiplayer_setup::SetupColumn::Country.control(0),
+                )),
+                None,
+            )
+            .unwrap();
+        let player = gui
+            .create_tree(
+                &NodeSpec::new(NodeKind::Combo).id(i32::from(
+                    crate::ui::multiplayer_setup::SetupColumn::Player.control(0),
+                )),
+                None,
+            )
+            .unwrap();
+
+        assert!(is_roster_side_cell(&gui, side));
+        assert!(!is_roster_side_cell(&gui, player));
+        assert!(
+            combo_face_text_align(&gui, side, ShellAlign::V_CENTER)
+                .contains(ShellAlign::SINGLE_LINE)
+        );
+        assert!(
+            !combo_face_text_align(&gui, player, ShellAlign::V_CENTER)
+                .contains(ShellAlign::SINGLE_LINE)
+        );
+    }
+
+    fn paint_noto_static(id: u16, label: &str, rect: RectPx, align: ShellAlign) -> ShellTextDraw {
+        let mut font = crate::render::bit_font::tests::make_vector_test_font();
+        font.set_noto(true);
+        let mut gui = Gui::new(2);
+        let node = gui
+            .create_tree(&NodeSpec::new(NodeKind::Text).id(i32::from(id)), None)
+            .unwrap();
+        gui.set(node, Prop::Rect, Value::Rect(rect)).unwrap();
+        gui.set(node, Prop::Align, Value::Int(i32::from(align.0)))
+            .unwrap();
+        gui.set(node, Prop::Text, Value::Text(label.into()))
+            .unwrap();
+        let mut paint = HudPaint::default();
+        paint_gui_into(
+            &mut paint,
+            &ImeState::default(),
+            &font,
+            &ShellArt::default(),
+            &DialogController::default(),
+            None,
+            &Strings::new(None),
+            None,
+            &gui,
+            node,
+            RETAIL_SCALE,
+            &[],
+            GuiStyle {
+                in_game_menu: true,
+                status_strip: Some(RectPx::new(0, 568, 800, 32)),
+                ..Default::default()
+            },
+        );
+        paint.texts.pop().expect("visible static")
+    }
+
+    #[test]
+    fn noto_footer_keeps_a_long_caption_on_the_metal_strip() {
+        use crate::ui::shell::in_game_shell::{FOOTER, status_line_rect};
+
+        let caption =
+            "Show the radar display in the corner of your screen. You can change this setting.";
+        let draw = paint_noto_static(FOOTER, caption, status_line_rect(600), ShellAlign::NONE);
+        let last = draw.instances.last().expect("end of caption");
+        let top = draw
+            .instances
+            .iter()
+            .map(|glyph| glyph.position[1])
+            .reduce(f32::min)
+            .unwrap();
+        let bottom = draw
+            .instances
+            .iter()
+            .map(|glyph| glyph.position[1] + glyph.size[1])
+            .reduce(f32::max)
+            .unwrap();
+
+        assert_eq!(draw.scissor.x, 17);
+        assert!(last.position[0] > 465.0);
+        assert!(last.position[0] + last.size[0] <= 792.0);
+        assert!((top + bottom - 1171.0).abs() <= 1.0);
+        assert!(top > 575.0 && bottom < 596.0);
+    }
+
+    #[test]
+    fn noto_footer_leaves_the_closed_cap_clear_at_640() {
+        use crate::ui::shell::in_game_shell::allied_fixture_layout;
+
+        let layout = allied_fixture_layout(640, 480);
+        let mut font = crate::render::bit_font::tests::make_vector_test_font();
+        font.set_noto(true);
+        let caption = "Queue a building behind the one being built. From next game; a room uses the host's setting.";
+        let unbounded = font.build_text_weighted(
+            caption,
+            [0.0; 2],
+            1.0,
+            0.0,
+            [1.0; 3],
+            [0.0; 2],
+            TextWeight::Bold,
+        );
+        let draw = in_game_status_text(
+            &font,
+            caption,
+            layout.closed_status_strip(),
+            TextLook {
+                align: ShellAlign::NONE,
+                glyph: 1.0,
+                rgb: [1.0; 3],
+            },
+            0.0,
+            None,
+        );
+        let end = draw.instances.last().unwrap();
+        assert_eq!(draw.instances.len(), unbounded.len());
+        assert!(end.position[0] + end.size[0] <= layout.closed_left_cap.x as f32);
+        assert!(draw.scissor.x + draw.scissor.w <= layout.closed_left_cap.x as u32);
+    }
+
+    #[test]
+    fn noto_labels_on_one_row_keep_the_same_baseline() {
+        let label = |x, caption| {
+            paint_noto_static(
+                0xFF00,
+                caption,
+                RectPx::new(x, 100, 120, 16),
+                ShellAlign::NONE,
+            )
+        };
+        let with_descender = label(85, "Difficulty");
+        let without_descender = label(245, "Difficult");
+        assert_eq!(
+            with_descender.instances[0].position[1],
+            without_descender.instances[0].position[1],
+        );
+    }
+
+    #[test]
+    fn noto_keyboard_label_keeps_its_descenders_inside_the_clip() {
+        let draw = paint_noto_static(
+            0xFF00,
+            "Category",
+            RectPx::new(85, 100, 125, 13),
+            ShellAlign::NONE,
+        );
+        let last = draw.instances.last().expect("the letter y");
+        assert!(last.position[1] + last.size[1] <= 113.0);
     }
 
     fn entry(w: f32, h: f32, u: f32) -> SkirmishShellChromeEntry {
@@ -2453,6 +3173,7 @@ mod tests {
                     rgb: [1.0; 3],
                 },
                 RETAIL_SCALE,
+                TextWeight::Regular,
             );
             sprites
         };

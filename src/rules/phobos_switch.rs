@@ -10,18 +10,138 @@
 //! that section, or when one of its Rules passes found such a key
 //! ([`PhobosInputs`]). Only the readers of the Phobos pieces that run in every
 //! build open that scope: the parallel AI queue limits
-//! (`rules::phobos_parallel_ai_queues`), the last-legs sale, hunt and
+//! (`rules::phobos_parallel_ai_queues`), building type select
+//! (`[General] BuildingTypeSelectable`), optional placement preview
+//! (`[AudioVisual] PlacementPreview`, `PlacementPreview.Translucency`,
+//! `PlacementGrid.Translucency`, `PlacementGrid.TranslucencyWithPreview` and a
+//! BuildingType's `PlacementPreview*` keys), the last-legs sale, hunt and
 //! regroup switches (`[General] AIFireSale`, `AIFireSaleDelay`, `AIAllToHunt`,
-//! `GatherWhenMCVDeploy`), the AI's spare power (`[AI] EnablePowerSurplus`,
-//! `PowerSurplus.ScaleToDrainAmount`), the target zone scan (a TechnoType's
-//! `TargetZoneScanType`), the image swap (`[General] ArtImageSwap`), the
-//! airstrike flare colours (`[AudioVisual] AirstrikeLineColor`,
-//! `AirstrikeLineZAdjust`, and a TechnoType's `LaserTargetColor` and
-//! `AirstrikeLineColor`), and airstrike target eligibility (a TechnoType's
+//! `GatherWhenMCVDeploy`), the unit power drain (`[General] UnitPowerDrain`
+//! with the native TechnoType `Power` values), the AI's spare power (`[AI]
+//! EnablePowerSurplus`, `PowerSurplus.ScaleToDrainAmount`), the target zone
+//! scan (a TechnoType's `TargetZoneScanType`), the target scan/guard range (a
+//! TechnoType's `AreaGuardRange` and `MaxGuardRange`), the team-member
+//! considered-as list (a TechnoType's `TeamMember.ConsideredAs`), the fly
+//! wobble switch
+//! (`[AudioVisual] FlyNoWobbles` and an AircraftType's `FlyNoWobbles`), the
+//! aircraft attack scatter switch (`[General] AircraftFiringForceScatter` and
+//! an AircraftType's `FiringForceScatter`), an AircraftType's
+//! `CurleyShuffle` or `IsALoaner`, the
+//! sinking rules (`[General] Sinkable`/`SinkSpeed`/`Sinkable.SquidGrab` and a
+//! VehicleType's same keys), the image swap (`[General] ArtImageSwap`), the
+//! airstrike flare colours
+//! (`[AudioVisual] AirstrikeLineColor`, `AirstrikeLineZAdjust`, and a
+//! TechnoType's `LaserTargetColor` and `AirstrikeLineColor`), and airstrike
+//! target eligibility (a TechnoType's
 //! `AllowAirstrike` and a WarheadType's `AirstrikeTargets`), and the
-//! alternate fire FLH space/carrier gates (`[General]` and a TechnoType's
-//! `AlternateFLH.OnTurret` and `AlternateFLH.ApplyVehicle`).
-//! `AllowParallelAIQueues`, which Ares reads too, turns neither switch on.
+//! alternate fire FLH space/carrier gates and ports (`[General]` and a
+//! TechnoType's `AlternateFLH.OnTurret`, `AlternateFLH.ApplyVehicle` and
+//! ports from `AlternateFLH5` on), and the live
+//! radar invisibility by house (a TechnoType's `RadarInvisibleToHouse` when
+//! `RadarInvisible` is set), and the building-provided self-heal caps, sharing
+//! switches, pip frames/offsets and a TechnoType's `SelfHealGainType`, and
+//! DigitalDisplay (`[DigitalDisplayTypes]`, the `[AudioVisual]` default lists
+//! and `DigitalDisplay.Health.FakeAtDisguise`, and a TechnoType's
+//! `DigitalDisplayTypes`, `DigitalDisplay.Disable`,
+//! `DigitalDisplay.Health.FakeAtDisguise`, `HealthBar.Permanent`,
+//! `HealthBar.Hide`, `HealthBar.HidePips` and
+//! `HealthBar.Permanent.PipScale`), and Phobos Shields (`[ShieldTypes]`, a
+//! TechnoType's `ShieldType=`, the shield globals and the warhead shield
+//! keys), and AttachEffects and critical hits (`[AttachEffectTypes]`, the
+//! attach/remove lists and blocks on a TechnoType, WarheadType and WeaponType,
+//! and a WarheadType's `Crit.*` block with `[CombatDamage]`'s crit globals),
+//! and optional self-damage (`[General] AllowDamageOnSelf` and a WarheadType's
+//! `AllowDamageOnSelf`, with the airborne `DamageSelf` fix), optional warhead
+//! decloaking (`[General] DecloakDamagedTargets` and a WarheadType's
+//! `DecloakDamagedTargets`), the building start direction (`[General]
+//! BuildingStartFacing`/`BuildingStartFacing.Random` and a BuildingType's
+//! `StartFacing`/`StartFacing.Random`), the aircraft pose direction split
+//! (`[AudioVisual] PoseDir.Production`/`PoseDir.Field`), the target-selection
+//! over-optimisation switch (`[General] DisableOveroptimizationInTargeting`), the repair step
+//! cost precision (`[General] FixRepairStepCost`), the ready-to-next-mission
+//! moving check (`[General] ReadyToNextMission.MovingCheck`), the unit
+//! destroy-animation pick (`[General] DestroyAnim.Random` and a TechnoType's
+//! `DestroyAnim.Random`), the optional
+//! superweapon sidebar (`[GlobalControls]` and `[AudioVisual]` sidebar keys and
+//! a SuperWeaponType's sidebar keys), the timer blink colour (`[AudioVisual]
+//! TimerBlinkColorScheme`), and custom insignia (`[InsigniaTypes]`,
+//! the `[AudioVisual] DrawInsignia.*` and `[General]
+//! DisguiseBlinkingVisibility` globals, a country/house type's
+//! `DisguiseBlinkingVisibility`, and a TechnoType's `InsigniaFrames`,
+//! `Insignia.WeaponN`/`InsigniaFrame.WeaponN`/`InsigniaFrames.WeaponN`,
+//! `Insignia.PassengersN`/`InsigniaFrame.PassengersN`/`InsigniaFrames.PassengersN`
+//! and `InsigniaType`/`InsigniaType.WeaponN`/`InsigniaType.PassengersN`; the
+//! Ares-compatible base `Insignia`/`InsigniaFrame` keys and
+//! `Insignia.ShowEnemy` turn neither switch on), the custom ore spawners (a
+//! TerrainType's `SpawnsTiberium.*` keys), the custom harvester gather
+//! animations (a VehicleType's `OreGathering.Anims`, `OreGathering.Tiberiums`
+//! and `OreGathering.FramesPerDir`), the custom paradrop missions (`[General]`
+//! `ParadropMission`/`AIParadropMission` and a TechnoType's nullable
+//! overrides), the paradrop drop delays (`[General] ParadropDelay`/
+//! `ParadropEndDelay` and an AircraftType's same nullable overrides), the Fly
+//! landing animation (`[AudioVisual] DefaultLandingAnim`,
+//! `DefaultLandingAnim.Dropship`, `DefaultLandingAnim.Carryall` and an
+//! AircraftType's `LandingAnim`), the crash spin multiplier (a non-building
+//! TechnoType's `CrashSpin.Multiplier`), the
+//! ApproachTarget pursuit and in-range stop (`[General]
+//! ApproachTarget.StopWhenInRange` and a TechnoType's
+//! `ApproachTarget.PursuitTarget`/`ApproachTarget.StopWhenInRange`), the
+//! keep-target-on-move latch (a VehicleType's `KeepTargetOnMove`,
+//! `KeepTargetOnMove.Weapon`, `KeepTargetOnMove.NoMorePursuit` and
+//! `KeepTargetOnMove.ExtraDistance`), the simple-deploy ammo change (a
+//! VehicleType's `Ammo.AddOnDeploy`), the weapon recoil suppression (a
+//! WeaponType's `TurretRecoil.Suppress`), the
+//! per-projectile gravity (a
+//! `[Projectiles]` entry's `Gravity=`), custom explosion behaviour (`[General]
+//! Explodes.KillPassengers`/`Explodes.DuringBuildup` and a TechnoType's
+//! `Explodes.KillPassengers` or BuildingType's `Explodes.DuringBuildup`), the
+//! building considered-vehicle override (a BuildingType's `ConsideredVehicle`),
+//! the custom sell buildup length (a BuildingType's `SellBuildupLength`),
+//! the parasite water-exit override (`[General] Parasite.AllowWaterExit` and a
+//! TechnoType's same key), the crush tilt and slowdown keys (`[General]
+//! CrushSlowdownMultiplier`/`SkipCrushSlowdown` and a VehicleType's
+//! `TiltsWhenCrushes.Vehicles`/`TiltsWhenCrushes.Overlays`,
+//! `CrushForwardTiltPerFrame`, `CrushOverlayExtraForwardTilt`,
+//! `CrushSlowdownMultiplier` and `SkipCrushSlowdown`), the per-mode IFV type
+//! selection (`[General] TypeSelectUseIFVMode` and a VehicleType's
+//! `WeaponGroupAsN`), custom landing directions (a BuildingType's
+//! `AircraftDockingDir`/`AircraftDockingDirN` and an AircraftType's
+//! `LandingDir`), a BuildingType's `DisableDamageSound`, and the power plant
+//! enhancers (a BuildingType's `PowerPlantEnhancer.*` keys and
+//! `PowerPlant.DamageFactor`,
+//! and `[AudioVisual] ShowPowerPlantEnhancerRange`), and custom pip sizes and
+//! frames (`[AudioVisual]` `Pips.Generic.*Size`, `Pips.Ammo.*Size`,
+//! `Pips.Tiberiums.*`, and a TechnoType's `AmmoPip*`, `SpawnsPip*` and
+//! `ShowSpawnsPips`), crate improvements (`[CrateRules]` `CrateOnlyOnLand`,
+//! `UnitCrateVehicleCap`, `HealBaseNoScatter`, `FreeMCV.CreditsThreshold`, and
+//! a VehicleType's `CrateGoodie.RerollChance`), custom water wakes
+//! (`[General] Wake.Grapple`/`Wake.Sinking`, the four `[AudioVisual]`
+//! `*LocomotorMakesWake` switches and a TechnoType's
+//! `MakesWake`/`Wake`/`Wake.Grapple`/`Wake.Sinking`), the infantry auto-deploy
+//! key (`[General] InfantryAutoDeploy` and an InfantryType's
+//! `InfantryAutoDeploy`), the prone speed keys (`[General] ProneSpeed.Crawls`
+//! and `ProneSpeed.NoCrawls`, and an InfantryType's `ProneSpeed`), the land-only
+//! secondary-fire sequences (`[General] SecondaryFireSequenceLandOnly` and an
+//! infantry Image section's key of the same name), and the warhead animation
+//! enhancements (a
+//! WarheadType's `AnimList.PickRandom`/`CreateAll`/`CreationInterval`/
+//! `ScatterMin`/`ScatterMax`, `SplashList` and its `PickRandom`/`CreateAll`/
+//! `CreationInterval`/`ScatterMin`/`ScatterMax`, `CreateAnimsOnZeroDamage`,
+//! `Conventional.IgnoreUnits`, `PlayAnimAboveSurface`, `PlayAnimUnderground`
+//! and `AnimZAdjust`, with the `[General]`
+//! `CreateAnimsOnZeroDamage`/`Conventional.IgnoreUnits` and `[AudioVisual]`
+//! `WarheadAnimZAdjust` fallbacks), the powered spawner blackout (a
+//! BuildingType's `Powered.KillSpawns`) and the missile target cell
+//! (`[CombatDamage] MissileSpawnAttackCell`), the beacon placement options
+//! (`[General] AllowBeaconHotKeyInSinglePlayer`/`AutoRemoveEarliestBeacon`),
+//! and the custom overpower thresholds (a BuildingType's
+//! `Overpower.KeepOnline`/`Overpower.ChargeWeapon` and a WarheadType's
+//! `ElectricAssaultLevel`). `AllowParallelAIQueues`, which Ares reads too, turns
+//! neither switch on.
+//! A semantic `Locomotor=` alias is a Phobos input value rather than an INI
+//! key: the shared locomotor resolver notes `[Locomotor] Alias` when it selects
+//! one, and the resolver's owner clears the aliases again if the master switch
+//! says no.
 //! Retail data holds none of these keys, so a retail game plays as gamemd.
 //!
 //! The game's own `[General] Phobos=` is the data master switch: `yes` plays
@@ -55,9 +175,17 @@ use crate::util::phobos_launch::PhobosSetting;
 /// reader's, so its key turns Phobos on (see the module notes). The scope is
 /// noted by the reader recorder both switches share
 /// (`ares_switch::phobos_reads`).
-pub(crate) fn phobos_read<T>(read: impl FnOnce() -> T) -> T {
+pub fn phobos_read<T>(read: impl FnOnce() -> T) -> T {
     let _phobos = crate::rules::ares_switch::phobos_reads();
     read()
+}
+
+/// Note that a `Locomotor=` value selected a Phobos semantic alias rather than
+/// a CLSID. The synthetic key makes the alias one of the game's Phobos inputs;
+/// `RuleSet::from_processed_rules` clears the alias-selected kinds again when
+/// the master switch or the player's setting keeps Phobos off.
+pub(crate) fn note_locomotor_alias() {
+    crate::rules::ares_switch::note_phobos_key("Locomotor", "Alias");
 }
 
 /// The Phobos-only keys the processing passes found and the launch's setting.
@@ -66,7 +194,7 @@ pub(crate) fn phobos_read<T>(read: impl FnOnce() -> T) -> T {
 /// rules: saved with them, a loaded game decides the same answer from the same
 /// files.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct PhobosInputs {
+pub struct PhobosInputs {
     /// `(section, key)` pairs only a Phobos reader of the passes found. A save
     /// made with this PR's master switches also carries
     /// [`Self::CURRENT_SAVE_KEY`], so a save from before them (whose missing
@@ -96,7 +224,7 @@ impl PhobosInputs {
         (section, key) == Self::CURRENT_SAVE_KEY
     }
 
-    pub(crate) fn from_passes(reads: &KeyReads, setting: PhobosSetting) -> Self {
+    pub fn from_passes(reads: &KeyReads, setting: PhobosSetting) -> Self {
         let mut keys: BTreeSet<(String, String)> = reads
             .phobos_only()
             .map(|(section, key)| (section.to_owned(), key.to_owned()))
@@ -120,7 +248,7 @@ impl PhobosInputs {
     /// reads: the launch's setting when it says, else `[General] Phobos=`, else
     /// a key only Phobos readers found in either. The deciding input goes to
     /// the log, so a modder can see why.
-    pub(crate) fn decide(&self, global: Option<bool>, projection: &KeyReads) -> bool {
+    pub fn decide(&self, global: Option<bool>, projection: &KeyReads) -> bool {
         let key = || {
             self.keys
                 .iter()

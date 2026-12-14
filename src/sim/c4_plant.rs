@@ -125,7 +125,7 @@ use crate::sim::world::{FrameAdvanceError, FrameEffects, Simulation, UninitConte
 /// expired latch if the forced receiver unexpectedly leaves them alive;
 /// BridgeRepairHut owns the separate consume-and-clear branch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-pub(crate) struct PendingC4Detonation {
+pub struct PendingC4Detonation {
     /// Native Building timer (`+0x528` start, `+0x530` duration), signed and
     /// unclamped; its remaining time drives the shorten test, the Building
     /// Update expiry and the checksum.
@@ -145,12 +145,12 @@ impl PendingC4Detonation {
     }
 
     /// The fuse (`+0x528` start, `+0x530` duration).
-    pub(crate) fn timer(&self) -> CdTimer {
+    pub fn timer(&self) -> CdTimer {
         self.timer
     }
 
     /// C4AppliedBy (`+0x540`).
-    pub(crate) fn source_entity_id(&self) -> Option<u64> {
+    pub fn source_entity_id(&self) -> Option<u64> {
         self.source_entity_id
     }
 }
@@ -165,13 +165,13 @@ impl PendingC4Detonation {
     Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
 )]
 #[serde(transparent)]
-pub(crate) struct C4Detonation {
+pub struct C4Detonation {
     pending: Option<PendingC4Detonation>,
 }
 
 impl C4Detonation {
     /// The armed latch.
-    pub(crate) fn pending(self) -> Option<PendingC4Detonation> {
+    pub fn pending(self) -> Option<PendingC4Detonation> {
         self.pending
     }
 
@@ -311,7 +311,7 @@ impl Simulation {
         registry: Option<&OverlayTypeRegistry>,
         effects: &mut FrameEffects<'_>,
     ) -> Result<C4Arrival, FrameAdvanceError> {
-        let Some(infantry) = self.substrate.entities.get(id) else {
+        let Some((infantry, infantry_hot)) = self.substrate.entities.get_with_hot(id) else {
             return Ok(C4Arrival::default());
         };
         // Ares 3.0 InfantryClass_UpdatePosition_C4Ability 10025730 (hook
@@ -324,7 +324,7 @@ impl Simulation {
                 object.c4
             }
         };
-        if infantry.mission.effective().known() != Some(MissionType::Sabotage)
+        if infantry_hot.mission().effective().known() != Some(MissionType::Sabotage)
             || !self.object_type(infantry.type_ref(), rules).is_some_and(c4)
         {
             return Ok(C4Arrival::default());
@@ -351,17 +351,17 @@ impl Simulation {
         let context = UninitContext::new(rules).with_effects(effects);
         self.dispatch_object_tag_event(building, 1, Some(id), None, context);
         let frame = self.session.binary_frame();
-        let Some(target) = self.substrate.entities.get(building) else {
+        let Some((target, target_hot)) = self.substrate.entities.get_with_hot(building) else {
             return Ok(C4Arrival::default());
         };
-        let refused = target.mission.effective().known() == Some(MissionType::Selling)
+        let refused = target_hot.mission().effective().known() == Some(MissionType::Selling)
             || crate::sim::superweapon::invulnerability::is_invulnerable(
                 target.invulnerability.as_ref(),
                 frame,
             )
             // NPatch (NPExt item 30, #2973): a building captured by an ally
             // must not take a fresh charge from that ally's demolition unit.
-            || (rules.npatch_fixes()
+            || (rules.capture_clears_stale_targets()
                 && self.substrate.entities.get(id).is_some_and(|planter| {
                     crate::sim::combat::combat_weapon::is_ally_by_object(
                         Some(&self.house_alliances),
@@ -386,7 +386,7 @@ impl Simulation {
                     &self.house_alliances,
                     &mut self.lifecycle_test_events,
                     &mut self.sound_events,
-                    &self.team_script_vm,
+                    &*self.team_script_vm,
                     &self.houses,
                     self.map.zone_grid.as_ref(),
                     &self.map.path_grid,
@@ -481,14 +481,14 @@ pub(crate) fn infantry_per_cell_sabotage(
     rules: &RuleSet,
 ) -> bool {
     let frame = session.binary_frame();
-    let Some(target) = substrate.entities.get(building) else {
+    let Some((target, target_hot)) = substrate.entities.get_with_hot(building) else {
         return false;
     };
     let refused = crate::sim::superweapon::invulnerability::is_invulnerable(
         target.invulnerability.as_ref(),
         frame,
-    ) || target.is_warped_out()
-        || target.mission.effective().known() == Some(MissionType::Selling);
+    ) || target_hot.status().is_warped_out()
+        || target_hot.mission().effective().known() == Some(MissionType::Selling);
     if refused {
         if let Some(infantry) = substrate.entities.get_mut(id) {
             infantry.navigation.stop_moving();
@@ -614,7 +614,7 @@ impl Simulation {
             &self.house_alliances,
             &mut self.lifecycle_test_events,
             &mut self.sound_events,
-            &self.team_script_vm,
+            &*self.team_script_vm,
             &self.houses,
             self.map.zone_grid.as_ref(),
             &self.map.path_grid,
@@ -637,8 +637,8 @@ impl Simulation {
         let octant = crate::util::direction_tables::dir_from_facing16(
             self.substrate
                 .entities
-                .get(id)
-                .map_or(0, |infantry| infantry.body_facing_current(frame)),
+                .body_facing_current(id, frame)
+                .unwrap_or(0),
         );
         let (dx, dy) = crate::util::direction_tables::LEPTON_DELTAS[usize::from(octant)];
         let away_from = DriveCoord {
@@ -660,6 +660,7 @@ impl Simulation {
         let _ = mission_queue_exact(
             &self.substrate.occupancy,
             &mut self.substrate.entities,
+            &mut self.substrate.miners,
             &self.interner,
             &self.houses,
             self.map.resolved_terrain.as_ref(),
@@ -719,11 +720,7 @@ impl Simulation {
             );
             self.apply_call_follow_ups(rules, effects);
         }
-        let alive = self
-            .substrate
-            .entities
-            .get(id)
-            .is_some_and(|infantry| infantry.lifecycle.object_alive());
+        let alive = self.substrate.entities.is_object_alive(id);
         if alive {
             foot_mark_put(
                 self.playfield_bounds(),
@@ -829,7 +826,7 @@ impl Simulation {
         building: u64,
         rules: &RuleSet,
     ) {
-        let Some(planter) = substrate.entities.get(id) else {
+        let Some((planter, planter_hot)) = substrate.entities.get_with_hot(id) else {
             return;
         };
         let Some(obj) = interner.object_type(planter.type_ref(), rules) else {
@@ -845,6 +842,8 @@ impl Simulation {
         );
         let snap = crate::sim::combat::build_attacker_snapshot(
             planter,
+            planter_hot.body_facing(),
+            planter_hot.mission(),
             TargetKind::Entity(building),
             None,
         );
@@ -862,8 +861,8 @@ impl Simulation {
             burst_index,
         );
         let frame = session.binary_frame() as i32;
-        if let Some(planter) = substrate.entities.get_mut(id) {
-            planter.seldom.rearm_timer.start(frame, rof);
+        if let Some(rearm_timer) = substrate.entities.rearm_timer_mut(id) {
+            rearm_timer.start(frame, rof);
         }
     }
 }

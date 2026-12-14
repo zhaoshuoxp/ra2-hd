@@ -5,7 +5,7 @@
 //! The computer's unit choosers (`sim::ai_unit_choice`) ask CanBuild with
 //! neither flag; FindFactory asks it with both, which skips to the build
 //! limit. The chooser dispatch (`sim::ai_base_building`) and the AI trigger
-//! factory check (`sim::ai_team_creation`) ask FindFactory. The player's
+//! factory check (`vera20k-sim-teams`) ask FindFactory. The player's
 //! sidebar, its PRODUCE event and the per-frame production check ask all
 //! three (`production_tech`).
 //!
@@ -27,7 +27,6 @@ use crate::rules::prerequisite::{Prerequisite, PrerequisiteGroup};
 use crate::rules::rule_policy::DoubleOwnedPolicy;
 use crate::rules::ruleset::RuleSet;
 use crate::sim::cell_rect::PlayfieldBounds;
-#[cfg(feature = "debug-tools")]
 use crate::sim::cheats::debug_flags_for;
 use crate::sim::entity_store::EntityStore;
 use crate::sim::ext_modules::ExtModules;
@@ -77,7 +76,7 @@ pub(super) fn brutal_vera_bans_civilian(
         && (obj.civilian || obj.techno_category == TechnoTypeCategory::Civilian)
         && houses.get(&owner).is_some_and(|house| {
             !house.is_human()
-                && house.ai_profile() == crate::rules::vera_ai::AiProfile::Vera
+                && house.ai_profile() != crate::rules::vera_ai::AiProfile::Original
                 && house.difficulty() == HouseDifficulty::Hard
         })
 }
@@ -121,7 +120,7 @@ pub(super) fn brutal_vera_bans_civilian(
 /// owner, whose Ares signed-capacity branch has executed component controls in
 /// `tools/rules_oracle/ares_factory_owners.json`. This does not claim the whole
 /// Ares qualification prefix, every additional prerequisite policy or hijacking.
-pub(crate) fn can_build(
+pub fn can_build(
     entities: &EntityStore,
     interner: &StringInterner,
     type_tech_levels: &TypeTechLevels,
@@ -140,9 +139,7 @@ pub(crate) fn can_build(
     if brutal_vera_bans_civilian(houses, owner, obj) {
         return CanBuild::No;
     }
-    #[cfg(feature = "debug-tools")]
     let trainer = debug_flags_for(session, debug_tools, houses, owner);
-    #[cfg(feature = "debug-tools")]
     if trainer.tech_all {
         // RA2 HD fork (tools/ra2hd/README.md, topic 37): only a type some
         // side's factory builds.
@@ -343,7 +340,7 @@ pub(crate) fn player_factory_for_new_order(
 /// no human controls is answered Yes there without its prerequisites, so a
 /// module's order adds the human arm's requirements and prerequisites
 /// (`0x004F7BF1..0x004F7F52`) to CanBuild's own answer.
-pub(crate) fn buildable_by_player(
+pub fn buildable_by_player(
     entities: &EntityStore,
     interner: &StringInterner,
     type_tech_levels: &TypeTechLevels,
@@ -442,14 +439,7 @@ pub(crate) fn requirements_met(
     house: &HouseState,
     obj: &ObjectType,
 ) -> RequirementStatus {
-    #[cfg(not(feature = "debug-tools"))]
-    let _ = houses;
-    #[cfg(not(feature = "debug-tools"))]
-    let _ = debug_tools;
-    #[cfg(feature = "debug-tools")]
     let trainer = debug_flags_for(session, debug_tools, houses, owner);
-    #[cfg(not(feature = "debug-tools"))]
-    let _ = owner;
     let player_rules = house.uses_player_rules(session.rule_policy());
     let override_on_map = obj.prerequisite_override.iter().any(|&entry| {
         if rules.ares_form() {
@@ -538,10 +528,7 @@ pub(crate) fn requirements_met(
     {
         return RequirementStatus::Forbidden;
     }
-    #[cfg(feature = "debug-tools")]
     let exceeds_tech_level = type_tech_level > house.tech_level() && !trainer.tech_boost;
-    #[cfg(not(feature = "debug-tools"))]
-    let exceeds_tech_level = type_tech_level > house.tech_level();
     if exceeds_tech_level {
         return RequirementStatus::Incomplete;
     }
@@ -556,7 +543,7 @@ pub(crate) fn requirements_met(
 /// `ObjectType::ares_prerequisite_lists`) and is met by any one; the same
 /// `PrerequisitesMet @ 10021CA0` is CanBuild's human arm under Ares
 /// (PrereqValidate10021B00).
-pub(crate) fn owns_prerequisites(
+pub fn owns_prerequisites(
     entities: &EntityStore,
     interner: &StringInterner,
     rules: &RuleSet,
@@ -714,14 +701,14 @@ fn specific_prerequisite_on_map(
         .buildings()
         .iter()
         .rev()
-        .filter_map(|&id| entities.get(id))
-        .find(|building| {
-            !building.lifecycle.in_limbo()
+        .filter_map(|&id| entities.get_with_hot(id))
+        .find(|(building, hot)| {
+            !hot.status().in_limbo()
                 && building.building_online()
-                && building.mission.current() != selling
-                && building.mission.queued() != selling
+                && hot.mission().current() != selling
+                && hot.mission().queued() != selling
         })
-        .is_some_and(|building| {
+        .is_some_and(|(building, _)| {
             building
                 .building_upgrades()
                 .types()
@@ -817,7 +804,7 @@ fn ares_owned_build_limit_count(
 /// `10021BEB..10021C46` and in HouseClass_CanInstantiateTeam `100240D0`):
 /// signed wrapping capacity left under `BuildLimit=`. A negative limit
 /// counts what the house produced, zero or more what it owns now.
-pub(crate) fn ares_build_limit_remaining(
+pub fn ares_build_limit_remaining(
     entities: &EntityStore,
     interner: &StringInterner,
     houses: &Houses,
@@ -879,6 +866,7 @@ fn build_limit(
                 .holders_insertion_ordered()
                 .any(|(_, factory)| {
                     factory.owner() == owner
+                        && factory.category().object_category() == obj.category
                         && factory.object().is_some_and(|object| {
                             object.type_id == type_id && object.entity_id.is_some()
                         })
@@ -1011,9 +999,7 @@ fn stock_check_build_limit(
     }
     let limit = obj.build_limit;
     let type_id = interner.get(&obj.id);
-    let queued = type_id.map_or(0, |type_id| {
-        production.factories().count_total(owner, strip, type_id)
-    });
+    let queued = type_id.map_or(0, |type_id| production.count_total(owner, strip, type_id));
     if limit < 1 {
         // 50B405/48B/537/60B use the same retained produced item as
         // CanBuild, add Factory CountTotal with ADD32, then compare signed.
@@ -1073,7 +1059,7 @@ fn ares_check_build_limit(
     }
     let factories = production.factories();
     let queued = interner.get(&obj.id).map_or(0, |type_id| {
-        let total = factories.count_total(owner, strip, type_id);
+        let total = production.count_total(owner, strip, type_id);
         let held = obj.build_limit > 0
             && factories
                 .view(owner, strip)
@@ -1141,9 +1127,8 @@ fn airport_docks_full(
             let on_map = type_id.zip(tracking).map_or(0, |(type_id, tracking)| {
                 tracking.active_count(EntityCategory::Aircraft, type_id)
             });
-            let in_factory = type_id.map_or(0, |type_id| {
-                production.factories().count_total(owner, strip, type_id)
-            });
+            let in_factory =
+                type_id.map_or(0, |type_id| production.count_total(owner, strip, type_id));
             on_map.wrapping_add(in_factory)
         })
         .fold(0, i32::wrapping_add);
@@ -1432,7 +1417,7 @@ fn ready_product_factory(
 /// eligible primary wins; without one, return the last eligible building.
 /// Human PLACE4FB1DA retains this transient identity through its radio/release
 /// path. Existing null-test callers consume this same result.
-pub(crate) fn find_factory(
+pub fn find_factory(
     entities: &EntityStore,
     interner: &StringInterner,
     type_tech_levels: &TypeTechLevels,
@@ -1496,6 +1481,7 @@ impl FactorySearch {
 struct FactoryCandidate<'a> {
     id: u64,
     building: &'a crate::sim::game_entity::GameEntity,
+    status: crate::sim::entity_store::HotStatus,
     building_type: &'a ObjectType,
     factory_type: FactoryType,
 }
@@ -1515,15 +1501,17 @@ fn factory_candidates<'a>(
         .buildings()
         .iter()
         .filter_map(move |&id| {
-            let building = entities.get(id)?;
+            let (building, hot) = entities.get_with_hot(id)?;
+            let status = hot.status();
             let building_type = entity_object_type(interner, building, rules)?;
             let factory_type = building_type.factory_type()?;
-            (!building.lifecycle.in_limbo()
-                && building.mission.effective() != selling
-                && building.mission.queued() != selling)
+            (!status.in_limbo()
+                && hot.mission().effective() != selling
+                && hot.mission().queued() != selling)
                 .then_some(FactoryCandidate {
                     id,
                     building,
+                    status,
                     building_type,
                     factory_type,
                 })
@@ -1589,6 +1577,7 @@ pub(crate) fn find_factory_among(
         require_online,
         require_can_build,
         false,
+        None,
     )
     .available_factory()
 }
@@ -1635,6 +1624,7 @@ fn query_factory(
         require_online,
         require_can_build,
         stop_first,
+        None,
     )
 }
 
@@ -1657,6 +1647,7 @@ fn scan_factories<'a>(
     require_online: bool,
     require_can_build: bool,
     stop_first: bool,
+    mut every: Option<&mut Vec<u64>>,
 ) -> FactorySearch {
     //10020D43..10020D7A asks the limit-only CanBuild once, before scanning.
     // The first flag bypasses qualification and this factory query, so this
@@ -1689,14 +1680,12 @@ fn scan_factories<'a>(
     let naval_unit = obj.category == ObjectCategory::Vehicle && obj.naval;
     // RA2 HD fork (tools/ra2hd/README.md, topic 37): the trainer's All
     // Technology lets a factory build every side's types of its kind.
-    #[cfg(feature = "debug-tools")]
     let any_side = debug_flags_for(session, debug_tools, houses, owner).tech_all;
-    #[cfg(not(feature = "debug-tools"))]
-    let any_side = false;
     let mut candidate = FactorySearch::Missing;
     for FactoryCandidate {
         id,
         building,
+        status,
         building_type,
         factory_type: building_factory_type,
     } in candidates
@@ -1744,9 +1733,7 @@ fn scan_factories<'a>(
                 }
                 //10020E73..10020E92 preserves offline availability separately
                 // from an earlier online candidate; it cannot downgrade one.
-                if require_online
-                    && (!building.building_online() || building.deactivated.is_offline())
-                {
+                if require_online && (!building.building_online() || status.is_offline()) {
                     if !matches!(
                         candidate,
                         FactorySearch::Online(_) | FactorySearch::Primary(_)
@@ -1755,6 +1742,11 @@ fn scan_factories<'a>(
                     }
                     continue;
                 }
+            }
+            // VERA (`available_factories`): every factory the scan admits.
+            if let Some(every) = every.as_deref_mut() {
+                every.push(id);
+                continue;
             }
             let primary = production.is_primary_factory(id);
             candidate = if primary {
@@ -1768,6 +1760,55 @@ fn scan_factories<'a>(
         }
     }
     candidate
+}
+
+/// VERA-only (`PerFactoryQueues=yes`): every factory of `owner` that the
+/// 5F7900 scan (Ares 10020D40 when Ares plays) admits for `obj` under these
+/// terms, in house building order, where the scan answers only one. Same
+/// admission as [`find_factory`]: Factory type, ownable bits, Naval, a free
+/// dock unless `skip_busy_airfield`, Ares `BuiltAt=`, and with
+/// `require_online` no offline (EMP, TogglePower, PoweredBy) factory.
+pub(crate) fn available_factories(
+    entities: &EntityStore,
+    interner: &StringInterner,
+    type_tech_levels: &TypeTechLevels,
+    production: &ProductionState,
+    session: &ScenarioSession,
+    debug_tools: &DebugTools,
+    houses: &Houses,
+    triggers: &TriggerRuntime,
+    ext_modules: &ExtModules,
+    rules: &RuleSet,
+    owner: InternedId,
+    obj: &ObjectType,
+    skip_busy_airfield: bool,
+    require_online: bool,
+    require_can_build: bool,
+) -> Vec<u64> {
+    let mut every = Vec::new();
+    if let Some(house) = houses.get(&owner) {
+        scan_factories(
+            entities,
+            interner,
+            type_tech_levels,
+            production,
+            session,
+            debug_tools,
+            houses,
+            triggers,
+            ext_modules,
+            rules,
+            owner,
+            factory_candidates(entities, interner, rules, house),
+            obj,
+            skip_busy_airfield,
+            require_online,
+            require_can_build,
+            false,
+            Some(&mut every),
+        );
+    }
+    every
 }
 
 /// Building448070/448160's primary peer group: the same raw nonzero
@@ -1802,10 +1843,10 @@ pub(crate) fn initialize_factory_primary(
     rules: &RuleSet,
     id: u64,
 ) {
-    let Some(building) = entities.get(id) else {
+    let Some((building, status)) = entities.get_with_status(id) else {
         return;
     };
-    if building.category() != EntityCategory::Structure || building.lifecycle.in_limbo() {
+    if building.category() != EntityCategory::Structure || status.in_limbo() {
         return;
     }
     let Some(ty) = entity_object_type(interner, building, rules) else {
@@ -1823,16 +1864,18 @@ pub(crate) fn initialize_factory_primary(
             .buildings()
             .iter()
             .any(|&candidate_id| {
-                entities.get(candidate_id).is_some_and(|candidate| {
-                    !candidate.lifecycle.in_limbo()
-                        && production.is_primary_factory(candidate_id)
-                        && entity_object_type(interner, candidate, rules)
-                            .is_some_and(|candidate_type| same_primary_group(candidate_type, ty))
-                })
+                entities
+                    .get_with_status(candidate_id)
+                    .is_some_and(|(candidate, candidate_status)| {
+                        !candidate_status.in_limbo()
+                            && production.is_primary_factory(candidate_id)
+                            && entity_object_type(interner, candidate, rules)
+                                .is_some_and(|candidate_type| same_primary_group(candidate_type, ty))
+                    })
             })
     });
     if !keep {
-        production.set_primary_factory(id);
+        production.mark_primary_factory(id);
     }
     if ty.factory_type() == Some(FactoryType::BuildingType) {
         determine_house_edge(
@@ -1908,17 +1951,19 @@ pub(crate) fn toggle_factory_primary(
             .iter()
             .copied()
             .filter(|&peer| {
-                entities.get(peer).is_some_and(|candidate| {
-                    !candidate.lifecycle.in_limbo()
-                        && entity_object_type(interner, candidate, rules)
-                            .is_some_and(|peer_type| same_primary_group(peer_type, ty))
-                })
+                entities
+                    .get_with_status(peer)
+                    .is_some_and(|(candidate, candidate_status)| {
+                        !candidate_status.in_limbo()
+                            && entity_object_type(interner, candidate, rules)
+                                .is_some_and(|peer_type| same_primary_group(peer_type, ty))
+                    })
             })
             .collect();
         for peer in peers {
             production.clear_primary_factory(peer);
         }
-        production.set_primary_factory(id);
+        production.mark_primary_factory(id);
         if house_is_human_player(session, &*houses, owner) {
             sounds.emit(SimSoundEvent::HouseEva {
                 owner,
@@ -1949,14 +1994,8 @@ pub(crate) fn toggle_factory_primary(
 }
 
 /// RA2 HD fork (topic 37): see `ra2hd_trainer::tech_all_factory_mask`.
-#[cfg(feature = "debug-tools")]
 fn ra2hd_tech_all_mask(rules: &RuleSet, factory: &ObjectType) -> u32 {
     crate::sim::cheats::ra2hd_trainer::tech_all_factory_mask(rules, factory)
-}
-
-#[cfg(not(feature = "debug-tools"))]
-fn ra2hd_tech_all_mask(_: &RuleSet, _: &ObjectType) -> u32 {
-    0
 }
 
 /// `TechnoTypeClass::Get_Ownable @ 0x00711EC0` (vtable `+0x70` of every

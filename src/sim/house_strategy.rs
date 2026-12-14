@@ -75,7 +75,6 @@ use crate::sim::mission::authority::LiveReadyInputProvider;
 use crate::sim::mission::{MissionId, MissionType};
 use crate::sim::production::{SellOrder, sell_back};
 use crate::sim::scenario_session::ScenarioSession;
-use crate::sim::team_script_vm::leave_team;
 use crate::sim::world::Simulation;
 
 /// `0x004FD918..0x004FD928`: `RandomRanged(1, 7) + 105`.
@@ -114,6 +113,96 @@ pub(crate) fn update_strategy(
     }
 }
 
+/// Phobos `HouseClass_AIHouseUpdate_CheckAIBaseCenter @ 0x4FD538`:
+/// `AIBiasSpawnCell=yes` re-centres the base on the living Construction Yard
+/// nearest the house's spawn waypoint when it has more than one, outside a
+/// campaign. Distances compare squared against native's `131072.0` start, so a
+/// yard farther than that leaves the centre alone.
+fn bias_base_center_to_spawn(sim: &mut Simulation, rules: &RuleSet, owner: InternedId) {
+    // `SessionClass::IsCampaign` never biases: a campaign world keeps the
+    // authored centre. A multiplayer or skirmish admission does not.
+    if !rules.phobos() || !rules.general.ai_bias_spawn_cell || sim.session.uses_campaign_world() {
+        return;
+    }
+    // `0x4FD530` jumps to `0x4FD723` while the enemy-search timer runs, so the
+    // centre check at `0x4FD538` is reached only once it expires.
+    let frame = sim.session.binary_frame() as i32;
+    if !sim
+        .houses
+        .get(&owner)
+        .is_some_and(|house| house.enemy_search_timer().expired(frame))
+    {
+        return;
+    }
+    // `HouseClass::GetSpawnPosition`: the start-slot table the launch built
+    // (``SessionClass`` state, saved and hashed); a house without a start
+    // answers the native -1.
+    let Some(waypoint) = sim
+        .session
+        .start_slot_houses()
+        .iter()
+        .find_map(|(&slot, &house)| (house == owner).then_some(slot))
+    else {
+        return;
+    };
+    let Ok(waypoint) = i32::try_from(waypoint) else {
+        return;
+    };
+    let Some((cx, cy)) = sim.session.waypoint_cell(waypoint) else {
+        return;
+    };
+    let (Ok(cx), Ok(cy)) = (u16::try_from(cx), u16::try_from(cy)) else {
+        return;
+    };
+    let mut yards = 0usize;
+    let mut nearest: Option<(u16, u16)> = None;
+    let mut nearest_distance = 131_072_i64;
+    for (_, entity, core) in sim.substrate.entities.iter_with_core() {
+        let status = core.status();
+        // `ConYards` holds `BuildingClass` objects; a unit whose type carries
+        // `ConstructionYard=` is not one of them.
+        if entity.owner() != owner
+            || entity.category() != EntityCategory::Structure
+            || !status.is_object_alive()
+            || status.in_limbo()
+        {
+            continue;
+        }
+        let Some(ty) = sim.interner.object_type(entity.type_ref(), rules) else {
+            continue;
+        };
+        if !ty.construction_yard {
+            continue;
+        }
+        yards += 1;
+        // Native's nearest pick repeats `Health > 0` on top of the vector's
+        // alive, non-limbo entries.
+        if !core.is_alive() {
+            continue;
+        }
+        let (rx, ry) = (entity.position.rx(), entity.position.ry());
+        let dx = i64::from(rx) - i64::from(cx);
+        let dy = i64::from(ry) - i64::from(cy);
+        let distance = dx * dx + dy * dy;
+        if distance < nearest_distance {
+            nearest_distance = distance;
+            nearest = Some((rx, ry));
+        }
+    }
+    if yards <= 1 {
+        return;
+    }
+    // Native keeps the spawn cell itself when the nearest yard is farther than
+    // the 131072-squared start or stands on it.
+    if let Some(cell) = nearest
+        && cell != (cx, cy)
+        && let Some(house) = sim.houses.get_mut(&owner)
+    {
+        house.set_base_center(cell);
+        house.anchor_base_plan(cell);
+    }
+}
+
 /// `HouseClass::AI_Building_Strategy @ 0x004FD500` for an existing house:
 /// the module doc's steps; returns the timer's next delay.
 fn building_strategy(
@@ -124,6 +213,9 @@ fn building_strategy(
     frame_effects: &mut FrameEffects<'_>,
 ) -> i32 {
     let policy = sim.session.rule_policy();
+    // Phobos `HouseClass_AIHouseUpdate_CheckAIBaseCenter @ 0x4FD538`, ahead
+    // of the enemy search.
+    bias_base_center_to_spawn(sim, rules, owner);
     pick_enemy(
         &sim.interner,
         &sim.session,
@@ -161,7 +253,21 @@ fn building_strategy(
         .houses
         .get_mut(&owner)
         .is_some_and(|house| house.strategy_emergency_mut().advance(frame, || money));
-    if emergency {
+    // Let the commander weigh recovery and sell in stages. The standard
+    // emergency action cancels even productive queues and disbands the army.
+    let directs_collapse = sim.houses.get(&owner).is_some_and(|house| {
+        house.plays_commander()
+            && house
+                .ai_rules(rules)
+                .vera_brain_tuning()
+                .is_some_and(|t| t.next_gen)
+    }) && [
+        vera20k_wasm_ext_abi::DOMAIN_FORCES,
+        vera20k_wasm_ext_abi::DOMAIN_PRODUCTION,
+    ]
+    .into_iter()
+    .all(|domain| !module_claims(&sim.houses, &sim.ext_modules, owner, domain));
+    if emergency && !directs_collapse {
         sell_off_and_hunt(sim, rules, owner, "state four", registry, frame_effects);
     }
 
@@ -171,7 +277,8 @@ fn building_strategy(
     // runs Manage_Build_Queue. Original RA2 (game.exe `0x004E8C53..0x004E8CD4`)
     // sets slot 0 only for a house with a tracked building (`+0x230`, the
     // `+0x2F0` here), and asks the same again before it sells and hunts.
-    let no_factory = policy.runs_ai_strategy()
+    let no_factory = !directs_collapse
+        && policy.runs_ai_strategy()
         && sim.houses.get(&owner).is_some_and(|house| {
             house.strategy_emergency().mode() != 3
                 && (!rules.ra2() || house.tracking().buildings() >= 1)
@@ -191,6 +298,10 @@ fn building_strategy(
             owner,
         );
     let build_need = policy.runs_ai_strategy()
+        && !sim
+            .houses
+            .get(&owner)
+            .is_some_and(|house| house.commander_last_stand())
         && crate::sim::ai_build_need::check_build_need(
             &sim.substrate.entities,
             &sim.interner,
@@ -210,7 +321,7 @@ fn building_strategy(
             &sim.houses,
             &sim.ext_modules,
             owner,
-            vera20k_wasm_ext::DOMAIN_PRODUCTION,
+            vera20k_wasm_ext_abi::DOMAIN_PRODUCTION,
         )
     {
         crate::sim::ai_build_need::manage_build_queue(sim, rules, owner, registry, frame_effects);
@@ -240,7 +351,7 @@ fn sell_off_and_hunt(
         &sim.houses,
         &sim.ext_modules,
         owner,
-        vera20k_wasm_ext::DOMAIN_PRODUCTION,
+        vera20k_wasm_ext_abi::DOMAIN_PRODUCTION,
     ) {
         fire_sale(sim, rules, owner, registry, frame_effects);
     }
@@ -248,7 +359,7 @@ fn sell_off_and_hunt(
         &sim.houses,
         &sim.ext_modules,
         owner,
-        vera20k_wasm_ext::DOMAIN_FORCES,
+        vera20k_wasm_ext_abi::DOMAIN_FORCES,
     ) {
         all_to_hunt(sim, rules, owner, registry, frame_effects);
     }
@@ -308,7 +419,7 @@ fn phobos_last_legs_actions(
                 &sim.houses,
                 &sim.ext_modules,
                 owner,
-                vera20k_wasm_ext::DOMAIN_PRODUCTION,
+                vera20k_wasm_ext_abi::DOMAIN_PRODUCTION,
             )
         {
             log::debug!("{} sells off on its last legs", sim.interner.resolve(owner));
@@ -320,7 +431,7 @@ fn phobos_last_legs_actions(
             &sim.houses,
             &sim.ext_modules,
             owner,
-            vera20k_wasm_ext::DOMAIN_FORCES,
+            vera20k_wasm_ext_abi::DOMAIN_FORCES,
         )
     {
         all_to_hunt(sim, rules, owner, registry, frame_effects);
@@ -412,6 +523,16 @@ fn pick_enemy(
             ares,
             nearest_enemy,
         );
+        // The seed is the only place a house's first enemy appears, and a
+        // spectator match has no human to be angry at: without this line a
+        // dashboard showing two idle armies gives no clue whom they picked.
+        if let Some(enemy) = houses.get(&owner).and_then(|house| house.enemy_house()) {
+            log::info!(
+                "Enemy seed: {} takes {} as its enemy",
+                interner.resolve(owner),
+                interner.resolve(enemy)
+            );
+        }
     }
 }
 
@@ -501,9 +622,9 @@ fn has_live_factory(
 ) -> bool {
     houses.get(&owner).is_some_and(|house| {
         house.base_projection().buildings().iter().any(|&id| {
-            entities.get(id).is_some_and(|building| {
-                building.is_ai_alive()
-                    && !building.lifecycle.in_limbo()
+            entities.get_with_core(id).is_some_and(|(building, core)| {
+                building.is_ai_alive_with(core.status(), core.health())
+                    && !core.status().in_limbo()
                     && interner
                         .object_type(building.type_ref(), rules)
                         .is_some_and(|ty| ty.has_factory())
@@ -531,12 +652,12 @@ fn commander_has_live_mcv(
     (0..entities.techno_registry_len()).any(|index| {
         entities
             .techno_registry_at(index)
-            .and_then(|id| entities.get(id))
-            .is_some_and(|entity| {
+            .and_then(|id| entities.get_with_core(id))
+            .is_some_and(|(entity, core)| {
                 entity.owner() == owner
                     && entity.category() == EntityCategory::Unit
-                    && entity.is_ai_alive()
-                    && !entity.lifecycle.in_limbo()
+                    && entity.is_ai_alive_with(core.status(), core.health())
+                    && !core.status().in_limbo()
                     && interner
                         .object_type(entity.type_ref(), rules)
                         .and_then(|ty| ty.deploys_into.as_deref())
@@ -577,9 +698,11 @@ pub(crate) fn fire_sale(
         else {
             break;
         };
-        let sells = sim.substrate.entities.get(id).is_some_and(|building| {
-            !building.lifecycle.in_limbo() && building.health.current() > 0
-        });
+        let sells = sim
+            .substrate
+            .entities
+            .core_of(id)
+            .is_some_and(|core| !core.status().in_limbo() && core.is_alive());
         if sells {
             sell_back(sim, rules, id, SellOrder::Computer, registry, frame_effects);
         }
@@ -621,11 +744,10 @@ pub(crate) fn all_to_hunt(
         let Some(id) = sim.substrate.entities.techno_registry_at(index) else {
             continue;
         };
-        let Some(techno) = sim.substrate.entities.get(id) else {
+        let Some((techno, status)) = sim.substrate.entities.get_with_status(id) else {
             continue;
         };
-        if techno.owner() != owner || !techno.lifecycle.cell_marked() || techno.lifecycle.in_limbo()
-        {
+        if techno.owner() != owner || !status.cell_marked() || status.in_limbo() {
             continue;
         }
         let dominated_strength = (techno.seldom.mind_control.permanent() && !human)
@@ -662,12 +784,13 @@ pub(crate) fn all_to_hunt(
             );
             continue;
         }
-        leave_team(
-            sim.object_placement_scope_depth(),
+        let placement_scope_depth = sim.object_placement_scope_depth();
+        crate::sim::teams::leave_team(
+            placement_scope_depth,
             &mut sim.substrate.entities,
             &mut sim.substrate.call_follow_ups,
             &sim.session,
-            &mut sim.team_script_vm,
+            &mut *sim.team_script_vm,
             &sim.houses,
             &mut sim.trigger_runtime,
             id,
@@ -739,19 +862,36 @@ pub(crate) fn update_anger_nodes(
         if candidate_id == owner {
             continue;
         }
-        let Some(candidate) = houses.get(&candidate_id) else {
-            continue;
-        };
         let score = house
             .grudge_scores()
             .get(&candidate_id)
             .copied()
             .unwrap_or(0);
-        let distance = origin.map_or(0, |(nearest, origin)| nearest.distance(origin, candidate));
-        let nearer_tie = nearest_enemy.is_some()
-            && best_house.is_some()
-            && score == best_score
-            && distance < best_distance;
+        // A peer wins with more anger than the best, or with as much from
+        // strictly nearer. Without a centre to measure from every distance
+        // is 0, so only more anger wins: a peer without it is passed before
+        // its lookup.
+        let may_tie = best_house.is_some() && score == best_score;
+        if origin.is_none() && score <= best_score {
+            continue;
+        }
+        let Some(candidate) = houses.get(&candidate_id) else {
+            continue;
+        };
+        let distance = match origin {
+            Some((nearest, origin)) => {
+                // Every peer's centre is read, in order: its cell lookup may
+                // stamp the shared Dummy. Only the root of one that cannot
+                // win is skipped.
+                let centre = nearest.centre(candidate);
+                if score <= best_score && !may_tie {
+                    continue;
+                }
+                NearestEnemy::distance_to(centre, origin)
+            }
+            None => 0,
+        };
+        let nearer_tie = may_tie && distance < best_distance;
         if (score > best_score || nearer_tie)
             && !candidate.is_defeated()
             && !alliances.is_allied(interner, owner, candidate_id)
@@ -822,7 +962,12 @@ impl<'t> NearestEnemy<'t> {
     /// `ftol(Sqrt_Approx(dx² + dy² + dz²))` from `origin` to `peer`'s centre
     /// (`0x004FD6A5..0x004FD6F1`: `0x004CAC40`, `0x007C5F00`).
     fn distance(self, origin: [i32; 3], peer: &HouseState) -> i32 {
-        crate::util::native_x87::distance_3d_leptons(self.centre(peer), origin)
+        Self::distance_to(self.centre(peer), origin)
+    }
+
+    /// [`Self::distance`] to a centre already read.
+    fn distance_to(centre: [i32; 3], origin: [i32; 3]) -> i32 {
+        crate::util::native_x87::distance_3d_leptons(centre, origin)
     }
 }
 

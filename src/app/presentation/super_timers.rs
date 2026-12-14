@@ -11,14 +11,13 @@
 
 use std::collections::HashMap;
 
+use crate::app::PlatformState;
 use crate::app::diagnostics::state::DiagnosticsState;
-use crate::app::frontend::state::FrontendState;
-use crate::app::match_runtime::state::MatchState;
 use crate::app::persistence::options_profile::RetailOptionsProfile;
 use crate::app::presentation::super_timer_groups::{TeamKey, TeamSuperRow, grouped_super_rows};
 use crate::app::presentation::text_hud::{self, TextHud};
+use crate::app::presentation::world::{PresentationMatch, PresentationMatchMut};
 use crate::app::renderer_state::RendererState;
-use crate::app::state::PlatformState;
 use crate::app::strings::Strings;
 use crate::assets::csf_file::type_ui_name;
 use crate::map::houses::is_allied_with;
@@ -244,8 +243,25 @@ pub(crate) fn place_line(
     )
 }
 
-/// A Super's timer blink (`+0x40`, `+0x48`). The app keeps it, by owner and
-/// type, because it runs on the wall clock.
+/// Which timer line a [`TimerBlink`] belongs to. Super and team lines use the
+/// native `+0x40`/`+0x48` blink; Scenario and blackout lines use the VERA
+/// extension described at [`countdown_timer_blink`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum TimerBlinkKey {
+    /// A Super or grouped team line, by its owner and type. A team line keeps
+    /// place 0, so regrouping never clears its blink.
+    Super {
+        owner: InternedId,
+        sw_type: InternedId,
+    },
+    /// The Scenario timer line.
+    Scenario,
+    /// One house's blackout line.
+    Blackout(InternedId),
+}
+
+/// A timer line's blink (`+0x40`, `+0x48`). The app keeps it, by line, because
+/// it runs on the wall clock.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct TimerBlink {
     /// `+0x40`: the time prints in the blink colour.
@@ -261,22 +277,49 @@ impl TimerBlink {
     /// The Super's blink. A new grant, which a new list place shows, clears
     /// it (`+0x40`, Grant `0x006CB580`); the deadline stays.
     fn of<'a>(blinks: &'a mut TimerBlinks, view: &SuperTimerView) -> &'a mut TimerBlink {
-        Self::of_key(blinks, view.owner(), view.sw_type(), view.place())
+        Self::of_key(
+            blinks,
+            TimerBlinkKey::Super {
+                owner: view.owner(),
+                sw_type: view.sw_type(),
+            },
+            view.place(),
+        )
     }
 
     /// The blink of a grouped team line, by its first house and type. It has
     /// no grant place, so it keeps place 0 and a regrouping never clears it.
     fn of_team<'a>(blinks: &'a mut TimerBlinks, row: &TeamSuperRow) -> &'a mut TimerBlink {
-        Self::of_key(blinks, row.representative, row.sw_type, 0)
+        Self::of_key(
+            blinks,
+            TimerBlinkKey::Super {
+                owner: row.representative,
+                sw_type: row.sw_type,
+            },
+            0,
+        )
+    }
+
+    /// The blink of the Scenario timer line.
+    fn of_scenario(blinks: &mut TimerBlinks) -> &mut TimerBlink {
+        blinks
+            .entry(TimerBlinkKey::Scenario)
+            .or_insert_with(TimerBlink::default)
+    }
+
+    /// The blink of one house's blackout line.
+    fn of_blackout<'a>(blinks: &'a mut TimerBlinks, house: InternedId) -> &'a mut TimerBlink {
+        blinks
+            .entry(TimerBlinkKey::Blackout(house))
+            .or_insert_with(TimerBlink::default)
     }
 
     fn of_key<'a>(
         blinks: &'a mut TimerBlinks,
-        owner: InternedId,
-        sw_type: InternedId,
+        key: TimerBlinkKey,
         place: u32,
     ) -> &'a mut TimerBlink {
-        let blink = blinks.entry((owner, sw_type)).or_insert(TimerBlink {
+        let blink = blinks.entry(key).or_insert(TimerBlink {
             place,
             ..TimerBlink::default()
         });
@@ -290,7 +333,8 @@ impl TimerBlink {
     /// `0x006D4C75..0x006D4CDF`: a Super's line with no seconds left steps
     /// the blink; once its deadline is reached the state flips and the next
     /// deadline is a second on. Returns whether the time prints in the blink
-    /// colour.
+    /// colour. The Scenario and blackout lines reach it through
+    /// [`Self::step_countdown`] on their last second.
     fn step(&mut self, seconds: i32, now_ms: u64) -> bool {
         if seconds != 0 {
             return false;
@@ -301,10 +345,49 @@ impl TimerBlink {
         }
         self.on
     }
+
+    /// The Scenario and blackout lines' run-down: while seconds remain, the
+    /// last second starts with the blink off and its deadline at zero, so the
+    /// first `00:00` draw flips it on. At zero it then follows [`Self::step`].
+    fn step_countdown(&mut self, seconds: i32, now_ms: u64) -> bool {
+        if seconds != 0 {
+            self.on = false;
+            self.deadline_ms = 0;
+            return false;
+        }
+        self.step(seconds, now_ms)
+    }
 }
 
-/// The Supers' timer blinks, by owner and type.
-pub(crate) type TimerBlinks = HashMap<(InternedId, InternedId), TimerBlink>;
+/// The timer lines' blinks, by line.
+pub(crate) type TimerBlinks = HashMap<TimerBlinkKey, TimerBlink>;
+
+/// VERA extension: the Scenario and blackout lines blink too when Phobos plays
+/// and its timer colour differs from the native third entry. Phobos's own
+/// `PrintTimerOnTactical_BlinkColor` hook (`0x006D4CD9`) only replaces the
+/// colour where gamemd already blinks, and gamemd passes no blink state for
+/// those two lines. Stock data and the native third entry therefore leave both
+/// lines static, exactly as gamemd draws them.
+fn countdown_timer_blink(rules: &RuleSet, blink_rgb: [u8; 3]) -> bool {
+    rules.phobos() && blink_rgb != house_text_rgb(&rules.color_schemes, BLINK_SCHEME)
+}
+
+/// The blink owner of one line, when it may blink this frame. `countdown`
+/// enables the Scenario and blackout extension; Super and team lines always
+/// use their native blink.
+fn blink_for_line<'a>(
+    line: &TimerLine,
+    blinks: &'a mut TimerBlinks,
+    countdown: bool,
+) -> Option<&'a mut TimerBlink> {
+    match line.source {
+        TimerSource::Super(view) => Some(TimerBlink::of(blinks, &view)),
+        TimerSource::Team(row) => Some(TimerBlink::of_team(blinks, &row)),
+        TimerSource::Scenario if countdown => Some(TimerBlink::of_scenario(blinks)),
+        TimerSource::Blackout(house) if countdown => Some(TimerBlink::of_blackout(blinks, house)),
+        TimerSource::Scenario | TimerSource::Blackout(_) => None,
+    }
+}
 
 /// VERA presentation extension, on with `[VERA] CompactSuperTimers=`
 /// (Options). No timer, grant, visibility or command state belongs here: this
@@ -330,7 +413,7 @@ impl TimerDock {
         *self = Self::default();
     }
 
-    fn clear_hits(&mut self) {
+    pub(crate) fn clear_hits(&mut self) {
         self.toggle_rect = None;
         self.scroll_rows.clear();
     }
@@ -458,7 +541,7 @@ pub(crate) fn cursor_in_view(
     platform: &PlatformState,
     renderer: &RendererState,
     screen: &GameScreen,
-    match_state: &MatchState,
+    match_state: PresentationMatch<'_>,
     settings: &RetailOptionsProfile,
 ) -> (i32, i32) {
     let (x, y) = match_state.input.cursor_px();
@@ -466,7 +549,7 @@ pub(crate) fn cursor_in_view(
         platform,
         renderer,
         screen,
-        &match_state.match_presentation,
+        match_state.match_presentation,
         settings,
         crate::ui::field_layout::FieldPart::Timers,
     );
@@ -475,33 +558,35 @@ pub(crate) fn cursor_in_view(
 
 /// Consume wheel messages only over the expanded timer ink, before world zoom
 /// or sidebar scrolling. Empty space around the rows stays interactive terrain.
-pub(crate) fn wheel(
+pub fn wheel(
     platform: &PlatformState,
     renderer: &RendererState,
     screen: &GameScreen,
-    match_state: &mut MatchState,
+    match_state: &mut PresentationMatchMut<'_>,
     settings: &RetailOptionsProfile,
     delta: f32,
 ) -> bool {
-    let (x, y) = cursor_in_view(platform, renderer, screen, match_state, settings);
+    let (x, y) = cursor_in_view(platform, renderer, screen, match_state.as_view(), settings);
     match_state
         .match_presentation
-        .super_timer_dock
+        .super_timers_mut()
+        .dock_mut()
         .wheel(x, y, delta)
 }
 
-/// The colour a blinking time prints in: [`BLINK_SCHEME`], or with Phobos
-/// `ColorScheme::Array[TimerBlinkColorScheme]` (`PrintTimerOnTactical_BlinkColor`
+/// The colour a blinking time prints in: [`BLINK_SCHEME`], or when Phobos
+/// plays `ColorScheme::Array[TimerBlinkColorScheme]` (`PrintTimerOnTactical_BlinkColor`
 /// at `0x006D4CD9`). A `none` (-1) keeps the native scheme where Phobos would
 /// read `Array[-1]`.
 fn blink_rgb(rules: &RuleSet) -> [u8; 3] {
-    #[cfg(feature = "phobos")]
-    let scheme = usize::try_from(rules.general.timer_blink_color_scheme)
-        .ok()
-        .and_then(|scheme| u8::try_from(scheme / 2).ok())
-        .map_or(BLINK_SCHEME, HouseColorIndex);
-    #[cfg(not(feature = "phobos"))]
-    let scheme = BLINK_SCHEME;
+    let scheme = if rules.phobos() {
+        usize::try_from(rules.general.timer_blink_color_scheme)
+            .ok()
+            .and_then(|scheme| u8::try_from(scheme / 2).ok())
+            .map_or(BLINK_SCHEME, HouseColorIndex)
+    } else {
+        BLINK_SCHEME
+    };
     house_text_rgb(&rules.color_schemes, scheme)
 }
 
@@ -525,32 +610,25 @@ pub(crate) fn update_super_timers(
     platform: &PlatformState,
     renderer: &RendererState,
     diag: &DiagnosticsState,
-    frontend: &FrontendState,
-    match_state: &mut MatchState,
+    screen: &GameScreen,
+    match_state: &mut PresentationMatchMut<'_>,
     rules_source: crate::app::shell_rules::RulesSource,
     shell_rules: &crate::app::shell_rules::ShellRules,
     strings: &Strings,
     settings: &RetailOptionsProfile,
 ) {
-    match_state
-        .match_presentation
-        .super_timer_frame
-        .texts
-        .clear();
-    match_state.match_presentation.super_timer_frame.toggle = None;
-    match_state.match_presentation.super_timer_dock.clear_hits();
-    match_state.match_presentation.super_timer_next_flip_ms = None;
+    match_state.match_presentation.super_timers_mut().begin_frame();
     use crate::app::presentation::field_parts;
     use crate::ui::field_layout::FieldPart;
     // A layout that leaves the timers out draws none and keeps no hit area.
-    if frontend.screen != GameScreen::InGame
-        || !field_parts::shows(&match_state.match_presentation, FieldPart::Timers)
+    if *screen != GameScreen::InGame
+        || !field_parts::shows(match_state.match_presentation, FieldPart::Timers)
     {
         return;
     }
     let (Some(runtime), Some(rules)) = (
         match_state.sim_runtime.presentation(),
-        crate::app::shell_rules::active_rules(rules_source, shell_rules, &match_state.sim_runtime),
+        crate::app::shell_rules::active_rules(rules_source, shell_rules, match_state.sim_runtime.rules()),
     ) else {
         return;
     };
@@ -683,7 +761,7 @@ pub(crate) fn update_super_timers(
     // "are we allies right now" even though it must never decide grouping.
     // Under the team-colours toggle an enemy team takes the colour the map
     // gives it, so the timers agree with the units and the radar.
-    let team_colours = match_state.match_presentation.team_colors;
+    let team_colours = match_state.match_presentation.colors().team_colors_enabled();
     let alliances = sim.house_alliances();
     let local_name = local.map(|house| sim.interner().resolve(house));
     let team_rgb = |row: &TeamSuperRow| {
@@ -748,13 +826,14 @@ pub(crate) fn update_super_timers(
         })
         .collect();
     let blink_rgb = blink_rgb(rules);
-    let now_ms = crate::app::input::tooltips::now_ms(diag, match_state);
+    let countdown_blink = countdown_timer_blink(rules, blink_rgb);
+    let now_ms = crate::app::input::tooltips::now_ms(diag, match_state.as_view());
     // The dock stacks up from the bottom right of its box, the battlefield
     // in the original interface, and works in the box's own pixels.
     let field = field_parts::rect(
         platform,
         renderer,
-        &frontend.screen,
+        screen,
         &match_state.match_presentation,
         settings,
         FieldPart::Timers,
@@ -762,8 +841,8 @@ pub(crate) fn update_super_timers(
     // The lines end at the open drawer's left edge, else at the bottom dock's
     // right edge, else at the safe area's right edge, and stack above the open
     // drawer's bottom, the bottom dock's top, or the safe area's bottom.
-    let frame_w = renderer.render_size(&frontend.screen).0.max(1) as f32;
-    let frame_h = renderer.render_size(&frontend.screen).1.max(1) as f32;
+    let frame_w = renderer.render_size(screen).0.max(1) as f32;
+    let frame_h = renderer.render_size(screen).1.max(1) as f32;
     #[cfg(any(
         target_os = "android",
         all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")
@@ -774,13 +853,14 @@ pub(crate) fn update_super_timers(
         all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")
     )))]
     let hud_active = false;
-    let touch_rects = hud_active.then_some(match_state.match_presentation.touch_hud_rects);
+    let touch_rects =
+        hud_active.then_some(*match_state.match_presentation.sidebar().touch_hud_rects());
     #[cfg(any(
         target_os = "android",
         all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")
     ))]
     let fallback_dock_inset = if touch_rects.is_some_and(|rects| rects.is_empty()) {
-        crate::app::mobile_hud::dock_bottom_inset(platform, renderer, &frontend.screen) as i32
+        crate::app::mobile_hud::dock_bottom_inset(platform, renderer, screen) as i32
     } else {
         0
     };
@@ -795,7 +875,8 @@ pub(crate) fn update_super_timers(
     let timer_lines: Vec<_> = lines.iter().map(|(line, _, _)| *line).collect();
     // The grouped lines are few; they replace the compact dock's paging.
     let compact = settings.compact_super_timers() && !grouped;
-    let dock = &mut match_state.match_presentation.super_timer_dock;
+    let (blinks, next_flip_slot, dock, timer_frame) =
+        match_state.match_presentation.super_timers_mut().update_parts_mut();
     let rows = dock.rows(
         &timer_lines,
         local,
@@ -810,18 +891,21 @@ pub(crate) fn update_super_timers(
             positions[*i] = Some(position);
         }
     }
-    let blinks = &mut match_state.match_presentation.super_timer_blinks;
     let mut shown = Vec::with_capacity(2 * lines.len());
     let mut next_flip_ms: Option<u64> = None;
     for (index, (line, label, rgb)) in lines.iter().enumerate() {
-        let blink = match line.source {
-            TimerSource::Super(view) => Some(TimerBlink::of(blinks, &view)),
-            TimerSource::Team(row) => Some(TimerBlink::of_team(blinks, &row)),
-            TimerSource::Scenario | TimerSource::Blackout(_) => None,
-        };
+        let blink = blink_for_line(line, blinks, countdown_blink);
+        let countdown = matches!(
+            line.source,
+            TimerSource::Scenario | TimerSource::Blackout(_)
+        );
         let blinking = match blink {
             Some(blink) => {
-                let on = blink.step(line.seconds, now_ms);
+                let on = if countdown {
+                    blink.step_countdown(line.seconds, now_ms)
+                } else {
+                    blink.step(line.seconds, now_ms)
+                };
                 if line.seconds == 0 {
                     next_flip_ms = Some(
                         next_flip_ms.map_or(blink.deadline_ms, |next| next.min(blink.deadline_ms)),
@@ -857,10 +941,9 @@ pub(crate) fn update_super_timers(
         shown.push((time, time_at, time_rgb));
     }
     let toggle = dock.toggle_rect.map(|rect| (rect, dock.expanded));
-    let presentation = &mut match_state.match_presentation;
-    presentation.super_timer_next_flip_ms = next_flip_ms;
-    presentation.super_timer_frame.texts = shown;
-    presentation.super_timer_frame.toggle = toggle;
+    *next_flip_slot = next_flip_ms;
+    timer_frame.texts = shown;
+    timer_frame.toggle = toggle;
 }
 
 /// The timer lines as UI sprites, from what [`update_super_timers`] worked
@@ -870,13 +953,13 @@ pub(crate) fn build_super_timer_instances(
     platform: &PlatformState,
     renderer: &RendererState,
     screen: &GameScreen,
-    match_state: &MatchState,
+    match_state: PresentationMatch<'_>,
     settings: &RetailOptionsProfile,
     hud: &mut TextHud,
 ) -> (Vec<SpriteInstance>, Vec<SpriteInstance>) {
     use crate::app::presentation::field_parts;
     use crate::ui::field_layout::FieldPart;
-    let frame = &match_state.match_presentation.super_timer_frame;
+    let frame = match_state.match_presentation.super_timers().frame();
     // Screen-space lanes add back the world camera the UI shader subtracts,
     // and the box's corner.
     let camera = if frame.texts.is_empty() {
@@ -946,12 +1029,14 @@ fn draw_timer_frame(
     )
 }
 
-/// Whether a 0 s Super line's blink flips on the next timer draw
-/// (`0x006D4C75..0x006D4CDF`): its deadline has passed on the same clock.
-pub(crate) fn blink_due(diag: &DiagnosticsState, match_state: &MatchState) -> bool {
+/// Whether any 0 s timer line's blink flips on the next timer draw
+/// (`0x006D4C75..0x006D4CDF`): its deadline has passed on the same clock. The
+/// Scenario and blackout lines join once their countdown extension blinks.
+pub fn blink_due(diag: &DiagnosticsState, match_state: PresentationMatch<'_>) -> bool {
     match_state
         .match_presentation
-        .super_timer_next_flip_ms
+        .super_timers()
+        .next_flip_ms()
         .is_some_and(|next| crate::app::input::tooltips::now_ms(diag, match_state) >= next)
 }
 

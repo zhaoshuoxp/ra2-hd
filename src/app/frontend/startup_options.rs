@@ -319,8 +319,9 @@ pub fn usage_text() -> String {
         "  -NOAUDIO        Disable music and sound output.",
         "  -ra2            Play original Red Alert 2.",
         "  -SPAWN          Start an offline CnCNet session from ./spawn.ini.",
+        "  --settings-dir <dir>  Read and save VERA.INI in this folder.",
         "  --mod <folder>  Play with the mod in that folder of Mods.",
-        "  --no-mod        Play the original game, whatever config.toml says.",
+        "  --no-mod        Play the original game, whatever VERA.INI says.",
         "  -? -h /? /h     Show this message.",
         "",
         "Other retail switches are accepted so a launch never fails on them,",
@@ -347,7 +348,7 @@ pub fn exit_text(exit: StartupExit) -> String {
     }
 }
 
-#[cfg(all(test, tests_app_frontend))]
+#[cfg(all(test, tests_app_leaf))]
 mod tests {
     use super::*;
 

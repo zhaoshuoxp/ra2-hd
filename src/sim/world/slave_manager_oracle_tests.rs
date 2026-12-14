@@ -139,19 +139,17 @@ impl SlaveScene {
     /// Slave Miner's deploy made of it.
     fn holder(&self) -> u64 {
         let sim = &self.scene.sim;
-        if sim
-            .substrate
-            .entities
-            .get(self.master)
-            .is_some_and(|entity| entity.slave_manager().is_some())
-        {
+        if sim.substrate.slave_managers.get(self.master).is_some() {
             return self.master;
         }
         sim.substrate
             .entities
             .values()
             .find(|entity| {
-                entity.slave_manager().is_some()
+                sim.substrate
+                    .slave_managers
+                    .get(entity.stable_id())
+                    .is_some()
                     && entity.stable_id() != self.refinery
                     && entity.stable_id() != self.master
             })
@@ -257,14 +255,11 @@ pub(super) fn row_scene_edited(
     // Construction and BState0 are distinct inputs to the manager.
     let owner_mission = input["owner_mission"].as_str().unwrap_or("guard");
     if owner_mission == "construction" || input["bstate"].as_i64() == Some(0) {
-        sim.substrate
-            .entities
-            .get_mut(master)
-            .unwrap()
-            .install_building_up(
-                crate::sim::components::BuildingUp::completing_in_ticks(30, 0),
-                0,
-            );
+        sim.substrate.entities.install_building_up_for_test(
+            master,
+            crate::sim::components::BuildingUp::completing_in_ticks(30, 0),
+            0,
+        );
     }
     let owner_mission = match owner_mission {
         "construction" => MissionType::Construction,
@@ -307,7 +302,7 @@ pub(super) fn row_scene_edited(
             );
         })
         .expect("Enslaves= builds the manager");
-    *sim.scenario_rng = SimRng::new(input["seed"].as_u64().unwrap_or(1));
+    sim.scenario_rng = SimRng::new(input["seed"].as_u64().unwrap_or(1));
     SlaveScene {
         scene,
         master,
@@ -379,6 +374,7 @@ fn place_slave(
         mission_queue_exact(
             &sim.substrate.occupancy,
             &mut sim.substrate.entities,
+            &mut sim.substrate.miners,
             &sim.interner,
             &sim.houses,
             sim.map.resolved_terrain.as_ref(),
@@ -391,11 +387,10 @@ fn place_slave(
         )
         .unwrap();
     }
-    let entity = sim.substrate.entities.get_mut(id).unwrap();
+    let (entity, health_col) = sim.substrate.entities.get_mut_with_health(id).unwrap();
     // The oracle writes the row's health to both Strength and EstimatedHealth.
     let health = node["health"].as_i64().unwrap_or(125) as i32;
-    entity.health.set_for_test(health);
-    entity.estimated_health.reset(health);
+    health_col.set_for_test(health);
     if let Some(doing) = node["doing"].as_i64() {
         entity
             .mission_leaf
@@ -420,6 +415,11 @@ fn place_slave(
         }
     }
     *entity.seldom.slave = SlaveLink::for_test(Some(master), cargo);
+    sim.substrate
+        .entities
+        .estimated_health_mut_for_test(id)
+        .unwrap()
+        .reset(health);
     id
 }
 
@@ -468,13 +468,7 @@ fn compare_state(s: &SlaveScene, row: &Value, context: &str) {
     let native = &row["state"];
     let sim = &s.scene.sim;
     let holder = s.holder();
-    let manager = sim
-        .substrate
-        .entities
-        .get(holder)
-        .unwrap()
-        .slave_manager()
-        .unwrap();
+    let manager = sim.substrate.slave_managers.get(holder).unwrap();
     let frame = sim.session.binary_frame() as i64;
     let nodes: Vec<Value> = manager
         .nodes()
@@ -510,15 +504,15 @@ fn compare_state(s: &SlaveScene, row: &Value, context: &str) {
     // The Slave Miner itself, unless its deploy converted it (the oracle
     // answers UnitClass::Deploy without converting).
     if !native["owner"].is_null() && holder == s.master {
-        let owner = sim.substrate.entities.get(s.master).unwrap();
+        let (owner, owner_hot) = sim.substrate.entities.get_with_hot(s.master).unwrap();
         let expected = &native["owner"];
         assert_eq!(
-            owner.mission.current().raw() as i64,
+            owner_hot.mission().current().raw() as i64,
             expected["mission"].as_i64().unwrap(),
             "{context}: owner mission"
         );
         assert_eq!(
-            owner.mission.queued().raw() as i64,
+            owner_hot.mission().queued().raw() as i64,
             expected["queued"].as_i64().unwrap(),
             "{context}: owner queued mission"
         );
@@ -539,7 +533,7 @@ fn compare_state(s: &SlaveScene, row: &Value, context: &str) {
     // relocation's +4F8 voice suppression is retained by the Techno owner;
     // its complete reader/voice controls live in slave_miner_pack_voice.json.
     if !native["building"].is_null() && holder == s.refinery {
-        let refinery = sim.substrate.entities.get(s.refinery).unwrap();
+        let (refinery, refinery_hot) = sim.substrate.entities.get_with_hot(s.refinery).unwrap();
         let expected = &native["building"];
         let queued = match expected["queued"].as_i64().unwrap() {
             -1 => false,
@@ -547,7 +541,7 @@ fn compare_state(s: &SlaveScene, row: &Value, context: &str) {
             other => panic!("{context}: refinery queued mission {other}"),
         };
         assert_eq!(
-            refinery.mission.queued().known() == Some(MissionType::Selling),
+            refinery_hot.mission().queued().known() == Some(MissionType::Selling),
             queued,
             "{context}: refinery Selling (undeploy)"
         );
@@ -575,21 +569,21 @@ fn compare_state(s: &SlaveScene, row: &Value, context: &str) {
     for (index, id) in compared {
         let context = format!("{context}: slave {index}");
         let expected = &native["slaves"][index.to_string()];
-        let entity = sim
+        let (entity, entity_hot) = sim
             .substrate
             .entities
-            .get(id)
+            .get_with_hot(id)
             .unwrap_or_else(|| panic!("{context}: gone"));
         // The oracle's spare carries its fixture's Guard; a constructed
         // slave carries the MissionClass constructor's none.
         if index != SPARE {
             assert_eq!(
-                entity.mission.current().raw() as i64,
+                entity_hot.mission().current().raw() as i64,
                 expected["mission"].as_i64().unwrap(),
                 "{context}: mission"
             );
             assert_eq!(
-                entity.mission.queued().raw() as i64,
+                entity_hot.mission().queued().raw() as i64,
                 expected["queued"].as_i64().unwrap(),
                 "{context}: queued"
             );
@@ -627,12 +621,20 @@ fn compare_state(s: &SlaveScene, row: &Value, context: &str) {
             "{context}: Storage"
         );
         assert_eq!(
-            i64::from(entity.health.current()),
+            i64::from(entity_hot.health().current()),
             expected["health"][0].as_i64().unwrap(),
             "{context}: Strength"
         );
         assert_eq!(
-            i64::from(entity.estimated_health.get()),
+            i64::from(
+                s.scene
+                    .sim
+                    .substrate
+                    .entities
+                    .estimated_health(entity.stable_id())
+                    .unwrap()
+                    .get()
+            ),
             expected["health"][1].as_i64().unwrap(),
             "{context}: EstimatedHealth"
         );
@@ -642,7 +644,7 @@ fn compare_state(s: &SlaveScene, row: &Value, context: &str) {
             "{context}: SlaveOwner"
         );
         assert_eq!(
-            u64::from(entity.lifecycle.in_limbo()),
+            u64::from(s.scene.sim.substrate.entities.in_limbo(entity.stable_id())),
             expected["limbo"].as_u64().unwrap(),
             "{context}: limbo"
         );
@@ -766,7 +768,7 @@ fn slave_mission_harvest_matches_the_original_dig() {
             &s.scene.sim.house_alliances,
             &mut s.scene.sim.lifecycle_test_events,
             &mut s.scene.sim.sound_events,
-            &s.scene.sim.team_script_vm,
+            &*s.scene.sim.team_script_vm,
             &s.scene.sim.houses,
             &mut s.scene.sim.map,
             &mut s.scene.sim.dirty_cells,
@@ -783,6 +785,7 @@ fn slave_mission_harvest_matches_the_original_dig() {
             mission_queue_exact(
                 &s.scene.sim.substrate.occupancy,
                 &mut s.scene.sim.substrate.entities,
+                &mut s.scene.sim.substrate.miners,
                 &s.scene.sim.interner,
                 &s.scene.sim.houses,
                 s.scene.sim.map.resolved_terrain.as_ref(),
@@ -817,6 +820,7 @@ fn slave_deposit_matches_the_original_payment() {
             &s.scene.sim.interner,
             &mut s.scene.sim.terrain_objects,
             &s.scene.sim.session,
+            &s.scene.sim.debug_tools,
             &mut s.scene.sim.native_unique_ids,
             &mut s.scene.sim.lifecycle_test_events,
             &mut s.scene.sim.projectiles,
@@ -852,7 +856,7 @@ fn slave_miner_kick_matches_the_original_guard_and_area_guard() {
             &sim.object_placement_scope,
             &sim.fog,
             &sim.house_alliances,
-            &sim.team_script_vm,
+            &*sim.team_script_vm,
             &sim.houses,
             &sim.map,
             &sim.ares_firestorm,

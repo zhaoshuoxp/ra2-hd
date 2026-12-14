@@ -338,7 +338,7 @@ pub fn format_completed(completed: &BTreeMap<String, u8>) -> String {
         .join(",")
 }
 
-#[cfg(test)]
+#[cfg(all(test, tests_ui))]
 mod tests {
     use super::*;
 

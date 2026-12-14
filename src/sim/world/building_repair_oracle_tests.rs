@@ -237,7 +237,7 @@ fn toggle_repair_matches_the_original() {
         house.set_player_control_for_test(input["player_control"] == true);
         sim.houses.register(house);
         let kind = sim.interner.intern("YAREFN");
-        let mut building = GameEntity::new_at_frame_zero_for_test(
+        let (mut building, hot) = GameEntity::new_at_frame_zero_for_test(
             1,
             12,
             12,
@@ -255,7 +255,7 @@ fn toggle_repair_matches_the_original() {
             .building
             .repairing
             .set_for_test(input["repairing"] == 1);
-        sim.substrate.entities.insert(building);
+        sim.substrate.entities.insert_pair((building, hot));
         let timer_before = *sim.houses[&owner].repair_latch_timer();
         let latch_before = sim.houses[&owner].repair_start_latch();
         let (admitted, draws) = crate::sim::rng::trace_draws(|| {
@@ -308,7 +308,7 @@ fn toggle_repair_matches_the_original() {
             .find(|event| event[0] == "flash")
             .map_or(0, |event| event[1].as_i64().unwrap());
         assert_eq!(
-            i64::from(sim.substrate.entities.get(1).unwrap().flashing.frames()),
+            i64::from(sim.substrate.entities.flashing(1).unwrap().frames()),
             native_flash,
             "{name}: Building456E00 Flash request"
         );
@@ -388,7 +388,7 @@ fn update_scene(corpus: &Value, input: &Value) -> (Simulation, RuleSet, Option<u
     assert_eq!(sim.substrate.allocate_stable_id(), 1);
     let kind = sim.interner.intern("YAREFN");
     let health = int("health", 300);
-    let mut building = GameEntity::new_at_frame_zero_for_test(
+    let (mut building, mut hot) = GameEntity::new_at_frame_zero_for_test(
         1,
         12,
         12,
@@ -402,9 +402,6 @@ fn update_scene(corpus: &Value, input: &Value) -> (Simulation, RuleSet, Option<u
         5,
         false,
     );
-    building.lifecycle.set_in_limbo_for_test(false);
-    building.set_in_playfield(true);
-    building.estimated_health = EstimatedHealth::from_raw(int("estimate", health.into()));
     building
         .building
         .repairing
@@ -431,17 +428,27 @@ fn update_scene(corpus: &Value, input: &Value) -> (Simulation, RuleSet, Option<u
         "none" => MissionId::NONE,
         other => panic!("mission {other}"),
     };
-    building.mission.apply_test_fixture(MissionTestFixture {
-        current: mission("mission", "guard"),
-        suspended: MissionId::NONE,
-        queued: mission("queue", "none"),
-        movement_bypass_latch: 0,
-        handler_state: 0,
-        mission_start_frame: 0,
-        ai_counter: 0,
-        dispatch_timer: MissionDispatchTimer::at_frame(0),
-    });
-    sim.substrate.entities.insert(building);
+    hot.mission_mut_for_test()
+        .apply_test_fixture(MissionTestFixture {
+            current: mission("mission", "guard"),
+            suspended: MissionId::NONE,
+            queued: mission("queue", "none"),
+            movement_bypass_latch: 0,
+            handler_state: 0,
+            mission_start_frame: 0,
+            ai_counter: 0,
+            dispatch_timer: MissionDispatchTimer::at_frame(0),
+        });
+    sim.substrate.entities.insert_pair((building, hot));
+    {
+        let status = sim.substrate.entities.status_mut_for_test(1).unwrap();
+        status.lifecycle_mut_for_test().set_in_limbo_for_test(false);
+        status.set_in_playfield_for_test(true);
+    }
+    *sim.substrate
+        .entities
+        .estimated_health_mut_for_test(1)
+        .unwrap() = EstimatedHealth::from_raw(int("estimate", health.into()));
     sim.add_entity_occupancy(1);
     let smoke = flag("smoke", true).then(|| {
         let smoke = sim
@@ -464,7 +471,7 @@ fn update_scene(corpus: &Value, input: &Value) -> (Simulation, RuleSet, Option<u
             .set_for_test(Some(smoke));
         smoke
     });
-    *sim.scenario_rng = SimRng::new(input["seed"].as_u64().unwrap_or(1));
+    sim.scenario_rng = SimRng::new(input["seed"].as_u64().unwrap_or(1));
     sim.sound_events.clear_for_test();
     (sim, rules, smoke)
 }
@@ -496,29 +503,23 @@ fn a_build_up_holds_the_repair_until_its_completion_frame() {
         let owner = sim.interner.get("AI").unwrap();
         let control: [i32; 3] = serde_json::from_value(input["control"].clone()).unwrap();
         let start = input["frame"].as_i64().unwrap() as i32;
-        sim.substrate
-            .entities
-            .get_mut(1)
-            .unwrap()
-            .install_building_up(
-                match input["route"].as_str().unwrap() {
-                    "deploy" => BuildingUp::deployed(control, start),
-                    "computer" => BuildingUp::placed_by_computer(control, start),
-                    "player" => BuildingUp::placed_by_player(control, start),
-                    other => panic!("route {other}"),
-                },
-                start,
-            );
+        sim.substrate.entities.install_building_up_for_test(
+            1,
+            match input["route"].as_str().unwrap() {
+                "deploy" => BuildingUp::deployed(control, start),
+                "computer" => BuildingUp::placed_by_computer(control, start),
+                "player" => BuildingUp::placed_by_player(control, start),
+                other => panic!("route {other}"),
+            },
+            start,
+        );
         if input["route"] == "player" {
             // The original inherited route supplies the successful yard BREAK.
-            sim.substrate
-                .entities
-                .get_mut(1)
-                .unwrap()
-                .begin_building_body(
-                    crate::sim::building_construction::BuildingBodyMode::Idle,
-                    start,
-                );
+            sim.substrate.entities.begin_building_body(
+                1,
+                crate::sim::building_construction::BuildingBodyMode::Idle,
+                start,
+            );
         }
         for frame in row["frames"].as_array().unwrap() {
             let now = frame["frame"].as_u64().unwrap();
@@ -549,11 +550,11 @@ fn a_build_up_holds_the_repair_until_its_completion_frame() {
                 completed, frame["grand_opening"],
                 "{name} {now}: the build-up completes"
             );
-            let building = sim.substrate.entities.get(1).unwrap();
+            let (building, hot) = sim.substrate.entities.get_with_hot(1).unwrap();
             let house = &sim.houses[&owner];
             assert_eq!(
                 json!([
-                    building.health.current(),
+                    hot.health().current(),
                     u8::from(building.building.repairing.is_on()),
                     house.economy().credits(),
                     u8::from(house.repair_start_latch()),
@@ -642,7 +643,7 @@ fn the_repair_step_keeps_signed_adds_and_the_live_strength() {
         sim.houses
             .register(HouseState::new(owner, 0, None, true, 1000, 10));
         let kind = sim.interner.intern("GAPOWR");
-        let mut building = GameEntity::new_at_frame_zero_for_test(
+        let (mut building, hot) = GameEntity::new_at_frame_zero_for_test(
             1,
             10,
             10,
@@ -656,20 +657,23 @@ fn the_repair_step_keeps_signed_adds_and_the_live_strength() {
             5,
             false,
         );
-        building.estimated_health = EstimatedHealth::from_raw(estimate);
         building.building.repairing.set_for_test(true);
-        sim.substrate.entities.insert(building);
+        sim.substrate.entities.insert_pair((building, hot));
+        *sim.substrate
+            .entities
+            .estimated_health_mut_for_test(1)
+            .unwrap() = EstimatedHealth::from_raw(estimate);
         sim.update_repair_and_power(
             &rules,
             1,
             None,
             &mut crate::sim::world::FrameEffects::default(),
         );
-        let building = sim.substrate.entities.get(1).unwrap();
+        let (building, hot) = sim.substrate.entities.get_with_hot(1).unwrap();
         assert_eq!(
             (
-                building.health.current(),
-                building.estimated_health.get(),
+                hot.health().current(),
+                hot.estimated_health().get(),
                 building.building.repairing.is_on()
             ),
             (expected_actual, expected_estimate, repairing),
@@ -696,7 +700,7 @@ fn ares_broke_human_repair_stays_on_without_repair_stop() {
         sim.houses
             .register(HouseState::new(owner, 0, None, human, 0, 10));
         let kind = sim.interner.intern("GAPOWR");
-        let mut building = GameEntity::new_at_frame_zero_for_test(
+        let (mut building, hot) = GameEntity::new_at_frame_zero_for_test(
             1,
             10,
             10,
@@ -711,17 +715,17 @@ fn ares_broke_human_repair_stays_on_without_repair_stop() {
             false,
         );
         building.building.repairing.set_for_test(true);
-        sim.substrate.entities.insert(building);
+        sim.substrate.entities.insert_pair((building, hot));
         sim.update_repair_and_power(
             &rules,
             1,
             None,
             &mut crate::sim::world::FrameEffects::default(),
         );
-        let building = sim.substrate.entities.get(1).unwrap();
+        let (building, hot) = sim.substrate.entities.get_with_hot(1).unwrap();
         assert_eq!(
             (
-                building.health.current(),
+                hot.health().current(),
                 building.building.repairing.is_on()
             ),
             (500, repairing),
@@ -757,7 +761,7 @@ fn buildings_wanting_repair_are_the_damaged_idle_ones_the_owner_can_pay_for() {
         ] {
             sim.substrate
                 .entities
-                .insert(GameEntity::new_at_frame_zero_for_test(
+                .insert_pair(GameEntity::new_at_frame_zero_for_test(
                     id,
                     12 + id as u16 * 4,
                     12,

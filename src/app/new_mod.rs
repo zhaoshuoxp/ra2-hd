@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 /// The files New Mod copies, by the names the game reads them under: the
 /// rules, the art, the AI, the sounds, EVA's voice and the music.
-pub(crate) const COPIED: [&str; 6] = [
+pub const COPIED: [&str; 6] = [
     "rulesmd.ini",
     "artmd.ini",
     "aimd.ini",
@@ -23,7 +23,7 @@ pub(crate) const COPIED: [&str; 6] = [
 /// The files New Mod writes for the player to fill in, every key commented
 /// out so that each changes nothing until the player takes a `;` away.
 const STARTERS: [(&str, &str); 2] = [
-    // Every metadata line `util::mod_definition::ModDefinition` reads, so the folder's name stays the
+    // Every metadata line `assets::mod_definition::ModDefinition` reads, so the folder's name stays the
     // mod's name until the player gives it one.
     (
         "mod.ini",
@@ -68,12 +68,12 @@ const MOST_OF_A_NAME: u32 = 99;
 
 /// The folder New Mod made.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Made {
+pub struct Made {
     /// Its name in `Mods`.
-    pub(crate) folder: String,
-    pub(crate) dir: PathBuf,
+    pub folder: String,
+    pub dir: PathBuf,
     /// The files of [`COPIED`] that the game gave.
-    pub(crate) copied: Vec<&'static str>,
+    pub copied: Vec<&'static str>,
 }
 
 /// Make a folder in `mods_dir` named `name`, or `name 2`, `name 3` and on
@@ -81,7 +81,7 @@ pub(crate) struct Made {
 /// [`COPIED`] that `original` gives, with the [`STARTERS`] to fill in. Never writes
 /// into a folder or over a file that was there; on a failure it takes away
 /// what it wrote.
-pub(crate) fn make(
+pub fn make(
     mods_dir: &Path,
     name: &str,
     original: impl Fn(&str) -> Option<Vec<u8>>,
@@ -143,7 +143,7 @@ pub(crate) fn make(
 
 /// `name` when it can be one folder's name on every system, else
 /// [`FALLBACK_NAME`].
-pub(crate) fn plain_name(name: &str) -> &str {
+pub fn plain_name(name: &str) -> &str {
     let name = name.trim();
     let plain = !name.is_empty()
         && !name.starts_with('.')
@@ -160,7 +160,7 @@ fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
         .write_all(bytes)
 }
 
-#[cfg(all(test, tests_app))]
+#[cfg(all(test, tests_app_frontend_pages))]
 mod tests {
     use super::*;
 
@@ -170,12 +170,8 @@ mod tests {
             std::env::temp_dir().join(format!("vera-new-mod-{label}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("Mods")).unwrap();
-        let config = format!(
-            "[paths]\nra2_dir = '{}'\nsettings_dir = '{}'\n",
-            root.join("game").display(),
-            root.display()
-        );
-        std::fs::write(root.join("config.toml"), config).unwrap();
+        let config = "[Paths]\nGameDir=game\n";
+        std::fs::write(root.join("VERA.INI"), config).unwrap();
         let paths = crate::util::config::GameConfig::load_from(&root, &root.join("vera20k"))
             .unwrap()
             .paths;

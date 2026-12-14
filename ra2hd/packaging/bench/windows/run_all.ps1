@@ -129,16 +129,16 @@ function Run-Vera($art, $scene, $pass) {
     New-Item -ItemType Directory -Force $out | Out-Null
     Log "VERA20K $art $scene $pass"
     Copy-Item (Join-Path $root (Scene-Map $scene)) (Join-Path $out 'spawnmap.ini')
-    $yr = (Join-Path $root 'common\yr') -replace '\\', '/'
+    $yr = Join-Path $root 'common\yr'
     $modLine = ''
     if ($art -eq 'hd') {
         New-Item -ItemType Directory -Force (Join-Path $out 'Mods') | Out-Null
         New-Item -ItemType Junction -Path (Join-Path $out 'Mods\RA2HD') -Target (Join-Path $root 'common\mods\RA2HD') | Out-Null
-        $modLine = 'mod = "RA2HD"'
+        $modLine = 'Mod=RA2HD'
     }
-    @('[paths]', "ra2_dir = `"$yr`"", 'settings_dir = "."', $modLine, '[ini]', 'profile = "yr"') |
-        Set-Content -Encoding ascii (Join-Path $out 'config.toml')
-    @('[VERA]', 'FullScreen=yes', 'Zoom=100', 'Ares=Off', ('HdArt=' + $(if ($art -eq 'hd') { 'yes' } else { 'no' })), "HdArtDensity=$Density", ('WholeZoom=' + $(if ($WholeZoom -ne 0) { 'yes' } else { 'no' })),
+    # Since VERA20K v0.5.0 the startup paths are VERA.INI's [Paths] (there is
+    # no config.toml); the run's folder is the working directory.
+    @('[Paths]', "GameDir=$yr", $modLine, '[INI]', 'Profile=yr', '[VERA]', 'FullScreen=yes', 'Zoom=100', 'Ares=Off', ('HdArt=' + $(if ($art -eq 'hd') { 'yes' } else { 'no' })), "HdArtDensity=$Density", ('WholeZoom=' + $(if ($WholeZoom -ne 0) { 'yes' } else { 'no' })),
       ('VSync=' + $(if ($pass -eq 'uncapped') { 'no' } else { 'yes' })),
       ('HighRefreshRateInBattle=' + $(if ($pass -eq 'vrr') { 'yes' } else { 'no' })), 'RenderInterpolation=yes', 'OriginalAI=yes',
       $(if ($Api) { "GraphicsAPI=$Api" })) |

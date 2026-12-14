@@ -1,8 +1,8 @@
 //! The applier's dead rule ([`super::CallFollowUps`]).
 
-use super::{CallFollowUp, SelfDestructTail};
+use super::{CallFollowUp, SelfDestructTail, Teardown};
 use crate::rules::ruleset::RuleSet;
-use crate::sim::combat::TargetKind;
+use crate::sim::combat::{KillSource, TargetKind};
 use crate::sim::mission::MissionDispatchTimer;
 use crate::sim::world::Simulation;
 
@@ -54,15 +54,50 @@ fn notes_after_a_units_death_skip_it() {
             owner: rival,
         });
     sim.apply_call_follow_ups_for_test(&rules);
-    let victim = sim.substrate.entities.get(dead).expect("its removal waits");
-    assert!(!victim.is_ai_alive());
+    let (victim, victim_hot) = sim
+        .substrate
+        .entities
+        .get_with_hot(dead)
+        .expect("its removal waits");
+    assert!(!victim.is_ai_alive_with(victim_hot.status(), victim_hot.health()));
     assert_eq!(victim.owner(), own, "a dead unit changes no owner");
     assert_ne!(
-        victim.mission.dispatch_timer(),
+        victim_hot.mission().dispatch_timer(),
         MissionDispatchTimer::from_raw(5, 77)
     );
     assert_eq!(
         sim.substrate.entities.get(other).unwrap().archive_target(),
         None
+    );
+}
+
+/// A recorded kill with its UnInit is booked whoever lives: Phobos AutoDeath's
+/// limbo arm leaves it after its own parasite exit, whose suppressed arm may
+/// already have UnInit the object, and the kill is still recorded.
+#[test]
+fn a_recorded_kill_is_booked_after_an_earlier_uninit() {
+    let (mut sim, rules, dead, _) = arena();
+    let own = sim.substrate.entities.get(dead).unwrap().owner();
+    let lost = sim.houses[&own].stats().units_lost();
+    let notes = &mut sim.substrate.call_follow_ups;
+    notes.push(CallFollowUp::Teardown(Teardown::UnInit {
+        id: dead,
+        effects: true,
+    }));
+    notes.push(CallFollowUp::Teardown(Teardown::RecordKillAndUnInit {
+        id: dead,
+        source: KillSource::House(Some(own)),
+    }));
+    sim.apply_call_follow_ups_for_test(&rules);
+    let (victim, victim_core) = sim
+        .substrate
+        .entities
+        .get_with_core(dead)
+        .expect("its removal waits");
+    assert!(!victim.is_ai_alive_with(victim_core.status(), victim_core.health()));
+    assert_eq!(
+        sim.houses[&own].stats().units_lost(),
+        lost + 1,
+        "the kill is recorded after the earlier UnInit"
     );
 }

@@ -22,7 +22,7 @@ use crate::sim::overlay_grid::OverlayGrid;
 use crate::sim::pathfinding::PathGrid;
 use crate::sim::pathfinding::zone_map::ZoneGrid;
 use crate::sim::scenario_session::ScenarioSession;
-use crate::sim::team_script_vm::TeamScriptVm;
+use crate::sim::teams::TeamRoster;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::vision::FogState;
 use crate::sim::world::WorldMap;
@@ -97,13 +97,14 @@ pub(super) fn dock_exit(
     occupancy: &OccupancyGrid,
     raw_occupation: &RawCellOccupationGrid,
     entities: &EntityStore,
+    slave_managers: &crate::sim::slave_manager::SlaveManagerStore,
     interner: &crate::sim::intern::StringInterner,
     terrain_objects: &TerrainObjectStore,
     session: &ScenarioSession,
     debug_tools: &DebugTools,
     fog: &FogState,
     alliances: &HouseAlliances,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     terrain: Option<&ResolvedTerrainGrid>,
     overlays: Option<&OverlayGrid>,
@@ -119,7 +120,7 @@ pub(super) fn dock_exit(
         object_placement_scope_depth,
         occupancy,
         raw_occupation,
-        entities,
+        entities, slave_managers,
         interner,
         terrain_objects,
         session,
@@ -451,11 +452,7 @@ fn naval_rally_fast_path_cell(
         .get(candidate.0, candidate.1)
         .into_iter()
         .flat_map(|cell| cell.iter_layer(MovementLayer::Ground))
-        .any(|occupant| {
-            entities
-                .get(occupant.entity_id)
-                .is_some_and(|entity| entity.is_active())
-        });
+        .any(|occupant| entities.is_active(occupant.entity_id));
     if has_eligible_active_object {
         return None;
     }
@@ -706,7 +703,7 @@ mod tests {
                 0x3f00_0000,
             ));
         }
-        *sim.map.resolved_terrain = Some(terrain);
+        sim.map.resolved_terrain = Some(terrain);
         sim.set_playfield_bounds_for_test(Some(test_playfield_bounds()));
         sim
     }
@@ -758,10 +755,10 @@ mod tests {
             ),
             Some(stable_id)
         );
-        let entity = sim.substrate.entities.get(stable_id).unwrap();
+        let (entity, status) = sim.substrate.entities.get_with_status(stable_id).unwrap();
         // Original Foot4D9C60 changes only caller-local query outputs;
         // initialized native bridge_clear_ground_input retains OnBridge0.
-        assert!(!entity.on_bridge());
+        assert!(!status.on_bridge());
         assert_eq!(entity.position.exact_z_leptons(), Some(312));
         assert_eq!(
             sim.substrate.raw_cell_occupation.ground_bits(8, 8) & 0x20,

@@ -5,13 +5,14 @@
 //! layers; this module does not depend on assets or wgpu.
 
 pub mod choose_map_page;
+pub mod map_browser;
 mod layout;
-pub(crate) mod online_map_folders;
+pub mod online_map_folders;
 pub mod page;
 pub mod random_map_page;
 mod state;
 mod statics;
-pub(crate) use statics::SkirmishStatics;
+pub use statics::SkirmishStatics;
 
 pub use layout::{
     AdvancedField, CHOOSE_MAP_AUTHOR, CHOOSE_MAP_TITLE_KEY,
@@ -32,8 +33,9 @@ pub use layout::{
 };
 // RA2 HD fork, phase 2: the wide pages down to just past 4:3.
 pub use layout::{fits_large_map, fits_wide_pages};
-pub(crate) use state::CountryMenuCatalog;
-pub(crate) use state::status_help_key_for_hover_with_catalog;
+pub use state::CountryMenuCatalog;
+pub use state::status_help_key_for_hover_with_catalog;
+pub use state::BotChoices;
 pub use state::{
     ADVANCED_RANGE, AcceptOutcome, CUSTOM_PRESET_SLOTS, ChooseMapContext, ChooseMapHoverTarget,
     ChooseMapModalState, ChooseMapPrompt, ChooseMapPromptAnswer, ChooseMapPromptButton,
@@ -62,4 +64,5 @@ pub use state::{
 };
 
 pub mod game_options;
-pub(crate) use state::saved_seed_browser;
+pub mod superweapons;
+pub use state::saved_seed_browser;

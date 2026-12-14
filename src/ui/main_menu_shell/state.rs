@@ -13,26 +13,24 @@ pub const MAIN_MENU_DIALOG: DialogResourceId = DialogResourceId(0x00E2);
 
 /// Browser launchers select the edition outside the engine, and Android
 /// cannot restart itself through the desktop restart path.
-pub(crate) const HAS_EDITION_SWITCH: bool = !cfg!(any(
+pub const HAS_EDITION_SWITCH: bool = !cfg!(any(
     target_os = "android",
     all(target_arch = "wasm32", target_os = "unknown")
 ));
 /// Whether the main menu offers the edition switch: where the platform can
 /// restart, but not in the RA2HD app, whose edition picker is the only way
 /// to change it (RA2 HD fork, phase 2; `util::ra2hd_app`).
-pub(crate) fn has_edition_switch() -> bool {
+pub fn has_edition_switch() -> bool {
     HAS_EDITION_SWITCH && !crate::util::ra2hd_app::running()
 }
 /// VERA-only id, outside the retail controls on this dialog.
 pub(super) const SWITCH_EDITION: u16 = 0x7FA0;
-pub(super) const REPLAYS: u16 = 0x7FA1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MainMenuControlId {
     SinglePlayer0x683,
     WwOnline0x684,
     Network0x578,
-    Replays,
     MoviesAndCredits0x686,
     Options0x55c,
     SwitchEdition,
@@ -47,7 +45,6 @@ impl MainMenuControlId {
             Self::SinglePlayer0x683 => 0x0683,
             Self::WwOnline0x684 => 0x0684,
             Self::Network0x578 => 0x0578,
-            Self::Replays => REPLAYS,
             Self::MoviesAndCredits0x686 => 0x0686,
             Self::Options0x55c => 0x055C,
             Self::SwitchEdition => SWITCH_EDITION,
@@ -61,7 +58,6 @@ impl MainMenuControlId {
             0x0683 => Self::SinglePlayer0x683,
             0x0684 => Self::WwOnline0x684,
             0x0578 => Self::Network0x578,
-            REPLAYS => Self::Replays,
             0x0686 => Self::MoviesAndCredits0x686,
             0x055C => Self::Options0x55c,
             SWITCH_EDITION if has_edition_switch() => Self::SwitchEdition,
@@ -77,7 +73,6 @@ pub enum MainMenuShellAction {
     SinglePlayer,
     WwOnline,
     Network,
-    Replays,
     MoviesAndCredits,
     Options,
     SwitchEdition,
@@ -87,7 +82,7 @@ pub enum MainMenuShellAction {
 #[derive(Debug, Clone, Default)]
 pub struct MainMenuShellState {
     /// Process-wide like `0x00A8F7B8`: a new 0xE2 keeps the typed letters.
-    pub(crate) typed_codes: super::MainMenuTypedCodes,
+    pub typed_codes: super::MainMenuTypedCodes,
 }
 
 /// The 0xE2 button held down, read from the controller's live 0xE2 instance.
@@ -112,7 +107,6 @@ pub fn action_for_control(id: MainMenuControlId) -> MainMenuShellAction {
         MainMenuControlId::SinglePlayer0x683 => MainMenuShellAction::SinglePlayer,
         MainMenuControlId::WwOnline0x684 => MainMenuShellAction::WwOnline,
         MainMenuControlId::Network0x578 => MainMenuShellAction::Network,
-        MainMenuControlId::Replays => MainMenuShellAction::Replays,
         MainMenuControlId::MoviesAndCredits0x686 => MainMenuShellAction::MoviesAndCredits,
         MainMenuControlId::Options0x55c => MainMenuShellAction::Options,
         MainMenuControlId::SwitchEdition => MainMenuShellAction::SwitchEdition,
@@ -122,9 +116,7 @@ pub fn action_for_control(id: MainMenuControlId) -> MainMenuShellAction {
 
 pub fn return_code_for_action(action: MainMenuShellAction) -> Option<i32> {
     match action {
-        MainMenuShellAction::None
-        | MainMenuShellAction::SwitchEdition
-        | MainMenuShellAction::Replays => None,
+        MainMenuShellAction::None | MainMenuShellAction::SwitchEdition => None,
         MainMenuShellAction::SinglePlayer => Some(1),
         MainMenuShellAction::WwOnline => Some(2),
         MainMenuShellAction::Network => Some(3),

@@ -241,7 +241,7 @@ pub(super) fn row_scene_with(input: &Value, edit: impl FnOnce(&mut String, &mut 
         grid.recalculate_runtime_cell(s.sim.map.resolved_terrain.as_mut().unwrap(), registry, at);
     }
     let frame = s.sim.session.binary_frame();
-    *s.sim.ore_growth_state = OreGrowthState::new(33, 33);
+    s.sim.ore_growth_state = OreGrowthState::new(33, 33);
     s.sim
         .ore_growth_state
         .reset_native_tiberium_classes_for_rect((16, 16), 4, frame);
@@ -263,7 +263,7 @@ pub(super) fn row_scene_with(input: &Value, edit: impl FnOnce(&mut String, &mut 
     s.sim.substrate.update_miner(s.miner, |record| {
         record.set_harvesting_for_test(input["harvesting"] == true);
     });
-    *s.sim.scenario_rng = SimRng::new(input["seed"].as_u64().unwrap_or(1));
+    s.sim.scenario_rng = SimRng::new(input["seed"].as_u64().unwrap_or(1));
     if let Some(owned) = input["owned_by_current_house"].as_bool() {
         s.sim.session.set_game_mode(
             crate::sim::scenario_session::ScenarioGameMode::from_game_mode(
@@ -280,7 +280,7 @@ pub(super) fn row_scene_with(input: &Value, edit: impl FnOnce(&mut String, &mut 
             .seldom
             .discovery
             .set_owned_by_current_house_for_test(owned);
-        *s.sim.fog = crate::sim::vision::FogState::new(33, 33);
+        s.sim.fog = crate::sim::vision::FogState::new(33, 33);
         s.sim.fog.reveal_cells_for_owner(
             current,
             input["mapped"].as_array().into_iter().flatten().map(cell),
@@ -377,7 +377,7 @@ pub(super) fn compare_state(s: &Scene, row: &Value, context: &str) {
         Some(other) => panic!("{context}: archive {other:?}"),
     };
     assert_eq!(archive, native["archive"], "{context}: ArchiveTarget");
-    let stage = entity.native_stage();
+    let stage = s.sim.substrate.entities.stage(entity.stable_id()).unwrap();
     assert_eq!(
         serde_json::json!([
             stage.value(),
@@ -389,13 +389,17 @@ pub(super) fn compare_state(s: &Scene, row: &Value, context: &str) {
         "{context}: StageClass"
     );
     assert_eq!(
-        u64::from(entity.miner().is_some_and(|miner| miner.harvesting())),
+        u64::from(
+            s.sim
+                .miner_of(entity)
+                .is_some_and(|miner| miner.harvesting())
+        ),
         native["harvesting"].as_u64().unwrap(),
         "{context}: Unit+0x6D2"
     );
     let count = |slot| {
-        entity
-            .miner()
+        s.sim
+            .miner_of(entity)
             .into_iter()
             .flat_map(|miner| miner.cargo())
             .filter(|bale| usize::from(bale.tiberium_type.0) == slot)
@@ -496,6 +500,7 @@ fn scan_for_tiberium_matches_the_original_ring_scan() {
             &s.sim.substrate.occupancy,
             &s.sim.substrate.raw_cell_occupation,
             &s.sim.substrate.entities,
+            &s.sim.substrate.slave_managers,
             &s.sim.interner,
             &s.sim.terrain_objects,
             &s.sim.session,
@@ -503,12 +508,13 @@ fn scan_for_tiberium_matches_the_original_ring_scan() {
             &s.sim.object_placement_scope,
             &s.sim.fog,
             &s.sim.house_alliances,
-            &s.sim.team_script_vm,
+            &*s.sim.team_script_vm,
             &s.sim.houses,
             &s.sim.map,
             &s.sim.ares_firestorm,
             &s.rules,
             Some(registry()),
+            crate::sim::miner::ore_scan::HarvestField::Ore,
             s.miner,
             input["range"].as_i64().unwrap() as i32,
         )
@@ -566,6 +572,7 @@ fn harvest_ore_tick_matches_the_original_tick() {
             &s.rules,
             Some(registry()),
             s.miner,
+            &crate::sim::world::gated::DebugTools::default(),
         );
         assert_eq!(
             u64::from(ok),
@@ -574,6 +581,113 @@ fn harvest_ore_tick_matches_the_original_tick() {
         );
         compare_state(&s, row, &context);
     }
+}
+
+/// Infinite Ore fills the hold from a live cell without lowering its density,
+/// and a density-0 cell still yields nothing because the ordinary path clears
+/// it without a bale.
+#[test]
+fn infinite_ore_fills_the_hold_without_lowering_the_cell() {
+    use crate::sim::cheats::CheatFlags;
+    let corpus = corpus();
+    let mut tools = crate::sim::world::gated::DebugTools::default();
+    tools.set_cheat_flags_for_test(CheatFlags {
+        infinite_ore: true,
+        ..Default::default()
+    });
+    let mut harvested = None;
+    for (row, context) in rows(&corpus, "ore_tick") {
+        let mut s = row_scene(&row["input"]);
+        let id = s.miner;
+        let Some(entity) = s.sim.substrate.entities.get(id) else {
+            continue;
+        };
+        let cell = (entity.position.rx(), entity.position.ry());
+        let density = {
+            let Some(grid) = s.sim.map.overlay_grid.as_ref() else {
+                continue;
+            };
+            match crate::sim::tiberium::tiberium_cell_view(
+                grid,
+                registry(),
+                &s.rules.tiberium_types,
+                cell,
+            ) {
+                Ok(Some(view)) if view.overlay_data > 0 => view.overlay_data,
+                _ => continue,
+            }
+        };
+        let before = s.sim.miner(id).unwrap().cargo().len();
+        let ok = crate::sim::miner::miner_system::harvest_ore_tick_for_test(
+            &mut s.sim.substrate,
+            &s.sim.interner,
+            &s.sim.terrain_objects,
+            &s.sim.ore_growth_config,
+            &mut s.sim.ore_growth_state,
+            &s.sim.session,
+            &mut s.sim.scenario_rng,
+            &mut s.sim.map.resolved_terrain,
+            &mut s.sim.map.overlay_grid,
+            &mut s.sim.dirty_cells,
+            &s.rules,
+            Some(registry()),
+            id,
+            &tools,
+        );
+        if !ok {
+            continue;
+        }
+        assert_eq!(
+            s.sim.miner(id).unwrap().cargo().len(),
+            before + 1,
+            "{context}: one bale"
+        );
+        let after = {
+            let grid = s.sim.map.overlay_grid.as_ref().unwrap();
+            crate::sim::tiberium::tiberium_cell_view(
+                grid,
+                registry(),
+                &s.rules.tiberium_types,
+                cell,
+            )
+            .unwrap()
+            .unwrap()
+        };
+        assert_eq!(after.overlay_data, density, "{context}: density unchanged");
+
+        let mut zero = row_scene(&row["input"]);
+        zero.sim
+            .map
+            .overlay_grid
+            .as_mut()
+            .unwrap()
+            .set_overlay_data(cell.0, cell.1, 0);
+        let before = zero.sim.miner(id).unwrap().cargo().len();
+        let ok = crate::sim::miner::miner_system::harvest_ore_tick_for_test(
+            &mut zero.sim.substrate,
+            &zero.sim.interner,
+            &zero.sim.terrain_objects,
+            &zero.sim.ore_growth_config,
+            &mut zero.sim.ore_growth_state,
+            &zero.sim.session,
+            &mut zero.sim.scenario_rng,
+            &mut zero.sim.map.resolved_terrain,
+            &mut zero.sim.map.overlay_grid,
+            &mut zero.sim.dirty_cells,
+            &zero.rules,
+            Some(registry()),
+            id,
+            &tools,
+        );
+        assert!(!ok, "{context}: an empty cell yields no bale");
+        assert_eq!(zero.sim.miner(id).unwrap().cargo().len(), before);
+        harvested = Some(context);
+        break;
+    }
+    assert!(
+        harvested.is_some(),
+        "no ore_tick row harvested under infinite ore"
+    );
 }
 
 #[test]
@@ -620,8 +734,8 @@ fn replay_harvest(s: &mut Scene, row: &Value, context: &str) {
         },
     )
     .unwrap();
-    let entity = s.sim.substrate.entities.get(s.miner).unwrap();
-    let timer = entity.mission.dispatch_timer();
+    let (entity, hot) = s.sim.substrate.entities.get_with_hot(s.miner).unwrap();
+    let timer = hot.mission().dispatch_timer();
     assert_eq!(
         timer.start_frame(),
         frame as i32,
@@ -632,7 +746,9 @@ fn replay_harvest(s: &mut Scene, row: &Value, context: &str) {
         row["delay"].as_i64().unwrap(),
         "{context}: delay"
     );
-    let status = entity.miner_state().map(MinerState::cursor);
+    let status = entity
+        .miner_state(s.sim.miner_of(entity), hot.mission())
+        .map(MinerState::cursor);
     assert_eq!(
         status.map(u64::from),
         row["state"]["miner_status"].as_u64(),
@@ -684,7 +800,7 @@ fn campaign_player_scan_rejects_unexplored_ore() {
         .seldom
         .discovery
         .set_owned_by_current_house_for_test(true);
-    *scene.sim.fog = crate::sim::vision::FogState::new(33, 33);
+    scene.sim.fog = crate::sim::vision::FogState::new(33, 33);
     assert!(crate::sim::vision::cell_is_shrouded(
         &scene.sim.fog,
         &crate::map::resolved_terrain::NativeCellQuery::canonical(
@@ -700,6 +816,7 @@ fn campaign_player_scan_rejects_unexplored_ore() {
             &scene.sim.substrate.occupancy,
             &scene.sim.substrate.raw_cell_occupation,
             &scene.sim.substrate.entities,
+            &scene.sim.substrate.slave_managers,
             &scene.sim.interner,
             &scene.sim.terrain_objects,
             &scene.sim.session,
@@ -707,12 +824,13 @@ fn campaign_player_scan_rejects_unexplored_ore() {
             &scene.sim.object_placement_scope,
             &scene.sim.fog,
             &scene.sim.house_alliances,
-            &scene.sim.team_script_vm,
+            &*scene.sim.team_script_vm,
             &scene.sim.houses,
             &scene.sim.map,
             &scene.sim.ares_firestorm,
             &scene.rules,
             Some(registry()),
+            crate::sim::miner::ore_scan::HarvestField::Ore,
             scene.miner,
             6,
         )

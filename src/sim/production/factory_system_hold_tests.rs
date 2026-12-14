@@ -162,7 +162,7 @@ impl PaidHead {
             {
                 break;
             }
-            let session = &mut *sim.session;
+            let session = &mut sim.session;
             session.set_binary_frame_for_test(session.binary_frame().wrapping_add(1));
             production::step_factories(
                 &mut sim.production,
@@ -184,11 +184,11 @@ impl PaidHead {
         let type_id = sim.interner.get("E2").unwrap();
         // All fixture constructors/payments precede this recorded boundary.
         // Streams are installed once and retained through every measured phase.
-        *sim.main_rng =
+        sim.main_rng =
             SimRng::from_native_state_hex_for_test(row["rng_before"]["main"].as_str().unwrap());
-        *sim.scenario_rng =
+        sim.scenario_rng =
             SimRng::from_native_state_hex_for_test(row["rng_before"]["scenario"].as_str().unwrap());
-        *sim.mapgen_rng =
+        sim.mapgen_rng =
             SimRng::from_native_state_hex_for_test(row["rng_before"]["mapgen"].as_str().unwrap());
         Some(Self {
             runtime,
@@ -481,14 +481,14 @@ impl PaidHead {
             // +278-before+270 is an explicitly supplied initial native prior.
             // From the real notice onward, compare the represented owner state.
             if self.notice_executed {
-                let target = sim.entities().get(self.target).unwrap();
+                let (target, target_status) = sim.entities().get_with_status(self.target).unwrap();
                 assert_eq!(
                     target.building_online(),
                     phase["after"]["building_online"].as_bool().unwrap(),
                     "{label} online"
                 );
                 assert_eq!(
-                    target.is_warped_out(),
+                    target_status.is_warped_out(),
                     phase["after"]["building_warped"].as_bool().unwrap(),
                     "{label} warped"
                 );
@@ -498,7 +498,7 @@ impl PaidHead {
                     "{label} head"
                 );
                 assert_eq!(
-                    target.lifecycle.in_limbo(),
+                    target_status.in_limbo(),
                     phase["after"]["building_limbo"].as_bool().unwrap(),
                     "{label} target Limbo"
                 );

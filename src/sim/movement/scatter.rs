@@ -49,7 +49,7 @@ use crate::sim::pathfinding::PathGrid;
 use crate::sim::pathfinding::zone_map::ZoneGrid;
 use crate::sim::rng::SimRng;
 use crate::sim::scenario_session::ScenarioSession;
-use crate::sim::team_script_vm::TeamScriptVm;
+use crate::sim::teams::TeamRoster;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::vision::FogState;
 use crate::sim::voxel_anim::VoxelAnimStore;
@@ -57,31 +57,15 @@ use crate::sim::world::CallFollowUps;
 use crate::sim::world::gated::DebugTools;
 use crate::sim::world::owner_is_human;
 
-/// The two flags every Scatter call passes after its coordinate, under
-/// Westwood's names.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct ScatterFlags {
-    /// Second argument: overrides the current mission's MissionControl
-    /// `Scatter=` (Unit `0x00743AD8..0x00743AEA`). Infantry drops it while
-    /// its locomotor is moving (`0x0051D172`).
-    pub(super) forced: bool,
-    /// Third argument: a Unit with a NavCom scatters only with it
-    /// (`0x00743B1D..0x00743B2D`). Infantry reads it in its deploy arm and
-    /// its human-owner gate. `Scatter_Objects` passes its dispatch-all byte
-    /// here.
-    pub(super) no_kidding: bool,
-}
-
-impl ScatterFlags {
-    pub(crate) const fn new(forced: bool, no_kidding: bool) -> Self {
-        Self { forced, no_kidding }
-    }
-}
+pub use vera20k_sim_world::sim::movement::state::ScatterFlags;
 
 /// The current mission's MissionControl `Scatter=` (`0x005B3A00`, `+9`). No
 /// mission (-1) reads it set.
-pub(super) fn mission_permits_scatter(entity: &GameEntity, rules: &RuleSet) -> bool {
-    crate::sim::mission::control::current_control(rules, &entity.mission)
+pub(super) fn mission_permits_scatter(
+    mission: crate::sim::mission::MissionCom,
+    rules: &RuleSet,
+) -> bool {
+    crate::sim::mission::control::current_control(rules, &mission)
         .is_none_or(|entry| entry.scatter)
 }
 
@@ -102,6 +86,8 @@ pub(super) fn mission_permits_scatter(entity: &GameEntity, rules: &RuleSet) -> b
 pub(super) fn unit_scatter_admitted(
     interner: &StringInterner,
     unit: &GameEntity,
+    mission: crate::sim::mission::MissionCom,
+    body_facing: super::FacingClass,
     flags: ScatterFlags,
     rules: &RuleSet,
     binary_frame: u32,
@@ -110,7 +96,7 @@ pub(super) fn unit_scatter_admitted(
     if rules.ares_form() && unit.driver_killed() {
         return false;
     }
-    if matches!(unit.mission.effective().raw(), 0 | 6 | 16)
+    if matches!(mission.effective().raw(), 0 | 6 | 16)
         || interner
             .object_type_in_category(
                 unit.type_ref(),
@@ -125,8 +111,8 @@ pub(super) fn unit_scatter_admitted(
         return false;
     };
     locomotor.active_kind() != LocomotorKind::Teleport
-        && (flags.forced || mission_permits_scatter(unit, rules))
-        && !unit.body_facing.is_rotating(binary_frame)
+        && (flags.forced || mission_permits_scatter(mission, rules))
+        && !body_facing.is_rotating(binary_frame)
         && (flags.no_kidding || unit.navigation.nav_com().is_none())
         && !unit.is_deployed()
         && locomotor.is_powered()
@@ -265,6 +251,8 @@ pub(crate) enum DamageRetaliation {
 /// draws RNG or writes state.
 fn receive_damage_scatter_admitted(
     entity: &GameEntity,
+    mission: crate::sim::mission::MissionCom,
+    has_target: bool,
     retaliation: DamageRetaliation,
     human: bool,
     rules: &RuleSet,
@@ -278,14 +266,14 @@ fn receive_damage_scatter_admitted(
     }
     let refused = retaliation == DamageRetaliation::Refused;
     if refused
-        && (!mission_permits_scatter(entity, rules)
+        && (!mission_permits_scatter(mission, rules)
             || entity.seldom.tether.partner().is_some()
             || super::motion_query::is_moving(entity)
                 .ok_or("damage Scatter requires an active locomotor Is_Moving")?)
     {
         return Ok(false);
     }
-    if entity.attack_target.target().is_some() || entity.navigation.nav_com().is_some() {
+    if has_target || entity.navigation.nav_com().is_some() {
         return Ok(false);
     }
     if refused {
@@ -329,7 +317,7 @@ pub(crate) fn receive_damage_scatter(
     retaliation: DamageRetaliation,
     rules: &RuleSet,
 ) -> Result<(), String> {
-    let Some(entity) = entities.get(id) else {
+    let Some((entity, hot)) = entities.get_with_hot(id) else {
         return Ok(());
     };
     // A Foot whose type the rules do not resolve owns no locomotor;
@@ -339,7 +327,16 @@ pub(crate) fn receive_damage_scatter(
         return Ok(());
     }
     let human = owner_is_human(session, houses, entity.owner());
-    if !receive_damage_scatter_admitted(entity, retaliation, human, rules, interner)? {
+    let has_target = hot.attack_target().target().is_some();
+    if !receive_damage_scatter_admitted(
+        entity,
+        hot.mission(),
+        has_target,
+        retaliation,
+        human,
+        rules,
+        interner,
+    )? {
         return Ok(());
     }
     call_follow_ups.scatter(id, None, RECEIVE_DAMAGE_SCATTER_FLAGS);
@@ -365,10 +362,12 @@ pub(crate) fn foot_idle_scatter(
     if binary_frame & 0x3F != 0x3F {
         return;
     }
-    let (Some(entity), Some(terrain)) = (entities.get(id), resolved_terrain) else {
+    let (Some((entity, status)), Some(terrain)) =
+        (entities.get_with_status(id), resolved_terrain)
+    else {
         return;
     };
-    if !entity.category().is_foot() || entity.navigation.nav_com().is_some() || entity.on_bridge() {
+    if !entity.category().is_foot() || entity.navigation.nav_com().is_some() || status.on_bridge() {
         return;
     }
     let cells = crate::map::resolved_terrain::NativeCellQuery::canonical(terrain);
@@ -376,7 +375,7 @@ pub(crate) fn foot_idle_scatter(
     let cell = super::ground_pose::query_object_cell(&cells, location);
     if cells.ground_fields(cell).1 != 0
         || !super::ground_pose::terrain_projection_differs(&cells, [location.x, location.y])
-        || super::air_movement::current_fly_height(entity, Some(terrain)) != 0
+        || super::air_movement::current_fly_height(entity, status.on_bridge(), Some(terrain)) != 0
     {
         return;
     }
@@ -390,7 +389,7 @@ impl Simulation {
     /// Answers whether an Infantry receiver's immediate Process changed bridge
     /// state. Missing map state leaves the receiver where it stands; malformed
     /// live class state is an error.
-    pub(crate) fn scatter(
+    pub fn scatter(
         &mut self,
         id: u64,
         source: Option<DriveCoord>,
@@ -399,9 +398,10 @@ impl Simulation {
         registry: Option<&OverlayTypeRegistry>,
         frame_effects: &mut FrameEffects<'_>,
     ) -> Result<bool, String> {
-        let Some(entity) = self.substrate.entities.get(id) else {
+        let Some((entity, hot)) = self.substrate.entities.get_with_hot(id) else {
             return Ok(false);
         };
+        let mission = hot.mission();
         let source = source.filter(|coord| *coord != super::foot_coordinate::NULL_COORD);
         match (entity.category(), source) {
             (EntityCategory::Unit, None) => {
@@ -433,6 +433,8 @@ impl Simulation {
                     &self.substrate.occupancy,
                     &self.substrate.raw_cell_occupation,
                     &mut self.substrate.entities,
+                    &self.substrate.miners,
+                    &mut self.substrate.slave_managers,
                     &mut self.substrate.call_follow_ups,
                     &self.interner,
                     &self.terrain_objects,
@@ -441,7 +443,7 @@ impl Simulation {
                     &mut self.scenario_rng,
                     &self.fog,
                     &self.house_alliances,
-                    &self.team_script_vm,
+                    &*self.team_script_vm,
                     &self.houses,
                     self.map.resolved_terrain.as_ref(),
                     self.map.overlay_grid.as_ref(),
@@ -470,7 +472,7 @@ impl Simulation {
                 Ok(false)
             }
             (EntityCategory::Aircraft, _) => {
-                if mission_permits_scatter(entity, rules) {
+                if mission_permits_scatter(mission, rules) {
                     crate::sim::aircraft::enter_idle_mode_for(self, id, rules, frame_effects);
                 }
                 Ok(false)
@@ -505,10 +507,18 @@ fn unit_scatter_null(
     flags: ScatterFlags,
     rules: &RuleSet,
 ) {
-    let Some(unit) = entities.get(id) else {
+    let Some((unit, hot)) = entities.get_with_hot(id) else {
         return;
     };
-    if !unit_scatter_admitted(interner, unit, flags, rules, binary_frame) {
+    if !unit_scatter_admitted(
+        interner,
+        unit,
+        hot.mission(),
+        hot.body_facing(),
+        flags,
+        rules,
+        binary_frame,
+    ) {
         return;
     }
     if let Some(cell) = scatter_nearby_cell(
@@ -543,7 +553,7 @@ fn unit_scatter_null(
 /// order it refuses:
 /// - the current mission's MissionControl `Paralyzed=` (`+7`,
 ///   `0x00743CA7`; no mission reads it clear);
-/// - a harvester docked for unload (`+0x6D1`, `miner.unload_active`,
+/// - a harvester docked for unload (`miner.unload_active`,
 ///   `0x00743CD7`);
 /// - a NavCom (`+0x5A4`) with the turret rotation latch (`+0x6AF`,
 ///   `0x00743CFD`); a NavCom without no-kidding was refused before;
@@ -563,6 +573,8 @@ pub(super) fn unit_scatter_from(
     occupancy: &OccupancyGrid,
     raw_occupation: &RawCellOccupationGrid,
     entities: &mut EntityStore,
+    miners: &crate::sim::miner::MinerStore,
+    slave_managers: &crate::sim::slave_manager::SlaveManagerStore,
     call_follow_ups: &mut CallFollowUps,
     interner: &StringInterner,
     terrain_objects: &TerrainObjectStore,
@@ -571,7 +583,7 @@ pub(super) fn unit_scatter_from(
     rng: &mut SimRng,
     fog: &FogState,
     alliances: &HouseAlliances,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &crate::sim::houses::Houses,
     terrain: Option<&ResolvedTerrainGrid>,
     overlays: Option<&OverlayGrid>,
@@ -581,19 +593,31 @@ pub(super) fn unit_scatter_from(
     flags: ScatterFlags,
     rules: &RuleSet,
 ) -> Result<(), String> {
-    let Some(unit) = entities.get(id) else {
+    let Some((unit_slot, unit)) = entities.get_in_hot_slot(id) else {
         return Ok(());
     };
-    if !unit_scatter_admitted(interner, unit, flags, rules, session.binary_frame())
-        || crate::sim::mission::control::current_control(rules, &unit.mission)
-            .is_some_and(|entry| entry.paralyzed)
-        || unit.miner().is_some_and(|miner| miner.unload_active())
-        || (unit.navigation.nav_com().is_some() && unit.turret_rotation_latch.is_set())
+    let turret_latched = entities.turret_rotation_latch_at(unit_slot).is_set();
+    let unit_mission = entities.mission_at(unit_slot);
+    if !unit_scatter_admitted(
+        interner,
+        unit,
+        unit_mission,
+        entities.body_facing_at(unit_slot),
+        flags,
+        rules,
+        session.binary_frame(),
+    ) || crate::sim::mission::control::current_control(rules, &unit_mission)
+        .is_some_and(|entry| entry.paralyzed)
+        || miners.get(id).is_some_and(|miner| miner.unload_active())
+        || (unit.navigation.nav_com().is_some() && turret_latched)
     {
         return Ok(());
     }
-    if crate::sim::combat::target_present(unit.attack_target.target(), &*entities, terrain_objects)
-        && !flags.forced
+    if crate::sim::combat::target_present(
+        entities.attack_target_at(unit_slot).target(),
+        &*entities,
+        terrain_objects,
+    ) && !flags.forced
         && rng.next_range_u32_inclusive(1, 4) != 1
     {
         return Ok(());
@@ -611,6 +635,7 @@ pub(super) fn unit_scatter_from(
         occupancy,
         raw_occupation,
         &*entities,
+        slave_managers,
         interner,
         terrain_objects,
         session,
@@ -629,9 +654,10 @@ pub(super) fn unit_scatter_from(
     else {
         return Ok(());
     };
-    if let Some(unit) = entities.get_mut(id) {
+    if let Some((unit, mut hot)) = entities.hot_slot_mut(id) {
         crate::sim::mission::authority::queue_entity_mission_deferred(
             unit,
+            hot.mission_mut(),
             crate::sim::mission::MissionId::from_known(crate::sim::mission::MissionType::Move),
         );
     }
@@ -665,9 +691,9 @@ pub(super) fn scatter_nearby_cell(
     id: u64,
     rules: &RuleSet,
 ) -> Option<(u16, u16)> {
-    let entity = entities.get(id)?;
+    let (entity, status) = entities.get_with_status(id)?;
     let object = interner.object_type(entity.type_ref(), rules)?;
-    let on_bridge = entity.on_bridge();
+    let on_bridge = status.on_bridge();
     let seed = foot_navigation_coordinate(entities, terrain, id).ok()?;
     let seed = (
         i32::from((seed.x / 256) as i16),
@@ -756,10 +782,14 @@ pub(crate) fn scatter_target_cell_from(
     target: crate::sim::combat::TargetKind,
     rules: &RuleSet,
 ) {
-    let Some(actor) = entities.get(firer) else {
+    let Some((actor, status)) = entities.get_with_status(firer) else {
         return;
     };
-    let source = super::ground_pose::object_location(actor, resolved_terrain.as_ref());
+    let source = super::ground_pose::object_location(
+        actor,
+        status.on_bridge(),
+        resolved_terrain.as_ref(),
+    );
     let cells = resolved_terrain
         .as_ref()
         .map(crate::map::resolved_terrain::NativeCellQuery::canonical);

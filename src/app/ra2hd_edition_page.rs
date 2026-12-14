@@ -59,7 +59,7 @@ struct Composed {
 
 /// The page's state: open from startup until a pick.
 #[derive(Default)]
-pub(crate) struct EditionPage {
+pub struct EditionPage {
     open: bool,
     /// The main menu has drawn the page: it takes the pointer and the keys.
     shown: bool,
@@ -78,7 +78,7 @@ impl EditionPage {
     /// The page a launch starts with: open in the RA2HD app's edition
     /// picker (owner, 2026-12-05), but not in a capture unless
     /// `VERA20K_RA2HD_EDITION_PAGE=1`.
-    pub(crate) fn at_startup(capture: bool) -> Self {
+    pub fn at_startup(capture: bool) -> Self {
         let forced = std::env::var_os("VERA20K_RA2HD_EDITION_PAGE").is_some_and(|v| v == "1");
         let open = forced || (crate::util::ra2hd_app::picks() && !capture);
         if open {
@@ -90,7 +90,7 @@ impl EditionPage {
         }
     }
 
-    pub(crate) fn is_open(&self) -> bool {
+    pub fn is_open(&self) -> bool {
         self.open
     }
 }
@@ -499,7 +499,7 @@ fn read_covers() -> [Option<image::RgbaImage>; 2] {
 }
 
 /// What the page made of a window event.
-pub(crate) enum PageEvent {
+pub enum PageEvent {
     /// Not the page's: the event goes on to the menu.
     Passed,
     /// The page took it.
@@ -514,7 +514,7 @@ impl EditionPage {
     /// Ready the open page for a `width` x `height` frame: compose it again
     /// when the size or the language changed. False when there is nothing
     /// to draw.
-    pub(crate) fn prepare(
+    pub fn prepare(
         &mut self,
         renderer: &crate::app::renderer_state::RendererState,
         strings: &crate::app::strings::Strings,
@@ -566,7 +566,7 @@ impl EditionPage {
 
     /// The prepared page's draws: the page over the whole screen, then the
     /// gold frame round the card under the pointer (or the focused one).
-    pub(crate) fn draws(&self) -> Option<[crate::app::frontend::shell_pass::TexturedDraw<'_>; 2]> {
+    pub fn draws(&self) -> Option<[crate::app::frontend::shell_pass::TexturedDraw<'_>; 2]> {
         use crate::app::frontend::shell_pass::TexturedDraw;
         let (Some(composed), Some(highlight)) = (self.composed.as_ref(), self.highlight.as_ref())
         else {
@@ -632,7 +632,7 @@ impl EditionPage {
     }
 
     /// Give the open, shown page `event`; `ra2_mode` is the edition in use.
-    pub(crate) fn window_event(&mut self, event: &WindowEvent, ra2_mode: bool) -> PageEvent {
+    pub fn window_event(&mut self, event: &WindowEvent, ra2_mode: bool) -> PageEvent {
         if !self.open || !self.shown {
             return PageEvent::Passed;
         }
@@ -689,7 +689,7 @@ impl EditionPage {
     /// Close the page on a pick of `ra2`. True when the app must start
     /// again in it: always in the RA2HD app's edition picker, else when it
     /// is not the edition in use (`ra2_mode`).
-    pub(crate) fn close_for_edition(&mut self, ra2: bool, ra2_mode: bool) -> bool {
+    pub fn close_for_edition(&mut self, ra2: bool, ra2_mode: bool) -> bool {
         self.open = false;
         self.composed = None;
         if ra2 == ra2_mode && !crate::util::ra2hd_app::picks() {
@@ -704,7 +704,7 @@ impl EditionPage {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, tests_app_leaf))]
 mod ra2hd_edition_page_tests {
     use super::*;
 

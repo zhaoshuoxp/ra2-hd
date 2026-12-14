@@ -50,7 +50,7 @@ pub(super) fn spawn_rule_backed_unit(
     let type_ref = interner.intern(type_id);
     let obj = rules.object(type_id).expect("object type");
     let health = obj.strength;
-    let mut entity = GameEntity::new_at_frame_zero_for_test(
+    let (mut entity, hot) = GameEntity::new_at_frame_zero_for_test(
         sid,
         20,
         20,
@@ -65,21 +65,24 @@ pub(super) fn spawn_rule_backed_unit(
         true,
     );
     entity.locomotor = Some(LocomotorState::from_object_type(obj, binary_frame));
-    entity.mover_facts.set_regular_crusher_for_test(obj.crusher);
-    entity
-        .mover_facts
-        .set_drive_accelerates_for_test(obj.accelerates);
-    entity
-        .mover_facts
-        .set_omni_crusher_for_test(obj.omni_crusher);
     // A directly-inserted GameEntity keeps the constructed `in_limbo`
     // byte; production spawns clear it through Reveal. Order admission
     // reads that byte, so the fixture must model a revealed object.
-    entity.lifecycle.set_in_limbo_for_test(false);
-    entities.insert(entity);
+    let id = entity.stable_id();
+    entities.insert_pair((entity, hot));
+    entities
+        .status_mut_for_test(id)
+        .unwrap()
+        .lifecycle_mut_for_test()
+        .set_in_limbo_for_test(false);
+    let facts = entities.mover_facts_mut_for_test(id).unwrap();
+    facts.set_regular_crusher_for_test(obj.crusher);
+    facts.set_drive_accelerates_for_test(obj.accelerates);
+    facts.set_omni_crusher_for_test(obj.omni_crusher);
 }
 
-/// NPExt item 15: ext173 (`0x5F6C5C -> 0xC2D1DB`, `WhatAmI==2`,
+/// VERA improvement (`[General] UnselectableSpawnedAircraft=`, default true)
+/// and NPExt item 15: ext173 (`0x5F6C5C -> 0xC2D1DB`, `WhatAmI==2`,
 /// `[type+0xD54]`) refuses a `Spawned=yes` Aircraft. Stock's
 /// `ObjectClass::CanBeSelected` (0x005F6C30) reads only `Selectable=`.
 #[test]
@@ -96,18 +99,33 @@ fn npatch_hides_a_spawned_aircraft_from_selection() {
     let mut spawned = GameEntity::test_default(101, "HORNET", "Test", 20, 5);
     spawned.set_type_ref_for_test(hornet);
     spawned.set_category_for_test(EntityCategory::Aircraft);
-    spawned.lifecycle.set_in_limbo_for_test(false);
     sim.substrate.entities.insert(spawned);
+    sim.substrate
+        .entities
+        .status_mut_for_test(101)
+        .unwrap()
+        .lifecycle_mut_for_test()
+        .set_in_limbo_for_test(false);
     let mut ordinary = GameEntity::test_default(102, "NORMAL", "Test", 20, 5);
     ordinary.set_type_ref_for_test(normal);
     ordinary.set_category_for_test(EntityCategory::Aircraft);
-    ordinary.lifecycle.set_in_limbo_for_test(false);
     sim.substrate.entities.insert(ordinary);
+    sim.substrate
+        .entities
+        .status_mut_for_test(102)
+        .unwrap()
+        .lifecycle_mut_for_test()
+        .set_in_limbo_for_test(false);
     let mut spawned_vehicle = GameEntity::test_default(103, "HORNET", "Test", 20, 5);
     spawned_vehicle.set_type_ref_for_test(hornet);
     spawned_vehicle.set_category_for_test(EntityCategory::Unit);
-    spawned_vehicle.lifecycle.set_in_limbo_for_test(false);
     sim.substrate.entities.insert(spawned_vehicle);
+    sim.substrate
+        .entities
+        .status_mut_for_test(103)
+        .unwrap()
+        .lifecycle_mut_for_test()
+        .set_in_limbo_for_test(false);
 
     let selectable = |rules: &RuleSet, stable_id| {
         object_is_selectable(
@@ -121,17 +139,34 @@ fn npatch_hides_a_spawned_aircraft_from_selection() {
         )
     };
     assert!(
-        selectable(&rules, 101),
-        "stock keeps Spawned=yes selectable"
+        !selectable(&rules, 101),
+        "default UnselectableSpawnedAircraft hides the spawned aircraft"
     );
-    assert!(selectable(&rules, 102));
-    assert!(selectable(&rules, 103));
+    assert!(
+        selectable(&rules, 102),
+        "an ordinary aircraft stays selectable"
+    );
+    assert!(selectable(&rules, 103), "only Aircraft are gated");
 
-    let mut npatch = rules.clone();
+    let stock = RuleSet::from_ini(&IniFile::from_str(
+        "[General]\nUnselectableSpawnedAircraft=no\n\
+         [AircraftTypes]\n0=HORNET\n1=NORMAL\n\
+         [HORNET]\nStrength=100\nSelectable=yes\nSpawned=yes\n\
+         [NORMAL]\nStrength=100\nSelectable=yes\nSpawned=no\n",
+    ))
+    .expect("stock rules");
+    assert!(
+        selectable(&stock, 101),
+        "UnselectableSpawnedAircraft=no keeps Spawned=yes selectable"
+    );
+    assert!(selectable(&stock, 102));
+    assert!(selectable(&stock, 103));
+
+    let mut npatch = stock;
     npatch.set_npatch_fixes_for_test(true);
     assert!(
         !selectable(&npatch, 101),
-        "NPExt hides the spawned aircraft"
+        "NPExt still hides the spawned aircraft when UnselectableSpawnedAircraft=no"
     );
     assert!(
         selectable(&npatch, 102),
@@ -182,7 +217,7 @@ fn stop_admits_a_live_actor_at_zero_strength() {
     ))
     .expect("HARV rules");
     let mut sim = Simulation::new();
-    *sim.map.resolved_terrain = Some(crate::map::resolved_terrain::test_grid(
+    sim.map.resolved_terrain = Some(crate::map::resolved_terrain::test_grid(
         32,
         32,
         crate::map::resolved_terrain::test_flat_cell,
@@ -195,31 +230,34 @@ fn stop_admits_a_live_actor_at_zero_strength() {
         "HARV",
         &rules,
     );
-    let miner = sim.substrate.entities.get_mut(42).unwrap();
-    miner.install_miner(Box::new(crate::sim::miner::Miner::new(
-        crate::sim::miner::MinerKind::War,
-        &crate::sim::miner::MinerConfig::default(),
-        40,
-    )));
-    miner.health = crate::sim::combat::Health::new(0);
+    sim.substrate.install_miner_record(
+        42,
+        crate::sim::miner::Miner::new(
+            crate::sim::miner::MinerKind::War,
+            &crate::sim::miner::MinerConfig::default(),
+            40,
+        ),
+    );
+    *sim.substrate.entities.health_mut_for_test(42).unwrap() =
+        crate::sim::combat::Health::new(0);
     sim.substrate
         .mission_assign_exact(42, MissionId::from_known(MissionType::Harvest), 0)
         .expect("miner");
     assert!(sim.apply_command("Americans", &Command::Stop { entity_id: 42 }, Some(&rules)));
-    let mission = sim.substrate.entities.get(42).unwrap().mission.current();
+    let mission = sim.substrate.entities.mission(42).unwrap().current();
     assert_eq!(mission, MissionId::from_known(MissionType::Guard));
 
     sim.substrate
         .entities
-        .get_mut(42)
+        .status_mut_for_test(42)
         .unwrap()
-        .death
+        .death_mut_for_test()
         .set_dying_for_test(true);
     sim.substrate
         .mission_assign_exact(42, MissionId::from_known(MissionType::Harvest), 0)
         .expect("miner");
     assert!(!sim.apply_command("Americans", &Command::Stop { entity_id: 42 }, Some(&rules)));
-    let mission = sim.substrate.entities.get(42).unwrap().mission.current();
+    let mission = sim.substrate.entities.mission(42).unwrap().current();
     assert_eq!(mission, MissionId::from_known(MissionType::Harvest));
 }
 
@@ -303,7 +341,7 @@ fn accepted_archive_keeps_its_tokens_after_capture_and_resolves_missing_target_t
         &mut sim.local_commands,
         &sim.dispatch_reserved_slots,
         &mut sim.frame_command_admissions,
-        *sim.replaying_recorded_commands,
+        sim.replaying_recorded_commands,
         CommandEnvelope::new(
             old_owner,
             0,
@@ -321,7 +359,7 @@ fn accepted_archive_keeps_its_tokens_after_capture_and_resolves_missing_target_t
         &mut sim.local_commands,
         &sim.dispatch_reserved_slots,
         &mut sim.frame_command_admissions,
-        *sim.replaying_recorded_commands,
+        sim.replaying_recorded_commands,
     )
     .local_records()
     .unwrap()[0]
@@ -340,7 +378,7 @@ fn accepted_archive_keeps_its_tokens_after_capture_and_resolves_missing_target_t
         &mut sim.local_commands,
         &sim.dispatch_reserved_slots,
         &mut sim.frame_command_admissions,
-        *sim.replaying_recorded_commands,
+        sim.replaying_recorded_commands,
     );
     assert_eq!(queued.len(), 1);
     assert_eq!(queued[0].owner, old_owner);
@@ -458,4 +496,56 @@ fn idle_record_rejects_unmapped_issuer_and_out_of_range_identifier() {
         .register(HouseState::new(issuer, 0, None, true, 0, 10));
     assert!(encode_stop_record(&sim.session, &sim.houses, issuer, i32::MAX as u64).is_some());
     assert!(encode_stop_record(&sim.session, &sim.houses, issuer, i32::MAX as u64 + 1).is_none());
+}
+
+/// ARCHIVE (`0x004C6DAA`, event 0x1E) natively stores an archive on an
+/// object already Selling, so a Construction Yard sold and then undeployed
+/// goes both ways. VERA's Fix Original Gameplay Bugs refuses it as Ares's
+/// `Networking_RespondToEvent_Selling` (hook `0x4C6DDB`) does; off, the
+/// archive is stored as natively.
+#[test]
+fn fix_original_bugs_refuses_an_archive_to_an_object_being_sold() {
+    use crate::sim::house_state::HouseState;
+    use crate::sim::mission::MissionType;
+    for (fix, stored) in [(false, true), (true, false)] {
+        let ini = IniFile::from_str(&format!(
+            "[General]\nFixOriginalBugs={}\n[VehicleTypes]\n0=AMCV\n\
+             [AMCV]\nStrength=1000\nSpeed=4\n",
+            if fix { "yes" } else { "no" }
+        ));
+        let rules = RuleSet::from_ini(&ini).expect("amcv rules");
+        assert_eq!(rules.refuses_selling_archive(), fix);
+        let mut sim = Simulation::new();
+        let owner = sim.intern("Americans");
+        sim.houses
+            .register(HouseState::new(owner, 0, None, true, 0, 10));
+        for sid in [42, 43] {
+            spawn_rule_backed_unit(
+                &mut sim.substrate.entities,
+                &mut sim.interner,
+                sim.session.binary_frame(),
+                sid,
+                "AMCV",
+                &rules,
+            );
+        }
+        sim.substrate
+            .entities
+            .mission_mut_for_test(42)
+            .unwrap()
+            .set_current_for_test(MissionId::from_known(MissionType::Selling), 0);
+        sim.apply_command(
+            "Americans",
+            &Command::ArchiveObject {
+                entity_id: 42,
+                target_id: 43,
+            },
+            Some(&rules),
+        );
+        assert_eq!(
+            sim.substrate.entities.get(42).unwrap().archive_target(),
+            stored.then_some(combat::TargetKind::Entity(43)),
+            "fix={fix}"
+        );
+    }
 }

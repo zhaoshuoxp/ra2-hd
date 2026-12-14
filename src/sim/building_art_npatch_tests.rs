@@ -70,9 +70,8 @@ fn npatch_tech_derrick_pump_starts_on_capture_not_placement() {
     // Damage below yellow must not introduce the damaged pump either.
     sim.substrate
         .entities
-        .get_mut(derrick)
+        .health_mut_for_test(derrick)
         .unwrap()
-        .health
         .set_for_test(250);
     refresh_building_damage_state(
         sim.object_placement_scope_depth(),
@@ -107,9 +106,8 @@ fn npatch_tech_derrick_pump_starts_on_capture_not_placement() {
     );
     sim.substrate
         .entities
-        .get_mut(derrick)
+        .health_mut_for_test(derrick)
         .unwrap()
-        .health
         .set_for_test(1000);
     refresh_building_damage_state(
         sim.object_placement_scope_depth(),
@@ -174,7 +172,11 @@ fn npatch_tech_derrick_pump_starts_on_capture_not_placement() {
         None,
         &mut crate::sim::world::FrameEffects::default(),
     );
-    assert!(pump(&sim, owned).is_some(), "an owned derrick pumps");
+    let owned_anim = pump(&sim, owned).expect("an owned derrick pumps");
+    assert!(
+        !sim.anim(owned_anim).unwrap().runtime().paused,
+        "NPatch real-house derrick runs unpaused even with default PauseUncapturedTechAnims"
+    );
 
     // The gate is scoped to `NeedsEngineer=`: a non-tech building still
     // animates from its first opening while neutral-owned.
@@ -195,15 +197,15 @@ fn npatch_tech_derrick_pump_starts_on_capture_not_placement() {
 /// NPatch (NPExt item 30, #2973): an owner change clears every attacker
 /// whose Target still names the captured building, so the capture is not
 /// demolished by the capturing side's own Tanya.
-#[test]
-fn npatch_capture_drops_attackers_that_still_target_the_building() {
+fn npatch_capture_drops_attackers_that_still_target_the_building_with(npatch: bool, fix: bool) {
     let mut rules = RuleSet::from_ini(&crate::sim::arena_fixture::clear_ground_ini(
         "[InfantryTypes]\n0=E1\n[BuildingTypes]\n0=GAPILE\n\
          [E1]\nStrength=125\n[GAPILE]\nStrength=1000\nArmor=wood\n\
          [CombatDamage]\nC4Warhead=SA\n",
     ))
     .unwrap();
-    rules.set_npatch_for_test(true);
+    rules.set_npatch_for_test(npatch);
+    rules.general.fix_original_bugs = fix;
     let mut sim = crate::sim::arena_fixture::rival_arena(&rules, 41);
     intern_rule_type_ids(&mut sim.interner, &rules);
     sim.resolve_type_handles(&rules);
@@ -215,9 +217,8 @@ fn npatch_capture_drops_attackers_that_still_target_the_building() {
         .unwrap();
     sim.substrate
         .entities
-        .get_mut(tanya)
+        .attack_target_mut_for_test(tanya)
         .unwrap()
-        .attack_target
         .set_for_test(Some(TargetKind::Entity(building)));
     let americans = sim.interner.intern("Americans");
     sim.change_owner_with_rules(
@@ -228,13 +229,18 @@ fn npatch_capture_drops_attackers_that_still_target_the_building() {
         &mut crate::sim::world::FrameEffects::default(),
     );
     assert!(
-        sim.substrate
-            .entities
-            .get(tanya)
-            .unwrap()
-            .attack_target
-            .target()
-            .is_none(),
+        sim.substrate.entities.attack_target_of(tanya).is_none(),
         "the stale attacker target was cleared"
     );
+}
+
+#[test]
+fn npatch_capture_drops_attackers_that_still_target_the_building() {
+    npatch_capture_drops_attackers_that_still_target_the_building_with(true, false);
+}
+
+/// Fix Original Gameplay Bugs plays the same fix without NPatch.
+#[test]
+fn fix_original_bugs_capture_drops_attackers_that_still_target_the_building() {
+    npatch_capture_drops_attackers_that_still_target_the_building_with(false, true);
 }

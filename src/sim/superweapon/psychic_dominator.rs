@@ -572,7 +572,7 @@ fn mind_control_area(
         // Lightning Storm's house slot (0x00A9FACC), which is empty whenever
         // no storm is active, so building kills reached no score and no
         // destroyed-buildings count.
-        let storm_house = if rules.npatch_fixes() {
+        let storm_house = if rules.books_dominator_kills_to_owner() {
             sim.psychic_dominator.owner
         } else {
             sim.lightning_storm.first_owner()
@@ -1099,7 +1099,7 @@ fn ares_fire(
         range,
         (centre.0 as u16, centre.1 as u16),
     ) {
-        let Some(entity) = sim.substrate.entities.get(id) else {
+        let Some((entity, status)) = sim.substrate.entities.get_with_status(id) else {
             continue;
         };
         let Some(object) = sim.object_type(entity.type_ref(), rules) else {
@@ -1119,6 +1119,7 @@ fn ares_fire(
         ) || object.balloon_hover
             || crate::sim::movement::air_movement::is_high_flying(
                 entity,
+                status,
                 sim.map.resolved_terrain.as_ref(),
                 Some((rules, &sim.interner)),
             )
@@ -1132,6 +1133,7 @@ fn ares_fire(
             || !super::protect::techno_affected(
                 sim.map.resolved_terrain.as_ref(),
                 entity,
+                status.on_bridge(),
                 targeting.affects_target(),
             )
             || controlled && !dominator.capture_mind_controlled

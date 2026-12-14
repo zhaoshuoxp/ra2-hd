@@ -88,14 +88,18 @@ impl Replay {
                 .sim
                 .substrate
                 .entities
-                .get_mut(id)
+                .health_mut_for_test(id)
                 .unwrap()
-                .health
                 .set_for_test(1000);
         }
         let before = &row["before"];
-        let entity = scene.sim.substrate.entities.get_mut(scene.miner).unwrap();
-        entity.mission.apply_test_fixture(MissionTestFixture {
+        let (entity, mut hot) = scene
+            .sim
+            .substrate
+            .entities
+            .hot_slot_mut_for_test(scene.miner)
+            .unwrap();
+        hot.mission_mut().apply_test_fixture(MissionTestFixture {
             current: MissionId::from_raw(int(&before["miner_mission"])),
             queued: MissionId::from_raw(int(&before["miner_queued"])),
             suspended: MissionId::from_raw(int(&before["suspended"])),
@@ -108,10 +112,10 @@ impl Replay {
                 int(&before["dispatch_words"][2]),
             ),
         });
-        entity
-            .lifecycle
+        hot.status_mut()
+            .lifecycle_mut_for_test()
             .set_object_alive_for_test(before["alive"] == 1);
-        entity.health.set_for_test(int(&before["health"]));
+        hot.health_mut().set_for_test(int(&before["health"]));
         // Foot+6B3 is the original constructor's 0: the corpus runs no
         // Unlimbo, whose Enter_Idle_Mode set it here.
         entity.mission_leaf.set_foot_idle_entry_latch(0);
@@ -121,8 +125,13 @@ impl Replay {
             entity.seldom.mega_mission =
                 crate::sim::mission::mega_mission::MegaMission::attack_move(None);
         }
-        entity
-            .passive_scan
+        let miner_id = entity.stable_id();
+        scene
+            .sim
+            .substrate
+            .entities
+            .passive_scan_mut_for_test(miner_id)
+            .unwrap()
             .set_passive_scan_timer_for_test(MissionTimer::armed(
                 int(&before["targeting_words"][0]) as u32,
                 int(&before["targeting_words"][2]) as u32,
@@ -176,12 +185,12 @@ impl Replay {
         }
         // Unit construction consumes shared stream work in Rust. All fixture
         // allocations precede the declared original Scenario seed/prestate.
-        *scene.sim.scenario_rng = crate::sim::rng::SimRng::new(input["seed"].as_u64().unwrap_or(1));
+        scene.sim.scenario_rng = crate::sim::rng::SimRng::new(input["seed"].as_u64().unwrap_or(1));
         if input["area_guard_comparison"] == true {
             // Independent native seed controls declared by the additive
             // AreaGuard corpus, installed after the scene's construction.
-            *scene.sim.main_rng = crate::sim::rng::SimRng::new(31);
-            *scene.sim.mapgen_rng = crate::sim::rng::SimRng::new(42);
+            scene.sim.main_rng = crate::sim::rng::SimRng::new(31);
+            scene.sim.mapgen_rng = crate::sim::rng::SimRng::new(42);
         }
         Self {
             scene,
@@ -192,24 +201,26 @@ impl Replay {
 
     fn compare(&self, native: &Value, input: &Value, context: &str) {
         let s = &self.scene;
-        let e = s.sim.substrate.entities.get(s.miner).unwrap();
+        let (e, e_hot) = s.sim.substrate.entities.get_with_hot(s.miner).unwrap();
+        let e_status = e_hot.status();
+        let e_mission = e_hot.mission();
         assert_eq!(
             s.sim.session.binary_frame() as i32,
             int(&native["frame"]),
             "{context}: frame"
         );
         assert_eq!(
-            e.mission.current().raw(),
+            e_mission.current().raw(),
             int(&native["miner_mission"]),
             "{context}: current"
         );
         assert_eq!(
-            e.mission.queued().raw(),
+            e_mission.queued().raw(),
             int(&native["miner_queued"]),
             "{context}: queued"
         );
         assert_eq!(
-            e.mission.suspended().raw(),
+            e_mission.suspended().raw(),
             int(&native["suspended"]),
             "{context}: suspended"
         );
@@ -219,29 +230,39 @@ impl Replay {
             "{context}: MegaMission"
         );
         assert_eq!(
-            e.mission.handler_state(),
+            e_mission.handler_state(),
             int(&native["miner_status"]) as u32,
             "{context}: cursor"
         );
         assert_eq!(
             json!([
-                e.mission.dispatch_timer().start_frame(),
-                e.mission.dispatch_timer().delay()
+                e_mission.dispatch_timer().start_frame(),
+                e_mission.dispatch_timer().delay()
             ]),
             native["dispatch_timer"],
             "{context}: dispatch timer"
         );
+        let scan = self
+            .scene
+            .sim
+            .substrate
+            .entities
+            .passive_scan(e.stable_id())
+            .unwrap();
         assert_eq!(
             json!([
-                e.passive_scan.timer().start_frame() as i32,
-                e.passive_scan.timer().duration() as i32
+                scan.timer().start_frame() as i32,
+                scan.timer().duration() as i32
             ]),
             json!([native["targeting_words"][0], native["targeting_words"][2]]),
             "{context}: passive timer"
         );
-        let target = e
-            .attack_target
-            .target()
+        let target = self
+            .scene
+            .sim
+            .substrate
+            .entities
+            .attack_target_of(e.stable_id())
             .map(|t| match t {
                 TargetKind::Entity(id) if id == self.first => "0x200c2000",
                 TargetKind::Entity(id) if id == self.second => "0x200c2800",
@@ -270,23 +291,23 @@ impl Replay {
             "{context}: waypoint queue"
         );
         assert_eq!(
-            u8::from(e.is_object_alive()),
+            u8::from(e_status.is_object_alive()),
             int(&native["alive"]) as u8,
             "{context}: alive"
         );
         assert_eq!(
-            e.health.current(),
+            e_hot.health().current(),
             int(&native["health"]),
             "{context}: health"
         );
-        let first = s.sim.substrate.entities.get(self.first).unwrap();
+        let first_hot = s.sim.substrate.entities.hot_of(self.first).unwrap();
         assert_eq!(
-            u8::from(first.is_object_alive()),
+            u8::from(first_hot.status().is_object_alive()),
             int(&native["target_alive"]) as u8,
             "{context}: target alive"
         );
         assert_eq!(
-            first.health.current(),
+            first_hot.health().current(),
             int(&native["target_health"]),
             "{context}: target health"
         );
@@ -311,7 +332,8 @@ impl Replay {
                 "{context}: full MapGen RNG"
             );
         }
-        let stage = serde_json::to_value(e.native_stage()).unwrap();
+        let stage =
+            serde_json::to_value(s.sim.substrate.entities.stage(e.stable_id()).unwrap()).unwrap();
         assert_eq!(
             stage["changed"], native["stage_changed"],
             "{context}: Stage changed"
@@ -334,7 +356,7 @@ impl Replay {
             assert_eq!(contact, native[field], "{context}: {field}");
         }
         compare_state(s, &json!({"input": input, "state": native}), context);
-        if let Some(miner) = e.miner() {
+        if let Some(miner) = s.sim.miner_of(e) {
             assert_eq!(
                 u8::from(miner.unload_active()),
                 int(&native["unloading"]) as u8,
@@ -400,6 +422,7 @@ impl Replay {
             "promote" => mission_host_promote(
                 &s.sim.substrate.occupancy,
                 &mut s.sim.substrate.entities,
+            &s.sim.substrate.miners,
                 &s.sim.interner,
                 &s.sim.houses,
                 s.sim.map.resolved_terrain.as_ref(),
@@ -412,6 +435,7 @@ impl Replay {
                 u8::from(mission_ready_to_commence(
                     &s.sim.substrate.occupancy,
                     &s.sim.substrate.entities,
+                    &s.sim.substrate.miners,
                     &s.sim.interner,
                     &s.sim.houses,
                     s.sim.map.resolved_terrain.as_ref(),
@@ -477,9 +501,7 @@ impl Replay {
                 s.sim
                     .substrate
                     .entities
-                    .get_mut(s.miner)
-                    .unwrap()
-                    .tick_native_stage(now as i32);
+                    .tick_native_stage(s.miner, now as i32);
             }
             "idle" => {
                 let skip_land = input["args"].as_array().is_some_and(|a| a[0] != 0);
@@ -502,15 +524,22 @@ impl Replay {
                     self.first
                 };
                 if input["dead"] == true {
-                    let e = s.sim.substrate.entities.get_mut(victim).unwrap();
-                    e.health.set_for_test(0);
-                    e.lifecycle.set_object_alive_for_test(false);
+                    let (_, mut hot) = s
+                        .sim
+                        .substrate
+                        .entities
+                        .hot_slot_mut_for_test(victim)
+                        .unwrap();
+                    hot.health_mut().set_for_test(0);
+                    hot.status_mut()
+                        .lifecycle_mut_for_test()
+                        .set_object_alive_for_test(false);
                 }
-                let e = s.sim.substrate.entities.get(victim).unwrap();
+                let (e, hot) = s.sim.substrate.entities.get_with_hot(victim).unwrap();
                 let (at, alive, health, owner) = (
                     (e.position.rx(), e.position.ry()),
-                    e.is_object_alive(),
-                    e.health.current(),
+                    hot.status().is_object_alive(),
+                    hot.health().current(),
                     e.owner(),
                 );
                 s.sim.notify_entity_pointer_expired(

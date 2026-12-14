@@ -91,7 +91,7 @@ pub(crate) fn fired(
         binary_frame,
         rules,
         source_id,
-        target.projectile_target(terrain_objects, terrain),
+        crate::sim::combat::target_projectile_target(target, terrain_objects, terrain),
         mode,
         Some((weapon_index, weapon)),
     );
@@ -121,17 +121,18 @@ pub(crate) fn create(
     // Ares TechnoClass_FireRadBeam1 (Ares.dll 10056010, hook 0x6FD64A)
     // replaces the pushed GetFLH index0 with FireAt's weapon index. NPatch
     // item 14 (#2944) adopts the same index for the beam's anchor.
-    let flh_index = if rules.ares() || rules.npatch_fixes() {
+    let flh_index = if rules.ares() || rules.waves_follow_emitting_weapon() {
         fired_weapon.map_or(0, |(index, _)| index)
     } else {
         0
     };
-    let Some(source) = entities.get(source_id) else {
+    let Some((slot, source)) = entities.get_in_hot_slot(source_id) else {
         return;
     };
     let Some(object) = interner.object_type(source.type_ref(), rules) else {
         return;
     };
+    let hot = entities.hot_at(slot);
     let from = super::fire_coord::fire_coordinate(
         entities,
         interner,
@@ -139,7 +140,11 @@ pub(crate) fn create(
         terrain,
         binary_frame,
         rules,
-        &super::fire_coord::FireSource::of_entity(source),
+        &super::fire_coord::FireSource::of_entity(
+            source,
+            hot.body_facing(),
+            hot.attack_target().target(),
+        ),
         object,
         flh_index,
         source.seldom.weapon_burst.index(),
@@ -150,6 +155,7 @@ pub(crate) fn create(
     let z_adjust = super::fire_coord::effect_z_adjust(
         terrain,
         source,
+        hot.status().on_bridge(),
         from,
         super::fire_coord::EffectDepthProjection::ChangedY,
     );

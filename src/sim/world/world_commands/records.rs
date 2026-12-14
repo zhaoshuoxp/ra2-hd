@@ -14,7 +14,7 @@ use crate::sim::command::{
     ExitRecord, GameSpeedRecord, MegaMissionOrder, MegaMissionRecord, MegaMissionTarget,
     ObjectAction, ObjectActionRecord, PaidSuperAction, PaidSuperRecord, PlaceRecord,
     ProductionEvent, ProductionRecord, RepairRecord, ScatterRecord, SellWallAtCellRecord,
-    SpecialPlaceRecord, StopRecord,
+    SpecialPlaceRecord, StopRecord, SuperBuildingPlaceRecord,
 };
 use crate::sim::control_authority::CommandCapability;
 use crate::sim::entity_store::EntityStore;
@@ -33,7 +33,7 @@ use crate::sim::production::ProductionState;
 use crate::sim::rng::SimRng;
 use crate::sim::scenario_session::ScenarioSession;
 use crate::sim::superweapon::SuperWeapons;
-use crate::sim::team_script_vm::TeamScriptVm;
+use crate::sim::teams::TeamRoster;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::trigger_runtime::TriggerRuntime;
 use crate::sim::vision::FogState;
@@ -75,7 +75,7 @@ pub(crate) fn house_cheer(
     alliances: &HouseAlliances,
     lifecycle_test_events: &mut LifecycleTestEvents,
     sounds: &mut FrameChannel<SimSoundEvent>,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     zone_grid: Option<&ZoneGrid>,
     path_grid_slot: &Option<std::sync::Arc<PathGrid>>,
@@ -262,12 +262,7 @@ impl Simulation {
     /// house byte is its bomb's house (`bomb+0x28`, its ArrayIndex). `None`
     /// without a bomb. Delegated control carries the issuing source.
     pub fn encode_detonate_record(&self, carrier: u64) -> Option<CommandRecord> {
-        encode_detonate_record(
-            &self.bombs,
-            &self.session,
-            &self.houses,
-            carrier,
-        )
+        encode_detonate_record(&self.bombs, &self.session, &self.houses, carrier)
     }
 }
 
@@ -535,6 +530,45 @@ impl Simulation {
             rules,
         )
     }
+
+    /// Encode a synchronized per-building superweapon launch (`0x35`) targeting
+    /// one ready provider building on a `SuperWeaponPerBuilding=yes` superweapon
+    /// without altering the serialized `Command` enum layout.
+    pub fn encode_super_building_place_record(
+        &self,
+        owner: InternedId,
+        sw_type_id: InternedId,
+        building_id: u64,
+        cell: (u16, u16),
+        rules: &RuleSet,
+    ) -> Option<CommandRecord> {
+        let side = cell_grid(
+            self.playfield_bounds(),
+            self.playfield_size_height(),
+            self.map.resolved_terrain.as_ref(),
+        )
+        .side();
+        if cell.0 >= side || cell.1 >= side {
+            return None;
+        }
+        let header = encode_header_event(
+            &self.session,
+            &self.houses,
+            owner,
+            crate::sim::command::VERA_SILO_SUPER_OPCODE,
+        )?;
+        let type_index =
+            i32::try_from(rules.super_weapon_index(self.interner.resolve(sw_type_id))?).ok()?;
+        SuperBuildingPlaceRecord {
+            house_id: header.house_id(),
+            frame: header.frame_stamp(),
+            type_index,
+            building_id: i32::try_from(building_id).ok()?,
+            cell: (i16::try_from(cell.0).ok()?, i16::try_from(cell.1).ok()?),
+        }
+        .encode()
+        .ok()
+    }
 }
 
 /// SPECIAL_PLACE4C6B60 carries the rules-owned registry index, not an
@@ -624,7 +658,7 @@ pub(crate) fn house_record_command(
     record: &CommandRecord,
     rules: &RuleSet,
 ) -> Option<Command> {
-    if let Some((_, command)) = superweapon_command_from_record(
+    if let Some((_, command, _)) = superweapon_command_from_record(
         playfield_bounds,
         playfield_size_height,
         interner,
@@ -647,19 +681,18 @@ pub(crate) fn house_record_command(
             type_index: event.type_index,
             naval: event.naval != 0,
         };
-        return Some(match event.event {
-            ProductionEvent::Produce => Command::QueueProduction {
-                type_id: type_of(selection)?,
-            },
-            ProductionEvent::Suspend => Command::SuspendProduction {
-                category: selection.category(rules)?,
-            },
-            ProductionEvent::Abandon | ProductionEvent::AbandonAll => {
-                Command::CancelProductionByType {
-                    type_id: type_of(selection)?,
-                    all: event.event == ProductionEvent::AbandonAll,
-                }
-            }
+        let category = selection.category(rules)?;
+        // Project the record's exact class for module decisions. Suspend
+        // addresses a queue and does not require an object selection.
+        if event.event == ProductionEvent::Suspend {
+            return Some(Command::SuspendProduction { category });
+        }
+        return Some(Command::CameoAtFactory {
+            type_id: type_of(selection)?,
+            category,
+            event: event.event,
+            scope_buildings: Vec::new(),
+            repeat: false,
         });
     }
     let event = PlaceRecord::decode(record)?;
@@ -692,7 +725,7 @@ pub(in crate::sim::world) fn superweapon_command_from_record(
     terrain: Option<&ResolvedTerrainGrid>,
     record: &CommandRecord,
     rules: &RuleSet,
-) -> Option<(InternedId, Command)> {
+) -> Option<(InternedId, Command, Option<u64>)> {
     let (owner, record) = house_command_record(session, houses, record)?;
     let record = record.as_ref();
     let type_id = |index| interner.get(rules.super_weapon_order.get(usize::try_from(index).ok()?)?);
@@ -711,6 +744,25 @@ pub(in crate::sim::world) fn superweapon_command_from_record(
                 target_rx: u16::try_from(event.cell.0).ok()?,
                 target_ry: u16::try_from(event.cell.1).ok()?,
             },
+            None,
+        ));
+    }
+    if let Some(event) = SuperBuildingPlaceRecord::decode(record) {
+        if !(0..cell_grid(playfield_bounds, playfield_size_height, terrain).side() as i16)
+            .contains(&event.cell.0)
+            || !(0..cell_grid(playfield_bounds, playfield_size_height, terrain).side() as i16)
+                .contains(&event.cell.1)
+        {
+            return None;
+        }
+        return Some((
+            owner,
+            Command::LaunchSuperWeapon {
+                sw_type_id: type_id(event.type_index)?,
+                target_rx: u16::try_from(event.cell.0).ok()?,
+                target_ry: u16::try_from(event.cell.1).ok()?,
+            },
+            Some(u64::try_from(event.building_id).ok()?),
         ));
     }
     let event = PaidSuperRecord::decode(record)?;
@@ -740,6 +792,7 @@ pub(in crate::sim::world) fn superweapon_command_from_record(
             },
             PaidSuperAction::Cancel => Command::CancelPaidSuperWeapon { selection },
         },
+        None,
     ))
 }
 
@@ -777,6 +830,21 @@ pub(in crate::sim::world) fn encode_archive_record(
 impl Simulation {
     /// Select6AAD00's production events use the clicked type's native array
     /// index, RTTI and Naval flag, captured now rather than when dispatched.
+    /// Keep a clicked cameo's class when encoding the production event.
+    pub fn encode_cameo_record(
+        &self,
+        owner: InternedId,
+        event: ProductionEvent,
+        key: production::BuildTypeId,
+        rules: &RuleSet,
+    ) -> Option<CommandRecord> {
+        let object = self
+            .interner
+            .object_type_in_category(key.id, key.category, rules)?;
+        let selection = production::ProductionSelection::for_type(rules, object)?;
+        encode_selected_production_record(&self.session, &self.houses, owner, event, selection)
+    }
+
     pub fn encode_production_record(
         &self,
         command_owner: InternedId,
@@ -867,10 +935,11 @@ pub fn encode_place_building_record(
     cell: (u16, u16),
     rules: &RuleSet,
 ) -> Option<CommandRecord> {
-    let object = interner.object_type(type_id, rules)?;
-    if object.category != crate::rules::object_type::ObjectCategory::Building {
-        return None;
-    }
+    let object = interner.object_type_in_category(
+        type_id,
+        crate::rules::object_type::ObjectCategory::Building,
+        rules,
+    )?;
     let selection = production::ProductionSelection::for_type(rules, object)?;
     encode_place_record(
         session,
@@ -973,6 +1042,8 @@ impl Simulation {
             self.playfield_size_height(),
             &self.substrate.occupancy,
             &self.substrate.entities,
+            &self.substrate.miners,
+            &self.substrate.slave_managers,
             &self.bombs,
             &self.substrate.voxel_anims,
             &self.interner,
@@ -998,6 +1069,8 @@ pub fn area_guard_key_command(
     playfield_size_height: Option<i32>,
     occupancy: &OccupancyGrid,
     entities: &EntityStore,
+    miners: &crate::sim::miner::MinerStore,
+    slave_managers: &crate::sim::slave_manager::SlaveManagerStore,
     bombs: &crate::sim::bomb::BombList,
     voxel_anims: &VoxelAnimStore,
     interner: &StringInterner,
@@ -1028,14 +1101,14 @@ pub fn area_guard_key_command(
     let ordinary = local_techno_controllable(entities, interner, session, houses, id, rules)
         && local_techno_is_active(entities, interner, session, houses, id, rules);
     let mut miner = actor.category() == EntityCategory::Unit
-        && (actor.slave_manager().is_some() || actor.is_harvester());
+        && (slave_managers.get(id).is_some() || actor.is_harvester(miners.get(id)));
     // NPATCH (NPExt bug-fix changelog item 10, issue #2955): the native
     // Guard730D60 miner fallback carries no ownership test, and the
     // MEGAMISSION executor (Queue 0x004C73B9) rechecks neither owner nor
     // friendship, so a foreign harvester caught in the selection is
     // retasked onto area guard and stalls. Under NPatch the fallback also
     // demands the issuing house's control, like the ordinary arm.
-    if rules.npatch_fixes() && miner && !player_can_order_actor {
+    if rules.guard_key_asks_miner_owner() && miner && !player_can_order_actor {
         miner = false;
     }
     if !ordinary && !miner {
@@ -1723,6 +1796,10 @@ pub fn decode_native_command_record(
             record: record.clone(),
         })
     };
+    if let Some(order) = crate::sim::command::MoveTogetherRecord::decode(record) {
+        entities.get(u64::from(order.actor))?;
+        return raw();
+    }
     if let Some(event) = RepairRecord::decode(record) {
         let entity_id = u64::try_from(event.entity_id).ok()?;
         return envelope(Command::ToggleRepair { entity_id });
@@ -1774,6 +1851,7 @@ pub fn decode_native_command_record(
     if ProductionRecord::decode(record).is_some()
         || PlaceRecord::decode(record).is_some()
         || SpecialPlaceRecord::decode(record).is_some()
+        || SuperBuildingPlaceRecord::decode(record).is_some()
         || PaidSuperRecord::decode(record).is_some()
         || record.opcode() == crate::sim::command::TARGET_HOUSE_OPCODE
     {

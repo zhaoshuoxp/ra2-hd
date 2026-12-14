@@ -1,6 +1,7 @@
 """Failure and ownership contracts for the build runner (no game/retail required)."""
 import hashlib
 from contextlib import redirect_stderr, redirect_stdout
+import errno
 import io
 import json
 import os
@@ -31,6 +32,7 @@ def free(path):
 
 shared, checkout, report, status, edit = sys.argv[1:]
 line = json.dumps({'shared': free(shared), 'checkout': free(checkout), 'cwd': os.getcwd(),
+                   'benchmark': free(Path(shared).parent / 'tests' / Path(checkout).name),
                    'package': os.environ.get('CARGO_PKG_NAME')}) + '\\n'
 # Recorded executables run at once, and Windows appends from two processes can interleave.
 with file_lock(Path(report + '.lock'), time.monotonic() + 30), open(report, 'a') as handle:
@@ -79,6 +81,10 @@ class CargoRunTests(unittest.TestCase):
         self.env.start()
         self.addCleanup(self.env.stop)
         os.environ.pop('CARGO_TARGET_DIR', None)
+        # Only the custom-runner cases should inherit a target runner.
+        for key in list(os.environ):
+            if key.startswith('CARGO_TARGET_') and key.endswith('_RUNNER'):
+                os.environ.pop(key)
         # Ordinary runner fixtures do not depend on the host disk reserve.
         os.environ['VERA20K_MIN_FREE_GIB'] = '0'
 
@@ -146,6 +152,88 @@ class CargoRunTests(unittest.TestCase):
         self.assertEqual(reads, ['source.rs'])
         self.assertNotEqual(second['source_sha256'], first['source_sha256'])
 
+    def test_an_unlabelled_run_reads_only_sources_changed_since_the_last(self):
+        settled = time.time() - 60
+        for name in ('.gitignore', 'source.rs'):
+            os.utime(self.root / name, (settled, settled))
+        self.assertEqual(self.invoke(None), 0)
+        reads = []
+        original = Path.read_bytes
+        def counting(target):
+            if target.is_relative_to(self.root) and 'target' not in target.parts:
+                reads.append(target.name)
+            return original(target)
+        with patch.object(Path, 'read_bytes', counting):
+            self.assertEqual(self.invoke(None), 0)
+        self.assertEqual(reads, [])
+        (self.root / 'source.rs').write_text('other')  # Same length, new timestamp.
+        with patch.object(Path, 'read_bytes', counting):
+            self.assertEqual(self.invoke(None), 0)
+        # Written just now, it is read again by each later fingerprint of the run.
+        self.assertEqual(set(reads), {'source.rs'})
+
+    def test_source_table_keeps_the_listed_files_digests(self):
+        settled = time.time() - 60
+        for name in ('.gitignore', 'source.rs'):
+            os.utime(self.root / name, (settled, settled))
+        hashes, seen = {}, set()
+        first = cargo_run.source_identity(self.root, hashes, seen)
+        self.assertEqual(seen, {b'.gitignore', b'source.rs'})
+        hashes[b'gone.rs'] = hashes[b'source.rs']
+        table = self.root / 'target' / 'sources.json'
+        table.parent.mkdir()
+        cargo_run.save_source_hashes(table, hashes, seen)
+        loaded = cargo_run.load_source_hashes(table)
+        self.assertEqual(loaded, {name: hashes[name] for name in seen})
+        with patch.object(Path, 'read_bytes', side_effect=AssertionError('unchanged file was read again')):
+            self.assertEqual(cargo_run.source_identity(self.root, loaded), first)
+
+    def test_a_damaged_or_older_source_table_is_empty(self):
+        table = self.root / 'sources.json'
+        self.assertEqual(cargo_run.load_source_hashes(table), {})
+        digest = '0' * 64
+        for text in ('not json', '[]', '{"version": 0, "files": {}}',
+                     '{"version": 1, "files": {"source.rs": [1, 2]}}',
+                     '{"version": 1, "files": {"source.rs": [1, 2, 3, 4, 5, "%s", null]}}' % digest,
+                     '{"version": 1, "files": {"source.rs": [1, 2, 3, 4, true, "%s", 6]}}' % digest,
+                     '{"version": 1, "files": {"source.rs": [1, 2, 3, 4, 5, "00", 6]}}',
+                     '[' * 100_000):
+            with self.subTest(text=text[:80]):
+                table.write_text(text)
+                self.assertEqual(cargo_run.load_source_hashes(table), {})
+
+    def test_an_unsaved_source_table_warns_and_keeps_the_old_one(self):
+        table = self.root / 'sources.json'
+        table.write_text('old')
+        stderr = io.StringIO()
+        with patch.object(cargo_run.os, 'replace', side_effect=PermissionError('in use')), \
+                redirect_stderr(stderr):
+            cargo_run.save_source_hashes(table, {}, set())
+        self.assertEqual(table.read_text(), 'old')
+        self.assertIn('Source table not saved', stderr.getvalue())
+
+    def test_only_a_missing_entry_reads_as_deleted(self):
+        self.assertTrue(cargo_run.missing(FileNotFoundError(errno.ENOENT, 'gone')))
+        self.assertTrue(cargo_run.missing(OSError(errno.ELOOP, 'loop')))
+        self.assertFalse(cargo_run.missing(PermissionError(errno.EACCES, 'denied')))
+        with patch.object(cargo_run.os, 'stat', side_effect=PermissionError(errno.EACCES, 'denied')), \
+                self.assertRaises(PermissionError):
+            cargo_run.source_identity(self.root)
+
+    def test_a_failed_group_check_only_advises(self):
+        stderr = io.StringIO()
+        with redirect_stderr(stderr):
+            cargo_run.report_stale_groups(cargo_run.in_background(divmod, 1, 0))
+            cargo_run.report_stale_groups(cargo_run.in_background(list, ['src/a.rs: tests_x']))
+            cargo_run.report_stale_groups(None)
+        self.assertIn('Test groups: not checked', stderr.getvalue())
+        self.assertIn('Test groups: 1 out of step', stderr.getvalue())
+
+    def test_background_work_returns_its_value_or_raises_its_error(self):
+        self.assertEqual(cargo_run.in_background(sorted, [2, 1])(), [1, 2])
+        with self.assertRaises(ZeroDivisionError):
+            cargo_run.in_background(divmod, 1, 0)()
+
     def test_lock_excludes_other_process_and_releases_after_owner_exit(self):
         lock = self.root / 'build.lock'
         code = "from pathlib import Path; from tools.cargo_run import build_lock; " \
@@ -208,14 +296,31 @@ class CargoRunTests(unittest.TestCase):
                 rendered = cargo_run.cargo_args(args, None)
                 self.assertEqual(rendered, [args[0], '--message-format=json-render-diagnostics', *args[1:], *added])
 
+    def test_a_split_crates_own_test_run_enables_what_the_workspace_enables_on_it(self):
+        crates = {
+            'vera20k-util': ('src/util/Cargo.toml', 'src/util/lib.rs',
+                             {'features': {'test-support': [], 'wasm': []}}),
+            'vera20k-core': ('src/Cargo.toml', 'src/core_lib.rs', {'features': {}}),
+        }
+        with patch('tools.group_tests.manifests', return_value=crates):
+            self.assertEqual(cargo_run.test_features('test', ['test', '-p', 'vera20k-util', '--lib'], None),
+                             ['--features', 'test-support'])
+            # Core keeps its own list; a feature choice of the caller's stands.
+            self.assertEqual(cargo_run.test_features('test', ['test', '-p', 'vera20k-core', '--lib'], None),
+                             ['--features', ','.join(cargo_run.WORKSPACE_CORE_FEATURES)])
+            self.assertEqual(cargo_run.test_features(
+                'test', ['test', '-p', 'vera20k-util', '--lib', '--features', 'wasm'], None), [])
+            self.assertEqual(cargo_run.test_features('build', ['build', '-p', 'vera20k-util'], None), [])
+
     def test_a_filtered_one_crate_test_run_compiles_only_the_groups_its_filters_name(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / 'src').mkdir()
-            (root / 'Cargo.toml').write_text('[package]\nname = "vera20k"\n')
+            (root / 'Cargo.toml').write_text('[package]\nname = "vera20k"\n\n[workspace]\nmembers = ["src"]\n')
             (root / 'src/lib.rs').write_text('mod app;\n')
             (root / 'src/core_lib.rs').write_text('pub mod sim;\n')
             (root / 'src/Cargo.toml').write_text(
+                '[package]\nname = "vera20k-core"\n\n[lib]\npath = "core_lib.rs"\n\n'
                 '[package.metadata.test-groups]\nsim = ["sim"]\nsim-combat = ["sim::combat"]\n'
                 'sim-world = ["sim::world"]\n')
             core = ['test', '-p', 'vera20k-core', '--lib']
@@ -225,6 +330,12 @@ class CargoRunTests(unittest.TestCase):
                 ([*core, '--', 'sim::ammo', '--skip', 'sim::combat', '--exact'], ['sim']),
                 ([*core, 'sim::combat::', '--', 'sim::world::tests'], ['sim-combat', 'sim-world']),
                 ([*core, 'sim::'], None),               # more groups than FOCUS_GROUPS
+                # A bare substring beginning with the module name must never
+                # narrow a mixed run and silently omit the other matches.
+                ([*core, 'simulation_hash_and_save_preserve_pending_projectile'], None),
+                ([*core, '--', 'simulation_config_hash_changes_with_resolved_sequence_layout',
+                  'simulation_hash_and_save_preserve_pending_projectile', 'sim::temporal::tests::warp'], None),
+                ([*core, 'simulation::save'], None),
                 ([*core, 'wall_sale_detach'], None),    # may match anywhere in the crate
                 ([*core, 'sim::combat::', 'reloads'], None),
                 (core, None),
@@ -242,20 +353,114 @@ class CargoRunTests(unittest.TestCase):
         self.assertEqual(rendered[-4:], [
             '--features', 'dev-overlays,test-support,test-focus,tests-sim-combat', '--', '--exact'])
 
+    def test_infer_only_a_unique_library_test_and_preserve_the_libtest_filter(self):
+        (self.root / 'Cargo.toml').write_text(
+            '[package]\nname = "one"\n[package.metadata.test-groups]\n'
+            'other = ["sim"]\nmotion = ["sim::movement"]\n')
+        directory = self.root / 'src/sim'
+        directory.mkdir(parents=True)
+        test = directory / 'movement.rs'
+        test.write_text('#[test]\nfn simulation_keeps_orders() {}\n')
+        args = ['test', '-p', 'one', '--lib', 'simulation_keeps_orders']
+        selected = cargo_run.focused_groups(self.root, args)
+        self.assertEqual(selected, ('one', ['motion']))
+        self.assertEqual(cargo_run.test_filters(cargo_run.cargo_args(args, None, selected)), [args[-1]])
+        with patch.dict(os.environ, {'CARGO_TARGET_MY_HOST_RUNNER': 'custom'}):
+            self.assertIsNone(cargo_run.focused_groups(self.root, args))
+        for options in (args[:-1] + ['keeps_orders'], [*args, '--', 'sim::unrelated::test'],
+                        [*args, '--', '--exact'], [*args, '--no-run'], [*args, '--', '--list'],
+                        [*args, '--features=custom'], [*args, '--tests'], [*args, '--workspace']):
+            with self.subTest(options=options):
+                self.assertIsNone(cargo_run.focused_groups(self.root, options))
+        # A new untracked file can change a substring's meaning immediately.
+        other = directory / 'inventory.rs'
+        other.write_text('#[test]\nfn simulation_keeps_orders_after_reload() {}\n')
+        self.assertIsNone(cargo_run.focused_groups(self.root, args))
+        other.unlink()
+        test.write_text('#[test]\nfn simulation_keeps_orders() {}\nmod simulation_keeps_orders {}')
+        self.assertIsNone(cargo_run.focused_groups(self.root, args))
+        test.write_text('fn simulation_keeps_orders() {}\n')
+        self.assertIsNone(cargo_run.focused_groups(self.root, args))
+
+    def test_short_name_follows_explicit_module_gate_and_abstains_on_multiple_paths(self):
+        (self.root / 'Cargo.toml').write_text(
+            '[package]\nname = "one"\n[package.metadata.test-groups]\n'
+            'other = ["sim"]\nmotion = ["sim::movement"]\n')
+        directory = self.root / 'src/sim'
+        directory.mkdir(parents=True)
+        (directory / 'redirect.rs').write_text('#[test]\nfn keeps_its_orders() {}\n')
+        declaration = ('#[cfg(all(test, any(tests_motion, tests_other)))]\n'
+                       '#[path = "redirect.rs"]\nmod tests;\n')
+        (directory / 'movement.rs').write_text(declaration)
+        args = ['test', '-p', 'one', '--lib', 'keeps_its_orders']
+        self.assertEqual(cargo_run.focused_groups(self.root, args), ('one', ['motion']))
+        (directory / 'other.rs').write_text(declaration)
+        self.assertIsNone(cargo_run.focused_groups(self.root, args))
+
+    def test_unguarded_nested_path_cannot_infer_a_group_from_its_filename(self):
+        (self.root / 'Cargo.toml').write_text(
+            '[package]\nname = "one"\n[package.metadata.test-groups]\n'
+            'other = ["sim"]\nmotion = ["sim::movement"]\n')
+        directory = self.root / 'src/sim'
+        directory.mkdir(parents=True)
+        (directory / 'mod.rs').write_text(
+            '#[cfg(all(test, tests_other))]\n#[path = "suite.rs"]\nmod suite;\n')
+        (directory / 'suite.rs').write_text('#[path = "movement.rs"]\nmod nested;\n')
+        (directory / 'movement.rs').write_text('#[test]\nfn retains_its_orders() {}\n')
+        self.assertIsNone(cargo_run.focused_groups(
+            self.root, ['test', '-p', 'one', '--lib', 'retains_its_orders']))
+
+    def test_inference_needs_an_observable_libtest_result(self):
+        record = self.root / 'missing.jsonl'
+        self.assertEqual(cargo_run.run_recorded_tests(record), 0)
+        with redirect_stderr(io.StringIO()) as errors:
+            self.assertEqual(cargo_run.run_recorded_tests(record, inferred=True), 101)
+        self.assertIn('--all-tests', errors.getvalue())
+
+    def test_empty_inferred_run_retries_with_the_original_filter_only_once(self):
+        args = ['test', '-p', 'one', '--lib', 'keeps_its_orders']
+        with patch.object(cargo_run, '_run', side_effect=[cargo_run.FOCUS_MISSED, 101]) as runner, \
+                redirect_stderr(io.StringIO()):
+            self.assertEqual(cargo_run.run(self.root, args, None, 1), 101)
+        self.assertEqual([call.args[-1] for call in runner.call_args_list], [False, True])
+        self.assertEqual([call.args[1] for call in runner.call_args_list], [args, args])
+
+    def test_motion_filter_does_not_create_a_redundant_combination(self):
+        args = ['test', '-p', 'vera20k-sim-runtime', '--lib']
+        self.assertEqual(cargo_run.focused_groups(REPOSITORY, [*args, 'sim::movement::motion_query::']),
+                         ('vera20k-sim-runtime', ['sim-motion']))
+        self.assertEqual(cargo_run.focused_groups(REPOSITORY, [*args, 'sim::movement::']),
+                         ('vera20k-sim-runtime', ['sim-movement']))
+        self.assertEqual(cargo_run.focused_groups(REPOSITORY, [*args, '--', 'sim::movement::', 'sim::world::techno']),
+                         ('vera20k-sim-runtime', ['sim-movement', 'sim-world-techno']))
+
+    def test_filters_covering_every_group_reuse_the_same_cargo_features(self):
+        manifest = self.root / 'Cargo.toml'
+        one = '[package]\nname = "one"\n[package.metadata.test-groups]\none = ["sim"]\n'
+        base = ['test', '-p', 'one', '--lib']
+        for contents, filters in ((one, ['sim::a']), (one + 'two = ["net"]\n', ['sim::a', '--', 'net::b'])):
+            manifest.write_text(contents)
+            args = [*base, *filters]
+            selection = cargo_run.focused_groups(self.root, args)
+            self.assertEqual(selection, ('one', []))
+            self.assertEqual(cargo_run.cargo_args(args, None, selection), cargo_run.cargo_args(args, None))
+        self.assertEqual(cargo_run.focused_groups(self.root, [*base, 'net::b']), ('one', ['two']))
+
     def test_a_test_run_in_which_no_test_matched_fails(self):
-        def run(*summaries):
+        def run(*summaries, inferred=False):
             with tempfile.TemporaryDirectory() as directory:
                 record = Path(directory) / 'tests.jsonl'
                 record.write_text(''.join(json.dumps({
                     'command': [sys.executable, '-c', f'print("running\\n\\ntest result: ok. {summary}")'],
                     'cwd': directory, 'env': dict(os.environ)}) + '\n' for summary in summaries))
                 with redirect_stdout(io.TextIOWrapper(io.BytesIO())), redirect_stderr(io.StringIO()) as errors:
-                    return cargo_run.run_recorded_tests(record), errors.getvalue()
+                    return cargo_run.run_recorded_tests(record, inferred=inferred), errors.getvalue()
 
         none = '0 passed; 0 failed; 0 ignored; 0 measured; 9199 filtered out; finished in 0.00s'
         status, errors = run(none, none)
         self.assertEqual(status, 101)
         self.assertIn('no test matched', errors)
+        self.assertIs(run(none, inferred=True)[0], cargo_run.FOCUS_MISSED)
         # One executable with a match is enough, and an ignored test is a match,
         # though the run then says that none ran.
         for matched, ran in (
@@ -298,10 +503,12 @@ class CargoRunTests(unittest.TestCase):
 
     def test_a_focused_build_that_needs_another_groups_test_code_compiles_every_test_instead(self):
         (self.root / 'src').mkdir()
-        (self.root / 'Cargo.toml').write_text('[package]\nname = "vera20k"\n')
+        (self.root / 'Cargo.toml').write_text('[package]\nname = "vera20k"\n\n[workspace]\nmembers = ["src"]\n')
         (self.root / 'src/lib.rs').write_text('mod app;\n')
         (self.root / 'src/core_lib.rs').write_text('pub mod sim;\n')
-        (self.root / 'src/Cargo.toml').write_text('[package.metadata.test-groups]\nsim = ["sim"]\n')
+        (self.root / 'src/Cargo.toml').write_text(
+            '[package]\nname = "vera20k-core"\n\n[lib]\npath = "core_lib.rs"\n\n'
+            '[package.metadata.test-groups]\nsim = ["sim"]\nnet = ["net"]\n')
         commands = []
         actual_popen = subprocess.Popen
 
@@ -352,11 +559,16 @@ class CargoRunTests(unittest.TestCase):
         # Any feature difference gives `-p vera20k-core` its own core test
         # executable; src/Cargo.toml's dev-dependencies must then gain it, or
         # its build-dependencies for a crate only proc macros use.
+        # A deduplicated tree still prints every node, a repeat with ` (*)`
+        # and without its children, so it names the same package features;
+        # `--no-dedupe` repeats every shared subtree, which grows with each
+        # crate layer (hundreds of millions of lines). Without `--color never`
+        # a CI that forces colour wraps the ` (*)` in escape codes.
         def tree(*selection):
             try:
                 listing = subprocess.run(
                     ['cargo', 'tree', '--locked', '--offline', *selection, '-e', 'normal,build,dev',
-                     '--prefix', 'none', '--no-dedupe', '-f', '{p} {f}'],
+                     '--prefix', 'none', '-f', '{p} {f}', '--color', 'never'],
                     cwd=REPOSITORY, check=True, capture_output=True, text=True).stdout
             except FileNotFoundError:
                 self.skipTest('needs cargo')
@@ -372,11 +584,17 @@ class CargoRunTests(unittest.TestCase):
             for line in filter(None, listing.splitlines()):
                 package, version, *rest = line.replace(' (*)', '').split(' ')
                 if package != 'vera20k' and not rest[:1] == ['(proc-macro)']:
-                    features[package, version] = rest[-1] if rest and not rest[-1].startswith('(') else ''
+                    feat = rest[-1] if rest and not rest[-1].startswith('(') else ''
+                    features.setdefault((package, version), set()).add(feat)
             return features
         core = tree('-p', 'vera20k-core', '--features', ','.join(cargo_run.WORKSPACE_CORE_FEATURES))
         workspace = tree('--workspace')
-        self.assertEqual({key: value for key, value in workspace.items() if key in core}, core)
+        # Only the packages that differ, as (core-only, workspace) features,
+        # printed in full.
+        differing = {key: (sorted(value), sorted(workspace.get(key, ())))
+                     for key, value in core.items() if workspace.get(key) != value}
+        self.maxDiff = None
+        self.assertEqual(differing, {})
 
     def fake_cargo(self, *, code=0, mutate=False, artifact=True, host_profile=None):
         # Emulates Cargo's *public JSON output*, including a misleading stale
@@ -446,6 +664,46 @@ class CargoRunTests(unittest.TestCase):
             self.assertEqual(self.invoke(None, root=worktree), 0)
         self.assertIn(f'also has caches at {legacy}', stderr.getvalue())
         self.assertTrue(legacy.is_dir())
+
+    @unittest.skipUnless(os.name == 'posix', 'shared compile locks use flock')
+    def test_failed_second_compile_keeps_both_records_and_trims_only_after_the_first(self):
+        from tools import _cargo_cache as cache
+        for key in ('CARGO_BUILD_TARGET', 'CARGO_BUILD_BUILD_DIR', 'CARGO_BUILD_JOBS', 'VERA20K_SERIAL_CARGO'):
+            os.environ.pop(key, None)
+        home = tempfile.TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        peer = Path(home.name, 'peer').resolve()
+        subprocess.run(['git', '-C', str(self.root), 'worktree', 'add', '-q', '--detach', str(peer)], check=True)
+        store, namespace = cargo_run.build_store(peer)
+        target = cargo_run.owned_target(peer, namespace)
+        (target / 'debug' / '.fingerprint').mkdir(parents=True)
+        policy = cache.CachePolicy(min_free_bytes=0, free_headroom_bytes=0)
+        check = ['check', '-p', 'one', '--lib']
+        actual_popen = subprocess.Popen
+
+        def start(command, **kwargs):
+            if command[0] != 'cargo':
+                return actual_popen(command, **kwargs)
+            if kwargs['cwd'] == self.root:
+                self.assertNotIn('--jobs', command)
+                with self.assertRaises(TimeoutError):
+                    cargo_run.run(self.root, check, None, 0, policy=policy)
+                self.assertEqual(cargo_run.run(peer, check, None, 0, policy=policy), 7)
+                retention.assert_not_called()
+                return self.fake_cargo(artifact=False)(command, **kwargs)
+            self.assertEqual(command[2], '--jobs')
+            self.assertIn(command[3], ('1', '2'))
+            self.assertEqual(kwargs['env']['CARGO_TARGET_DIR'], str(target))
+            return self.fake_cargo(code=7, artifact=False)(command, **kwargs)
+
+        with patch.object(cargo_run, 'build_processes', return_value=[]), \
+             patch.object(cargo_run.subprocess, 'Popen', side_effect=start), \
+             patch.object(cache, 'retention_due', return_value=True), \
+             patch.object(cache, 'automatic_locked') as retention, redirect_stderr(io.StringIO()):
+            self.assertEqual(cargo_run.run(self.root, ['build'], None, 0, policy=policy), 0)
+        retention.assert_called_once()
+        roots = json.loads((store / 'cache-roots.json').read_text())['roots']
+        self.assertEqual({entry['checkout'] for entry in roots.values()}, {str(self.root), str(peer)})
 
     def test_low_free_space_blocks_before_cargo_or_label_publication(self):
         from tools import _cargo_cache
@@ -561,8 +819,8 @@ class CargoRunTests(unittest.TestCase):
                 cargo_run.run(self.root, ['check'], None, 0)
 
     def test_preserved_executable_keeps_its_terrain_when_the_checkout_changes(self):
-        source = self.root / 'Terrain'
-        source.mkdir()
+        source = self.root / 'data' / 'Terrain'
+        source.mkdir(parents=True)
         for name in ('vera_ice.mix', 'vera_ice_tiles.ini'):
             (source / name).write_text(name)
         self.assertEqual(self.invoke(), 0)
@@ -653,7 +911,7 @@ class CargoRunTests(unittest.TestCase):
     def test_tests_run_after_releasing_the_shared_lock_but_not_the_checkout_lock(self):
         result, _, reports = self.run_tests([(0, '')])
         self.assertEqual(result, 0)
-        self.assertEqual(reports, [{'shared': True, 'checkout': False,
+        self.assertEqual(reports, [{'shared': True, 'checkout': False, 'benchmark': False,
                                     'cwd': str(self.root / 'crate'), 'package': 'fixture'}])
         result, commands, reports = self.run_tests([(0, '')], '--no-run')
         self.assertEqual((result, reports), (0, []))

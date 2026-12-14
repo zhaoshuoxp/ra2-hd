@@ -46,14 +46,14 @@ fn native_trigger_reveal_cell_put_discovers_unshrouded_campaign_resident() {
                 crate::map::resolved_terrain::test_clear_cell,
             ),
         );
-        *sim.fog = FogState::new(24, 24);
+        sim.fog = FogState::new(24, 24);
         let mut plane = OwnerVisibility::new(24, 24);
         if revealed {
             plane.mark_visible(10, 10);
         }
         sim.fog.by_owner_mut_for_test().insert(player, plane);
         let typ = sim.interner.intern("E1");
-        let mut actor = GameEntity::new_at_frame_for_test(
+        let (mut actor, hot) = GameEntity::new_at_frame_for_test(
             1,
             10,
             10,
@@ -69,7 +69,7 @@ fn native_trigger_reveal_cell_put_discovers_unshrouded_campaign_resident() {
             0,
         );
         actor.seldom.discovery = TechnoDiscoveryHistory::for_test(false, false, true);
-        let id = sim.substrate.entities.insert(actor);
+        let id = sim.substrate.entities.insert_pair((actor, hot));
         let scenario = sim.scenario_rng.native_state_hex();
         let main = sim.main_rng.native_state_hex();
         let mapgen = sim.mapgen_rng.native_state_hex();
@@ -124,9 +124,13 @@ fn grounded_ramp_reveal_commits_native_height_before_occupation() {
                 .unwrap()
                 .slope_type = 1;
             insert_entity(&mut sim, 1, category);
-            let entity = sim.substrate.entities.get_mut(1).unwrap();
+            let (entity, status) = sim
+                .substrate
+                .entities
+                .get_mut_with_status_for_test(1)
+                .unwrap();
             entity.locomotor = Some(LocomotorState::for_test_kind(kind));
-            entity.set_on_bridge(on_bridge);
+            status.set_on_bridge_for_test(on_bridge);
             let before_rng = sim.scenario_rng.logical_state();
             assert!(matches!(
                 sim.try_reveal_entity(1, common_raw_request(2, 2, requested_level, 128, 128)),
@@ -187,11 +191,12 @@ fn every_unit_locomotor_takes_the_floor_clamp_at_unlimbo() {
             sim.try_reveal_entity(1, common_raw_request(2, 2, 0, 128, 128)),
             RevealOutcome::Revealed { .. }
         ));
-        let unit = sim.substrate.entities.get(1).unwrap();
+        let (unit, unit_status) = sim.substrate.entities.get_with_status(1).unwrap();
         assert_eq!(unit.position.exact_z_leptons(), Some(52), "{kind:?}");
         assert_eq!(
             crate::sim::movement::air_movement::current_fly_height(
                 unit,
+                unit_status.on_bridge(),
                 sim.map.resolved_terrain.as_ref()
             ),
             0,
@@ -267,7 +272,7 @@ fn grounded_ramp_position_survives_snapshot_and_idle_continuation() {
     ));
     // Native snapshot load resets this stream. Canonicalize the original too
     // so whole-world comparison measures continuation, not that load policy.
-    *sim.scenario_rng = crate::sim::rng::SimRng::new(0);
+    sim.scenario_rng = crate::sim::rng::SimRng::new(0);
     let bytes = GameSnapshot::save(&sim, 0, 0, "ramp-height", 0);
     let mut restored = GameSnapshot::load(&bytes).expect("ramp snapshot").sim;
     restored
@@ -319,7 +324,7 @@ fn drive_ship_slope_production_spawn_unlimbo_snaps_without_manual_rocking_state(
     ] {
         let mut sim = Simulation::with_seed(0x510fe);
         sim.session.set_binary_frame_for_test(37);
-        *sim.playfield_bounds = Some(crate::sim::cell_rect::PlayfieldBounds {
+        sim.playfield_bounds = Some(crate::sim::cell_rect::PlayfieldBounds {
             base: 0,
             off_fc: -100,
             off_100: -100,
@@ -415,7 +420,7 @@ fn techno_playfield_ctor_unlimbo_and_movement_hysteresis() {
     let mut sim = Simulation::new();
     install_common_raw_terrain(&mut sim, 32, 32, 0, None);
     let bounds = PlayfieldBounds::from_normalized_local_size(32, 2, 2, 24, 20);
-    *sim.playfield_bounds = Some(bounds);
+    sim.playfield_bounds = Some(bounds);
     let inside = (0u16..32)
         .flat_map(|ry| (0u16..32).map(move |rx| (rx, ry)))
         .find(|&(rx, ry)| bounds.contains_height_aware_packed(rx.into(), ry.into(), 0, 0))
@@ -426,7 +431,7 @@ fn techno_playfield_ctor_unlimbo_and_movement_hysteresis() {
         .expect("mode-one outside cell");
 
     insert_entity(&mut sim, 1, EntityCategory::Unit);
-    assert!(!sim.substrate.entities.get(1).unwrap().in_playfield());
+    assert!(!sim.substrate.entities.in_playfield(1));
     let mut refused = common_raw_request(inside.0, inside.1, 0, 128, 128);
     refused.placement = PlacementEvidence::MarkFailed;
     assert_eq!(
@@ -434,7 +439,7 @@ fn techno_playfield_ctor_unlimbo_and_movement_hysteresis() {
         RevealOutcome::Failed(RevealFailure::MarkFailed)
     );
     assert!(
-        !sim.substrate.entities.get(1).unwrap().in_playfield(),
+        !sim.substrate.entities.in_playfield(1),
         "Techno6F6CB8 returns before the +3D5 writer when Object Mark fails"
     );
     assert!(matches!(
@@ -442,22 +447,22 @@ fn techno_playfield_ctor_unlimbo_and_movement_hysteresis() {
         RevealOutcome::Revealed { .. }
     ));
     assert!(
-        sim.substrate.entities.get(1).unwrap().in_playfield(),
+        sim.substrate.entities.in_playfield(1),
         "TechnoClass::Unlimbo @ 0x006F6CFE establishes exact mode-one membership"
     );
 
     sim.substrate
         .entities
-        .get_mut(1)
+        .status_mut_for_test(1)
         .unwrap()
-        .set_in_playfield(false);
+        .set_in_playfield_for_test(false);
     promote_entity_playfield_membership_after_move(
         sim.playfield_bounds(),
         &mut sim.substrate.entities,
         sim.map.resolved_terrain.as_ref(),
         1,
     );
-    assert!(sim.substrate.entities.get(1).unwrap().in_playfield());
+    assert!(sim.substrate.entities.in_playfield(1));
     sim.substrate
         .entities
         .get_mut(1)
@@ -477,7 +482,7 @@ fn techno_playfield_ctor_unlimbo_and_movement_hysteresis() {
         1,
     );
     assert!(
-        sim.substrate.entities.get(1).unwrap().in_playfield(),
+        sim.substrate.entities.in_playfield(1),
         "ordinary Foot movement @ 0x006F511A promotes but never demotes"
     );
 }

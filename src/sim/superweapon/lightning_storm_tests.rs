@@ -159,11 +159,11 @@ fn fixture_world(
     intern_rule_type_ids(&mut sim.interner, rules);
     sim.resolve_type_handles(rules);
     sim.resolve_rule_animation_lists(rules);
-    *sim.scenario_rng = SimRng::new(seed as u64);
+    sim.scenario_rng = SimRng::new(seed as u64);
     sim.session.set_binary_frame_for_test(frame as u32);
     sim.session.set_map_width_for_test(FIXTURE_MAP);
     sim.session.set_map_height_for_test(FIXTURE_MAP);
-    *sim.map.resolved_terrain = Some(test_grid(FIXTURE_MAP, FIXTURE_MAP, |x, y| {
+    sim.map.resolved_terrain = Some(test_grid(FIXTURE_MAP, FIXTURE_MAP, |x, y| {
         fixture_cell(
             x,
             y,
@@ -412,7 +412,7 @@ fn strike(
     registry: Option<&OverlayTypeRegistry>,
 ) {
     let owner = sim.interner.intern("Americans");
-    *sim.lightning_storm = LightningStorm::raging_for_test(owner, (x as i16, y as i16));
+    sim.lightning_storm = LightningStorm::raging_for_test(owner, (x as i16, y as i16));
     let _ = lightning_storm::ground_strike(
         sim,
         rules,
@@ -481,8 +481,8 @@ fn a_strike_destroying_a_wall_publishes_navigation_and_radar_inline() {
     let _ = overlays.take_dirty_cells();
 
     let mut sim = Simulation::with_seed(1);
-    *sim.map.overlay_grid = Some(overlays);
-    *sim.map.resolved_terrain = Some(terrain);
+    sim.map.overlay_grid = Some(overlays);
+    sim.map.resolved_terrain = Some(terrain);
     assert!(sim.rebuild_dynamic_navigation(&rules));
     assert!(!sim.path_grid().unwrap().is_walkable(5, 5));
     let ground_zone = |sim: &Simulation| {
@@ -569,19 +569,23 @@ fn a_strike_damages_a_building() {
         5,
         EntityCategory::Structure,
     );
-    building.lifecycle.set_in_limbo_for_test(false);
-    building.lifecycle.set_cell_marked_for_test(true);
     building.set_owner_for_test(sim.interner.intern("Soviet"));
     building.set_type_ref_for_test(sim.interner.intern("GAPOWR"));
-    building.health = Health::new(150);
     sim.substrate.entities.insert(building);
+    let (_, mut hot) = sim.substrate.entities.hot_slot_mut_for_test(10).unwrap();
+    *hot.health_mut() = Health::new(150);
+    let status = hot.status_mut();
+    status.lifecycle_mut_for_test().set_in_limbo_for_test(false);
+    status
+        .lifecycle_mut_for_test()
+        .set_cell_marked_for_test(true);
 
     strike(&mut sim, &rules, (5, 5), None);
 
-    let building = sim.substrate.entities.get(10).expect("building remains");
-    assert_eq!(building.health.current(), 50);
+    let (building, core) = sim.substrate.entities.get_with_core(10).expect("building remains");
+    assert_eq!(core.health().current(), 50);
     assert!(matches!(
-        building.health.compare_ratio(
+        core.health().compare_ratio(
             sim.interner
                 .object_type(building.type_ref(), &rules)
                 .unwrap()
@@ -760,10 +764,10 @@ fn lightning_storm_max_concurrent_runs_two_storms() {
     let (rules, mut sim, ids) = concurrency_world(2);
     assert!(fire_storm(&mut sim, &rules, ids[0], (10, 10)));
     assert!(fire_storm(&mut sim, &rules, ids[1], (30, 30)));
-    let before = (*sim.lightning_storm).clone();
+    let before = sim.lightning_storm.clone();
     let _ = sim.take_sound_events_for_test();
     assert!(!fire_storm(&mut sim, &rules, ids[0], (50, 50)));
-    assert_eq!(*sim.lightning_storm, before, "over the cap nothing changes");
+    assert_eq!(sim.lightning_storm, before, "over the cap nothing changes");
     assert!(
         sim.take_sound_events_for_test()
             .iter()

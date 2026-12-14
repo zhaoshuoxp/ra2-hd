@@ -214,6 +214,11 @@ impl ModuleStatus {
         self.hides.iter().fold(0, |all, (_, _, bits)| all | bits)
     }
 
+    /// Every picture the templates name.
+    pub(crate) fn art_names(&self) -> impl Iterator<Item = &str> {
+        self.arts.iter().map(String::as_str)
+    }
+
     pub(crate) fn art_name(&self, art: ArtId) -> Option<&str> {
         self.arts.get(art.0 as usize).map(String::as_str)
     }
@@ -703,7 +708,7 @@ pub(crate) fn is_status_section(name: &str) -> bool {
     strip_prefix_ci(name, SECTION).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
 }
 
-#[cfg(all(test, tests_app))]
+#[cfg(all(test, any(tests_app_presentation_chrome, tests_app_presentation)))]
 mod tests {
     use super::*;
     use vera20k_gui::status::WorldOp;

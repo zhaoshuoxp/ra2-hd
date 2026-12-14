@@ -4,10 +4,16 @@
 use super::*;
 use crate::map::bridge_pavement::DAMAGED_PAVEMENT;
 
+impl ResolvedTerrainCell {
+    pub(super) fn pavement_damaged(&self) -> bool {
+        self.bridge_facts.raw_flags & DAMAGED_PAVEMENT != 0
+    }
+}
+
 impl ResolvedTerrainGrid {
     pub fn pavement_damaged_at(&self, rx: u16, ry: u16) -> bool {
         self.cell(rx, ry)
-            .is_some_and(|cell| cell.bridge_facts.raw_flags & DAMAGED_PAVEMENT != 0)
+            .is_some_and(ResolvedTerrainCell::pavement_damaged)
     }
 
     pub fn write_pavement_flags(&mut self, cell: NativeCellIdentity, flags: u32) {
@@ -19,7 +25,7 @@ impl ResolvedTerrainGrid {
         }
     }
 
-    pub(crate) fn pavement_gate(&self, cell: NativeCellIdentity) -> bool {
+    pub fn pavement_gate(&self, cell: NativeCellIdentity) -> bool {
         let NativeCellIdentity::Real(index) = cell else {
             return false;
         };

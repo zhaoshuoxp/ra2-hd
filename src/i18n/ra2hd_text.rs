@@ -15,11 +15,18 @@
 //! labels (`VERA:`) stay the language file's. Without a mod, or a file for
 //! the language, nothing changes. Presentation only: the labels are text,
 //! never rules.
+//!
+//! Since v0.5.0 upstream's Simplified Chinese file also translates the
+//! game's own text (PR #5775, machine-translated). That is not an override
+//! VERA makes of a game label, so the mod's retail text answers ahead of
+//! it: [`apply`] runs after the language file and leaves alone only the
+//! labels its caller names (those the English file words too).
 
 use crate::assets::csf_file::CsfFile;
 
-/// The mod's game text for `tag`, put over `csf`.
-pub(super) fn apply(tag: &str, csf: &mut CsfFile) {
+/// The mod's game text for `tag`, put over `csf`, but for the labels
+/// `kept` names: the language file's own overrides, already in `csf`.
+pub(super) fn apply(tag: &str, csf: &mut CsfFile, kept: impl Fn(&str) -> bool) {
     let Some(dir) = crate::map::source::mod_dir() else {
         return;
     };
@@ -34,7 +41,8 @@ pub(super) fn apply(tag: &str, csf: &mut CsfFile) {
     let Ok(text) = std::fs::read_to_string(&path) else {
         return;
     };
-    let strings = game_labels(&text);
+    let mut strings = game_labels(&text);
+    strings.retain(|(key, _)| !kept(key.as_str()));
     for (key, text) in &strings {
         csf.set_override(key, text);
     }
@@ -52,7 +60,7 @@ fn game_labels(text: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-#[cfg(test)]
+#[cfg(all(test, tests_i18n))]
 mod ra2hd_text_tests {
     use super::*;
 

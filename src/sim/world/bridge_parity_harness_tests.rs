@@ -28,15 +28,13 @@
 //! The `tools/spatial_oracle/*_replay/` and `foot_bridge_layer*.replay.json`
 //! receipts cited below left the tree; `git show 1b1a8b43e:<path>` retrieves them.
 
-use super::*;
 use crate::map::entities::{EntityCategory, MapEntity};
 use crate::rules::ini_parser::IniFile;
 use crate::rules::ruleset::RuleSet;
 use crate::sim::command::{Command, CommandEnvelope};
 use crate::sim::pathfinding::PathGrid;
 use crate::sim::replay::{ReplayHeader, ReplayLog, ReplayRunner};
-use crate::sim::world::sim_frame_upkeep::hash_state_every;
-use crate::sim::world::sim_navigation_rebuild::rebuild_dynamic_navigation;
+use crate::sim::world::Simulation;
 use std::collections::BTreeSet;
 
 const BRIDGE_HARNESS_SEED: u64 = 0x0B21_D6E5_C0DE;
@@ -449,11 +447,20 @@ const MIN_DISTINCT_DECK_CELLS: usize = 6;
 // only, in an Ares game alone: the stock value above is unchanged, and the
 // tripwires below stayed green in both games.
 // Previous Ares: 0x83AC_A9D6_3E40_9C5D.
+// Phobos radiation site state (hash composition only; #5764):
+// `hash_radiation` folds the site allocator's `next_site_id` after the
+// cells, in both games. No site exists here, so it adds one zero word. A
+// temporary control omitting only that fold gave the previous values in
+// both games, with every tripwire above green. Control removed.
+// Previous: 0x0D31_C373_DA29_2EB6, Ares 0xA06F_A011_54C1_FA40.
+// #6275 hashes navigation in fixed regions and batches hierarchy cell IDs.
+// Restoring only the previous two folds recovered the stock value
+// 0x0B89_5F77_D605_0FD2 with the same crossing, replay and RNG checks.
 fn bridge_harness_final_hash(ares: bool) -> u64 {
     if ares {
-        0xA06F_A011_54C1_FA40
+        0xEE33_C786_8C32_77EA
     } else {
-        0x0D31_C373_DA29_2EB6
+        0xA3FF_1F58_56DA_7A16
     }
 }
 
@@ -650,45 +657,36 @@ fn unit(owner: &str, type_id: &str, cx: u16, cy: u16, cat: EntityCategory) -> Ma
 /// Spawn order fixes stable ids: 1 = the crossing tank, 2 = a far-away Soviet
 /// rifleman that exists only so neither house is defeated at once.
 fn seed_bridge_scenario(sim: &mut Simulation, rules: &RuleSet) {
-    *sim.map.resolved_terrain = Some(bridge_resolved_terrain(&bridge_grid(), rules));
+    *sim.test_parts_mut().map.resolved_terrain =
+        Some(bridge_resolved_terrain(&bridge_grid(), rules));
     // Storage dimensions are independent of the isometric Map Size diamond.
     // This narrow synthetic playfield retains the original route and distant
     // actor while supplying the mandatory mode-one constructor input.
-    *sim.playfield_bounds = Some(crate::map::playfield::PlayfieldBounds::from_raw_local_size(
-        16,
-        64,
-        [2, 2, 12, 56],
+    sim.set_playfield_bounds_for_test(Some(
+        crate::map::playfield::PlayfieldBounds::from_raw_local_size(16, 64, [2, 2, 12, 56]),
     ));
     // A Drive Process searches: the bridge records, zones and Map Size a map
     // load installs.
-    *sim.playfield_size_height = Some(64);
-    *sim.map.bridge_state = Some(
-        crate::sim::bridge_state::BridgeRuntimeState::from_resolved_terrain_with_map_size(
-            sim.map.resolved_terrain.as_ref().unwrap(),
-            true,
-            rules.bridge_rules.strength,
-            (16, 64),
-        ),
-    );
-    let records = sim.map.bridge_state.as_ref().unwrap().endpoint_records();
-    assert_eq!(records.len(), 1, "one high-bridge record: {records:?}");
-    assert!(records[0].is_high() && records[0].active);
-    assert_eq!(
-        (records[0].endpoint_a, records[0].endpoint_b),
-        ((ENTRY_RAMP_X, SPAN_Y), (EXIT_RAMP_X, SPAN_Y))
-    );
-    assert!(rebuild_dynamic_navigation(
-        sim.playfield_bounds(),
-        &sim.substrate.entities,
-        &sim.interner,
-        &mut sim.map.zone_grid,
-        &mut sim.map.path_grid,
-        &mut sim.map.structure_navigation_cells,
-        sim.map.resolved_terrain.as_ref(),
-        sim.map.bridge_state.as_ref(),
-        sim.map.overlay_grid.as_ref(),
-        rules
-    ));
+    sim.set_playfield_size_height_for_test(Some(64));
+    {
+        let parts = sim.test_parts_mut();
+        *parts.map.bridge_state = Some(
+            crate::sim::bridge_state::BridgeRuntimeState::from_resolved_terrain_with_map_size(
+                parts.map.resolved_terrain.as_ref().unwrap(),
+                true,
+                rules.bridge_rules.strength,
+                (16, 64),
+            ),
+        );
+        let records = parts.map.bridge_state.as_ref().unwrap().endpoint_records();
+        assert_eq!(records.len(), 1, "one high-bridge record: {records:?}");
+        assert!(records[0].is_high() && records[0].active);
+        assert_eq!(
+            (records[0].endpoint_a, records[0].endpoint_b),
+            ((ENTRY_RAMP_X, SPAN_Y), (EXIT_RAMP_X, SPAN_Y))
+        );
+    }
+    assert!(sim.rebuild_dynamic_navigation(rules));
     for (rx, ry) in (APPROACH_A_X..=APPROACH_B_X)
         .map(|rx| (rx, SPAN_Y))
         .chain(std::iter::once((58, 58)))
@@ -696,8 +694,8 @@ fn seed_bridge_scenario(sim: &mut Simulation, rules: &RuleSet) {
         assert!(
             crate::sim::cell_rect::cell_is_in_playfield_height_aware(
                 (i32::from(rx), i32::from(ry)),
-                *sim.playfield_bounds,
-                sim.map.resolved_terrain.as_ref(),
+                sim.playfield_bounds(),
+                sim.test_parts().map.resolved_terrain.as_ref(),
             ),
             "fixture actor/route cell ({rx},{ry}) must be in the native playfield"
         );
@@ -716,7 +714,7 @@ fn seed_bridge_scenario(sim: &mut Simulation, rules: &RuleSet) {
         Some(rules),
     );
     assert!(
-        sim.substrate.entities.get(TANK_ID).is_some(),
+        sim.test_parts().substrate.entities.get(TANK_ID).is_some(),
         "fixture tank must pass normal resolved-terrain constructor admission"
     );
 }
@@ -736,7 +734,11 @@ fn bridge_script() -> Vec<(u64, Command)> {
 }
 
 fn due_commands(sim: &Simulation, script: &[(u64, Command)], tick: u64) -> Vec<CommandEnvelope> {
-    let owner = sim.interner.get("Americans").expect("Americans interned");
+    let owner = sim
+        .test_parts()
+        .interner
+        .get("Americans")
+        .expect("Americans interned");
     script
         .iter()
         .filter(|(t, _)| *t == tick + 1)
@@ -779,7 +781,7 @@ fn bridge_crossing_replay_is_deterministic_and_baseline_stable() {
 
     // ---- Record pass: drive the crossing through the live advance_tick path. ----
     let mut rec = Simulation::with_seed(BRIDGE_HARNESS_SEED);
-    hash_state_every(&mut rec.state_hash_interval, std::num::NonZeroU64::MIN);
+    rec.hash_state_every(std::num::NonZeroU64::MIN);
     let mut diagnostic = super::global_parity_harness_tests::replay_diagnostic_file("bridge");
     let mut seed = || seed_bridge_scenario(&mut rec, &rules);
     let (_, seed_draws) = if diagnostic.is_some() {
@@ -796,7 +798,7 @@ fn bridge_crossing_replay_is_deterministic_and_baseline_stable() {
     );
     let mut log = ReplayLog::new(ReplayHeader {
         version: 1,
-        pixel_conversion_bounds: rec.session.pixel_conversion_bounds(),
+        pixel_conversion_bounds: rec.test_parts().session.pixel_conversion_bounds(),
         tick_hz: 15,
         seed: BRIDGE_HARNESS_SEED,
         map_name: "bridge_parity_harness".to_string(),
@@ -828,10 +830,11 @@ fn bridge_crossing_replay_is_deterministic_and_baseline_stable() {
             &due,
             &draws,
         );
-        let entity = rec
+        let (entity, status) = rec
+            .test_parts()
             .substrate
             .entities
-            .get(TANK_ID)
+            .get_with_status(TANK_ID)
             .expect("the crossing tank must stay alive for the whole run");
         // Nodes of the route the first Find_Path installed: the start cell
         // plus one Foot+5E0 word per later cell.
@@ -850,7 +853,7 @@ fn bridge_crossing_replay_is_deterministic_and_baseline_stable() {
             tick,
             cell,
             z: entity.position.z(),
-            on_bridge: entity.on_bridge(),
+            on_bridge: status.on_bridge(),
             terrain_level: facts.signed_level(),
             structural: facts.has_structural_bridge(),
         });
@@ -962,7 +965,7 @@ fn bridge_crossing_replay_is_deterministic_and_baseline_stable() {
         "the tank is still flagged on_bridge on the far approach: {last:?}"
     );
 
-    let arrived = rec.substrate.entities.get(TANK_ID).unwrap();
+    let arrived = rec.test_parts().substrate.entities.get(TANK_ID).unwrap();
     assert!(
         arrived.navigation.nav_com().is_none(),
         "arrival must clear NavCom"
@@ -1018,14 +1021,19 @@ fn bridge_crossing_replay_is_deterministic_and_baseline_stable() {
     }
 
     // Actual replay/RNG gates remain; pre169 recipes cannot recover old health.
+    let rec_parts = rec.test_parts();
+    let rep_parts = rep.test_parts();
     assert_eq!(
-        rec.scenario_rng.logical_state(),
-        rep.scenario_rng.logical_state()
+        rec_parts.scenario_rng.logical_state(),
+        rep_parts.scenario_rng.logical_state()
     );
-    assert_eq!(rec.main_rng.logical_state(), rep.main_rng.logical_state());
     assert_eq!(
-        rec.mapgen_rng.logical_state(),
-        rep.mapgen_rng.logical_state()
+        rec_parts.main_rng.logical_state(),
+        rep_parts.main_rng.logical_state()
+    );
+    assert_eq!(
+        rec_parts.mapgen_rng.logical_state(),
+        rep_parts.mapgen_rng.logical_state()
     );
     println!(
         "[bridge parity] final_hash={:016X}",
@@ -1036,9 +1044,9 @@ fn bridge_crossing_replay_is_deterministic_and_baseline_stable() {
     );
     assert_eq!(
         (
-            rep.scenario_rng.state(),
-            rep.main_rng.state(),
-            rep.mapgen_rng.state()
+            rep_parts.scenario_rng.state(),
+            rep_parts.main_rng.state(),
+            rep_parts.mapgen_rng.state()
         ),
         (
             // Native mission-site idle precedes first Ready; explicit GI ART

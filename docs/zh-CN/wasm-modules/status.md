@@ -20,35 +20,35 @@ lang: zh-CN
 
 | 部分 | 位置 |
 | --- | --- |
-| 沙箱：加载检查、预算、投递、内存/全局变量的存档，以及运行在一个 runtime 上的一个 `SimModule` | `wasm-ext/src/module.rs` |
-| 每个 runtime 都执行的加载期改写：基本块计量、批量内存计费、带权调用深度、NaN 规范化、浮点全局变量以整数位存储、内存上限限制在限额内、导出可变全局变量 | `wasm-ext/src/instrument.rs` |
-| `vera:sim` 导入：在一个 `Guest` 视图上编写一次，再链接到两个 runtime。新增导入就是这里的一个函数，加上 `for_each_import!` 中的一行；两个 runtime 文件都不改 | `wasm-ext/src/host.rs` |
-| runtime：Wasmtime（桌面）、wasmi（独立 WASI 工具）、浏览器自己的 WebAssembly 引擎（经 js-sys，浏览器） | `wasm-ext/src/native.rs`、`wasm-ext/src/browser.rs`；改写测试在 `rewrite_tests.rs` |
-| ABI 类型：导入表、`Status`、`SimHost` trait、`PROPERTIES`、`Query`/`Clause` 解析 | `wasm-ext/src/lib.rs` |
-| 动作种类名称和编号（原版 0..149，原子动作从 1000 起）、`lookup`/`name_of(ActionKind)` | `wasm-ext/src/action_kinds.rs` |
-| `TriggerDef`/`EventDef`/`ActionDef` 解析、`EventRecord`、事件和动作编号 | `wasm-ext/src/triggers.rs` |
-| 自定义段 `vera.vars`、`vera.actions`、`vera.delivery`（一个读取器） | `wasm-ext/src/sections.rs` |
-| 带假宿主的沙箱测试 | `wasm-ext/src/sandbox_tests.rs`、`trigger_tests.rs`、`sections_tests.rs`、`sdk_props_tests.rs` |
-| 模拟侧：槽位、模块阶段、宿主（`Host` 在一次调用期间持有 `&mut Simulation`、覆盖层注册表和帧效果）、存档、哈希、校验和 | `src/sim/ext_modules.rs`，测试在 `ext_modules_tests.rs` 和 `ext_modules_trigger_tests.rs`（XMP03T4，零售数据） |
-| 修饰器存储，以及战斗和移动所有者读取的每对象缓存；所属方修饰器（`BuildTimeMultiplier`，0.3.0）合成到 `HouseState::module_build_time_factor`，由 `object_time_to_build` 读取 | `src/sim/ext_modules/modifiers.rs` |
-| 声明的变量（`vera.vars` 值，ID 从 1000 起） | `src/sim/ext_modules/vars.rs` |
+| 沙箱：加载检查、预算、投递、内存/全局变量的存档，以及运行在一个 runtime 上的一个 `SimModule` | `crates/wasm-ext/src/module.rs` |
+| 每个 runtime 都执行的加载期改写：基本块计量、批量内存计费、带权调用深度、NaN 规范化、浮点全局变量以整数位存储、内存上限限制在限额内、导出可变全局变量 | `crates/wasm-ext/src/instrument.rs` |
+| `vera:sim` 导入：在一个 `Guest` 视图上编写一次，再链接到两个 runtime。新增导入就是这里的一个函数，加上 `for_each_import!` 中的一行；两个 runtime 文件都不改 | `crates/wasm-ext/src/host.rs` |
+| runtime：Wasmtime（桌面）、wasmi（独立 WASI 工具）、浏览器自己的 WebAssembly 引擎（经 js-sys，浏览器） | `crates/wasm-ext/src/native.rs`、`crates/wasm-ext/src/browser.rs`；改写测试在 `rewrite_tests.rs` |
+| ABI 类型：导入表、`Status`、`SimHost` trait、`PROPERTIES`、`Query`/`Clause` 解析 | `crates/wasm-ext/abi/src/lib.rs` |
+| 动作种类名称和编号（原版 0..149，原子动作从 1000 起）、`lookup`/`name_of(ActionKind)` | `crates/wasm-ext/abi/src/action_kinds.rs` |
+| `TriggerDef`/`EventDef`/`ActionDef` 解析、`EventRecord`、事件和动作编号 | `crates/wasm-ext/abi/src/triggers.rs` |
+| 自定义段 `vera.vars`、`vera.actions`、`vera.delivery`（一个读取器） | `crates/wasm-ext/src/sections.rs` |
+| 带假宿主的沙箱测试 | `crates/wasm-ext/src/sandbox_tests.rs`、`trigger_tests.rs`、`sections_tests.rs` |
+| 模拟侧：槽位、模块阶段、宿主（`Host` 在一次调用期间持有 `&mut Simulation`、覆盖层注册表和帧效果）、存档、哈希、校验和 | `src/sim/ext_modules/mod.rs`, `src/sim/ext_state/mod.rs`，测试在 `ext_modules_tests.rs` 和 `ext_modules_trigger_tests.rs`（XMP03T4，零售数据） |
+| 修饰器存储，以及战斗和移动所有者读取的每对象缓存；所属方修饰器（`BuildTimeMultiplier`，0.3.0）合成到 `HouseState::module_build_time_factor`，由 `object_time_to_build` 读取 | `src/sim/ext_state/modifiers.rs` |
+| 声明的变量（`vera.vars` 值，ID 从 1000 起） | `src/sim/ext_state/vars.rs` |
 | 模块触发器：触发事件、子句、触发、投递 | `src/sim/ext_modules/triggers.rs`；注册表 `src/sim/trigger_runtime/module_triggers.rs` |
 | 事件覆盖：哪些种类会触发（`events::raises`）、事件作用域、原版事件和轮询胶水 | `src/sim/ext_modules/events.rs`；与地图触发器共享的原版谓词在 `src/sim/trigger_runtime/events.rs`（`house_event_holds`、`near_waypoint`），胶水在 `trigger_runtime/module_events.rs` |
 | 链上限（深度 8，每帧 256 次链式触发，延迟触发） | `src/sim/ext_modules/chains.rs` |
-| 决策：`on_decide`、`DecideRecord`、决策预算和随机子流 | `src/sim/ext_modules/decide.rs`；常量在 `wasm-ext/src/decide.rs` |
-| INI 声明的触发器（`Wasm.Tags`、mod 的 `rulesmd.ini` 中的标签段和触发器段） | `src/sim/ext_modules/ini_triggers.rs`；事件名在 `wasm-ext/src/event_kinds.rs` |
+| 决策：`on_decide`、`DecideRecord`、决策预算和随机子流 | `src/sim/ext_modules/decide.rs`；常量在 `crates/wasm-ext/abi/src/decide.rs` |
+| INI 声明的触发器（`Wasm.Tags`、mod 的 `rulesmd.ini` 中的标签段和触发器段） | `src/sim/ext_modules/ini_triggers.rs`；事件名在 `crates/wasm-ext/abi/src/event_kinds.rs` |
 | 属性写入（`Health`、`Owner`、`Rank`、`Mission`、`Ammo`、`Online`） | `src/sim/ext_modules/writes.rs` |
 | 基础之外的对象、类型和全局属性读取；视角读取（`read_in`） | `src/sim/ext_modules/props.rs` |
-| 跨帧保留的动作状态：`AllowType` 禁止、定时的 `Convert` 回退、所属方生产控制 `IgnorePrerequisites` 和 `InstantProduction`（0.3.0） | `src/sim/ext_modules/held.rs`；在 `production::can_build` 和 `production::step_factories` 中读取（`FactoryEdit::complete_now`，与 trainer 共享）；测试 `ext_modules_production_tests.rs` |
-| 实时生产规则（RFC 8，0.3.0）：对局中由 `rules_set` 写入的 `[General] BuildSpeed=` 和 `BuildTimeMultiplier=` | `src/sim/production/live_rules.rs`，保存在 `ProductionState`，由 `time_to_build_inputs` 和 `type_build_time` 读取；写入是 `src/sim/ext_modules.rs` 中模块宿主的 `rules_set` |
-| INI 注册（RFC 0001 第 6h 节）：注册名、事件 ID、字符串表 | `src/sim/ext_modules/ini_names.rs`；启动记录 `ini_start.rs`；`actions.rs` 中的 `RaiseEvent`；`ini_triggers.rs` 中的 `Event=Wasm:`、`Wasm:name(target,text)`；测试 `ext_modules_ini_register_tests.rs`，演示冒烟 `ini_demo_mods_reach_their_marks` |
+| 跨帧保留的动作状态：`AllowType` 禁止、定时的 `Convert` 回退、所属方生产控制 `IgnorePrerequisites` 和 `InstantProduction`（0.3.0） | `src/sim/ext_state/held.rs`；在 `production::can_build` 和 `production::step_factories` 中读取（`FactoryEdit::complete_now`，与 trainer 共享）；测试 `ext_modules_production_tests.rs` |
+| 实时生产规则（RFC 8，0.3.0）：对局中由 `rules_set` 写入的 `[General] BuildSpeed=` 和 `BuildTimeMultiplier=` | `src/sim/production/live_rules.rs`，保存在 `ProductionState`，由 `time_to_build_inputs` 和 `type_build_time` 读取；写入是 `src/sim/ext_modules/mod.rs` 中模块宿主的 `rules_set` |
+| INI 注册（RFC 0001 第 6h 节）：注册名、事件 ID、字符串表 | `src/sim/ext_state/ini_names.rs`；启动记录 `ini_start.rs`；`actions.rs` 中的 `RaiseEvent`；`ini_triggers.rs` 中的 `Event=Wasm:`、`Wasm:name(target,text)`；测试 `ext_modules_ini_register_tests.rs`，演示冒烟 `ini_demo_mods_reach_their_marks` |
 | modder 指南 | `docs/en/wasm-modules/guide.md`（中文：`docs/zh-CN/wasm-modules/guide.md`） |
 | 教程 | `docs/en/wasm-modules/rust-tutorial.md`（Rust 模拟模块）、`docs/en/wasm-modules/rust-ui-tutorial.md`（Rust 客户端模块）；`docs/zh-CN/wasm-modules/ts-tutorial.md`（TypeScript，中文） |
 | Rust SDK 参考 | `docs/en/wasm-modules/rust-sdk.md` |
 | `action` 导入和触发器动作：`run_action`（原子动作经过各自所有者，原版动作映射到地图触发器执行器） | `src/sim/ext_modules/actions.rs`；没有活动触发器时原版动作的执行器输入 `src/sim/trigger_runtime/untriggered.rs` |
 | 所属方命令：每个模块槽位的 `order` 检查和队列；`take_due_orders` 把它们变成玩家命令 | `src/sim/ext_modules/orders.rs`；由 `master_frame.rs` 中 `run_network_command_tail` 的 `Simulation::run_ext_module_orders` 执行（`src/sim/world/command_schedule.rs`） |
 | 地格和全局属性，对地格的 `find` | `src/sim/ext_modules/cells.rs` |
-| 所属方领域声明（RFC 6i）：`ControlDomains`、声明存储、“mod AI”席位、原生 AI 询问的 `Simulation::module_claims` | `src/sim/ext_modules/claims.rs`（门控列在其模块文档中）；席位来自 `initialize_skirmish_launch_houses` 中的 `SkirmishLaunchSession::mod_ai_slots`；测试 `ext_modules_claim_tests.rs` |
+| 所属方领域声明（RFC 6i）：`ControlDomains`、声明存储、“mod AI”席位、原生 AI 询问的 `Simulation::module_claims` | `src/sim/ext_state/claims.rs`（门控列在其模块文档中）；席位来自 `initialize_skirmish_launch_houses` 中的 `SkirmishLaunchSession::mod_ai_slots`；测试 `ext_modules_claim_tests.rs` |
 | 超级武器引用、属性，以及对超级武器的 `find` | `src/sim/ext_modules/supers.rs` |
 | 6i 读取：`Visible`（`Simulation::object_seen_by`、`techno_ai/common_body.rs`）、`Engage`（`Simulation::engage_check`、`techno_ai/target_scan.rs`）、工厂（`FactoryRegistry::owner_view`、`production/factory.rs`）；测试 | `src/sim/ext_modules/props.rs`；`ext_modules_drive_tests.rs` |
 | 规则阶段：`[VeraWasm]` 策略、`VeraMinVersion`、`PreparedExtModules`（`ExtRulesHook`）、用于 `vera_init`/`on_rules` 的 `RulesHost`、`rules_get`/`rules_set` | `src/sim/ext_modules/rules.rs`；钩子 trait `ExtRulesHook` 和 `src/rules/native_processing.rs` 中的额外处理；入口 `NativeRulesProcessOwner::load_scenario_with_ext_rules`（`process_owner.rs`） |
@@ -59,17 +59,17 @@ lang: zh-CN
 | 地图内嵌（`[VeraWasm]`、`[VeraWasmRulesPack]`） | `src/map/ext_module_pack.rs` |
 | 加载 | `headless_scenario.rs`、`app/loading/init.rs`：规则加载前的 `PreparedExtModules::load`（mod 文件夹的 `rules.wasm`，然后地图），模拟存在后的 `install_scenario_ext_modules` |
 | `asset wasm-check / wasm-embed / wasm-extract` | `src/asset_tools/verb_wasm.rs` |
-| Rust SDK | `sdk/rust/vera20k-sdk`（no_std；`props.rs`、`vars.rs`、`triggers.rs`）；示例 `sdk/examples/minimal-rules`、`modifier-vars`、`panic-triggers`、`actions-demo`、`orders-rules`、`decide-damage`；教程的 `tutorial-bounty`；playtest mod `playtest`、`veteran-fury`、`siege-doctrine`、`meteor-storm`、`trigger-lab`（这四个按领域拆分 API，互不重叠，见 `docs/en/wasm-modules/guide.md`）；小游戏 `muster-field`（带自己的 `ui.wasm`）；基准 `control-bench`；所属方生产控制演示 `house-control`（0.3.0，带自己的 `ui.wasm`） |
+| Rust SDK | `wasm-sdk/rust/vera20k-sdk`（no_std；`props.rs`、`vars.rs`、`triggers.rs`）；示例 `wasm-sdk/examples/rust/minimal-rules`、`modifier-vars`、`panic-triggers`、`actions-demo`、`orders-rules`、`decide-damage`；教程的 `tutorial-bounty`；playtest mod `playtest`、`veteran-fury`、`siege-doctrine`、`meteor-storm`、`trigger-lab`（这四个按领域拆分 API，互不重叠，见 `docs/en/wasm-modules/guide.md`）；小游戏 `muster-field`（带自己的 `ui.wasm`）；基准 `control-bench`；所属方生产控制演示 `house-control`（0.3.0，带自己的 `ui.wasm`） |
 
-构建一个示例：`cd sdk/examples/<name> && cargo build --release`（它的 `.cargo/config.toml` 以允许的特性为目标 wasm32）。当 `VERA20K_TEST_RULES_WASM`、`VERA20K_TEST_MODIFIER_WASM`、`VERA20K_TEST_TRIGGERS_WASM`、`VERA20K_TEST_ACTIONS_WASM`、`VERA20K_TEST_ORDERS_WASM` 和 `VERA20K_TEST_DECIDE_WASM` 指向构建出的 `.wasm` 文件时，引擎测试 `a_rust_built_module_runs`、`a_rust_built_modifier_module_runs`、`a_rust_built_trigger_module_receives_its_records`、`a_rust_built_actions_module_runs`、`a_rust_built_orders_module_runs` 和 `a_rust_built_decide_module_halves_damage` 会运行它们。`playtest_modules_keep_running` 用 `VERA20K_TEST_PLAYTEST_WASM` 列出的每个模块（以 `:` 分隔）与一个电脑所属方打一场战役 2000 帧，并检查它持续运行、没有触发器被拒绝；`--nocapture` 会打印模块日志。这些测试需要 `RA2_DIR`（零售安装），否则会提前返回并通过，实际没有运行。
+构建一个示例：`cd wasm-sdk/examples/rust/<name> && cargo build --release`（它的 `.cargo/config.toml` 以允许的特性为目标 wasm32）。当 `VERA20K_TEST_RULES_WASM`、`VERA20K_TEST_MODIFIER_WASM`、`VERA20K_TEST_TRIGGERS_WASM`、`VERA20K_TEST_ACTIONS_WASM`、`VERA20K_TEST_ORDERS_WASM` 和 `VERA20K_TEST_DECIDE_WASM` 指向构建出的 `.wasm` 文件时，引擎测试 `a_rust_built_module_runs`、`a_rust_built_modifier_module_runs`、`a_rust_built_trigger_module_receives_its_records`、`a_rust_built_actions_module_runs`、`a_rust_built_orders_module_runs` 和 `a_rust_built_decide_module_halves_damage` 会运行它们。`playtest_modules_keep_running` 用 `VERA20K_TEST_PLAYTEST_WASM` 列出的每个模块（以 `:` 分隔）与一个电脑所属方打一场战役 2000 帧，并检查它持续运行、没有触发器被拒绝；`--nocapture` 会打印模块日志。这些测试需要 `RA2_DIR`（零售安装），否则会提前返回并通过，实际没有运行。
 
-基准 mod `sdk/examples/control-bench` 在一个模块里覆盖几乎每个阶段 1 控制点（规则阶段 222 个标记、四个区域和终局，全部在大约第 2900 帧前完成），并通过 `control_bench_reaches_every_mark` 运行（`VERA20K_TEST_CONTROL_BENCH` 是构建出的模块，`VERA20K_TEST_CONTROL_BENCH_FRAMES` 是帧数，默认 6000）：测试按 modder 发布 mod 的方式建立 mod 文件夹（`rules.wasm`；零售 `rulesmd.ini` 合并基准的规则，因为 mod 的 `rulesmd.ini` 会替换游戏的；`mod.ini`；`ControlBench.map`，即带基准 `map.ini` TeamTypes 的 XMP03T4），并通过该 mod 加载与一个电脑所属方的战役（`headless_scenario::load_with_mod_folder`），因此 `vera_init` 和 `on_rules` 在规则阶段运行。终局在区域完成时或第 4800 帧开始。它演练 `SuspendProduction`，先否决再允许 `Defeat`，并调用 `EndFor`。测试要求 `DEMO-OK bench.all`，并在出现任何 `BENCH-FAIL` 或拒绝时失败。它会报告失败和仍缺失的标记。它的 `README.zh-CN.md` 列出省略了什么以及为什么。示例的 `.cargo/config.toml` 被根 `.gitignore` 忽略；新增时用 `git add -f`。
+基准 mod `wasm-sdk/examples/rust/control-bench` 在一个模块里覆盖几乎每个阶段 1 控制点（规则阶段 222 个标记、四个区域和终局，全部在大约第 2900 帧前完成），并通过 `control_bench_reaches_every_mark` 运行（`VERA20K_TEST_CONTROL_BENCH` 是构建出的模块，`VERA20K_TEST_CONTROL_BENCH_FRAMES` 是帧数，默认 6000；基准的 `mod.ini`、`rulesmd.ini` 和 `map.ini` 取自模块上方最近一个含 `mod.ini` 的文件夹）：测试按 modder 发布 mod 的方式建立 mod 文件夹（`rules.wasm`；零售 `rulesmd.ini` 合并基准的规则，因为 mod 的 `rulesmd.ini` 会替换游戏的；`mod.ini`；`ControlBench.map`，即带基准 `map.ini` TeamTypes 的 XMP03T4），并通过该 mod 加载与一个电脑所属方的战役（`headless_scenario::load_with_mod_folder`），因此 `vera_init` 和 `on_rules` 在规则阶段运行。终局在区域完成时或第 4800 帧开始。它演练 `SuspendProduction`，先否决再允许 `Defeat`，并调用 `EndFor`。测试要求 `DEMO-OK bench.all`，并在出现任何 `BENCH-FAIL` 或拒绝时失败。它会报告失败和仍缺失的标记。它的 `README.zh-CN.md` 列出省略了什么以及为什么。示例的 `.cargo/config.toml` 被根 `.gitignore` 忽略；新增时用 `git add -f`。
 
 编写模块：`no_std` 模块里的 `core::fmt`（`write!`、`format_args!`、`{:?}`）会引入一种加载检查拒绝的编码（`zero byte expected`）；示例改用一个小型 `Line` 构造器格式化数字。每个模块只导出一个 `on_frame!`（把定时器合并到一个函数）。
 
 ## Playtest 设置
 
-- 快速客户端：`python3 -m tools.cargo_run -- build --profile fast -p vera20k --bin vera20k --bin asset`，把 `CARGO_TARGET_DIR` 设为你选择的构建目录；二进制落在 `owned-worktrees/<sha256(worktree path)[:16]>/fast/`。在它们旁边放一个 `config.toml`（`[paths] ra2_dir = "<retail install>"`），否则客户端找不到 `ra2md.mix`，mod 启动失败。`cargo_run` 的缓存保留会删除已移除 worktree 的命名空间，包括二进制。
+- 快速客户端：`python3 -m tools.cargo_run -- build --profile fast -p vera20k --bin vera20k --bin asset`，把 `CARGO_TARGET_DIR` 设为你选择的构建目录；二进制落在 `owned-worktrees/<sha256(worktree path)[:16]>/fast/`。在它们旁边放一个 `VERA.INI`（`[Paths] GameDir = "<retail install>"`），否则客户端找不到 `ra2md.mix`，mod 启动失败。`cargo_run` 的缓存保留会删除已移除 worktree 的命名空间，包括二进制。
 - mod 放在用户数据文件夹（macOS 上是 `~/Library/Application Support/VERA20k/Mods/<Name>/`），内容为 `mod.ini` 加 `rules.wasm`；用 `vera20k --mod <Name>` 启动。启动失败的 mod 会在下次启动时跳过一次（崩溃保护）。
 - 模块的 `log` 行出现在聊天列表（每帧 8 条）和 `logs/ra2.log` 的 `ext_module` 目标下。
 
@@ -106,7 +106,7 @@ lang: zh-CN
 - 阶段 1 收尾：
   - 事件：Ares 开启时的 Ares 事件 62..86（TEventExt::HasOccured `1004F7A0`）、原版 23 和 50、`AttackedBy`、`FatalDamage`、`TransportExited`、`PassengerRemoved`、`ModifierStart`/`Stacks`/`Expire`；轮询 `HousePowerPoll`、`ModifierCountPoll`、`DistancePoll`；抛射体类型绑定；`Timer` 与对象事件一起；增援、超时空增援和触发器生成对象的 `Birth`；心灵控制的 `HouseTransferred` 值为 1。
   - 决策：`ProductionAllowed`（CanBuild `0x004F7870`，每帧询问一次）和 `CommandAllowed`（EventClass::Execute `0x004C6CB0`，每条玩家命令、模块命令和 `SetMission`）。模块 A 调用内的决策仍会询问模块 B 的链接。
-  - 动作：`FireWeapon`（GetFireError `0x006FC0B0`，然后直接开火访问）、`AttachAnim`（作为 team script 51）、`AllowType`（在 CanBuild 中检查）、`AddPassenger`、定时 `Convert`。已接入的修饰器包括 ROF、武器射程（乘数和额外值）、暴击（Phobos 构建）、`Unkillable`（Phobos 构建）、`Cloakable`、`ForceDecloak`、`DisableWeapons`、`ImmunityFlags`（preview，见 `ext_modules/modifiers.rs`；修饰器 `Stat::Immunity` 改变了存档布局）。
+  - 动作：`FireWeapon`（GetFireError `0x006FC0B0`，然后直接开火访问）、`AttachAnim`（作为 team script 51）、`AllowType`（在 CanBuild 中检查）、`AddPassenger`、定时 `Convert`。已接入的修饰器包括 ROF、武器射程（乘数和额外值）、暴击（Phobos 构建）、`Unkillable`（Phobos 构建）、`Cloakable`、`ForceDecloak`、`DisableWeapons`、`ImmunityFlags`（preview，见 `ext_state/modifiers.rs`；修饰器 `Stat::Immunity` 改变了存档布局）。
   - 属性：7.1 的大部分（层、目标、经验、储存、运输、乘客、伪装、移动、朝向、护甲、与视角的关系）、7.6 的 `Passable.<SpeedType>`、`Revealed`、`Placeable`（带类型的地格 `find`）、7.7 的 TechnoType/Weapon/Warhead 键、7.8 的 `Difficulty`、任务计时器、环境光、离子风暴。`lookup`/`name_of` 支持 Projectile、Anim、VoxelAnim、ParticleSystem。
   - INI：武器、弹头和抛射体段上的 `Wasm.Tags`；anim 和枚举参数的名称；地图设置 `Wasm.Tags` 时的对局提示；4.4 和 4.5 种类的事件名。
   - 哈希和校验和：模块内存按 64 KiB 页摘要，在 `page ≡ frame (mod 15)` 的帧上用 XXH32 重新摘要每页（新页立即计入，轮到时摘要为 0）；哈希和校验和读取摘要（RFC 4/15）。摘要会被保存。
@@ -123,7 +123,7 @@ RFC 0001 第 6h 节（0.0.21）：模块给 modder 提供 INI 名称。
 - `ModuleEvent`（1040，`EventDef.id` 是事件 ID）由原子动作 `RaiseEvent`（1042；1041 `ApplyEffect` 保留）触发；INI 中为 `Event=Wasm:name` 和 `RaiseEvent(target,Name,value,value2)`。对象事件经过类型和对象绑定，全局事件发给每个带它们的全局触发器。
 - 模块动作携带 `args`（参数文本作为字符串 ID，在 `trigger_create` 时 intern 一次，放入 `Module` 动作未使用的 `value`）和 `target`；INI 中为 `Wasm:name(target,text)`。名字种类 18 `String` 读取字符串 ID，24 `ModuleEvent` 查找事件。
 - `EventRecord` 是 120 字节（`args` 108，`target` 112），`DecideRecord` 160；SDK 投递区容纳 8 条记录。注册和字符串会被保存（`SavedExtModules::ini`），并进入状态哈希和校验和。
-- 演示 mod，仅用 INI 配置（`sdk/examples/ini-shield`、`ini-aura`、`ini-counter`、`ini-academy`，每个都有 `rulesmd.ini` 和中文 README）：`ini_demo_mods_reach_their_marks` 用每个演示打 3000 帧（或条目的可选第四字段），并在 `VERA20K_TEST_INI_DEMOS` 列出 `module.wasm|rulesmd.ini|marks[|frames]` 条目（以 `;` 分隔）时检查其 `DEMO-OK` 标记：shield `entry,key,absorb,broken,restore`，aura `entry,key,apply,event,action`，counter `entry,count,reward,event`，academy `entry,key,enter,promote,event,action`。全部通过（2026-11-24）。它们发现的已知缺口：`CreateObject` 不能以工厂为目标（奖励出现在工厂旁），INI 触发器听不到全局模块事件（只有代码触发器），没有原版驱逐动作（academy 通过任务卸载）。
+- 演示 mod，仅用 INI 配置（`wasm-sdk/examples/rust/ini-shield`、`ini-aura`、`ini-counter`、`ini-academy`，每个都有 `rulesmd.ini` 和中文 README）：`ini_demo_mods_reach_their_marks` 用每个演示打 3000 帧（或条目的可选第四字段），并在 `VERA20K_TEST_INI_DEMOS` 列出 `module.wasm|rulesmd.ini|marks[|frames]` 条目（以 `;` 分隔）时检查其 `DEMO-OK` 标记：shield `entry,key,absorb,broken,restore`，aura `entry,key,apply,event,action`，counter `entry,count,reward,event`，academy `entry,key,enter,promote,event,action`。全部通过（2026-11-24）。它们发现的已知缺口：`CreateObject` 不能以工厂为目标（奖励出现在工厂旁），INI 触发器听不到全局模块事件（只有代码触发器），没有原版驱逐动作（academy 通过任务卸载）。
 - Rust SDK：`ini::{key, registry, event}`、`IniKeyRecord`、`IniEntryRecord`、`ModuleEventRecord`、`Trigger::on_module_event`、`Action::raise_event`、`ActionDef::module_with`、args 辅助函数（`ini::split`、`ini::int`、`ini::ints`）。
 
 ## 已完成（阶段 1c：所属方领域声明）
@@ -138,7 +138,7 @@ RFC 0001 第 6i 节，声明部分（`OrderRefused`、读取属性和席位预�
   - `Abilities`：仅电脑的单位分支：`Deployer=` 步兵的 AI 自动部署、`Mission_Hunt` 的电脑取消部署、电脑占领分支（工程师占领、间谍渗透、驻军）。
   - `SuperWeapons`：`AI_TryFireSW`（`superweapon::ai_fire::try_fire`）。
 - 残留（也在 `claims.rs` 中）：策略 tick 的敌人搜索、愤怒和计时器抽取继续运行；声明 `Production` 时已在建造场中的建筑仍会放置；生产模式仍在出口步进；`Abilities` 没有所属方级入口（所属方 AI 的能力命令大多经队伍脚本）；撤出驻军、基地防御响应和占领者占领后的 Hunt 不受门控；被声明所属方的空队伍在声明解除前不会解散。大厅还不提供“mod AI”（它必须发送 `mod_ai_slots`；旧游戏会拒绝这种启动，`deny_unknown_fields`）。
-- 演示 mod `sdk/examples/ai-takeover`（`rulesmd.ini` 带 `Controller=yes`，中文 README）：声明每个电脑所属方，仅通过命令操作它（MCV 部署、在 `Placeable` 地格放置四建筑订单、用 `TakeProduct` 放出步兵和坦克、在玩家基地 `AttackMove`），监听 `Commanded`、`OrderRefused` 和 `Birth`；战车工厂建好后进攻。它在 4500 帧内的 `ini_demo_mods_reach_their_marks` 标记（精炼厂和战车工厂各约 1260 帧）：`claim,deploy,build,place,train,attack,order-rejected,native-idle,base|4500`；所属方在第 2400 帧前建起全部四座建筑，并用 40 个单位进攻。`find` 也会返回工厂持有的产品（在地图外），所以演示只把建筑工厂持有的那一座之外的建筑算作已建成。SDK：`Event::ORDER_REFUSED`、`Order::take_product`。
+- 演示 mod `wasm-sdk/examples/rust/ai-takeover`（`rulesmd.ini` 带 `Controller=yes`，中文 README）：声明每个电脑所属方，仅通过命令操作它（MCV 部署、在 `Placeable` 地格放置四建筑订单、用 `TakeProduct` 放出步兵和坦克、在玩家基地 `AttackMove`），监听 `Commanded`、`OrderRefused` 和 `Birth`；战车工厂建好后进攻。它在 4500 帧内的 `ini_demo_mods_reach_their_marks` 标记（精炼厂和战车工厂各约 1260 帧）：`claim,deploy,build,place,train,attack,order-rejected,native-idle,base|4500`；所属方在第 2400 帧前建起全部四座建筑，并用 40 个单位进攻。`find` 也会返回工厂持有的产品（在地图外），所以演示只把建筑工厂持有的那一座之外的建筑算作已建成。SDK：`Event::ORDER_REFUSED`、`Order::take_product`。
 
 ## 已完成（阶段 1c：驱动所属方的读取）
 
@@ -164,14 +164,14 @@ RFC 0001 第 6i 节的读取面（声明和命令是单独的工作）：
 ## 临时编号（开放问题 5）
 
 - 属性 ID：第 7 节名称按首次出现顺序，重复合并（`vera20k_wasm_ext::PROPERTIES`）。
-- 新事件从 1000 起按附录顺序，先 4.3 再 4.4 再 4.5：`TakeDamage` = 1000，`Killed` = 1004，`Fire` = 1005，`Birth` = 1011，`TransportEntered` = 1012，`PassengerAdded` = 1014，`HouseTransferred` = 1019，`Timer` = 1023，`SuperWeaponLaunched` = 1024，`Commanded` = 1016，`OrderRefused` = 1043；轮询 1026..1030（`PropertyPoll`、`HousePowerPoll`、`ModifierCountPoll`、`DistancePoll`、`VariablePoll`）；仅决策 1031..1036（`ProductionAllowed` 1031、`ProductionQueued` 1032、`Defeat` 1033、`CommandAllowed` 1034、`Launch` 1035、`ProjectileFrame` 1036）；单位级仅决策事件从 1060 起（`IdleMission` 1060，RFC 100060；`MissionStep` 1062，RFC 100062；`MoveFrame` 1063、`PathFound` 1064 和 `ApproachPoint` 1065，RFC 100063..100065；尚无 INI 名称）；`HarvestCell` 是 1049（RFC 100049），在每次矿石扫描中询问。原版事件保留 0..88。名称表：`wasm-ext/src/event_kinds.rs`。
+- 新事件从 1000 起按附录顺序，先 4.3 再 4.4 再 4.5：`TakeDamage` = 1000，`Killed` = 1004，`Fire` = 1005，`Birth` = 1011，`TransportEntered` = 1012，`PassengerAdded` = 1014，`HouseTransferred` = 1019，`Timer` = 1023，`SuperWeaponLaunched` = 1024，`Commanded` = 1016，`OrderRefused` = 1043；轮询 1026..1030（`PropertyPoll`、`HousePowerPoll`、`ModifierCountPoll`、`DistancePoll`、`VariablePoll`）；仅决策 1031..1036（`ProductionAllowed` 1031、`ProductionQueued` 1032、`Defeat` 1033、`CommandAllowed` 1034、`Launch` 1035、`ProjectileFrame` 1036）；单位级仅决策事件从 1060 起（`IdleMission` 1060，RFC 100060；`MissionStep` 1062，RFC 100062；`MoveFrame` 1063、`PathFound` 1064 和 `ApproachPoint` 1065，RFC 100063..100065；尚无 INI 名称）；`HarvestCell` 是 1049（RFC 100049），在每次矿石扫描中询问。原版事件保留 0..88。名称表：`crates/wasm-ext/abi/src/event_kinds.rs`。
 - `Passable.<SpeedType>` 属性追加到 `PROPERTIES`（ID 173..180）。
 - 所属方保留在第 47 位引用上：把它们放到共享创建计数器会重新编号每场游戏中的每个对象，无论有没有模块（原版状态哈希、存档、回放），并会破坏 SDK 的 `const fn House::from_index`。记录在 `HOUSE_REF_BIT`。
 - 原子动作从 1000 起按附录 5.3 顺序（`ATOMIC_ACTIONS`）：`LaunchSuperWeapon` = 1001，`Remove` = 1004，`Kill` = 1005，`Damage` = 1006，`CreateObject` = 1008，`ClearTarget` = 1011，`AddMoney` = 1015，`SetOwner` = 1017，`SetVar` = 1024，`DetonateWarhead` = 1026，`EndFor` = 1030，`Log` = 1033，`Module` = 1036；原版动作保留编号 0..149。一个 wasm-ext 测试对照表检查触发器常量。
 - TechnoType ID：规则对象注册表中的位置；Weapon/Warhead ID：规则武器/弹头注册表中的位置（武器按规则处理器顺序，弹头按 `[Warheads]` 顺序）（`RuleSet::weapon_index`/`warhead_index`）；Country ID：`CountryIdx`；TeamType ID：地图定义序号；超级武器 ID：`[SuperWeaponTypes]` 顺序；覆盖物 ID：覆盖物类型索引；路径点引用种类 3，全局引用种类 4。
-- 引用：对象 = 实体 `stable_id`；所属方 = 第 47 位加所属方索引（RFC 希望所属方在共享创建计数器上）；超级武器 = 第 46 位加 `(house index << 16) | [SuperWeaponTypes] index`（同样原因；记录在 `SUPER_REF_BIT`）；类型 `(1<<48)|(kind<<32)|id`；地格 `(2<<48)|(x<<16)|y`；全局 `4<<48`。
+- 引用：对象 = 实体 `stable_id`；所属方 = 第 47 位加所属方索引（RFC 希望所属方在共享创建计数器上）；超级武器 = 第 46 位加 `(house index << 16) | [SuperWeaponTypes] index`（同样原因；记录在 `SUPER_REF_BIT`）；触发器/修饰器 = 第 45 位加 `(frame << 16) | n`（`MODULE_HANDLE_BIT`，RFC 0001 0.5.1，脱离对象创建序号计数器以免旁观模块重排后续对象）；类型 `(1<<48)|(kind<<32)|id`；地格 `(2<<48)|(x<<16)|y`；全局 `4<<48`。
 - `Command` 编号（附录 8.3）0..25，与 SDK 的 `Command` 列出的一致；`Order` 布局是 24 字节头（kind、count、target、value）加单位句柄。
-- 修饰器和触发器句柄：来自对象的共享创建计数器（`allocate_stable_id`）的序列号，符合 RFC 要求。
+- 修饰器和触发器句柄：来自模块句柄段（`MODULE_HANDLE_BIT`、`Simulation::allocate_module_handle`）的种类 0 句柄，不再取自对象的共享创建计数器。
 - 变量 ID：从 1000 起，先 mod 模块的声明，再地图的，按声明顺序。
 
 
@@ -185,7 +185,7 @@ RFC 0001 第 6i 节的读取面（声明和命令是单独的工作）：
 
 就本引擎对 RFC 表格拥有所有者的范围而言，阶段 1 已完成；剩下的列在残留中。playtest mod 发现的小后续：
 
-- 读取所属方属性 `IsCivilian`（`ext_modules.rs` 中的 `house_property`）。
+- 读取所属方属性 `IsCivilian`（`ext_modules/mod.rs` 中的 `house_property`）。
 - 一个不依赖 `core::fmt` 把数字转成文本的 SDK 辅助函数。
 - 依赖构建的效果：`Unkillable` 和暴击修饰器只存在于 Phobos 构建；模块无法提前知道（在 RFC PR 上提出）。
 
@@ -193,15 +193,15 @@ RFC 0001 第 6i 节的读取面（声明和命令是单独的工作）：
 
 ## 已完成（控制点、preview，RFC 0.0.23）
 
-- `on_decide` 中的结果区（`wasm-ext/src/decide.rs` 的 `ResultArea`、`ProjectileSpec`、`PathSpec`、`ProjectileStep`；SDK 视图 `FireDecision`、`LaunchDecision`、`ProjectileFrameDecision`）。
+- `on_decide` 中的结果区（`crates/wasm-ext/abi/src/decide.rs` 的 `ResultArea`、`ProjectileSpec`、`PathSpec`、`ProjectileStep`；SDK 视图 `FireDecision`、`LaunchDecision`、`ProjectileFrameDecision`）。
 - `Fire` 决策形式，射击计划：`src/sim/combat/fire_plan.rs`，在 `BulletClass::Fire`（`0x006FF014`）之前的 `world_fire::emit_admitted_fire` 中询问。
-- `Launch` 和 `ProjectileFrame`、抛射体引用和属性（7.4）、每个抛射体的模块数据和路径：`src/sim/ext_modules/projectiles.rs`；`ProjectileStore::reaches_candidate_step`、`src/sim/projectile.rs` 中的 `ModuleMotion`；从 `combat::projectile_delivery::admit_bullet` 和 `Simulation::visit_logic_bullet` 询问。测试 `ext_modules_flight_tests.rs`。
+- `Launch` 和 `ProjectileFrame`、抛射体引用和属性（7.4）、每个抛射体的模块数据和路径：`src/sim/ext_state/projectiles.rs`；`ProjectileStore::reaches_candidate_step`、`src/sim/projectile.rs` 中的 `ModuleMotion`；从 `combat::projectile_delivery::admit_bullet` 和 `Simulation::visit_logic_bullet` 询问。测试 `ext_modules_flight_tests.rs`。
 - `FatalDamage` 决策形式，死亡计划：`src/sim/combat/death_plan.rs`，在 `world_receiver::handle_death` 入口读取；测试 `ext_modules_death_tests.rs`。第 6 位是 Ares 的 TiberiumRemains（引擎没有残骸对象）：死亡分支只按计划放置残骸（`Simulation::ares_leaves_tiberium_remains` 是其原生值）；其往返在 `death_plan.rs` 中测试（测试台没有 Ares 场景）。
-- `IdleMission`：`src/sim/ext_modules/unit_ai.rs`（`HarvestCell` 在 `control.rs`，其测试与 idle 一起）；6i 声明漏掉的电脑任务分支已门控（`claims.rs` 模块文档）；测试 `ext_modules_unit_ai_tests.rs`。
-- `MissionStep`（MIS-S3..S6，preview），步兵和载具的 Guard、Sticky、Area Guard、Hunt 和 Attack 主体的结果：结果区中的 `MissionStepResult`（目标、目的地、要排队的任务、延迟），在主体之后、`MissionClass::AI` 的队列和计时器写入（`0x005B3060`）之前，于 `mission_handlers::dispatch_foot_mission` 中询问，并通过类 setter 在 `src/sim/ext_modules/unit_ai.rs` 中应用。主体先完整运行，因此其场景抽取不变（列表 4.4）；它做的其他事（射击、部署、空闲时排队的任务）保留。没有存档状态。SDK `MissionStepDecision`；测试 `ext_modules_unit_ai_tests.rs`。
-- 移动（第 6 步）：`MoveFrame`（结果 `MoveStep`）、`Push` 和 `SetFacing`（原子 1035、1045）在 `src/sim/ext_modules/motion.rs`，从 `Simulation::process_active_locomotor`（`world/object_turn.rs`，FootClass::AI 的 Process 调用 `0x004DA877`）为没有进行中步骤的 Drive/Ship/Walk/Mech/Hover 移动者触发；push 会保存和哈希（`ExtModules::motions`，存档字段 `motions`）；模块移动激活时站立步兵保持唤醒（`world/idle_sleep.rs`）。`PathFound`（结果 `PathCell`）在 `src/sim/ext_modules/paths.rs`，在 `movement/foot_path.rs` 的 `search_foot_path`（Find_Path `0x004D3920`，在 `0x004D3E82` 复制之前）询问；路径批次保持开启（决策在采用时，在 Foot 的回合）。SDK `MoveFrameDecision`、`PathFoundDecision`、`Action::push`、`Action::set_facing`。测试 `ext_modules_movement_tests.rs`。
-- `ApproachPoint`（MOV-S18，preview，地格引用）：在 `src/sim/ext_modules/paths.rs`（`approach_point_ask`），在 `movement/foot_approach.rs` 的 `approach_foot_target`（FootClass::Approach_Target `0x004D5690`）中，一旦环形搜索、CloseRange= 点或 Jumpjet 的第一个候选选定了地格（`0x004D689A`），在设置目的地之前询问。搜索及其点抽取先完整运行。接近在没有选定地格的情况下结束时不会询问。SDK `ApproachPointDecision`；测试 `ext_modules_movement_tests.rs`。
-- `ROTMultiplier`（MOV-S14，preview），车体朝向的转向速率：`src/sim/ext_modules/modifiers.rs`（`ModifierStore::apply_rot`、`Simulation::set_body_rot`）。事件驱动：当对象的修饰器变化（开始、替换、移除、到期、加载）以及引擎后来的类型速率写入（Ares 转换、Carryall 投放）时写入车体的 `FacingClass`；转向代码从不读取修饰器。属性保持期间原生字保存在修饰器存储中（存档字段 `native_rots`）并精确恢复。测试在 `ext_modules_movement_tests.rs`。
+- `IdleMission`：`src/sim/ext_state/unit_ai.rs`（`HarvestCell` 在 `control.rs`，其测试与 idle 一起）；6i 声明漏掉的电脑任务分支已门控（`claims.rs` 模块文档）；测试 `ext_modules_unit_ai_tests.rs`。
+- `MissionStep`（MIS-S3..S6，preview），步兵和载具的 Guard、Sticky、Area Guard、Hunt 和 Attack 主体的结果：结果区中的 `MissionStepResult`（目标、目的地、要排队的任务、延迟），在主体之后、`MissionClass::AI` 的队列和计时器写入（`0x005B3060`）之前，于 `mission_handlers::dispatch_foot_mission` 中询问，并通过类 setter 在 `src/sim/ext_state/unit_ai.rs` 中应用。主体先完整运行，因此其场景抽取不变（列表 4.4）；它做的其他事（射击、部署、空闲时排队的任务）保留。没有存档状态。SDK `MissionStepDecision`；测试 `ext_modules_unit_ai_tests.rs`。
+- 移动（第 6 步）：`MoveFrame`（结果 `MoveStep`）、`Push` 和 `SetFacing`（原子 1035、1045）在 `src/sim/ext_state/motion.rs`，从 `Simulation::process_active_locomotor`（`world/object_turn.rs`，FootClass::AI 的 Process 调用 `0x004DA877`）为没有进行中步骤的 Drive/Ship/Walk/Mech/Hover 移动者触发；push 会保存和哈希（`ExtModules::motions`，存档字段 `motions`）；模块移动激活时站立步兵保持唤醒（`world/idle_sleep.rs`）。`PathFound`（结果 `PathCell`）在 `src/sim/ext_state/paths.rs`，在 `movement/foot_path.rs` 的 `search_foot_path`（Find_Path `0x004D3920`，在 `0x004D3E82` 复制之前）询问；路径批次保持开启（决策在采用时，在 Foot 的回合）。SDK `MoveFrameDecision`、`PathFoundDecision`、`Action::push`、`Action::set_facing`。测试 `ext_modules_movement_tests.rs`。
+- `ApproachPoint`（MOV-S18，preview，地格引用）：在 `src/sim/ext_state/paths.rs`（`approach_point_ask`），在 `movement/foot_approach.rs` 的 `approach_foot_target`（FootClass::Approach_Target `0x004D5690`）中，一旦环形搜索、CloseRange= 点或 Jumpjet 的第一个候选选定了地格（`0x004D689A`），在设置目的地之前询问。搜索及其点抽取先完整运行。接近在没有选定地格的情况下结束时不会询问。SDK `ApproachPointDecision`；测试 `ext_modules_movement_tests.rs`。
+- `ROTMultiplier`（MOV-S14，preview），车体朝向的转向速率：`src/sim/ext_state/modifiers.rs`（`ModifierStore::apply_rot`、`Simulation::set_body_rot`）。事件驱动：当对象的修饰器变化（开始、替换、移除、到期、加载）以及引擎后来的类型速率写入（Ares 转换、Carryall 投放）时写入车体的 `FacingClass`；转向代码从不读取修饰器。属性保持期间原生字保存在修饰器存储中（存档字段 `native_rots`）并精确恢复。测试在 `ext_modules_movement_tests.rs`。
 
 ## 已完成（第一批之后的属性）
 
@@ -217,27 +217,39 @@ RFC 0001 第 6i 节的读取面（声明和命令是单独的工作）：
 
 PR #5251（已合并）。mod 和地图的 `ui.wasm` 在表现侧以 `vera:client@1.0` 运行。
 
-- 沙箱：`wasm-ext/src/client.rs`（`ClientHost`、`ClientEvent`、记录、种类）、`client_module.rs`（`ClientModule`：加载检查、`client_init`、`client_on_start`、投递区的 `client_on_events` 批次、`client_on_render(dt, alpha)`）、`client_host.rs`（20 个导入；两个世界共享的读取经 `host.rs` 的 `Reads`）。每个渲染帧一个预算，mod 的 `ui.wasm` 默认 500,000 次操作，地图的默认 100,000 次（`[VeraWasm] UIBudget`、`MapUIBudget`，与模拟预算一起在 `WasmPolicy` 中读取），每个渲染帧 1,024 个事件；`client_init` 和 `client_on_start` 各 5,000,000 次（参照模拟一次性调用的假设）。允许浮点；改写仍会规范化 NaN。`client_random` 是沙箱自己的 xorshift。
+- 沙箱：`crates/wasm-ext/abi/src/client.rs`（`ClientHost`、`ClientEvent`、记录、种类）、`client_module.rs`（`ClientModule`：加载检查、`client_init`、`client_on_start`、投递区的 `client_on_events` 批次、`client_on_render(dt, alpha)`）、`client_host.rs`（20 个导入；两个世界共享的读取经 `host.rs` 的 `Reads`）。每个渲染帧一个预算，mod 的 `ui.wasm` 默认 500,000 次操作，地图的默认 100,000 次（`[VeraWasm] UIBudget`、`MapUIBudget`，与模拟预算一起在 `WasmPolicy` 中读取），每个渲染帧 1,024 个事件；`client_init` 和 `client_on_start` 各 5,000,000 次（参照模拟一次性调用的假设）。允许浮点；改写仍会规范化 NaN。`client_random` 是沙箱自己的 xorshift。
 - 模拟（`src/sim/ext_modules/`）：`Command::ModuleMessage`（VERA 操作码 `0x34`，98 字节主体）经命令流进入 `on_message`（`messages.rs`：96 字节，每个来源每玩家每帧 2 条，15 帧内 16 条，观察者和已结束对局被丢弃，仅在任何等待时保存和哈希）；`send_notify` 和 `vera.notify`（`sections.rs`，FNV-1a ID，加载时冲突检查）；客户端发件箱（`client_outbox.rs`：通知和转发的 `SimEvent`，从不保存或哈希，保留最新 4,096 条）；来自房间规则的全局 `AutomationAllowed`（`HostRules`/`RulesSettings`，默认关闭）。
 - 客户端读取：`sim::ext_modules::client_reads`（在 core crate 中，位于模拟自己的读取器旁边，它在可见性门后调用它们：`object_seen_by`、屏幕所示的伪装、仅盟友的 `seen` 属性、按房间的观察者）。应用重新导出它（`src/app/ui_modules/reads.rs`）。
 - 应用（`src/app/ui_modules/`）：`mod.rs`（在 `MapUI=` 下加载 mod 和地图的模块，新加载和存档恢复都一样；渲染帧顺序；追赶跳过模块并欠下 `client_on_start`；故障禁用一个模块并带走其节点）、`host.rs`（导入路由）、`tree.rs`（节点在对局自己的 `Gui` 上，所有者按 RFC 10，名称、光标、指针路由、地图的 `[VeraUI]` 部分、按钮外观）、`paint.rs`（Panels 和 Overlay 层，图片按名称首次使用时加载）、`local.rs`（客户端动作、热键、选择、`Notify`/`SimEvent` 投递、命令和消息；回放拒绝两者）、`storage.rs`（`<settings>/wasm-storage/<key>/store.bin`，每秒最多写穿一次）。
 - `veraui.ini`：类型 `Image`、`Bar`、`List`；没有 `Command` 的按钮；带 `Label` 的文本（`docs/en/interface-layout.md`）。
-- SDK：`sdk/rust/vera20k-sdk/src/client.rs`、`notify.rs`；示例 `sdk/examples/ui-reinforcements`（RFC 10 的往返）。
+- SDK：`wasm-sdk/rust/vera20k-sdk/src/client.rs`、`notify.rs`；示例 `wasm-sdk/examples/rust/ui-reinforcements`（RFC 10 的往返）。
 - 存档：布局 `CLIENT_MESSAGES` `0xF8E3612E`（`snapshot/migration.rs`）；旧世界没有等待消息，也不允许自动化。
-- 已验证：往返 `ui_reinforcements_round_trip`（向一个 Rhino 发消息和一条通知；第二次购买被拒绝）；无模块的 `sim-bench` release 构建 60d988324 和此分支给出相同的最终哈希（遭遇战 9000 tick `9d2f3b9e068b45ec`，对局 1800 tick `89503a631feffc5c`）和相同的帧时间；混合中继房间（`tools/spawn/run.sh browser`、`BROWSERS=1`、`MOD=` 为 `sdk/examples/ui-ping` mod，桌面构建 `--no-default-features --features wasm-net`）：每个玩家的 `ui.wasm` 自己发送消息，两台机器的 `rules.wasm` 都收到两条消息（各自记入其发送者），每个玩家只收到自己的 `Pong`，无不同步。
+- 已验证：往返 `ui_reinforcements_round_trip`（向一个 Rhino 发消息和一条通知；第二次购买被拒绝）；无模块的 `sim-bench` release 构建 60d988324 和此分支给出相同的最终哈希（遭遇战 9000 tick `9d2f3b9e068b45ec`，对局 1800 tick `89503a631feffc5c`）和相同的帧时间；混合中继房间（`tools/spawn/run.sh browser`、`BROWSERS=1`、`MOD=` 为 `wasm-sdk/examples/rust/ui-ping` mod，桌面构建 `--no-default-features --features wasm-net`）：每个玩家的 `ui.wasm` 自己发送消息，两台机器的 `rules.wasm` 都收到两条消息（各自记入其发送者），每个玩家只收到自己的 `Pong`，无不同步。
 
 尚未完成：客户端模块的 `asset` 动词（`wasm-embed` 只写 `[VeraWasmRulesPack]`，`wasm-check` 只加载 `vera:sim` 模块，所以地图的 `[VeraWasmUIPack]` 没有工具）；在真实客户端查看绘制出的模块节点；`MapUI=no` 和房间开关“允许自动化”的大厅提示；`Decoration`、`MapMarker`、`ItemProgress`（`later`）。待评审的选择：每个网格一个 `ItemTooltips` 值（最后写入者胜）；`veraui.ini` 部分上的模块 `Art` 只显示 `veraui.ini` 命名的图片；文本按钮的悬停是四分之一阴影；借出的 tick 持有世界时模块调用跳过一个渲染帧（其发布帧没有对象）；SDK 中的 `Storage::read` 用 `Storage::len` 询问长度，而不是再读一次；地图文件自存档以来发生变化时，恢复会丢失其 `[VeraUI]` 部分（仅记录日志）。
 
 ## 已完成（战场视觉，RFC 0.2.0）
 
-- `TintColor` 和 `TintIntensity` 修饰器（preview）：`ext_modules/modifiers.rs`（`Stat::TintColor`、`Stat::TintIntensity`、`GameEntity::module_tint`）；颜色只接受 `0xRRGGBB` 的覆盖，强度只接受加法。帧记录捕获染色，`lighting::custom_tint` 把其 RGB565 字按位或进 Phobos 护盾和 AttachEffect 染色并加上强度，每个观察者相同。测试 `ext_modules_control_tests.rs`（`tint_modifiers_compose_into_the_module_tint`）和 `lighting_tint_tests.rs`。
-- 带 `value2` 的 `AttachAnim` 和 `DetachAnim`（1046，preview）：`ext_modules/held.rs` 保留每个循环动画（`hold_loops`）及其对象、来源和结束帧；模块阶段让恰好需要的动画存活（`maintain_ext_module_anims`）：时间到或对象离开游戏时销毁，对象在运输中或完全伪装时取下，之后或引擎销毁它时放回。随其他保留状态保存和哈希。SDK `attach_anim_for`/`detach_anim`、`attachAnim(.., frames)`/`detachAnim`。测试 `attach_anim_holds_for_its_frames_or_until_detached`。
-- `DoorOpen` 写入（preview）：`ext_modules/held.rs` 保留绘制出的门（`ext_module_door`）；战车工厂在其最后开启帧绘制 `DeployingAnim=` 门为开，否则不画（`instances::shp::factory_unload_art`），大门绘制其开启阶段（`building_art::gate_held_body_frame`）。门自己的状态、读取和运行不受影响。测试 `a_war_factory_reads_its_door`。
-- `ImageOverride`（230，preview）：`ext_modules/held.rs` 按对象保留绘制类型（保存，随保留状态哈希）；`write_image_override` 接受对象类别中不是建筑的 TechnoType。帧记录携带它（`module_image`）；`instances::units::drawn_model_id` 和 `instances::shp` 中的步兵 SHP 选择绘制它；SHP 图集覆盖以每种颜色加载它（`EntityAtlasCoverage`），单位图集接受体素（`admit_world_and_image_models`），带覆盖的变化对象会请求完整图集检查。步兵覆盖用对象自己的 `Sequence=` 绘制。测试 `image_override_takes_a_type_of_the_objects_category`。
+- `TintColor` 和 `TintIntensity` 修饰器（preview）：`ext_state/modifiers.rs`（`Stat::TintColor`、`Stat::TintIntensity`、`GameEntity::module_tint`）；颜色只接受 `0xRRGGBB` 的覆盖，强度只接受加法。帧记录捕获染色，`lighting::custom_tint` 把其 RGB565 字按位或进 Phobos 护盾和 AttachEffect 染色并加上强度，每个观察者相同。测试 `ext_modules_control_tests.rs`（`tint_modifiers_compose_into_the_module_tint`）和 `lighting_tint_tests.rs`。
+- 带 `value2` 的 `AttachAnim` 和 `DetachAnim`（1046，preview）：`ext_state/held.rs` 保留每个循环动画（`hold_loops`）及其对象、来源和结束帧；模块阶段让恰好需要的动画存活（`maintain_ext_module_anims`）：时间到或对象离开游戏时销毁，对象在运输中或完全伪装时取下，之后或引擎销毁它时放回。随其他保留状态保存和哈希。SDK `attach_anim_for`/`detach_anim`、`attachAnim(.., frames)`/`detachAnim`。测试 `attach_anim_holds_for_its_frames_or_until_detached`。
+- `DoorOpen` 写入（preview）：`ext_state/held.rs` 保留绘制出的门（`ext_module_door`）；战车工厂在其最后开启帧绘制 `DeployingAnim=` 门为开，否则不画（`instances::shp::factory_unload_art`），大门绘制其开启阶段（`building_art::gate_held_body_frame`）。门自己的状态、读取和运行不受影响。测试 `a_war_factory_reads_its_door`。
+- `ImageOverride`（230，preview）：`ext_state/held.rs` 按对象保留绘制类型（保存，随保留状态哈希）；`write_image_override` 接受对象类别中不是建筑的 TechnoType。帧记录携带它（`module_image`）；`instances::units::drawn_model_id` 和 `instances::shp` 中的步兵 SHP 选择绘制它；SHP 图集覆盖以每种颜色加载它（`EntityAtlasCoverage`），单位图集接受体素（`admit_world_and_image_models`），带覆盖的变化对象会请求完整图集检查。步兵覆盖用对象自己的 `Sequence=` 绘制。测试 `image_override_takes_a_type_of_the_objects_category`。
 - 状态模板（`client_status`，客户端导入 21，以及 `veraui.ini` 和地图中的 `[VeraStatus]`；`docs/en/wasm-modules/status-templates.md`）：`app/ui_modules/status.rs` 把它们解析成 `vera20k-gui` 状态模板（`Origin::External`），`app/ui_modules/field.rs` 在 `ui_overlays::module_status_anchor` 允许的对象上绘制它们，并在对象之后绘制战场层；`HideNative=` 从每个 `TechnoExtras` 清除原版的类别（`hide_families`）。数量来自帧记录（`StatusFacts`），变量按其 RFC 6e 可见性读取。测试在 `status.rs`。
 - `Decoration`（8）和 `MapMarker`（9）节点（preview）：`app/ui_modules/tree.rs` 把它们保留为隐藏 GUI 节点，带 `Attached` 显示（句柄、所有者和移除与每个模块节点一样）；`app/ui_modules/field.rs` 在战场层绘制它们（图片、数字、标签、点、线和地面圆），标记绘制为雷达点（`MinimapRenderer::build_marker_dots_in_rect`）。装饰的 `Tint` 和 `HideAnchor` 作为局部外观进入帧记录（`SimHost::set_local_looks`、`frame::LocalLook`）：`lighting::custom_tint` 在 Phobos 染色之后折入染色，车体准入跳过隐藏车体（它仍可选择）。`Palette` 和 `Anim` 尚未绘制。测试 `decorations_and_markers_hold_their_display`。
 - 在对局内检查中发现（BayOPigs，示例 `kill-stars`）：世界副本完全没有保留模块状态，因此从表现副本绘制的战场层找不到变量声明；`ExtModules` 的克隆现在保留它们（值仍属于模拟）。模板不提供 `Pips`（其与数量等长的行占整个份额，`vera20k-gui` 只给宿主）；带数量的 `Segments` 可以。`AtMost` 加入条件。
 
+
+## 已完成（机器人座位，RFC 0.5.0）
+
+RFC 0001 第 6j 节：每个电脑座位可以放一个机器人模块，不同作者的机器人可以在有人观战时互相对战。
+
+- 机器人有自己的槽位 `ModuleSource::Bot(seat)`，排在 mod 和地图之后；它有自己的随机数流（种子标记 2 + 座位）、固定的每帧 500,000 次运算预算（`BOT_FRAME_BUDGET`）和 32 MiB 内存（`Limits::BOT`）。`PreparedExtModules::add_bot` 拒绝导出 `on_rules` 或声明 `vera.vars` 的机器人。机器人在 `install_scenario_ext_modules` 之前才加入（应用和无界面加载器都是），所以随机地图提前的规则加载不需要启动信息。
+- 声明存储是机器人操控哪个阵营的唯一所有者：`HouseClaim::bot_seat` 和 `by_bot`，以及 `DomainClaims::bot_house`。`seat_bot_houses` 在开局时把四个位全部交给这个阵营；无法安排的座位会返回一条通知，开局时作为 `ExtModuleNotice` 发布。机器人只能认领自己的阵营，其他模块不能认领机器人的阵营。
+- 宿主里的权限：机器人可以读取一切；`order` 只能给自己的阵营；`set` 只允许自己阵营的 `ControlDomains`、自己对象的 `Mission` 和自己触发器的 `Enabled`；`trigger_create` 只允许不带决策键的 `Module` 动作；触发器相关调用只能用于自己的触发器；`action`、`modify`、`unmodify`、`var_set`、`rules_set`、`ini_register` 和 `send_notify` 返回 `Refused`。`order_mission` 拒绝其他模块给机器人对象设置任务；`queue_order` 拒绝其他模块给机器人的阵营下指令。
+- 停止的机器人保留它的声明（`disable_ext_module` 跳过释放），它的阵营闲置下来。停止原因和显示的日志行会标明它的文件和座位。
+- 状态哈希包含每个机器人的代码摘要（`Slot::code_digest`，由模块字节得出，不存档）；没有机器人的对局哈希与以前相同。存档保存 `SavedSlot::name` 和声明（存档布局 `0xDFF2CD6E`，带迁移和冻结存档 `bot-seats-05756bb86.sav`）。回放在蓝图里记录 `bot_seats`。
+- 启动：`SkirmishLaunchSession::bot_seats`（文件名和 SHA-256，只通过 `set_bot_seats` 写入，为空时不出现在 JSON 里）。`bot_files::read_verified` 读取设置文件夹的 `Bots`（浏览器中是 `import_bot_file` 填充的 `/bots`）并核对摘要。`spawn.ini` 的 `[HouseBots]` 与 `[HouseBotDigests]`（带 `[Relay] Room` 时按房间的 `bot_seats`，见 `SpawnRoom::apply`）；`--probe` 的 `house_bots` 和 `bots`；遭遇战的电脑行列出 `BotChoices`；`vera20k-play --bot`；`tools/spawn` 的 `BOTS=`。
+- 测试：`ext_modules_bot_tests.rs`（零售对战中两个机器人上座、各种拒绝、存档读档、陷入陷阱的机器人）、`house_bots_seat_a_bot_with_its_digest`（`cncnet_spawn_tests.rs`）、探测的键列表。文档：RFC 6j、[机器人教程](bot-tutorial.md)、两份 SDK 参考的“机器人”一节、`spawn.md`。
 
 ## 残留
 
@@ -247,7 +259,7 @@ PR #5251（已合并）。mod 和地图的 `ui.wasm` 在表现侧以 `vera:clien
 - 决策：决策触发器不能带立即动作；`ProductionAllowed` 不能撤销 CanBuild 自己的拒绝，也会询问 Neutral/Special；`CommandAllowed` 对没有 8.3 编号或执行者的命令、以及 AI 自己的任务不询问；嵌套决策没有合并规则文本。
 - 移动：`MoveFrame` 和 `Push` 只覆盖 Drive、Ship、Walk、Mech 和 Hover（不覆盖 Fly、Jumpjet、Rocket、Tunnel、Teleport、被运输、跃迁或火车对象），并等待进行中的原生步骤结束；模块步骤只检查终点地格，把 Can_Enter 的碾压和交通代码视为阻挡，从不离开桥面，并保留步兵的子格位置；被取走的帧会跳过原生 Process 自己的抽取（Walk 的子格选择）；第一个 `MoveFrame` 决策者出现时睡着的站立步兵，从其下一个完整回合开始询问；Scatter 的立即 Walk Process 可能在一帧内询问两次。`ROTMultiplier` 只缩放车体（PrimaryFacing）：不缩放炮塔（其速率由 `Facing_Update` 每次瞄准时按 `ROT=` 重写），也不缩放 Fly 的转向（SecondaryFacing）、Hover 的操舵朝向、Jumpjet 的飞行朝向或 Walk 的对齐车体；Carryall 复制到货物上的速率在运输期间被修饰器变化覆盖。`Push` 不会把单位弹到空中。`PathFound` 只回答路线的第一个窗口，不询问火车排队延伸或带管道步骤的路线，并在 Foot 被抬起时询问（Mark0）。
 - 不支持的动作：`RemovePassenger`、队伍和抛射体动作；所属方修饰器（`PowerOutage`）；需要活动触发器的原版动作（3、6、9、13、36..38、52、74、75、81、91、111、113、119..124、126、130，Ares 146、147），声音 ID（19、98、99），40、15、39、49、50。暴击和 `Unkillable` 修饰器只存在于 Phobos 构建，其所有者也是。`ROFMultiplier.ApplyOnCurrentTimer` 未应用；`Cloakable` 的 Override 0 不会移除类型自己的 `Cloakable=`。定时转换进入状态哈希，不进入 MP 校验和。
-- 未读取的属性：`Team`/`Tag` 值（队伍和标签没有种类 0 句柄：队伍按自己的计数器编号，标签是标签存储索引，句柄会改变存档布局）、所属方的 `Name`（玩家名不是模拟状态）、`ControlGroup`（仅客户端：本地玩家的编组会让模拟不同步）、伪装成地形的 Mirage 的 `DisguiseType`（地形类型没有名称种类）、所属方的 `IsCivilian`（回答 `Unsupported`，所以其上的子句不匹配任何东西；由 `sdk/examples/veteran-fury` 发现）；`Animating` 不可写，且只对导弹发射井的发射读作 1（美术 `AnimActive=` 未绑定）；`DoorOpen` 写入只保持绘制出的门；`lookup(Armor)`、`lookup(Sound)`；`Passable` 忽略对象和覆盖物；`PropertyPoll` 没有视角读取。
+- 未读取的属性：`Team`/`Tag` 值（队伍和标签没有种类 0 句柄：队伍按自己的计数器编号，标签是标签存储索引，句柄会改变存档布局）、所属方的 `Name`（玩家名不是模拟状态）、`ControlGroup`（仅客户端：本地玩家的编组会让模拟不同步）、伪装成地形的 Mirage 的 `DisguiseType`（地形类型没有名称种类）、所属方的 `IsCivilian`（回答 `Unsupported`，所以其上的子句不匹配任何东西；由 `wasm-sdk/examples/rust/veteran-fury` 发现）；`Animating` 不可写，且只对导弹发射井的发射读作 1（美术 `AnimActive=` 未绑定）；`DoorOpen` 写入只保持绘制出的门；`lookup(Armor)`、`lookup(Sound)`；`Passable` 忽略对象和覆盖物；`PropertyPoll` 没有视角读取。
 - `Health` 写入 0 或更少回答 `Refused`；`Ammo` 写入会重启正在运行的装填时钟；`AddExperience` 使用基础 Cost。
 - 修饰器钳制到 `[0, 32768]`（护甲至少 2^-16）；`Override` 也会替换 Phobos 乘积。
 - 规则阶段：`random` 写入 0 并返回 `Ok`；`on_rules` 中对类型引用的 `set` 回答 `Unsupported`；合并规则文本随每个模块存档保存；`MapUI` 不保存；大厅既不比较 `on_rules` 结果，也不比较 `Api=`。
@@ -258,13 +270,14 @@ PR #5251（已合并）。mod 和地图的 `ui.wasm` 在表现侧以 `vera:clien
 - Rust SDK 的投递区固定在地址 8（9 条记录）；每个模块一个 `named_actions!` 和一个 `vars!`。
 - 调用深度只计参数和声明局部变量，不计操作数栈高度：表达式栈很深且递归很深的函数，可能在 8,192 槽限制之前耗尽引擎自己的栈（Wasmtime 的 512 KiB、浏览器 worker 的栈）；模块随后只在那台机器上以“call stack exhausted”停止。
 - 浏览器：速度只在 Chrome 中测量（不是 Firefox、Safari 或慢设备）；陷阱文本因浏览器而异（只有“stopped”进入状态哈希）；Chrome 拒绝在主线程同步编译超过 8 MB 的模块，所以接近 8 MB 输入限制的改写模块在那里加载失败。
+- 机器人座位（RFC 0.5.0）：VERA 的局域网和在线房间还不提供机器人座位（房间选项里没有）。机器人的日志行和所有模块共用每帧显示的行数上限。多个机器人就是多个模块的预算，没有按 20,000 单位的基准测量过。引擎不会隐藏机器人的阵营看不到的东西。遭遇战设置把机器人那一行记成普通。
 
 ## 验证命令
 
 ```
 export CARGO_TARGET_DIR=<your build directory>
 python3 -m tools.cargo_run -- test -p vera20k-wasm-ext --lib
-# Build each sdk/examples/* with `cargo build --release`, then point the
+# Build each wasm-sdk/examples/rust/* with `cargo build --release`, then point the
 # VERA20K_TEST_*_WASM variables (RULES, MODIFIER, TRIGGERS, ACTIONS, ORDERS, DECIDE)
 # at the .wasm files. VERA20K_TEST_PLAYTEST_WASM takes the four playtest mods
 # (veteran-fury, siege-doctrine, meteor-storm, trigger-lab), `:`-separated, and
@@ -275,13 +288,14 @@ python3 -m tools.cargo_run -- test -p vera20k-wasm-ext --lib
 # VERA20K_TEST_MUSTER_UI_WASM adds its muster_field_ui.wasm and plays a muster from
 # the interface's messages alone (muster_field_plays_from_its_interface).
 # VERA20K_TEST_UI_REINFORCEMENTS takes `rules.wasm|ui.wasm` of
-# sdk/examples/ui-reinforcements (ui_reinforcements_round_trip).
-# VERA20K_TEST_HOUSE_CONTROL takes `rules.wasm|ui.wasm` of sdk/examples/house-control
+# wasm-sdk/examples/rust/ui-reinforcements (ui_reinforcements_round_trip).
+# VERA20K_TEST_HOUSE_CONTROL takes `rules.wasm|ui.wasm` of wasm-sdk/examples/rust/house-control
 # (house_control_demo_switches_its_controls, RFC 0001 0.3.0).
 RA2_DIR=<retail> VERA20K_REQUIRE_RETAIL_ASSETS=1 VERA20K_TEST_..._WASM=... \
   python3 -m tools.cargo_run -- test -p vera20k-core --lib -- sim::ext_modules:: sim::trigger_runtime::
 RA2_DIR=<retail> VERA20K_REQUIRE_RETAIL_ASSETS=1 python3 -m tools.cargo_run -- \
-  test -p vera20k-core --lib -- rules:: sim::combat:: sim::production:: sim::world:: \
+  test -p vera20k-rules -p vera20k-core --lib -- rules:: rules_in_core:: sim::combat:: \
+  sim::production:: sim::world:: \
   sim::anim_class:: sim::superweapon:: sim::ammo:: sim::cloak_disguise:: sim::economy:: \
   sim::passenger:: sim::movement::
 python3 -m tools.cargo_run -- check -p vera20k --lib --bins

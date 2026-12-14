@@ -87,7 +87,7 @@ fn counted_action94_uses_ground_then_real_frame_damage_and_cleanup() {
     let terrain = sim.map.resolved_terrain.as_mut().unwrap();
     let cell = terrain.native_cell_identity((20, 20));
     terrain.write_native_cell_flags(cell, 0x100);
-    let before = sim.entities().get(victim).unwrap().health.current();
+    let before = sim.entities().health(victim).unwrap().current();
     let map = MapFile::from_bytes(
         b"[Map]\nTheater=TEMPERATE\nSize=0,0,2,1\nLocalSize=0,0,2,1\n\
         [IsoMapPack5]\n1=DwALABwBAAIA/////wAAABEAAA==\n[Basic]\nNewINIFormat=4\n\
@@ -120,7 +120,7 @@ fn counted_action94_uses_ground_then_real_frame_damage_and_cleanup() {
         ion_blasts(&sim.ion_blasts).collect::<Vec<_>>(),
         [([5248, 5248, 208], 0)]
     );
-    assert_eq!(sim.entities().get(victim).unwrap().health.current(), before);
+    assert_eq!(sim.entities().health(victim).unwrap().current(), before);
     let (_, areas) = crate::sim::combat::receiver_fixture::trace_area_visits(|| {
         sim.advance_tick(&[], Some(&rules), None, None, 33);
     });
@@ -136,7 +136,7 @@ fn counted_action94_uses_ground_then_real_frame_damage_and_cleanup() {
             .iter()
             .all(|v| v["damage"] == 10 && v["no_source"] == true && v["no_source_house"] == true)
     );
-    assert!(sim.entities().get(victim).unwrap().health.current() < before);
+    assert!(sim.entities().health(victim).unwrap().current() < before);
     let anims: Vec<_> = sim
         .anims()
         .map(|(_, a)| {
@@ -197,13 +197,13 @@ fn positive_ripple_stops_and_lifts_shp_foot_before_the_voxel_gate() {
             e.foot_speed.applied_fraction(),
             crate::util::fixed_math::SIM_ZERO
         );
-        assert_eq!(e.ion_blast_lift_pixels(), 4);
+        assert_eq!(sim.entities().ion_blast_lift_pixels(id), 4);
         assert!(e.rocking.is_none(), "the custom types have no loaded VXL");
     }
     sim.advance_tick(&[], Some(&rules), None, None, 33);
     assert!(
         ids.into_iter()
-            .all(|id| sim.entities().get(id).unwrap().ion_blast_lift_pixels() == 0)
+            .all(|id| sim.entities().ion_blast_lift_pixels(id) == 0)
     );
 }
 
@@ -234,9 +234,8 @@ fn retail_loaded_tank_uses_the_shared_numeric_kernel_and_frame_table() {
     let id = place(&mut sim, &rules, "MTNK", (21, 20), 0, false, false);
     assert_eq!(
         sim.entities()
-            .get(id)
-            .unwrap()
-            .body_facing_current(sim.session.binary_frame()),
+            .body_facing_current(id, sim.session.binary_frame())
+            .unwrap(),
         0
     );
     apply_ion_blast_forces(
@@ -264,7 +263,7 @@ fn retail_loaded_tank_uses_the_shared_numeric_kernel_and_frame_table() {
         .collect();
     assert_eq!(&e.rocking.as_ref().unwrap().native_bits()[..2], expected);
     assert_eq!(
-        e.ion_blast_lift_pixels(),
+        sim.entities().ion_blast_lift_pixels(e.stable_id()),
         native["lift"].as_i64().unwrap() as i8
     );
 }
@@ -315,12 +314,18 @@ fn pending_damaging_blasts_survive_save_and_hash_while_visual_blasts_do_not() {
     sim.update_ion_blasts(&rules, None, &mut FrameEffects::default());
     restored.update_ion_blasts(&rules, None, &mut FrameEffects::default());
     assert_eq!(sim.state_hash(), restored.state_hash());
-    let mut entity =
-        crate::sim::game_entity::GameEntity::test_default(1, "TANK", "Americans", 20, 20);
-    entity.lift_by_ion_blast(7);
-    let restored: crate::sim::game_entity::GameEntity =
-        save_codec::deserialize(&save_codec::serialize(&entity).unwrap()).unwrap();
-    assert_eq!(restored.ion_blast_lift_pixels(), 7);
+    let mut entities = crate::sim::entity_store::EntityStore::new();
+    entities.insert(crate::sim::game_entity::GameEntity::test_default(
+        1,
+        "TANK",
+        "Americans",
+        20,
+        20,
+    ));
+    entities.lift_by_ion_blast_for_test(1, 7);
+    let restored: crate::sim::entity_store::EntityStore =
+        save_codec::deserialize(&save_codec::serialize(&entities).unwrap()).unwrap();
+    assert_eq!(restored.ion_blast_lift_pixels(1), 7);
 }
 
 #[test]

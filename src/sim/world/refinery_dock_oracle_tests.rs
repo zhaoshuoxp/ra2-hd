@@ -20,29 +20,20 @@
 //! reproduced by the scene (a busy slot, an offline refinery) rather than
 //! supplied, and a Find_Nearby_Passable_Cell miss is wheel-impassable ground.
 
-use super::lifecycle_tests::common_raw_terrain_cell;
 use crate::map::resolved_terrain::ResolvedTerrainGrid;
 use crate::rules::ini_parser::IniFile;
-use crate::rules::locomotor_type::MovementZone;
 use crate::rules::ruleset::RuleSet;
-use crate::sim::bridge_state::BridgeRuntimeState;
 use crate::sim::components::NavTargetRef;
 use crate::sim::miner::CargoBale;
 use crate::sim::mission::authority::LiveReadyInputProvider;
 use crate::sim::mission::authority::mission_queue_exact;
 use crate::sim::mission::{MissionId, MissionType};
 use crate::sim::movement::FacingClass;
-use crate::sim::overlay_grid::OverlayGrid;
-use crate::sim::pathfinding::{PathGrid, zone_map::ZoneGrid};
 use crate::sim::radio::{self};
 use crate::sim::slave_manager::slave_deposit;
 use crate::sim::world::Simulation;
-use crate::sim::world::sim_construction::intern_rule_type_ids;
-use crate::sim::world::sim_construction::resolve_type_handles;
-use crate::sim::world::sim_state_access::install_resolved_terrain_for_new_map;
 use crate::sim::world::sim_state_access::install_session_admission;
 use serde_json::Value;
-use std::sync::Arc;
 
 pub(super) const RULES: &str = "[VehicleTypes]\n0=HARV\n1=MTNK\n\
     [HARV]\nStrength=1000\nSpeed=4\nROT=5\nHarvester=yes\nDock=GAREFN\nStorage=40\n\
@@ -161,16 +152,7 @@ fn native_income_controls_reach_unit_and_slave_payment_callers() {
                     .sim
                     .spawn_object("SLAV", "Americans", 14, 14, 0, &scene.rules)
                     .unwrap();
-                let cargo = scene
-                    .sim
-                    .substrate
-                    .entities
-                    .get(scene.miner)
-                    .unwrap()
-                    .miner()
-                    .unwrap()
-                    .cargo()
-                    .to_vec();
+                let cargo = scene.sim.miner(scene.miner).unwrap().cargo().to_vec();
                 *scene
                     .sim
                     .substrate
@@ -185,6 +167,7 @@ fn native_income_controls_reach_unit_and_slave_payment_callers() {
                     &scene.sim.interner,
                     &mut scene.sim.terrain_objects,
                     &scene.sim.session,
+                    &scene.sim.debug_tools,
                     &mut scene.sim.native_unique_ids,
                     &mut scene.sim.lifecycle_test_events,
                     &mut scene.sim.projectiles,
@@ -216,9 +199,9 @@ fn native_income_controls_reach_unit_and_slave_payment_callers() {
                     &mut super::FrameEffects::default(),
                 );
                 let entity = scene.sim.entities().get(scene.miner).unwrap();
-                assert!(entity.miner().unwrap().cargo().is_empty());
+                assert!(scene.sim.miner_of(entity).unwrap().cargo().is_empty());
                 assert_eq!(
-                    i64::from(entity.native_stage().value()),
+                    i64::from(scene.sim.entities().stage(scene.miner).unwrap().value()),
                     row["output"]["stage"].as_i64().unwrap()
                 );
             }
@@ -321,11 +304,13 @@ fn virtual_purifier_wrap_and_saved_payment_use_native_inputs() {
             &sim.substrate.entities,
             &sim.interner,
             &sim.session,
+            &sim.debug_tools,
             &mut sim.houses,
             &scene.rules,
             scene.refinery,
             slot,
             bales,
+            None,
         );
         let owner = sim.interner.get("Americans").unwrap();
         assert_eq!(
@@ -398,66 +383,7 @@ pub(super) fn world_with(
     ini: &IniFile,
     edit: impl FnOnce(&mut ResolvedTerrainGrid),
 ) -> Simulation {
-    let mut terrain = ResolvedTerrainGrid::from_cells(
-        33,
-        33,
-        (0..33)
-            .flat_map(|y| (0..33).map(move |x| common_raw_terrain_cell(x, y, 0, false)))
-            .collect(),
-    );
-    // The scenes' native map is Clear: the Recalc(-1) a Mark runs keeps it.
-    crate::map::resolved_terrain::install_clear_test_catalog(&mut terrain, 0);
-    let terrain_rules = crate::rules::terrain_rules::TerrainRules::from_ini(ini);
-    let costs = terrain_rules
-        .semantics_for_land_type(0)
-        .unwrap()
-        .speed_costs;
-    for y in 0..33 {
-        for x in 0..33 {
-            let c = terrain.cell_mut_for_test(x, y).unwrap();
-            c.speed_costs = costs;
-            c.base_speed_costs = costs;
-        }
-    }
-    edit(&mut terrain);
-    // Map width 12: every cell the rows use (x + y > 12, y - x < 12) is
-    // inside the playfield diamond.
-    let bounds =
-        crate::map::playfield::PlayfieldBounds::from_normalized_local_size(12, 0, 0, 32, 32);
-    let bridges =
-        BridgeRuntimeState::from_resolved_terrain_with_map_size(&terrain, true, 300, (32, 32));
-    let path = PathGrid::from_resolved_terrain(&terrain);
-    let zones = ZoneGrid::build_with_native_map_context(
-        &path,
-        &terrain,
-        bridges.endpoint_records(),
-        Some((32, 32)),
-        Some(bounds),
-    );
-    assert!(zones.hierarchy_for(MovementZone::Normal).is_some());
-    let mut sim = Simulation::with_seed(31);
-    intern_rule_type_ids(&mut sim.interner, rules);
-    resolve_type_handles(&mut sim.interner, &mut sim.rule_handles, rules);
-    *sim.playfield_bounds = Some(bounds);
-    *sim.playfield_size_height = Some(32);
-    sim.session.set_map_width_for_test(33);
-    sim.session.set_map_height_for_test(33);
-    *sim.map.overlay_grid = Some(OverlayGrid::new(33, 33));
-    *sim.map.bridge_state = Some(bridges);
-    *sim.map.zone_grid = Some(zones.into());
-    *sim.map.path_grid = Some(Arc::new(path));
-    install_resolved_terrain_for_new_map(
-        &mut sim.terrain_objects,
-        &mut sim.houses,
-        &mut sim.movement_pass_cache,
-        &mut sim.map.resolved_terrain,
-        &mut sim.map.shared_cell_dummy,
-        &mut sim.map.real_cell_bridge_flags_0x1180,
-        &mut sim.map.dynamic_terrain_cells,
-        &mut sim.map.ice_cracks,
-        terrain,
-    );
-    sim
+    Simulation::dock_oracle_world_for_test(rules, ini, edit)
 }
 
 pub(super) fn scene(input: &Value) -> Scene {
@@ -624,6 +550,7 @@ fn dress(mut s: Scene, input: &Value) -> Scene {
         mission_queue_exact(
             &s.sim.substrate.occupancy,
             &mut s.sim.substrate.entities,
+            &mut s.sim.substrate.miners,
             &s.sim.interner,
             &s.sim.houses,
             s.sim.map.resolved_terrain.as_ref(),
@@ -668,12 +595,17 @@ fn dress(mut s: Scene, input: &Value) -> Scene {
     }
     // Refinery state.
     {
-        let building = s.sim.substrate.entities.get_mut(refinery).unwrap();
-        building
-            .health
+        let (building, mut hot) = s
+            .sim
+            .substrate
+            .entities
+            .hot_slot_mut_for_test(refinery)
+            .unwrap();
+        hot.health_mut()
             .set_for_test(input["refinery_health"].as_i64().unwrap_or(900) as i32);
         if input["online"] == false {
             building.set_temporal_for_test(
+                hot.status_mut(),
                 crate::sim::temporal::TemporalState::warped_by_for_test(other),
             );
         }
@@ -698,8 +630,13 @@ fn dress(mut s: Scene, input: &Value) -> Scene {
     }
     // Miner state.
     {
-        let entity = s.sim.substrate.entities.get_mut(miner).unwrap();
-        entity.mission.set_handler_state(status);
+        let (entity, mut hot) = s
+            .sim
+            .substrate
+            .entities
+            .hot_slot_mut_for_test(miner)
+            .unwrap();
+        hot.mission_mut().set_handler_state(status);
         if input["ready"]
             .as_array()
             .is_some_and(|r| r.first() == Some(&0.into()))
@@ -711,13 +648,6 @@ fn dress(mut s: Scene, input: &Value) -> Scene {
         if input["miner_tether"] == true {
             entity.seldom.tether.set_for_test(Some(refinery));
         }
-        entity
-            .turret_rotation_latch
-            .set_for_test(input["turret_latch"] == true);
-        let raw = input["facing"].as_u64().unwrap_or(0xC000) as u16;
-        let mut body = FacingClass::new(raw, 5);
-        body.set(raw, frame);
-        entity.body_facing = body;
         // refinery_dock.py supplies this paused state when `stage` is absent;
         // it is declared corpus input, separate from the native constructor.
         let raw_stage = input["stage"].as_array().map_or([0, -1, 0, 0], |stage| {
@@ -728,14 +658,30 @@ fn dress(mut s: Scene, input: &Value) -> Scene {
                 stage[4].as_i64().unwrap() as i32,
             ]
         });
-        entity.install_native_stage_fixture(crate::sim::stage::StageClass::from_native_fixture(
+        *hot.stage_mut() = crate::sim::stage::StageClass::from_native_fixture(
             raw_stage[0],
             0,
             crate::sim::timer::CdTimer::from_raw(raw_stage[1], raw_stage[2]),
             raw_stage[3],
             1,
-        ));
+        );
     }
+    {
+        let raw = input["facing"].as_u64().unwrap_or(0xC000) as u16;
+        let mut body = FacingClass::new(raw, 5);
+        body.set(raw, frame);
+        *s.sim
+            .substrate
+            .entities
+            .body_facing_mut_for_test(miner)
+            .unwrap() = body;
+    }
+    s.sim
+        .substrate
+        .entities
+        .turret_rotation_latch_mut_for_test(miner)
+        .unwrap()
+        .set_for_test(input["turret_latch"] == true);
     s.sim.substrate.update_miner(miner, |miner_state| {
         miner_state.set_unload_active_for_test(input["unloading"] == true);
         if let Some(storage) = input["storage"].as_array() {
@@ -806,7 +752,7 @@ pub(super) fn oracle_sends(row: &Value) -> Vec<Value> {
 /// The fields every row compares against the oracle's final state.
 fn compare_state(s: &Scene, row: &Value, context: &str) {
     let expected = &row["state"];
-    let miner = s.sim.substrate.entities.get(s.miner).unwrap();
+    let (miner, miner_hot) = s.sim.substrate.entities.get_with_hot(s.miner).unwrap();
     let refinery = s.sim.substrate.entities.get(s.refinery).unwrap();
     let other = s.sim.substrate.entities.get(s.other).unwrap();
     let idle = row["events"]
@@ -818,12 +764,12 @@ fn compare_state(s: &Scene, row: &Value, context: &str) {
         // The oracle observes Enter_Idle_Mode without running it; its
         // mission choice is pinned by `foot_enter_idle`.
         assert_eq!(
-            miner.mission.current().raw() as i64,
+            miner_hot.mission().current().raw() as i64,
             expected["miner_mission"].as_i64().unwrap(),
             "{context}: current mission"
         );
         assert_eq!(
-            miner.mission.queued().raw() as i64,
+            miner_hot.mission().queued().raw() as i64,
             expected["miner_queued"].as_i64().unwrap(),
             "{context}: queued mission"
         );
@@ -871,7 +817,13 @@ fn compare_state(s: &Scene, row: &Value, context: &str) {
         expected["refinery_tether"].as_u64().unwrap(),
         "{context}: refinery tether"
     );
-    let desired = miner.body_facing.destination();
+    let desired = s
+        .sim
+        .substrate
+        .entities
+        .body_facing(miner.stable_id())
+        .unwrap()
+        .destination();
     assert_eq!(
         u64::from(desired),
         expected["facing"]["desired"].as_u64().unwrap(),
@@ -911,9 +863,8 @@ pub(super) fn compare_delay(
                     .sim
                     .substrate
                     .entities
-                    .get(s.miner)
+                    .mission(s.miner)
                     .unwrap()
-                    .mission
                     .current();
                 s.rules
                     .mission_control
@@ -953,7 +904,7 @@ fn ares_mission_unload_faces_the_dock_exactly() {
             &mut crate::sim::world::FrameEffects::default(),
         );
         let miner = s.sim.substrate.entities.get(s.miner).unwrap();
-        let unloading = miner.miner().unwrap().unload_active();
+        let unloading = s.sim.miner_of(miner).unwrap().unload_active();
         assert_eq!((delay == 5, unloading), (waits, !waits), "{name}");
     }
 }
@@ -1009,17 +960,8 @@ fn stage_tick_matches_the_original_stageclass_step() {
             s.sim
                 .substrate
                 .entities
-                .get_mut(s.miner)
-                .unwrap()
-                .tick_native_stage(s.sim.session.binary_frame() as i32);
-            let value = s
-                .sim
-                .substrate
-                .entities
-                .get(s.miner)
-                .unwrap()
-                .native_stage()
-                .value();
+                .tick_native_stage(s.miner, s.sim.session.binary_frame() as i32);
+            let value = s.sim.substrate.entities.stage(s.miner).unwrap().value();
             assert_eq!(
                 i64::from(value),
                 sample[1].as_i64().unwrap(),

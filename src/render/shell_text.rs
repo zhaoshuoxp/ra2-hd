@@ -10,7 +10,7 @@
 //! which is narrower than its rect.
 
 use crate::render::batch::{BatchRenderer, BatchTexture, SpriteInstance};
-use crate::render::bit_font::{BitFont, Fit, LineSpan, TextRaster};
+use crate::render::bit_font::{BitFont, Fit, LineSpan, TextRaster, TextWeight};
 use crate::render::shell_text_reveal::PathAReveal;
 use crate::ui::shell::geom::{RIGHT_PANEL_FACE_W, RectPx, ShellAlign};
 
@@ -114,16 +114,24 @@ fn to_native_rect(rect: TextRect, scale: f32) -> TextRect {
 }
 
 /// How far `text` squeezes to fit `native` (VERA's own; see the module doc).
-fn squeeze(font: &BitFont, text: &str, native: TextRect, flags: ShellAlign) -> Fit {
+fn squeeze(
+    font: &BitFont,
+    text: &str,
+    native: TextRect,
+    flags: ShellAlign,
+    weight: TextWeight,
+) -> Fit {
     if flags.contains(ShellAlign::NATURAL_WRAP) {
         Fit::NONE
     } else if flags.contains(ShellAlign::SINGLE_LINE) {
-        font.fit_line(text, native.w)
+        font.fit_line_weighted(text, native.w, weight)
     } else if flags.contains(ShellAlign::PANEL_FACE) {
-        let face = font.fit_line(text, native.w.min(RIGHT_PANEL_FACE_W));
-        font.fitted(face, |font| font.fit_box(text, native.w, native.h))
+        let face = font.fit_line_weighted(text, native.w.min(RIGHT_PANEL_FACE_W), weight);
+        font.fitted(face, |font| {
+            font.fit_box_weighted(text, native.w, native.h, weight)
+        })
     } else {
-        font.fit_box(text, native.w, native.h)
+        font.fit_box_weighted(text, native.w, native.h, weight)
     }
 }
 
@@ -171,6 +179,7 @@ fn layout_in_rect(
     rect: TextRect,
     flags: ShellAlign,
     scale: f32,
+    weight: TextWeight,
     mut emit: impl FnMut(&BitFont, &str, f32, f32) -> Vec<SpriteInstance>,
 ) -> ShellTextDraw {
     let scissor = ScissorRect::of(rect, font.raster());
@@ -188,16 +197,16 @@ fn layout_in_rect(
         text
     };
     let native = to_native_rect(rect, scale);
-    let fit = squeeze(font, text, native, flags);
+    let fit = squeeze(font, text, native, flags, weight);
     let instances = font.fitted(fit, |font| {
         // Bound the draw with the scissor, but do not wrap a caption which
         // still has to be cut off after the tightest horizontal fit.
         let wrap_w = if single_line {
-            native.w.max(font.text_width(text))
+            native.w.max(font.text_width_weighted(text, weight))
         } else {
             native.w
         };
-        let layout = font.wrap_layout(text, wrap_w);
+        let layout = font.wrap_layout_weighted(text, wrap_w, weight);
         let base_x = native.x as f32;
         let mut line_y = native.y as f32;
         if flags.contains(ShellAlign::V_CENTER) {
@@ -256,9 +265,41 @@ pub fn draw_in_rect_scaled(
     depth: f32,
     scale: f32,
 ) -> ShellTextDraw {
-    layout_in_rect(font, text, rect, flags, scale, |font, segment, x, y| {
-        font.build_text(segment, x, y, scale, depth, color, cam_offset)
-    })
+    draw_in_rect_weighted(
+        font,
+        text,
+        rect,
+        color,
+        flags,
+        cam_offset,
+        depth,
+        scale,
+        TextWeight::Regular,
+    )
+}
+
+pub fn draw_in_rect_weighted(
+    font: &BitFont,
+    text: &str,
+    rect: TextRect,
+    color: [f32; 3],
+    flags: ShellAlign,
+    cam_offset: [f32; 2],
+    depth: f32,
+    scale: f32,
+    weight: TextWeight,
+) -> ShellTextDraw {
+    layout_in_rect(
+        font,
+        text,
+        rect,
+        flags,
+        scale,
+        weight,
+        |font, segment, x, y| {
+            font.build_text_weighted(segment, [x, y], scale, depth, color, cam_offset, weight)
+        },
+    )
 }
 
 /// [`draw_in_rect_scaled`] for the kind-1 statics: their UTF-16 unit reveal
@@ -273,13 +314,53 @@ pub fn draw_in_rect_path_a_scaled(
     reveal: PathAReveal,
     scale: f32,
 ) -> ShellTextDraw {
+    draw_in_rect_path_a_weighted(
+        font,
+        text,
+        rect,
+        flags,
+        cam_offset,
+        depth,
+        reveal,
+        scale,
+        TextWeight::Regular,
+    )
+}
+
+pub fn draw_in_rect_path_a_weighted(
+    font: &BitFont,
+    text: &str,
+    rect: TextRect,
+    flags: ShellAlign,
+    cam_offset: [f32; 2],
+    depth: f32,
+    reveal: PathAReveal,
+    scale: f32,
+    weight: TextWeight,
+) -> ShellTextDraw {
     let mut consumed = 0u32;
-    layout_in_rect(font, text, rect, flags, scale, |font, segment, x, y| {
-        let (instances, new_consumed) =
-            font.build_text_path_a(segment, x, y, scale, depth, cam_offset, consumed, reveal);
-        consumed = new_consumed;
-        instances
-    })
+    layout_in_rect(
+        font,
+        text,
+        rect,
+        flags,
+        scale,
+        weight,
+        |font, segment, x, y| {
+            let (instances, new_consumed) = font.build_text_path_a_weighted(
+                segment,
+                [x, y],
+                scale,
+                depth,
+                cam_offset,
+                consumed,
+                reveal,
+                weight,
+            );
+            consumed = new_consumed;
+            instances
+        },
+    )
 }
 
 #[cfg(all(test, tests_render_s_z))]
@@ -406,7 +487,38 @@ mod tests {
         );
         let text_box = crate::ui::shell::layout::status_text_rect(window);
         assert_eq!((window.w, text_box.w, text_box.h), (456, 618, 21));
-        let texts = crate::i18n::shipped_texts(|label| label.ends_with("HELP"));
+        // The offline /help reply goes to the tactical message list. Check
+        // that wrapping preserves the whole reply within its visible rows.
+        let (commands, texts): (Vec<_>, Vec<_>) =
+            crate::i18n::shipped_texts(|label| label.ends_with("HELP"))
+                .into_iter()
+                .partition(|(_, label, _)| label == "VERA:CHEATHELP");
+        assert!(!commands.is_empty());
+        for (face, font) in &fonts {
+            for (tag, _, text) in &commands {
+                use crate::ui::messages::{MessageList, MessagePost};
+                let mut list = MessageList::scenario();
+                // Fresh 800×600 match with the classic sidebar.
+                list.set_view(0, 0, 800 - 168);
+                list.add_message(
+                    &MessagePost {
+                        prefix: None,
+                        text,
+                        rgb: [1.0; 3],
+                        timeout_ms: None,
+                        silent: true,
+                    },
+                    0,
+                    &|s| font.text_width(s) as i32,
+                );
+                let visible: String = list
+                    .messages()
+                    .iter()
+                    .map(|row| row.text.as_str())
+                    .collect();
+                assert_eq!(&visible, text, "{face} {tag} /help");
+            }
+        }
         assert!(texts.len() > 40 * 3, "{}", texts.len());
         let fits = |font: &BitFont, text: &str| {
             font.fitted(Fit::TIGHTEST, |font| {

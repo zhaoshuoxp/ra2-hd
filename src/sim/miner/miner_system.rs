@@ -54,7 +54,7 @@ use crate::sim::pathfinding::zone_map::ZoneGrid;
 use crate::sim::production::ProductionState;
 use crate::sim::rng::SimRng;
 use crate::sim::scenario_session::ScenarioSession;
-use crate::sim::team_script_vm::TeamScriptVm;
+use crate::sim::teams::TeamRoster;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::trigger_runtime::TriggerRuntime;
 use crate::sim::vision::FogState;
@@ -99,9 +99,10 @@ fn return_exceeds_too_far_threshold(
     refinery_sid: u64,
     threshold_cells: i32,
 ) -> Option<bool> {
-    let miner = entities.get(miner_sid)?;
-    let refinery = entities.get(refinery_sid)?;
-    if refinery.death.is_dying() || refinery.health.current() == 0 {
+    let (miner, miner_status) = entities.get_with_status(miner_sid)?;
+    let (refinery, refinery_core) = entities.get_with_core(refinery_sid)?;
+    let refinery_status = refinery_core.status();
+    if refinery_status.is_dying() || refinery_core.health().current() == 0 {
         return None;
     }
 
@@ -110,9 +111,13 @@ fn return_exceeds_too_far_threshold(
     // Both GetCoords (vt+0x48): the refinery's foundation centre
     // (`0x00447AC0`) at its Location's Z.
     let terrain = resolved_terrain;
-    let refinery_coord = object_get_coords(refinery, terrain);
+    let refinery_coord = object_get_coords(refinery, refinery_status.on_bridge(), terrain);
     let (refinery_x, refinery_y) = (i64::from(refinery_coord.x), i64::from(refinery_coord.y));
-    let miner_z = i64::from(object_world_z_leptons(miner, terrain));
+    let miner_z = i64::from(object_world_z_leptons(
+        miner,
+        miner_status.on_bridge(),
+        terrain,
+    ));
     let refinery_z = i64::from(refinery_coord.z);
 
     let dx = X87Chop53::load_i32(i32::try_from(miner_x - refinery_x).ok()?);
@@ -225,6 +230,12 @@ pub(super) enum LookingAt {
     Search,
     /// The search after its scan, on the cell the module let stand.
     Decided { cell: Option<(u16, u16)> },
+    /// Phobos `HarvesterScanAfterUnload` (`0x73E730`): the long scan over the
+    /// recorded cell, before the destination setter picks the nearer one.
+    Rescanned {
+        archive: crate::sim::combat::TargetKind,
+        cell: Option<(u16, u16)>,
+    },
     /// The search's answer (`0x0073E869`), after the destination setter when
     /// it sent the miner.
     Searched { found: bool },
@@ -254,6 +265,10 @@ pub(super) enum HarvestCellThen {
     Cutting,
     /// State 1's full-cargo archive.
     CuttingArchive,
+    /// Phobos `HarvesterScanAfterUnload`: state 0's long scan over the archive.
+    ScanAfterUnload {
+        archive: crate::sim::combat::TargetKind,
+    },
 }
 
 impl HarvestCellThen {
@@ -263,31 +278,39 @@ impl HarvestCellThen {
             Self::Looking => MinerAt::Looking(LookingAt::Decided { cell }),
             Self::Cutting => MinerAt::Cutting(CuttingAt::Decided { cell }),
             Self::CuttingArchive => MinerAt::Cutting(CuttingAt::Archive { cell }),
+            Self::ScanAfterUnload { archive } => {
+                MinerAt::Looking(LookingAt::Rescanned { archive, cell })
+            }
         }
     }
 }
 
 /// Build the dispatch snapshot for one live, non-dying, non-slave miner.
 /// Returns `None` when the object is not a dispatchable miner.
-pub(super) fn build_miner_snapshot(entities: &EntityStore, id: u64) -> Option<MinerSnapshot> {
-    let entity = entities.get(id)?;
+pub(super) fn build_miner_snapshot(
+    entities: &EntityStore,
+    miners: &crate::sim::miner::MinerStore,
+    id: u64,
+) -> Option<MinerSnapshot> {
+    let (entity, hot) = entities.get_with_hot(id)?;
+    let status = hot.status();
     // A Dying miner corpse (sold/captured this tick, awaiting the end-of-tick
     // drain) must not move, harvest, or deposit.
-    if entity.death.is_dying() {
+    if status.is_dying() {
         return None;
     }
     // A Slave Miner's own Mission_Harvest is HandleReturnedSlaves
     // (`0x0073E5E9`, chain 6); its slaves harvest through `slave_manager`.
-    if !entity.is_harvester() {
+    if !entity.is_harvester(miners.get(id)) {
         return None;
     }
-    let miner = entity.miner()?;
-    let cursor = MinerState::from_cursor(entity.mission.handler_state());
+    let miner = miners.get(id)?;
+    let cursor = MinerState::from_cursor(hot.mission().handler_state());
     debug_assert!(
         cursor.is_some(),
         "miner {} carries an out-of-vocabulary Harvest cursor {:#x}",
         id,
-        entity.mission.handler_state(),
+        hot.mission().handler_state(),
     );
     Some(MinerSnapshot {
         entity_id: id,
@@ -310,18 +333,18 @@ pub(super) fn commit_miner_snapshot(substrate: &mut ObjectSubstrate, snap: Miner
     if substrate.entities.get(snap.entity_id).is_none() {
         return;
     }
-    // The owner takes the working copy back onto its record and cache.
+    // The owner takes the working copy back onto its record.
     substrate.install_miner_record(snap.entity_id, snap.miner);
-    if let Some(entity) = substrate.entities.get_mut(snap.entity_id) {
-        entity.mission.set_handler_state(snap.state.cursor());
+    if let Some(mission) = substrate.entities.mission_mut(snap.entity_id) {
+        mission.set_handler_state(snap.state.cursor());
     }
 }
 
 /// Whether the unit's mission is Harvest, as `UnitClass::AI` asks it at
 /// `0x007365CD`: `MissionClass::Get_Mission` (`0x005B3040`), the current
 /// mission, else the queued one.
-pub(crate) fn native_mission_is_harvest(entity: &crate::sim::game_entity::GameEntity) -> bool {
-    entity.mission.effective().known() == Some(MissionType::Harvest)
+pub(crate) fn native_mission_is_harvest(mission: crate::sim::mission::MissionCom) -> bool {
+    mission.effective().known() == Some(MissionType::Harvest)
 }
 
 /// `UnitClass::AI` once `FootClass::AI` returns (`0x007365BB..0x007365D8`):
@@ -334,12 +357,18 @@ pub(crate) fn unit_ai_clear_harvesting(substrate: &mut ObjectSubstrate, id: u64)
     if substrate.entities.is_quiet(id) {
         return;
     }
-    let clears = substrate.entities.get(id).is_some_and(|entity| {
-        !entity.death.is_dying()
-            && entity.category() == EntityCategory::Unit
-            && !native_mission_is_harvest(entity)
-            && entity.miner().is_some_and(|miner| miner.harvesting)
-    });
+    let clears = substrate
+        .entities
+        .get_with_hot(id)
+        .is_some_and(|(entity, hot)| {
+            !hot.status().is_dying()
+                && entity.category() == EntityCategory::Unit
+                && !native_mission_is_harvest(hot.mission())
+                && substrate
+                    .miners
+                    .get(id)
+                    .is_some_and(|miner| miner.harvesting)
+        });
     if clears {
         substrate.update_miner(id, |miner| miner.harvesting = false);
     }
@@ -382,7 +411,7 @@ pub(crate) fn unit_ai_nudge_off_refinery_pad(
     id: u64,
     rules: &RuleSet,
 ) {
-    let Some(entity) = substrate.entities.get(id) else {
+    let Some((entity, hot)) = substrate.entities.get_with_hot(id) else {
         return;
     };
     let frame = session.binary_frame();
@@ -393,7 +422,7 @@ pub(crate) fn unit_ai_nudge_off_refinery_pad(
         || houses
             .get(&entity.owner())
             .is_none_or(|house| house.is_controlled_by_human(session.rule_policy()))
-        || (frame as i32).wrapping_sub(entity.mission.mission_start_frame() as i32) <= 300
+        || (frame as i32).wrapping_sub(hot.mission().mission_start_frame() as i32) <= 300
         || crate::sim::movement::motion_query::is_moving(entity) != Some(false)
     {
         return;
@@ -479,7 +508,7 @@ pub(super) fn process_miner(
     alliances: &HouseAlliances,
     lifecycle_test_events: &mut LifecycleTestEvents,
     sounds: &mut FrameChannel<SimSoundEvent>,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &mut Houses,
     map: &mut WorldMap,
     dirty_cells: &mut DirtyCells,
@@ -585,6 +614,7 @@ pub(super) fn process_miner(
         queue_guard_from_harvest(
             &substrate.occupancy,
             &mut substrate.entities,
+            &substrate.miners,
             &*interner,
             &*houses,
             map.resolved_terrain.as_ref(),
@@ -683,6 +713,7 @@ pub(super) fn process_miner(
             handle_handoff(
                 &substrate.occupancy,
                 &mut substrate.entities,
+                &substrate.miners,
                 &*interner,
                 &*houses,
                 map.resolved_terrain.as_ref(),
@@ -745,9 +776,10 @@ pub(super) fn process_miner(
 /// after it, and the search's scan its answer for a Wasm module's word
 /// ([`MinerAsk`]); the state goes on from `at`.
 ///
-/// RESIDUAL: the Weeder= short search (`0x0073E76C`), dormant (no retail
-/// Weeder=); an archive that is an object (the base-defence responder's
-/// post) is not re-taken as a destination: VERA assigns cell archives only.
+/// RESIDUAL: `Weeder=` takes this long scan, while native's shorter scan
+/// (`0x0073E76C`) is not modeled; an archive that is an object (the
+/// base-defence responder's post) is not re-taken as a destination: VERA
+/// assigns cell archives only.
 fn harvest_looking(
     playfield_bounds: Option<PlayfieldBounds>,
     playfield_size_height: Option<i32>,
@@ -762,7 +794,7 @@ fn harvest_looking(
     alliances: &HouseAlliances,
     lifecycle_test_events: &mut LifecycleTestEvents,
     sounds: &mut FrameChannel<SimSoundEvent>,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &mut Houses,
     map: &WorldMap,
     ares_firestorm: &FirestormHouses,
@@ -786,6 +818,51 @@ fn harvest_looking(
                     .get(id)
                     .and_then(|entity| entity.archive_target());
                 if let Some(archive) = archive {
+                    let object = interner.object_type(snap.type_id, rules);
+                    // Phobos `UnitClass_MissionHarvest_HarvesterScanAfterUnload`
+                    // (`0x73E730`): a non-Weeder harvester with the switch on
+                    // rescans and keeps a cell nearer than its recorded one.
+                    let rescan = rules.phobos()
+                        && object.is_some_and(|object| {
+                            !object.weeder
+                                && object.harvester_scan_after_unload.unwrap_or(
+                                    rules.general.phobos_harvester_scan_after_unload,
+                                )
+                        });
+                    if rescan {
+                        // `Scan_For_Tiberium(&cellBuffer, TiberiumLongScan /
+                        // LeptonsPerCell, 0)`: the hook reads the stock
+                        // RulesClass field, not Ares' `Harvester.LongScan`.
+                        let range = super::ore_scan::scan_cells(rules.tiberium_long_scan());
+                        let field = harvest_field(interner, snap.type_id, rules);
+                        return Ok(MinerAsk::HarvestCell {
+                            native: super::ore_scan::scan_for_tiberium(
+                                playfield_bounds,
+                                playfield_size_height,
+                                &substrate.occupancy,
+                                &substrate.raw_cell_occupation,
+                                &substrate.entities,
+                                &substrate.slave_managers,
+                                interner,
+                                terrain_objects,
+                                session,
+                                debug_tools,
+                                object_placement_scope,
+                                fog,
+                                alliances,
+                                teams,
+                                &*houses,
+                                &*map,
+                                ares_firestorm,
+                                rules,
+                                overlay_registry,
+                                field,
+                                id,
+                                range,
+                            )?,
+                            then: HarvestCellThen::ScanAfterUnload { archive },
+                        });
+                    }
                     assign_archive_destination(
                         &substrate.entities,
                         &mut substrate.call_follow_ups,
@@ -803,6 +880,59 @@ fn harvest_looking(
                     return Ok(MinerAsk::Drain(MinerAt::Looking(LookingAt::Archived)));
                 }
                 LookingAt::Teleport
+            }
+            LookingAt::Rescanned { archive, cell } => {
+                // `0x73E730`: `pCell` replaces the recorded focus when its
+                // `DistanceFrom` is above zero and below the focus's.
+                let focus = match archive {
+                    crate::sim::combat::TargetKind::Cell(x, y) => {
+                        Some((i64::from(x), i64::from(y)))
+                    }
+                    crate::sim::combat::TargetKind::Entity(entity_id) => substrate
+                        .entities
+                        .get(entity_id)
+                        .map(|entity| {
+                            (
+                                i64::from(entity.position.rx()),
+                                i64::from(entity.position.ry()),
+                            )
+                        }),
+                };
+                let chosen = match cell {
+                    Some((x, y)) => {
+                        let distance = (i64::from(x) - i64::from(snap.rx)).pow(2)
+                            + (i64::from(y) - i64::from(snap.ry)).pow(2);
+                        let nearer = focus.is_none_or(|(fx, fy)| {
+                            distance
+                                < (fx - i64::from(snap.rx)).pow(2)
+                                    + (fy - i64::from(snap.ry)).pow(2)
+                        });
+                        if distance > 0 && nearer {
+                            crate::sim::combat::TargetKind::Cell(x, y)
+                        } else {
+                            archive
+                        }
+                    }
+                    None => archive,
+                };
+                assign_archive_destination(
+                    &substrate.entities,
+                    &mut substrate.call_follow_ups,
+                    &substrate.voxel_anims,
+                    &*interner,
+                    terrain_objects,
+                    session,
+                    alliances,
+                    &*houses,
+                    map,
+                    rules,
+                    id,
+                    chosen,
+                );
+                if let Some(entity) = substrate.entities.get_mut(id) {
+                    entity.set_archive_target(None);
+                }
+                return Ok(MinerAsk::Drain(MinerAt::Looking(LookingAt::Archived)));
             }
             LookingAt::Archived => {
                 if let Some(entity) = substrate.entities.get_mut(id) {
@@ -858,12 +988,14 @@ fn harvest_looking(
                     super::ore_scan::HarvesterKey::LongScan,
                     rules.tiberium_long_scan(),
                 ));
+                let field = harvest_field(interner, snap.type_id, rules);
                 match search_for_tiberium(
                     playfield_bounds,
                     playfield_size_height,
                     &substrate.occupancy,
                     &substrate.raw_cell_occupation,
                     &substrate.entities,
+                    &substrate.slave_managers,
                     &*interner,
                     terrain_objects,
                     session,
@@ -877,6 +1009,7 @@ fn harvest_looking(
                     ares_firestorm,
                     rules,
                     overlay_registry,
+                    field,
                     id,
                     range,
                 )? {
@@ -935,6 +1068,36 @@ fn harvest_looking(
     }
 }
 
+/// VERA improvement (docs/en/vera-ai.md, "Harvesters from its war factory"):
+/// whether a VERA AI house leaves its no-ore latch (`House+0x242`, RA2
+/// `+0x189`) alone for a miss by miner `id`: one whose radio contact 0 is
+/// still the war factory it leaves, the test of the Unit setter's
+/// WeaponsFactory arm (`0x00742D46`, RA2 `0x00706601`; mission Harvest is
+/// never its Enter exception).
+///
+/// A new harvester starts Harvest at Unlimbo and scans in the same frame,
+/// already linked to its factory. The scan finds ore, but that arm only
+/// queues the ore Cell for after the exit and sets no NavCom, so the miss
+/// path latches with ore in reach. With no clearing writer, the house's
+/// Unit chooser never takes a harvester again. Out of the factory the miner
+/// scans again, and a miss there still latches. Original AI and human
+/// houses keep the original write.
+fn vera_ai_ignores_factory_miss(
+    entities: &EntityStore,
+    interner: &StringInterner,
+    house: &crate::sim::house_state::HouseState,
+    id: u64,
+    rules: &RuleSet,
+) -> bool {
+    super::no_ore_rescan::vera_ai_computer(house)
+        && entities
+            .get(id)
+            .and_then(|miner| miner.seldom.radio_contacts.slot(0))
+            .is_some_and(|contact| {
+                crate::sim::production::is_weapons_factory(entities, interner, contact, rules)
+            })
+}
+
 /// State 0 after a search that did not answer true (`0x0073E8C3..`).
 /// `Mission_Harvest 0x0073E5E0` checks Techno+0x5A4 at `0x0073E8C3` only
 /// after its ore-search miss. An ArchiveTarget destination may have installed
@@ -976,7 +1139,9 @@ fn harvest_looking_missed(
             entity.set_useless(true);
         }
         snap.state = MinerState::WaitNoOre;
-        if let Some(house) = houses.get_mut(&snap.owner) {
+        if let Some(house) = houses.get_mut(&snap.owner).filter(|house| {
+            !vera_ai_ignores_factory_miss(&substrate.entities, interner, house, id, rules)
+        }) {
             // `MOV byte ptr [ECX+0x242], 1` at `0x0073E911`, gated on
             // `UnitType+0xE0E` (`Harvester=yes`) — true for every kind
             // dispatched here (slave hosts never reach this handler).
@@ -1046,14 +1211,49 @@ fn assign_archive_destination(
 
 /// Arm the Unit+0xF8 StageClass: value 0, timer and rate `rate` from `now`.
 fn arm_stage(substrate: &mut ObjectSubstrate, id: u64, now: u32, rate: u32) {
-    if let Some(entity) = substrate.entities.get_mut(id) {
-        entity.restart_native_stage(0, now as i32, rate as i32);
+    substrate
+        .entities
+        .restart_native_stage(id, 0, now as i32, rate as i32);
+}
+
+/// `HarvesterLoadRate=` as the StageClass rate (Rules+0x1520). A Weeder's
+/// weed arm arms the same stage at three times that (`0x0073D4F4`). Phobos
+/// `HarvesterLoadRate=` (`UnitTypeExt`, hooks `0x73D515`/`0x73D5D5`/`0x73E951`)
+/// replaces the global with the type's own value.
+fn load_rate(
+    field: super::ore_scan::HarvestField,
+    rules: &RuleSet,
+    object: Option<&crate::rules::object_type::ObjectType>,
+) -> u32 {
+    let rate = if rules.phobos() {
+        object.and_then(|object| object.harvester_load_rate)
+    } else {
+        None
+    }
+    .unwrap_or(rules.general.harvester_load_rate)
+    .max(0) as u32;
+    if field == super::ore_scan::HarvestField::Weed {
+        rate.saturating_mul(3)
+    } else {
+        rate
     }
 }
 
-/// `HarvesterLoadRate=` as the StageClass rate (Rules+0x1520).
-fn load_rate(rules: &RuleSet) -> u32 {
-    rules.general.harvester_load_rate as u32
+/// The resource arm a miner works: a `Weeder=` type reads weeds at three
+/// times the stage rate (`0x0073D4F4`), every other `Harvester=` type ore.
+fn harvest_field(
+    interner: &StringInterner,
+    type_id: InternedId,
+    rules: &RuleSet,
+) -> super::ore_scan::HarvestField {
+    if interner
+        .object_type(type_id, rules)
+        .is_some_and(|object| object.weeder)
+    {
+        super::ore_scan::HarvestField::Weed
+    } else {
+        super::ore_scan::HarvestField::Ore
+    }
 }
 
 /// `UnitClass::Mission_Harvest @ 0x0073E5E0` state 1 (HARVESTING),
@@ -1091,7 +1291,7 @@ fn harvest_cutting(
     rng: &mut SimRng,
     fog: &FogState,
     alliances: &HouseAlliances,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     map: &mut WorldMap,
     dirty_cells: &mut DirtyCells,
@@ -1106,17 +1306,19 @@ fn harvest_cutting(
         at = match at {
             CuttingAt::Enter => {
                 let now = session.binary_frame();
+                let field = harvest_field(interner, snap.type_id, rules);
+                let object = interner.object_type(snap.type_id, rules);
                 if substrate
                     .entities
-                    .get(id)
-                    .is_some_and(|entity| entity.native_stage().rate() == 0)
+                    .stage(id)
+                    .is_some_and(|stage| stage.rate() == 0)
                 {
-                    arm_stage(&mut *substrate, id, now, load_rate(rules));
+                    arm_stage(&mut *substrate, id, now, load_rate(field, rules, object));
                 }
                 if substrate
                     .entities
-                    .get(id)
-                    .is_none_or(|entity| entity.native_stage().value() < 9)
+                    .stage(id)
+                    .is_none_or(|stage| stage.value() < 9)
                 {
                     return Ok(MinerAsk::Done);
                 }
@@ -1133,6 +1335,7 @@ fn harvest_cutting(
                     &mut *dirty_cells,
                     rules,
                     overlay_registry,
+                    debug_tools,
                     snap,
                 )? {
                     return Ok(MinerAsk::Done);
@@ -1153,6 +1356,7 @@ fn harvest_cutting(
                         &substrate.occupancy,
                         &substrate.raw_cell_occupation,
                         &substrate.entities,
+                        &substrate.slave_managers,
                         interner,
                         terrain_objects,
                         session,
@@ -1166,6 +1370,7 @@ fn harvest_cutting(
                         ares_firestorm,
                         rules,
                         overlay_registry,
+                        field,
                         id,
                         range,
                     )?;
@@ -1180,6 +1385,7 @@ fn harvest_cutting(
                     &substrate.occupancy,
                     &substrate.raw_cell_occupation,
                     &substrate.entities,
+                    &substrate.slave_managers,
                     interner,
                     terrain_objects,
                     session,
@@ -1193,6 +1399,7 @@ fn harvest_cutting(
                     ares_firestorm,
                     rules,
                     overlay_registry,
+                    field,
                     id,
                     range,
                 )? {
@@ -1271,8 +1478,10 @@ pub(crate) fn harvest_ore_tick_for_test(
     rules: &RuleSet,
     overlay_registry: Option<&crate::rules::overlay_types::OverlayTypeRegistry>,
     id: u64,
+    debug_tools: &crate::sim::world::gated::DebugTools,
 ) -> bool {
-    let mut snap = build_miner_snapshot(&substrate.entities, id).expect("a dispatchable miner");
+    let mut snap = build_miner_snapshot(&substrate.entities, &substrate.miners, id)
+        .expect("a dispatchable miner");
     let result = harvest_ore_tick(
         substrate,
         interner,
@@ -1286,9 +1495,10 @@ pub(crate) fn harvest_ore_tick_for_test(
         dirty_cells,
         rules,
         overlay_registry,
+        debug_tools,
         &mut snap,
     );
-    // The owner takes the working copy back onto its record and cache.
+    // The owner takes the working copy back onto its record.
     substrate.install_miner_record(id, snap.miner);
     result.expect("valid Tiberium image in harvest fixture")
 }
@@ -1306,9 +1516,13 @@ pub(crate) fn harvest_ore_tick_for_test(
 ///   removal re-arms the stage at `HarvesterLoadRate` and answers true. A
 ///   density-0 cell clears for nothing: false, stage untouched.
 ///
-/// RESIDUAL: the Weeder= branch (`0x0073D4F4`, `HarvesterLoadRate * 3`),
-/// dormant (no retail Weeder=). Cargo retains native tiberium identities but uses whole bales
-/// where native keeps float StorageClass amounts (see the Unload residual).
+/// - `Weeder=` takes the `0x0073D4A6..0x0073D570` arm: `Reduce_Weed` redraws
+///   the vein field without reducing Tiberium, then one bale is added, and a
+///   second when the hold is still below full. The stage re-arms at
+///   `HarvesterLoadRate * 3`.
+///
+/// Cargo retains native tiberium identities but uses whole bales where native
+/// keeps float StorageClass amounts (see the Unload residual).
 fn harvest_ore_tick(
     substrate: &mut ObjectSubstrate,
     interner: &StringInterner,
@@ -1322,6 +1536,7 @@ fn harvest_ore_tick(
     dirty_cells: &mut DirtyCells,
     rules: &RuleSet,
     overlay_registry: Option<&crate::rules::overlay_types::OverlayTypeRegistry>,
+    debug_tools: &crate::sim::world::gated::DebugTools,
     snap: &mut MinerSnapshot,
 ) -> Result<bool, TiberiumImageError> {
     let id = snap.entity_id;
@@ -1333,13 +1548,24 @@ fn harvest_ore_tick(
     {
         return Ok(true);
     }
+    let on_bridge = substrate.entities.on_bridge(id);
     let cell = (snap.rx, snap.ry);
-    let harvester = interner
-        .object_type(snap.type_id, rules)
-        .is_some_and(|object| object.harvester);
-    if !harvester
+    let object = interner.object_type(snap.type_id, rules);
+    let weeder = object.is_some_and(|object| object.weeder);
+    let harvester = object.is_some_and(|object| object.harvester);
+    // `0x0073E62F`: a type with neither arm answers non-harvester; the
+    // Weeder arm is the stock-dormant `0x0073E9A0` test Phobos clears.
+    // A harvester sitting on top of an elevated bridge deck (`on_bridge`) must
+    // not extract ore/weeds from the ground plane four levels underneath.
+    if (!harvester && !weeder)
+        || on_bridge
         || snap.miner.is_full()
-        || !super::ore_scan::cell_is_tiberium_land(
+        || !super::ore_scan::cell_has_harvest_field(
+            if weeder {
+                super::ore_scan::HarvestField::Weed
+            } else {
+                super::ore_scan::HarvestField::Ore
+            },
             resolved_terrain.as_ref(),
             overlay_grid.as_ref(),
             overlay_registry,
@@ -1348,6 +1574,66 @@ fn harvest_ore_tick(
     {
         arm_stage(&mut *substrate, id, now, 0);
         return Ok(false);
+    }
+    // Infinite Ore: a cut still fills the hold, but the cell keeps its
+    // density, so the field never runs dry. A density-0 cell stays empty for
+    // the ordinary path and does not feed this one. Weeders already produce
+    // without reduction above, and craters keep their ordinary reduction.
+    if !weeder
+        && crate::sim::cheats::cheat_flags(debug_tools).infinite_ore
+        && let Some(view) =
+            overlay_grid
+                .as_ref()
+                .zip(overlay_registry)
+                .and_then(|(grid, registry)| {
+                    crate::sim::tiberium::tiberium_cell_view(
+                        grid,
+                        registry,
+                        &rules.tiberium_types,
+                        cell,
+                    )
+                    .ok()
+                    .flatten()
+                })
+        && view.overlay_data > 0
+        && let Some(bale) = CargoBale::of_type(view.tiberium_type, view.resource_type, rules)
+    {
+        snap.miner.add_bales(bale, 1);
+        arm_stage(
+            &mut *substrate,
+            id,
+            now,
+            load_rate(super::ore_scan::HarvestField::Ore, rules, object),
+        );
+        return Ok(true);
+    }
+    if weeder {
+        // `0x0073D4A6..0x0073D570`: `Reduce_Weed` only redraws the vein
+        // field, then one bale is added, and a second when the hold is still
+        // below full. No Tiberium reduction and no resource value: the
+        // house store counts bales through `GiveWeed`.
+        let remaining = snap
+            .miner
+            .capacity_bales
+            .saturating_sub(snap.miner.cargo.len() as u16);
+        let amount = remaining.min(2);
+        if amount > 0 {
+            snap.miner.add_bales(
+                CargoBale {
+                    tiberium_type: crate::rules::tiberium_type::TiberiumTypeId(0),
+                    resource_type: super::ResourceType::Ore,
+                    value: 0,
+                },
+                amount,
+            );
+        }
+        arm_stage(
+            &mut *substrate,
+            id,
+            now,
+            load_rate(super::ore_scan::HarvestField::Weed, rules, object),
+        );
+        return Ok(amount > 0);
     }
     let request = snap
         .miner
@@ -1373,7 +1659,12 @@ fn harvest_ore_tick(
         return Ok(false);
     };
     snap.miner.add_bales(bale, reduction.removed_amount);
-    arm_stage(&mut *substrate, id, now, load_rate(rules));
+    arm_stage(
+        &mut *substrate,
+        id,
+        now,
+        load_rate(super::ore_scan::HarvestField::Ore, rules, object),
+    );
     Ok(true)
 }
 
@@ -1416,7 +1707,7 @@ fn handle_return(
     alliances: &HouseAlliances,
     lifecycle_test_events: &mut LifecycleTestEvents,
     sounds: &mut FrameChannel<SimSoundEvent>,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     map: &WorldMap,
     ares_firestorm: &FirestormHouses,
@@ -1668,6 +1959,7 @@ fn refinery_staging_cell(
 fn handle_handoff(
     occupancy: &OccupancyGrid,
     entities: &mut EntityStore,
+    miners: &crate::sim::miner::MinerStore,
     interner: &StringInterner,
     houses: &Houses,
     terrain: Option<&ResolvedTerrainGrid>,
@@ -1679,6 +1971,7 @@ fn handle_handoff(
     let _ = mission_queue_exact(
         occupancy,
         entities,
+        miners,
         interner,
         houses,
         terrain,
@@ -1757,13 +2050,16 @@ fn handle_going_to_idle(
 ) {
     // 73EF1F selects the first ground Building before its type flags; no
     // dying filter or later matching refinery can replace that identity.
-    if let Some(refinery_sid) = occupancy
+    // Phobos `UnitClass_MissionHarvest_AllOreGathered` (0x73EEA6) accepts a
+    // `Weeder=` building as well, so a weeder parked on its home pad drives
+    // off instead of queuing Guard on it.
+    if let Some(home_sid) = occupancy
         .first_building_on_layer(snap.rx, snap.ry, MovementLayer::Ground)
         .filter(|&sid| {
             entities.get(sid).is_some_and(|building| {
                 interner
                     .object_type(building.type_ref(), rules)
-                    .is_some_and(|kind| kind.refinery)
+                    .is_some_and(|kind| kind.refinery || kind.weeder)
             })
         })
     {
@@ -1783,7 +2079,7 @@ fn handle_going_to_idle(
             map,
             rules,
             snap.entity_id,
-            refinery_sid,
+            home_sid,
         );
     }
     // Queue_Mission(Guard, 0) after the pad exit's setter, which its note
@@ -1861,6 +2157,7 @@ fn drive_off_refinery(
 fn queue_guard_from_harvest(
     occupancy: &OccupancyGrid,
     entities: &mut EntityStore,
+    miners: &crate::sim::miner::MinerStore,
     interner: &StringInterner,
     houses: &Houses,
     terrain: Option<&ResolvedTerrainGrid>,
@@ -1872,6 +2169,7 @@ fn queue_guard_from_harvest(
     let _ = mission_queue_exact(
         occupancy,
         entities,
+        miners,
         interner,
         houses,
         terrain,
@@ -2106,8 +2404,8 @@ fn scan_docking_type(
     ignore_dock_capacity: bool,
 ) -> Option<(u64, i64)> {
     let (owner, own_x, own_y, aircraft) = {
-        let entity = substrate.entities.get(requester)?;
-        let coords = object_get_coords(entity, terrain);
+        let (entity, status) = substrate.entities.get_with_status(requester)?;
+        let coords = object_get_coords(entity, status.on_bridge(), terrain);
         (
             entity.owner(),
             coords.x,
@@ -2132,16 +2430,17 @@ fn scan_docking_type(
     let mut found: Option<u64> = None;
     let mut nearest = -1_i64;
     for &sid in &buildings {
-        let Some(entity) = substrate.entities.get(sid) else {
+        let Some((entity, core)) = substrate.entities.get_with_core(sid) else {
             continue;
         };
+        let status = core.status();
         let e_type = interner.resolve(entity.type_ref());
-        if !e_type.eq_ignore_ascii_case(dock_type) || entity.lifecycle.in_limbo() {
+        if !e_type.eq_ignore_ascii_case(dock_type) || status.in_limbo() {
             continue;
         }
         // gamemd removes a dead building from the house list through
         // Limbo; VERA keeps the entity through its death animation.
-        if entity.death.is_dying() || entity.health.current() == 0 {
+        if status.is_dying() || core.health().current() == 0 {
             continue;
         }
         if !wide && !entity.seldom.radio_contacts.has_free_or(requester) {
@@ -2150,7 +2449,7 @@ fn scan_docking_type(
         // `BuildingClass::GetCoords @ 0x00447AC0`: foundation centre, the
         // point the zone gate and the distance measure to, and the same point
         // the state-2 too-far test measures to.
-        let centre = object_get_coords(entity, terrain);
+        let centre = object_get_coords(entity, status.on_bridge(), terrain);
         if !aircraft
             && !dock_zone_reachable(
                 playfield_bounds,
@@ -2188,7 +2487,7 @@ fn scan_docking_type(
         let distance = crate::util::native_coord::squared_xy_distance_for_map(
             [own_x, own_y],
             [centre.x, centre.y],
-            rules.ares(),
+            rules.squares_distance_wide(),
             session.map_exceeds_original_size(),
         );
         if nearest == -1 || distance < nearest || production.is_primary_factory(sid) {
@@ -2327,8 +2626,10 @@ pub(crate) fn count_purifiers_for_owner(
     owner: InternedId,
 ) -> i32 {
     entities
-        .values()
-        .filter(|e| e.owner() == owner && counts_as_purifier(interner, rules, e))
+        .iter_with_hot()
+        .filter(|&(_, e, hot)| {
+            e.owner() == owner && counts_as_purifier(interner, rules, e, hot.status(), hot.mission())
+        })
         .count() as i32
 }
 
@@ -2338,13 +2639,15 @@ pub(crate) fn counts_as_purifier(
     interner: &StringInterner,
     rules: &RuleSet,
     e: &crate::sim::game_entity::GameEntity,
+    status: crate::sim::entity_store::HotStatus,
+    mission: crate::sim::mission::MissionCom,
 ) -> bool {
     // A Dying purifier corpse (sold/destroyed this tick) must not keep paying
     // its deposit bonus until the end-of-tick drain; a limbo'd one already
     // took the native Limbo `DEC`.
-    !e.death.is_dying()
-        && !e.lifecycle.in_limbo()
-        && !e.building_up()
+    !status.is_dying()
+        && !status.in_limbo()
+        && !e.building_up(mission)
         && e.category() == EntityCategory::Structure
         && interner
             .object_type(e.type_ref(), rules)
@@ -2360,8 +2663,9 @@ pub(crate) fn counts_as_purifier(
 ///
 /// Native (`0x0073E3D5..0x0073E408`) reads the refinery owner's raw
 /// `House+0x1EC` human byte. The stock campaign disables the virtual bonus
-/// and skirmish enables it. A Brutal VERA commander on player rules counts
-/// only the real purifiers its house owns.
+/// and skirmish enables it. A Brutal VERA commander on player rules skips
+/// retail `AIVirtualPurifiers=` and instead adds `[VeraAIBrain]
+/// VirtualPurifiers=` (1 by default) to the real purifiers its house owns.
 pub(crate) fn effective_purifier_count(
     entities: &EntityStore,
     interner: &StringInterner,
@@ -2376,8 +2680,15 @@ pub(crate) fn effective_purifier_count(
         return real;
     };
     let policy = session.rule_policy();
-    if house.is_human() || house.commander_uses_player_rules(policy) || !policy.uses_ai_economy() {
+    if house.is_human() || !policy.uses_ai_economy() {
         return real;
+    }
+    if house.commander_uses_player_rules(policy) {
+        let virtual_count = house
+            .ai_rules(rules)
+            .vera_brain_tuning()
+            .map_or(0, |tuning| tuning.virtual_purifiers.max(0));
+        return real.saturating_add(virtual_count);
     }
     let table = rules.general.ai_virtual_purifiers;
     let virtual_count = table[house.difficulty().table_index()];

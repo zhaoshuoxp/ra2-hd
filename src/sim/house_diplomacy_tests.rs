@@ -79,7 +79,7 @@ fn paranoid(sim: &mut Simulation, rules: &RuleSet) {
         &mut sim.house_alliances,
         &mut sim.sound_events,
         &sim.projectiles,
-        &sim.team_script_vm,
+        &*sim.team_script_vm,
         &mut sim.houses,
         &mut sim.reveal_viewers,
         &sim.map,
@@ -204,7 +204,7 @@ fn ra2_a_computer_on_the_humans_team_stays_its_ally() {
         handle: None,
         difficulty: crate::sim::house_state::HouseDifficulty::Normal,
         commander: None,
-        original_ai: false,
+        ai_profile: crate::rules::vera_ai::AiProfile::Vera,
         previous_vera: false,
     };
     let mut sim = Simulation::with_seed(9);
@@ -261,7 +261,7 @@ fn computer_paranoid_needs_allies_allowed_and_no_computer_team() {
         handle: None,
         difficulty: crate::sim::house_state::HouseDifficulty::Normal,
         commander: None,
-        original_ai: false,
+        ai_profile: crate::rules::vera_ai::AiProfile::Vera,
         previous_vera: false,
     };
     for (human_team, computer_team, paranoid_runs) in [
@@ -314,22 +314,14 @@ fn make_ally_drops_the_targets_on_the_new_ally() {
     let aim = |sim: &mut Simulation, id, target| {
         sim.substrate
             .entities
-            .get_mut(id)
+            .attack_target_mut_for_test(id)
             .unwrap()
-            .attack_target
             .set_for_test(Some(TargetKind::Entity(target)));
     };
     aim(&mut sim, first, second);
     aim(&mut sim, second, player);
     paranoid(&mut sim, &rules);
-    let target = |id| {
-        sim.substrate
-            .entities
-            .get(id)
-            .unwrap()
-            .attack_target
-            .target()
-    };
+    let target = |id| sim.substrate.entities.attack_target_of(id);
     assert_eq!(target(first), None);
     assert_eq!(
         target(second),
@@ -389,7 +381,7 @@ fn ally_writes_reach_the_remembered_reveal_viewers() {
         &mut sim.house_alliances,
         &mut sim.sound_events,
         &sim.projectiles,
-        &sim.team_script_vm,
+        &*sim.team_script_vm,
         &mut sim.houses,
         &mut sim.reveal_viewers,
         &sim.map,
@@ -416,7 +408,7 @@ fn ally_writes_reach_the_remembered_reveal_viewers() {
         &mut sim.house_alliances,
         &mut sim.sound_events,
         &sim.projectiles,
-        &sim.team_script_vm,
+        &*sim.team_script_vm,
         &mut sim.houses,
         &mut sim.reveal_viewers,
         &sim.map.path_grid,
@@ -496,7 +488,7 @@ fn ally_matrix_answers_as_the_graph_through_ally_writes() {
         &mut sim.house_alliances,
         &mut sim.sound_events,
         &sim.projectiles,
-        &sim.team_script_vm,
+        &*sim.team_script_vm,
         &mut sim.houses,
         &mut sim.reveal_viewers,
         &sim.map,
@@ -531,7 +523,7 @@ fn ally_matrix_answers_as_the_graph_through_ally_writes() {
         &mut sim.house_alliances,
         &mut sim.sound_events,
         &sim.projectiles,
-        &sim.team_script_vm,
+        &*sim.team_script_vm,
         &mut sim.houses,
         &mut sim.reveal_viewers,
         &sim.map.path_grid,
@@ -628,7 +620,7 @@ fn make_enemy_angers_before_it_breaks_both_sides() {
         &mut sim.house_alliances,
         &mut sim.sound_events,
         &sim.projectiles,
-        &sim.team_script_vm,
+        &*sim.team_script_vm,
         &mut sim.houses,
         &mut sim.reveal_viewers,
         &sim.map.path_grid,
@@ -660,7 +652,7 @@ fn make_enemy_angers_before_it_breaks_both_sides() {
         &mut sim.house_alliances,
         &mut sim.sound_events,
         &sim.projectiles,
-        &sim.team_script_vm,
+        &*sim.team_script_vm,
         &mut sim.houses,
         &mut sim.reveal_viewers,
         &sim.map.path_grid,
@@ -778,7 +770,7 @@ fn only_a_human_sender_prints_the_alliance_line() {
         &mut sim.house_alliances,
         &mut sim.sound_events,
         &sim.projectiles,
-        &sim.team_script_vm,
+        &*sim.team_script_vm,
         &mut sim.houses,
         &mut sim.reveal_viewers,
         &sim.map,
@@ -805,7 +797,7 @@ fn only_a_human_sender_prints_the_alliance_line() {
         &mut sim.house_alliances,
         &mut sim.sound_events,
         &sim.projectiles,
-        &sim.team_script_vm,
+        &*sim.team_script_vm,
         &mut sim.houses,
         &mut sim.reveal_viewers,
         &sim.map,
@@ -886,7 +878,7 @@ fn wol_squad_alliances_run_make_ally_live_tail_inside_scenario_init() {
             &mut sim.house_alliances,
             &mut sim.sound_events,
             &sim.projectiles,
-            &sim.team_script_vm,
+            &*sim.team_script_vm,
             &mut sim.houses,
             &mut sim.reveal_viewers,
             &sim.map,
@@ -953,4 +945,107 @@ fn wol_squad_alliances_in_production_finalize_see_scenario_init() {
 
     assert_eq!(allies(&sim, "A"), set(&["B"]));
     assert_eq!(allies(&sim, "B"), set(&["A"]));
+}
+
+#[test]
+fn asker_allies_matches_house_alliances_across_ffa_asymmetric_and_unindexed_houses() {
+    let mut interner = crate::sim::intern::StringInterner::new();
+    let a = interner.intern("HouseA");
+    let b = interner.intern("HouseB");
+    let c = interner.intern("HouseC");
+    let unindexed = interner.intern("HouseLate");
+
+    // Empty / FFA: every house allies only itself (`NO_ROW` fast path).
+    let alliances =
+        crate::sim::house_diplomacy::HouseAlliances::new(std::collections::BTreeMap::new());
+    for asker in [a, b, c, unindexed] {
+        let view = alliances.asker_allies(&interner, asker);
+        for other in [a, b, c, unindexed] {
+            assert_eq!(
+                view.is_allied(other),
+                alliances.is_allied(&interner, asker, other),
+                "FFA asker={asker:?} other={other:?}"
+            );
+        }
+    }
+
+    // One-way / asymmetric alliance: A allies B, B does not ally A, C has no row.
+    let mut graph: std::collections::BTreeMap<String, BTreeSet<String>> =
+        std::collections::BTreeMap::new();
+    graph.insert(
+        crate::map::houses::normalize_house_name("HouseA"),
+        BTreeSet::from([crate::map::houses::normalize_house_name("HouseB")]),
+    );
+    let alliances = crate::sim::house_diplomacy::HouseAlliances::new(graph);
+    // Warm the lazy matrix before interning an extra house to also exercise
+    // unindexed `other` lookups against a built matrix.
+    assert!(alliances.is_allied(&interner, a, b));
+    let late_after_rebuild = interner.intern("HousePostRebuild");
+    for asker in [a, b, c, unindexed, late_after_rebuild] {
+        let view = alliances.asker_allies(&interner, asker);
+        for other in [a, b, c, unindexed, late_after_rebuild] {
+            assert_eq!(
+                view.is_allied(other),
+                alliances.is_allied(&interner, asker, other),
+                "asymmetric asker={asker:?} other={other:?}"
+            );
+        }
+    }
+    assert!(alliances.asker_allies(&interner, a).is_allied(b));
+    assert!(!alliances.asker_allies(&interner, b).is_allied(a));
+    assert!(!alliances.asker_allies(&interner, c).is_allied(a));
+
+    // Mismatched-interner fallback to `by_name`.
+    let mut other_interner = crate::sim::intern::StringInterner::new();
+    let oa = other_interner.intern("HouseA");
+    let ob = other_interner.intern("HouseB");
+    let oc = other_interner.intern("HouseC");
+    for asker in [oa, ob, oc] {
+        let view = alliances.asker_allies(&other_interner, asker);
+        for other in [oa, ob, oc] {
+            assert_eq!(
+                view.is_allied(other),
+                alliances.is_allied(&other_interner, asker, other),
+                "fallback asker={asker:?} other={other:?}"
+            );
+        }
+    }
+
+    // Multi-word (> 64 houses) matrix: verify both all-zero (`Some(0)`) and
+    // multi-word (`None`) rows match `HouseAlliances::is_allied` across all words.
+    let mut big_interner = crate::sim::intern::StringInterner::new();
+    let big_ids: Vec<_> = (0..70)
+        .map(|i| big_interner.intern(&format!("BigHouse{i:02}")))
+        .collect();
+    let mut big_graph: std::collections::BTreeMap<String, BTreeSet<String>> =
+        std::collections::BTreeMap::new();
+    for i in 0..69 {
+        big_graph.insert(
+            crate::map::houses::normalize_house_name(&format!("BigHouse{i:02}")),
+            BTreeSet::from([crate::map::houses::normalize_house_name(&format!(
+                "BigHouse{:02}",
+                i + 1
+            ))]),
+        );
+    }
+    let big_alliances = crate::sim::house_diplomacy::HouseAlliances::new(big_graph);
+    assert!(big_alliances.is_allied(&big_interner, big_ids[0], big_ids[1]));
+    let big_late = big_interner.intern("BigHouseLate");
+    for &asker in &[big_ids[0], big_ids[63], big_ids[64], big_ids[69], big_late] {
+        let view = big_alliances.asker_allies(&big_interner, asker);
+        for &other in &[
+            big_ids[0],
+            big_ids[1],
+            big_ids[64],
+            big_ids[65],
+            big_ids[69],
+            big_late,
+        ] {
+            assert_eq!(
+                view.is_allied(other),
+                big_alliances.is_allied(&big_interner, asker, other),
+                "multi-word asker={asker:?} other={other:?}"
+            );
+        }
+    }
 }

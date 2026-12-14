@@ -27,7 +27,7 @@ fn fixture() -> (Simulation, RuleSet) {
     let mut sim = Simulation::new();
     let owner = sim.interner.intern("Americans");
     let type_id = sim.interner.intern("CMIN");
-    let mut entity = GameEntity::new_at_frame_zero_for_test(
+    let (mut entity, hot) = GameEntity::new_at_frame_zero_for_test(
         1,
         8,
         8,
@@ -45,8 +45,14 @@ fn fixture() -> (Simulation, RuleSet) {
         rules.object("CMIN").expect("CMIN type"),
         0,
     ));
-    entity.lifecycle.set_in_limbo_for_test(false);
-    sim.substrate.entities.insert(entity);
+    let id = entity.stable_id();
+    sim.substrate.entities.insert_pair((entity, hot));
+    sim.substrate
+        .entities
+        .status_mut_for_test(id)
+        .unwrap()
+        .lifecycle_mut_for_test()
+        .set_in_limbo_for_test(false);
     (sim, rules)
 }
 
@@ -99,7 +105,7 @@ fn destination(sim: &mut Simulation, rules: &RuleSet, dock_contact: bool) -> boo
         let type_id = sim.interner.intern("GAREFN");
         sim.substrate
             .entities
-            .insert(GameEntity::new_at_frame_zero_for_test(
+            .insert_pair(GameEntity::new_at_frame_zero_for_test(
                 2,
                 3,
                 3,
@@ -138,6 +144,7 @@ fn foot_ai_restore_retires_same_drive_fields_as_direct_destination() {
     assert!(try_end_piggyback(
         &sim.substrate.occupancy,
         &mut sim.substrate.entities,
+            &sim.substrate.miners,
         &sim.interner,
         &sim.houses,
         sim.map.resolved_terrain.as_ref(),
@@ -149,6 +156,7 @@ fn foot_ai_restore_retires_same_drive_fields_as_direct_destination() {
     assert!(!try_end_piggyback(
         &sim.substrate.occupancy,
         &mut sim.substrate.entities,
+            &sim.substrate.miners,
         &sim.interner,
         &sim.houses,
         sim.map.resolved_terrain.as_ref(),
@@ -194,6 +202,7 @@ fn refused_restore_keeps_live_head_and_forced_segment() {
         assert!(!try_end_piggyback(
             &sim.substrate.occupancy,
             &mut sim.substrate.entities,
+            &sim.substrate.miners,
             &sim.interner,
             &sim.houses,
             sim.map.resolved_terrain.as_ref(),
@@ -201,7 +210,7 @@ fn refused_restore_keeps_live_head_and_forced_segment() {
             1,
             crate::rules::ruleset::RuleSet::empty_for_test()
         ));
-        let entity = sim.substrate.entities.get(1).unwrap();
+        let (entity, hot) = sim.substrate.entities.get_with_hot(1).unwrap();
         let locomotor = entity.locomotor.as_ref().unwrap();
         assert_eq!(locomotor.active_kind(), LocomotorKind::Drive);
         assert!(locomotor.piggyback().is_some());
@@ -221,11 +230,11 @@ fn refused_restore_keeps_live_head_and_forced_segment() {
         );
         assert!(entity.seldom.setter_force_reassign.is_raised());
         assert_eq!(
-            entity.mission.current(),
+            hot.mission().current(),
             crate::sim::mission::MissionId::NONE
         );
         assert_eq!(
-            entity.mission.queued(),
+            hot.mission().queued(),
             crate::sim::mission::MissionId::from_known(crate::sim::mission::MissionType::Enter)
         );
         assert!(entity.teleport_state().is_none());
@@ -237,7 +246,7 @@ fn foot_speed_without_class_payload_roundtrips_and_hashes_each_field() {
     let (mut sim, _) = fixture();
     // Scenario RNG is deliberately reset by the production deserializer.
     // Normalize this fixture to that load state before comparing whole hashes.
-    *sim.scenario_rng = crate::sim::rng::SimRng::new(0);
+    sim.scenario_rng = crate::sim::rng::SimRng::new(0);
     let mut expected = crate::sim::components::FootSpeedState::default();
     expected.set_speed_fraction(SimFixed::lit("0.625"));
     assert!(
@@ -344,6 +353,7 @@ fn foot_speed_ownership_matches_original_helper_witnesses() {
             assert!(end_admitted_piggyback(
                 &sim.substrate.occupancy,
                 &mut sim.substrate.entities,
+            &sim.substrate.miners,
                 &sim.interner,
                 &sim.houses,
                 sim.map.resolved_terrain.as_ref(),
@@ -478,6 +488,7 @@ fn foot_queue_operations_match_original_memory_witnesses() {
             assert!(try_end_piggyback(
                 &sim.substrate.occupancy,
                 &mut sim.substrate.entities,
+            &sim.substrate.miners,
                 &sim.interner,
                 &sim.houses,
                 sim.map.resolved_terrain.as_ref(),
@@ -513,7 +524,7 @@ fn drive_end_denial_flags_survive_save_and_block_generic_restore() {
         let (mut sim, _) = fixture();
         // Production load resets Scenario RNG; normalize the fixture before
         // comparing whole hashes, as in the Foot speed roundtrip above.
-        *sim.scenario_rng = crate::sim::rng::SimRng::new(0);
+        sim.scenario_rng = crate::sim::rng::SimRng::new(0);
         let entity = sim.substrate.entities.get_mut(1).unwrap();
         activate_drive(entity);
         entity
@@ -528,6 +539,7 @@ fn drive_end_denial_flags_survive_save_and_block_generic_restore() {
         assert!(!try_end_piggyback(
             &loaded.substrate.occupancy,
             &mut loaded.substrate.entities,
+            &loaded.substrate.miners,
             &loaded.interner,
             &loaded.houses,
             loaded.map.resolved_terrain.as_ref(),
@@ -547,6 +559,7 @@ fn drive_end_denial_flags_survive_save_and_block_generic_restore() {
         assert!(try_end_piggyback(
             &loaded.substrate.occupancy,
             &mut loaded.substrate.entities,
+            &loaded.substrate.miners,
             &loaded.interner,
             &loaded.houses,
             loaded.map.resolved_terrain.as_ref(),
@@ -568,5 +581,7 @@ fn non_accelerating_prefix() -> super::super::drive_locomotion::TrackSpeedPrefix
         slowdown_distance: 0,
         sinking: false,
         crush_slowdown: false,
+        crush_slowdown_multiplier: super::super::drive_locomotion::CRUSH_SLOWDOWN_CAP,
+        skip_crush_slowdown: false,
     }
 }

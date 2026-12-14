@@ -5,35 +5,35 @@
 //! (`presentation::sidebar_surface`); its gadgets take it in frame pixels.
 
 use super::*;
-use crate::app::frontend::state::FrontendState;
-use crate::app::match_runtime::state::MatchState;
+use crate::app::PlatformState;
 use crate::app::persistence::options_profile::RetailOptionsProfile;
 use crate::app::presentation::picture_hud::{ChromePieces, covering};
+use crate::app::presentation::world::PresentationMatch;
 use crate::app::renderer_state::RendererState;
-use crate::app::state::PlatformState;
+use crate::ui::game_screen::GameScreen;
 use crate::ui::sidebar::command_bar::{CommandBarLayout, spacer_pieces};
 
-pub(crate) fn layout_and_slots(
+pub fn layout_and_slots(
     platform: &PlatformState,
     renderer: &RendererState,
-    frontend: &FrontendState,
-    match_state: &MatchState,
+    screen: &GameScreen,
+    match_state: PresentationMatch<'_>,
     rules: Option<&crate::rules::ruleset::RuleSet>,
     settings: &RetailOptionsProfile,
 ) -> Option<(CommandBarLayout, Vec<Option<usize>>)> {
     let art = &current_sidebar_chrome(match_state, rules)?.command_bar;
     let layout = layout_on_frame(
         art,
-        crate::app::state::sidebar_frame(
+        crate::app::presentation::sidebar_surface::sidebar_frame(
             platform,
             settings,
             renderer,
-            &frontend.screen,
-            &match_state.match_presentation.sidebar_layout_spec,
+            screen,
+            match_state.match_presentation.sidebar_layout_spec(),
         ),
         match_state
             .match_presentation
-            .sidebar_gadget_state
+            .sidebar().gadgets()
             .command_bar_closed,
     )?;
     let multiplayer = !match_state.session_mode().is_single_player();
@@ -77,15 +77,15 @@ fn layout_on_frame(
 /// surface: each cell's tile, then its icon, clipped to the cell, placed in
 /// frame pixels by `to_frame` (the bar's layout space there) with `camera`
 /// added, as the UI camera takes its instances.
-pub(crate) fn trainer_popup(
+pub fn trainer_popup(
     art: &crate::render::sidebar_chrome::CommandBarArt<SidebarChromeEntry>,
-    trainer: &[crate::app::input::ra2hd_trainer::BarCell],
+    trainer: &[crate::app::input::ra2hd_trainer_bar::BarCell],
     to_frame: impl Fn(Rect) -> Rect,
     camera: [f32; 2],
 ) -> Vec<SpriteInstance> {
     let mut pictures = Vec::new();
     for cell in trainer.iter().filter(|cell| cell.popup) {
-        let icon = crate::app::input::ra2hd_trainer::icon_entry(art, cell);
+        let icon = crate::app::input::ra2hd_trainer_bar::icon_entry(art, cell);
         for (entry, depth) in [(art.background, DEPTH), (icon, DEPTH - 0.00001)] {
             let Some((_, mut instance)) = entry.and_then(|entry| {
                 clipped(
@@ -127,7 +127,7 @@ pub(crate) fn draw(
     layout: CommandBarLayout,
     slots: &[Option<usize>],
     gadgets: &crate::ui::sidebar::gadget_flash::SidebarGadgetState,
-    trainer: &[crate::app::input::ra2hd_trainer::BarCell],
+    trainer: &[crate::app::input::ra2hd_trainer_bar::BarCell],
     camera: [f32; 2],
 ) {
     pieces.part(0);
@@ -175,7 +175,7 @@ pub(crate) fn draw(
     // (topic 29). Its pop-up buttons stand above the bar, outside this
     // surface: `trainer_popup` draws them over the frame.
     for cell in trainer.iter().filter(|cell| !cell.popup) {
-        let entry = crate::app::input::ra2hd_trainer::icon_entry(art, cell);
+        let entry = crate::app::input::ra2hd_trainer_bar::icon_entry(art, cell);
         picture(blit(entry, cell.rect.x, cell.rect.y));
     }
     for (slot, command) in slots.iter().copied().enumerate() {

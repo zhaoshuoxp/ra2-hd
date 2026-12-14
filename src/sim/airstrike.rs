@@ -71,6 +71,11 @@ struct AirstrikeManager {
 }
 
 impl AirstrikeState {
+    /// Whether this aircraft carries a borrowed Airstrike link (`+0x294`).
+    pub fn is_linked(&self) -> bool {
+        self.link.is_some()
+    }
+
     /// Whether Techno+294 names `id`, as a designating Techno's own link does.
     pub fn links_to(&self, id: u64) -> bool {
         self.link == Some(id)
@@ -317,7 +322,9 @@ impl Simulation {
         if rules.phobos() {
             e.seldom.airstrike.marker_owner = Some(owner);
         }
-        e.airstrike_tint.start(frame, 100000);
+        if let Some(tint) = substrate.entities.airstrike_tint_mut(target) {
+            tint.start(frame, 100000);
+        }
     }
 }
 
@@ -364,13 +371,18 @@ fn airstrike_reset_target(
         );
         return;
     }
-    if let Some(old) = old_target.and_then(|id| substrate.entities.get_mut(id)) {
+    if let Some(old_id) = old_target
+        && let Some(old) = substrate.entities.get_mut(old_id)
+    {
         if old.category() == EntityCategory::Structure {
             old.seldom.airstrike.link = None;
         }
         old.seldom.airstrike.marker_owner = None;
-        if old.airstrike_tint != Default::default() {
-            old.airstrike_tint.stop(session.binary_frame() as i32);
+        if let Some(tint) = substrate
+            .entities
+            .airstrike_tint_mut_if(old_id, |t| t != Default::default())
+        {
+            tint.stop(session.binary_frame() as i32);
         }
     }
     substrate.airstrike_manager_mut(owner).unwrap().target = None;
@@ -402,6 +414,7 @@ fn airstrike_reset_target(
             let _ = mission_queue_exact(
                 &substrate.occupancy,
                 &mut substrate.entities,
+                &mut substrate.miners,
                 interner,
                 houses,
                 map.resolved_terrain.as_ref(),
@@ -455,6 +468,7 @@ pub(crate) fn airstrike_clear_target(
         let _ = mission_queue_exact(
             &substrate.occupancy,
             &mut substrate.entities,
+            &mut substrate.miners,
             interner,
             houses,
             map.resolved_terrain.as_ref(),
@@ -523,8 +537,12 @@ pub(crate) fn airstrike_clear_target(
                 e.seldom.airstrike.link = replacement;
             }
             e.seldom.airstrike.marker_owner = if rules.phobos() { replacement } else { None };
-            if replacement.is_none() && e.airstrike_tint != Default::default() {
-                e.airstrike_tint.stop(session.binary_frame() as i32);
+            if replacement.is_none()
+                && let Some(tint) = substrate
+                    .entities
+                    .airstrike_tint_mut_if(target, |t| t != Default::default())
+            {
+                tint.stop(session.binary_frame() as i32);
             }
         }
     }
@@ -668,8 +686,10 @@ pub(crate) fn airstrike_pointer_expired(
         }))
         && substrate
             .entities
-            .get(expired)
-            .map_or(true, |e| !e.is_object_alive() || e.health.current() < 1);
+            .core_of(expired)
+            .map_or(true, |core| {
+                !core.status().is_object_alive() || core.health().current() < 1
+            });
     // A target pointer becoming invalid calls the strike off and plays the
     // abort voice (`AirstrikeClass_PointerGotInvalid_AirstrikeAbortSound`,
     // hook `0x41D5AE`) just as the owner's own expiry does. Copy the few
@@ -770,8 +790,8 @@ pub(crate) fn airstrike_detach_preserves_target(
         .is_some_and(|m| m.target == Some(target))
         && substrate
             .entities
-            .get(target)
-            .is_some_and(|e| e.is_object_alive() && e.health.current() > 0)
+            .core_of(target)
+            .is_some_and(|core| core.status().is_object_alive() && core.is_alive())
 }
 
 impl Simulation {
@@ -828,10 +848,12 @@ pub fn airstrike_designation_coordinates(
     use crate::sim::combat::fire_coord::{FireSource, fire_coordinate};
     use crate::sim::movement::ground_pose::object_get_coords;
     let source = entities.get(owner)?;
+    let source_body_facing = entities.body_facing(owner)?;
+    let source_attack_target = entities.attack_target_of(owner);
     if !source.seldom.airstrike.links_to(owner) {
         return None;
     }
-    let target = entities.get(source.seldom.airstrike.manager.as_ref()?.target?)?;
+    let (target, target_status) = entities.get_with_status(source.seldom.airstrike.manager.as_ref()?.target?)?;
     if !rules.phobos() && target.category() != EntityCategory::Structure {
         return None;
     }
@@ -844,7 +866,7 @@ pub fn airstrike_designation_coordinates(
             terrain,
             binary_frame,
             rules,
-            &FireSource::of_entity(source),
+            &FireSource::of_entity(source, source_body_facing, source_attack_target),
             obj,
             0,
             source.seldom.weapon_burst.index(),
@@ -857,7 +879,7 @@ pub fn airstrike_designation_coordinates(
                 y: from.y,
                 z: from.z,
             },
-            object_get_coords(target, terrain),
+            object_get_coords(target, target_status.on_bridge(), terrain),
         ])
     })
 }

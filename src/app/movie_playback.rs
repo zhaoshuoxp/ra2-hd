@@ -1,42 +1,70 @@
-//! Shared Bink video, track-zero audio and inactive-window clock.
+//! Shared movie video, track-zero audio and inactive-window clock.
 //! Fullscreen and tactical radar callers own their respective continuations.
 //! Existing 4326C0/432E40 playback port; physical rodio/GPU timing is a
 //! cross-platform substitute, not an executed DirectSound/Bink timing proof.
+//! A `.webm` replacement (docs/en/webm-movies.md) plays its Opus track here
+//! on the same clock.
 use crate::app::movie_subtitles::{Subtitle, SubtitleTrack};
 use crate::assets::bink_audio::BinkAudioDecoder;
-use crate::assets::bink_file::BinkFile;
+use crate::assets::movie_media::MovieMedia;
+use crate::assets::webm_file::{OPUS_SAMPLE_RATE, OpusPacketDecoder};
 use crate::audio::movie_stream::MovieAudioStream;
 use crate::render::bink_movie::{BinkMovieStep, BinkMovieSurface, MovieSoundTiming};
 use crate::util::time::Instant;
 use anyhow::Result;
 
-/// Bink soundtrack track 0 fed frame by frame alongside the video.
+/// How far a `.webm` soundtrack is decoded ahead of the picture. A Bink file
+/// interleaves its audio about this far ahead (A00_F00E's preload holds
+/// 783 ms), which keeps the mixer fed through a slow frame.
+const OPUS_LEAD_NS: u128 = 750_000_000;
+
+enum SoundSource {
+    /// Bink audio track 0, fed frame by frame from the interleaved packets.
+    Bink(BinkAudioDecoder),
+    /// The `.webm` Opus track; `next_packet` is the first not yet queued.
+    Opus {
+        decoder: OpusPacketDecoder,
+        next_packet: usize,
+    },
+}
+
+/// The movie's soundtrack fed alongside the video.
 struct Soundtrack {
-    decoder: BinkAudioDecoder,
+    source: SoundSource,
     stream: MovieAudioStream,
     next_frame: usize,
 }
 
 impl Soundtrack {
     fn open(
-        file: &BinkFile,
+        media: &MovieMedia,
         mixer: &rodio::mixer::Mixer,
         volume: f32,
         active: bool,
     ) -> Option<Self> {
-        let track = file.header.audio_tracks.first().copied()?;
-        let decoder = BinkAudioDecoder::new(track)
-            .map_err(|err| log::warn!("Movie soundtrack unavailable: {err}"))
-            .ok()?;
-        let stream = MovieAudioStream::connect_with_activity(
-            mixer,
-            decoder.sample_rate(),
-            decoder.channels(),
-            volume,
-            active,
-        )?;
+        let unavailable = |err: crate::assets::error::AssetError| {
+            log::warn!("Movie soundtrack unavailable: {err}");
+        };
+        let source = match media {
+            MovieMedia::Bink(file) => {
+                let track = file.header.audio_tracks.first().copied()?;
+                SoundSource::Bink(BinkAudioDecoder::new(track).map_err(unavailable).ok()?)
+            }
+            MovieMedia::Webm(movie) => SoundSource::Opus {
+                decoder: OpusPacketDecoder::new(movie.audio.as_ref()?)
+                    .map_err(unavailable)
+                    .ok()?,
+                next_packet: 0,
+            },
+        };
+        let (sample_rate, channels) = match &source {
+            SoundSource::Bink(decoder) => (decoder.sample_rate(), decoder.channels()),
+            SoundSource::Opus { decoder, .. } => (OPUS_SAMPLE_RATE, decoder.channels()),
+        };
+        let stream =
+            MovieAudioStream::connect_with_activity(mixer, sample_rate, channels, volume, active)?;
         Some(Self {
-            decoder,
+            source,
             stream,
             next_frame: 0,
         })
@@ -45,51 +73,98 @@ impl Soundtrack {
     /// Bink's sound service (0x10008C1B) reanchors the video timer after a
     /// device underrun. Use the PCM position delivered to the rodio mixer;
     /// its synthetic silence does not advance the picture.
-    fn timing(&self, file: &BinkFile) -> MovieSoundTiming {
+    fn timing(&self, media: &MovieMedia) -> MovieSoundTiming {
         let Some(position) = self.stream.take_underrun_position() else {
             return MovieSoundTiming::Playing;
         };
         // 0x10008A23..4A and 0x10008C37 leave the tail to finish normally.
+        let frame_count = media.frame_count();
         let tail_frames =
-            (3 * u64::from(file.header.fps_num) / (4 * u64::from(file.header.fps_den))) as usize;
-        if self.next_frame > file.frame_index.len().saturating_sub(tail_frames) {
+            (3 * u64::from(media.fps_num()) / (4 * u64::from(media.fps_den().max(1)))) as usize;
+        if self.next_frame > frame_count.saturating_sub(tail_frames) {
             return MovieSoundTiming::Playing;
         }
         // A track can end before its picture. Only recover if another packet
         // will refill it; after the last packet, lack of samples is expected.
-        if (self.next_frame..file.frame_index.len()).any(|i| {
-            file.audio_packets(i)
-                .is_ok_and(|packets| packets.iter().any(|packet| packet.track_index == 0))
-        }) {
+        let refills = match (&self.source, media) {
+            (SoundSource::Bink(_), MovieMedia::Bink(file)) => {
+                (self.next_frame..frame_count).any(|i| {
+                    file.audio_packets(i)
+                        .is_ok_and(|packets| packets.iter().any(|packet| packet.track_index == 0))
+                })
+            }
+            (SoundSource::Opus { next_packet, .. }, MovieMedia::Webm(movie)) => movie
+                .audio
+                .as_ref()
+                .is_some_and(|track| *next_packet < track.packet_count()),
+            _ => false,
+        };
+        if refills {
             MovieSoundTiming::Underrun(position)
         } else {
             MovieSoundTiming::Playing
         }
     }
 
-    /// Decode and queue every audio packet of frames before `until`.
-    fn feed(&mut self, file: &BinkFile, until: usize) {
-        while self.next_frame < until {
-            match file.audio_packets(self.next_frame) {
-                Ok(packets) => {
-                    for packet in packets.into_iter().filter(|p| p.track_index == 0) {
-                        match self.decoder.decode_packet(packet.bytes) {
-                            Ok(samples) => {
-                                self.stream.push(&samples);
+    /// Queue the audio of every frame before `until`: a Bink file's packets
+    /// of those frames, or a `.webm` file's Opus packets up to their end time
+    /// plus [`OPUS_LEAD_NS`].
+    fn feed(&mut self, media: &MovieMedia, until: usize) {
+        match (&mut self.source, media) {
+            (SoundSource::Bink(decoder), MovieMedia::Bink(file)) => {
+                while self.next_frame < until {
+                    match file.audio_packets(self.next_frame) {
+                        Ok(packets) => {
+                            for packet in packets.into_iter().filter(|p| p.track_index == 0) {
+                                match decoder.decode_packet(packet.bytes) {
+                                    Ok(samples) => {
+                                        self.stream.push(&samples);
+                                    }
+                                    Err(err) => log::warn!(
+                                        "Movie audio decode error at frame {}: {err}",
+                                        self.next_frame
+                                    ),
+                                }
                             }
-                            Err(err) => log::warn!(
-                                "Movie audio decode error at frame {}: {err}",
-                                self.next_frame
-                            ),
                         }
+                        Err(err) => log::warn!(
+                            "Movie audio packet error at frame {}: {err}",
+                            self.next_frame
+                        ),
                     }
+                    self.next_frame += 1;
                 }
-                Err(err) => log::warn!(
-                    "Movie audio packet error at frame {}: {err}",
-                    self.next_frame
-                ),
             }
-            self.next_frame += 1;
+            (
+                SoundSource::Opus {
+                    decoder,
+                    next_packet,
+                },
+                MovieMedia::Webm(movie),
+            ) => {
+                if until <= self.next_frame {
+                    return;
+                }
+                self.next_frame = until;
+                let Some(track) = movie.audio.as_ref() else {
+                    return;
+                };
+                let horizon = until as u128 * 1_000_000_000 * u128::from(movie.fps_den)
+                    / u128::from(movie.fps_num.max(1))
+                    + OPUS_LEAD_NS;
+                while let Some(time) = track.packet_time_ns(*next_packet)
+                    && (time.max(0) as u128) < horizon
+                {
+                    match decoder.decode(movie, *next_packet) {
+                        Ok(samples) => {
+                            self.stream.push(&samples);
+                        }
+                        Err(err) => log::warn!("Movie audio decode error: {err}"),
+                    }
+                    *next_packet += 1;
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -97,21 +172,21 @@ impl Soundtrack {
 /// A visible background movie keeps its PCM cursor in step with the picture,
 /// while the activation edge silences its independent rodio player.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum MovieActivity {
+pub enum MovieActivity {
     Paused,
     Muted,
     Playing,
 }
 
 impl MovieActivity {
-    pub(crate) fn for_window(
+    pub fn for_window(
         window_active: bool,
         window_hidden: bool,
         pause_on_focus_loss: bool,
-        session: Option<crate::app::match_runtime::session::SessionMode>,
+        session: Option<crate::app::session_types::SessionMode>,
     ) -> Self {
         if window_hidden
-            || crate::app::state::focus_freeze_from_flags(
+            || crate::app::session_types::focus_freeze_from_flags(
                 pause_on_focus_loss,
                 window_active,
                 session,
@@ -125,7 +200,7 @@ impl MovieActivity {
         }
     }
 
-    pub(crate) fn runs(self) -> bool {
+    pub fn runs(self) -> bool {
         self != Self::Paused
     }
 
@@ -138,7 +213,7 @@ impl MovieActivity {
     }
 }
 
-pub(crate) struct MoviePlayback {
+pub struct MoviePlayback {
     surface: BinkMovieSurface,
     soundtrack: Option<Soundtrack>,
     /// None until the first serviced frame after a resume.
@@ -154,7 +229,7 @@ pub(crate) struct MoviePlayback {
 }
 
 impl MoviePlayback {
-    pub(crate) fn new(
+    pub fn new(
         surface: BinkMovieSurface,
         mixer: Option<&rodio::mixer::Mixer>,
         voice_volume: f32,
@@ -163,7 +238,7 @@ impl MoviePlayback {
     ) -> Self {
         let mut soundtrack = mixer.and_then(|mixer| {
             Soundtrack::open(
-                surface.file(),
+                surface.media(),
                 mixer,
                 activity.output_volume(voice_volume),
                 activity.runs(),
@@ -171,7 +246,7 @@ impl MoviePlayback {
         });
         // Frame 0 is decoded on construction; queue its audio (the preload).
         if let Some(soundtrack) = soundtrack.as_mut() {
-            soundtrack.feed(surface.file(), surface.next_frame());
+            soundtrack.feed(surface.media(), surface.next_frame());
         }
         if let Some(subtitles) = subtitles.as_mut() {
             subtitles.advance(surface.next_frame() as u32);
@@ -199,14 +274,14 @@ impl MoviePlayback {
     }
 
     /// The subtitle on screen, if any.
-    pub(crate) fn shown_subtitle(&self) -> Option<&Subtitle> {
+    pub fn shown_subtitle(&self) -> Option<&Subtitle> {
         self.subtitles.as_ref()?.shown()
     }
 
     /// The retail Bink service at 0x00432E80 reads the activation byte and
     /// calls BinkPause(1) at 0x00432EAB or BinkPause(0) at 0x00432ED1.
     /// VERA keeps the timer and PCM cursor running for a visible muted movie.
-    pub(crate) fn set_activity(&mut self, activity: MovieActivity) {
+    pub fn set_activity(&mut self, activity: MovieActivity) {
         if self.activity == activity {
             return;
         }
@@ -230,7 +305,7 @@ impl MoviePlayback {
     /// picks `trunc(vol * 127 / 32767)` from a `2000·log10(k/127)` millibel
     /// table (`0x1003E820`), so linear gain is the right curve. RESIDUAL: native
     /// steps in 1/127s, at most 0.5 dB quieter (at 0.1); inaudible.
-    pub(crate) fn set_voice_volume(&mut self, volume: f32) {
+    pub fn set_voice_volume(&mut self, volume: f32) {
         if volume == self.voice_volume {
             return;
         }
@@ -243,7 +318,7 @@ impl MoviePlayback {
     }
 
     /// Advance by wall time. Returns `true` once the last frame has played.
-    pub(crate) fn step(&mut self, gpu: &crate::render::gpu::GpuContext) -> Result<bool> {
+    pub fn step(&mut self, gpu: &crate::render::gpu::GpuContext) -> Result<bool> {
         if self.ended {
             return Ok(true);
         }
@@ -275,11 +350,11 @@ impl MoviePlayback {
         let sound = self
             .soundtrack
             .as_ref()
-            .map_or(MovieSoundTiming::Silent, |s| s.timing(self.surface.file()));
+            .map_or(MovieSoundTiming::Silent, |s| s.timing(self.surface.media()));
         let step = self.surface.step_with_sound(gpu, elapsed, sound)?;
         self.advance_subtitles(first);
         if let Some(soundtrack) = self.soundtrack.as_mut() {
-            soundtrack.feed(self.surface.file(), self.surface.next_frame());
+            soundtrack.feed(self.surface.media(), self.surface.next_frame());
         }
         if matches!(step, BinkMovieStep::Ended) {
             self.ended = true;
@@ -288,13 +363,13 @@ impl MoviePlayback {
     }
 
     /// Mark the movie finished (bare Escape release).
-    pub(crate) fn abort(&mut self) {
+    pub fn abort(&mut self) {
         self.ended = true;
     }
 
     /// Diagnostic shell capture: decode forward until video frame `target`
     /// (zero-based) is displayed, independent of wall time, then pin it.
-    pub(crate) fn hold_at_frame_for_capture(
+    pub fn hold_at_frame_for_capture(
         &mut self,
         gpu: &crate::render::gpu::GpuContext,
         target: usize,
@@ -311,24 +386,33 @@ impl MoviePlayback {
     }
 
     /// Zero-based index of the displayed video frame.
-    pub(crate) fn displayed_frame(&self) -> usize {
+    pub fn displayed_frame(&self) -> usize {
         self.surface.next_frame().saturating_sub(1)
     }
 
-    pub(crate) fn surface(&self) -> &BinkMovieSurface {
+    pub fn surface(&self) -> &BinkMovieSurface {
         &self.surface
     }
 }
 
-#[cfg(all(test, tests_app))]
+#[cfg(all(test, tests_app_leaf))]
 mod tests {
     use super::*;
+    use crate::assets::bink_file::BinkFile;
+
+    /// The Bink file inside test media.
+    fn bink(media: &MovieMedia) -> &BinkFile {
+        match media {
+            MovieMedia::Bink(file) => file,
+            MovieMedia::Webm(_) => panic!("Bink media expected"),
+        }
+    }
     use rodio::Source;
     use std::num::NonZero;
 
     #[test]
     fn background_playback_mutes_the_track_and_honors_the_session_freeze() {
-        use crate::app::match_runtime::session::SessionMode;
+        use crate::app::session_types::SessionMode;
         let visible = MovieActivity::for_window(false, false, false, Some(SessionMode::Campaign));
         assert!(visible.runs());
         assert_eq!(visible.output_volume(0.6), 0.0);
@@ -360,12 +444,13 @@ mod tests {
             .unwrap()
             .get_by_name("A00_F00E.BIK")
             .unwrap();
-        let file = BinkFile::parse(bytes.to_vec().into()).unwrap();
+        let media = MovieMedia::Bink(BinkFile::parse(bytes.to_vec().into()).unwrap());
+        let file = bink(&media);
         let music = crate::audio::music::MusicPlayer::new()
             .expect("configure an output device before running this control");
-        let mut soundtrack = Soundtrack::open(&file, music.mixer(), 1.0, true).unwrap();
+        let mut soundtrack = Soundtrack::open(&media, music.mixer(), 1.0, true).unwrap();
         soundtrack.stream.pause();
-        soundtrack.feed(&file, 3);
+        soundtrack.feed(&media, 3);
         soundtrack.stream.resume();
         let wait_ms = std::env::var("BINK_AUDIO_DEVICE_WAIT_MS")
             .map(|value| value.parse::<u64>().expect("device wait milliseconds"))
@@ -374,14 +459,15 @@ mod tests {
         assert!(soundtrack.stream.position() > std::time::Duration::ZERO);
     }
 
-    fn assert_soundtrack_output(file: &BinkFile, expected: &[f32], volume: f32, name: &str) {
+    fn assert_soundtrack_output(media: &MovieMedia, expected: &[f32], volume: f32, name: &str) {
+        let file = bink(media);
         let track = file.header.audio_tracks[0];
         let channels = if track.is_stereo() { 2 } else { 1 };
         let (mixer, mut output) = rodio::mixer::mixer(
             NonZero::new(channels).unwrap(),
             NonZero::new(u32::from(track.sample_rate)).unwrap(),
         );
-        let mut soundtrack = Soundtrack::open(file, &mixer, volume, true).unwrap();
+        let mut soundtrack = Soundtrack::open(media, &mixer, volume, true).unwrap();
         assert_eq!(
             soundtrack.stream.sample_rate(),
             u32::from(track.sample_rate)
@@ -391,9 +477,9 @@ mod tests {
         assert_eq!(output.sample_rate().get(), u32::from(track.sample_rate));
         // Same feed path used by MoviePlayback::new/step. Repeated frame
         // boundaries must not enqueue the preload a second time.
-        soundtrack.feed(file, 1);
-        soundtrack.feed(file, 1);
-        soundtrack.feed(file, 3.min(file.frame_index.len()));
+        soundtrack.feed(media, 1);
+        soundtrack.feed(media, 1);
+        soundtrack.feed(media, 3.min(file.frame_index.len()));
         for (index, &sample) in expected.iter().enumerate() {
             let actual = output.next().expect("connected movie source");
             let expected = sample * volume;
@@ -418,16 +504,52 @@ mod tests {
         BinkFile::parse(bytes.into()).unwrap()
     }
 
+    /// A `.webm` replacement's Opus track reaches the mixer through the same
+    /// stream: `tests/fixtures/webm/solid_sine.webm` holds 34 Opus packets of
+    /// 960 samples a channel (pre-skip 312) of a 1 kHz stereo sine that
+    /// ffmpeg decodes at RMS 0.0319, all within 750 ms of its first frame.
+    #[test]
+    fn webm_soundtrack_feeds_its_opus_track_through_rodio() {
+        let bytes = crate::test_fixture::bytes("tests/fixtures/webm/solid_sine.webm");
+        let media = MovieMedia::Webm(
+            crate::assets::webm_file::WebmMovie::parse(std::sync::Arc::from(bytes)).unwrap(),
+        );
+        let (mixer, output) =
+            rodio::mixer::mixer(NonZero::new(2).unwrap(), NonZero::new(48_000).unwrap());
+        let mut soundtrack = Soundtrack::open(&media, &mixer, 0.5, true).unwrap();
+        assert_eq!(
+            (
+                soundtrack.stream.sample_rate(),
+                soundtrack.stream.channels()
+            ),
+            (48_000, 2)
+        );
+        soundtrack.feed(&media, 1);
+        // Repeating a frame boundary queues nothing twice.
+        soundtrack.feed(&media, 1);
+        assert!(matches!(
+            soundtrack.timing(&media),
+            MovieSoundTiming::Playing
+        ));
+        let queued = (34 * 960 - 312) * 2;
+        let samples: Vec<f32> = output.take(queued + 4).collect();
+        let middle = &samples[19_200..48_000];
+        let rms = (middle.iter().map(|s| s * s).sum::<f32>() / middle.len() as f32).sqrt();
+        assert!((rms - 0.5 * 0.031_9).abs() < 0.000_5, "RMS {rms}");
+        assert!(samples[queued..].iter().all(|&s| s == 0.0));
+    }
+
     #[test]
     fn movie_opened_while_inactive_keeps_its_soundtrack_preload() {
         let corpus = crate::test_fixture::json("tools/bink_audio_oracle.json");
-        let file = synthetic_movie(&corpus["synthetic"][0]);
+        let media = MovieMedia::Bink(synthetic_movie(&corpus["synthetic"][0]));
+        let file = bink(&media);
         let (mixer, mut output) = rodio::mixer::mixer(
             NonZero::new(1).unwrap(),
             NonZero::new(u32::from(file.header.audio_tracks[0].sample_rate)).unwrap(),
         );
-        let mut soundtrack = Soundtrack::open(&file, &mixer, 1.0, false).unwrap();
-        soundtrack.feed(&file, 1);
+        let mut soundtrack = Soundtrack::open(&media, &mixer, 1.0, false).unwrap();
+        soundtrack.feed(&media, 1);
         // Read well past this clip's initial audio packet with the window hidden.
         assert!(output.by_ref().take(4096).all(|sample| sample == 0.0));
         soundtrack.stream.resume();
@@ -439,14 +561,15 @@ mod tests {
         let corpus = crate::test_fixture::json("tools/bink_audio_oracle.json");
         let pcm = crate::test_fixture::bytes("tests/fixtures/bink_audio/synthetic.f32le");
         for case in corpus["synthetic"].as_array().unwrap() {
-            let file = synthetic_movie(case);
+            let media = MovieMedia::Bink(synthetic_movie(case));
+            let file = bink(&media);
             let offset = case["pcm_offset"].as_u64().unwrap() as usize;
             let len = case["sample_count"].as_u64().unwrap() as usize * 4;
             let expected: Vec<f32> = pcm[offset..offset + len]
                 .chunks_exact(4)
                 .map(|p| f32::from_le_bytes(p.try_into().unwrap()))
                 .collect();
-            assert_soundtrack_output(&file, &expected, 0.5, case["name"].as_str().unwrap());
+            assert_soundtrack_output(&media, &expected, 0.5, case["name"].as_str().unwrap());
         }
     }
 
@@ -461,11 +584,12 @@ mod tests {
             .unwrap()
             .get_by_name("A00_F00E.BIK")
             .unwrap();
-        let file = BinkFile::parse(bytes.to_vec().into()).unwrap();
+        let media = MovieMedia::Bink(BinkFile::parse(bytes.to_vec().into()).unwrap());
+        let file = bink(&media);
         let (mixer, mut output) =
             rodio::mixer::mixer(NonZero::new(2).unwrap(), NonZero::new(44_100).unwrap());
-        let mut soundtrack = Soundtrack::open(&file, &mixer, 1.0, true).unwrap();
-        soundtrack.feed(&file, 1);
+        let mut soundtrack = Soundtrack::open(&media, &mixer, 1.0, true).unwrap();
+        soundtrack.feed(&media, 1);
         // Two seconds of output, of which only the 34,560 stereo frames
         // in the retail preload are movie time. The rest was silence.
         assert_eq!(output.by_ref().take(176_400).count(), 176_400);
@@ -479,11 +603,11 @@ mod tests {
             first,
             num,
             den,
-            soundtrack.timing(&file),
+            soundtrack.timing(&media),
         );
         let next = first + due;
         assert_eq!(next - 1, 11);
-        soundtrack.feed(&file, next);
+        soundtrack.feed(&media, next);
         // At 783.673 ms of real PCM the next frame is due at 800 ms.
         assert_eq!(
             clock.frames_due(
@@ -491,7 +615,7 @@ mod tests {
                 next,
                 num,
                 den,
-                soundtrack.timing(&file)
+                soundtrack.timing(&media)
             ),
             0
         );
@@ -501,7 +625,7 @@ mod tests {
                 next,
                 num,
                 den,
-                soundtrack.timing(&file)
+                soundtrack.timing(&media)
             ),
             1
         );
@@ -529,7 +653,8 @@ mod tests {
                 crate::util::sha256::sha256_hex(bytes),
                 case["file_sha256"].as_str().unwrap()
             );
-            let file = BinkFile::parse(bytes.to_vec().into()).unwrap();
+            let media = MovieMedia::Bink(BinkFile::parse(bytes.to_vec().into()).unwrap());
+            let file = bink(&media);
             if let Some(directory) = std::env::var_os("BINK_AUDIO_REFERENCE_DIR") {
                 let path = std::path::Path::new(&directory)
                     .join(name)
@@ -543,7 +668,7 @@ mod tests {
                     .chunks_exact(4)
                     .map(|p| f32::from_le_bytes(p.try_into().unwrap()))
                     .collect();
-                assert_soundtrack_output(&file, &expected, 1.0, name);
+                assert_soundtrack_output(&media, &expected, 1.0, name);
             } else {
                 let rate = case["sample_rate"].as_u64().unwrap() as u32;
                 let channels = case["channels"].as_u64().unwrap() as u16;
@@ -551,7 +676,7 @@ mod tests {
                     NonZero::new(channels).unwrap(),
                     NonZero::new(rate).unwrap(),
                 );
-                let mut soundtrack = Soundtrack::open(&file, &mixer, 1.0, true).unwrap();
+                let mut soundtrack = Soundtrack::open(&media, &mixer, 1.0, true).unwrap();
                 assert_eq!(
                     (
                         soundtrack.stream.sample_rate(),
@@ -559,7 +684,7 @@ mod tests {
                     ),
                     (rate, channels)
                 );
-                soundtrack.feed(&file, 3);
+                soundtrack.feed(&media, 3);
                 let actual: Vec<f32> = output
                     .by_ref()
                     .take(case["sample_count"].as_u64().unwrap() as usize)

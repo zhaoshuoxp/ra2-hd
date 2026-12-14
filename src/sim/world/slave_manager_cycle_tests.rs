@@ -7,7 +7,7 @@
 //! `slave_manager_oracle_tests`; these pin how the steps compose over frames.
 
 use super::harvest_field_oracle_tests::registry;
-use super::slave_manager_oracle_tests::{SlaveScene, row_scene};
+use super::slave_manager_oracle_tests::{SlaveScene, row_scene, row_scene_edited};
 use crate::sim::combat::{EntityDamageEvent, RAD_NO_ATTACKER, ReceiverCallFlags};
 use crate::sim::command::{Command, CommandEnvelope};
 use crate::sim::components::NavTargetRef;
@@ -49,18 +49,14 @@ fn refinery_with_slaves(count: usize) -> SlaveScene {
             [18, 14, 0, 0, 5], [17, 12, 0, 0, 5], [18, 12, 0, 0, 5],
         ],
     }));
-    *s.scene.sim.ore_growth_config = OreGrowthConfig::disabled();
+    s.scene.sim.ore_growth_config = OreGrowthConfig::disabled();
     s
 }
 
 fn node_states(s: &SlaveScene) -> Vec<SlaveState> {
     s.scene
         .sim
-        .substrate
-        .entities
-        .get(s.master)
-        .unwrap()
-        .slave_manager()
+        .substrate.slave_managers.get(s.master)
         .unwrap()
         .nodes()
         .iter()
@@ -71,11 +67,7 @@ fn node_states(s: &SlaveScene) -> Vec<SlaveState> {
 fn manager_state(s: &SlaveScene) -> ManagerState {
     s.scene
         .sim
-        .substrate
-        .entities
-        .get(s.master)
-        .unwrap()
-        .slave_manager()
+        .substrate.slave_managers.get(s.master)
         .unwrap()
         .state()
 }
@@ -106,11 +98,7 @@ fn stop_on_a_slave_refinery_leaves_its_slaves_working() {
 fn manager_state_of(s: &SlaveScene, holder: u64) -> ManagerState {
     s.scene
         .sim
-        .substrate
-        .entities
-        .get(holder)
-        .unwrap()
-        .slave_manager()
+        .substrate.slave_managers.get(holder)
         .unwrap()
         .state()
 }
@@ -128,8 +116,8 @@ fn kill(s: &mut SlaveScene, target: u64, attacker: Option<u64>) {
             .sim
             .substrate
             .entities
-            .get(target)
-            .is_some_and(|entity| entity.health.current() > 0)
+            .health(target)
+            .is_some_and(|health| health.current() > 0)
         {
             return;
         }
@@ -226,27 +214,29 @@ fn a_destroyed_refinery_frees_its_slaves_to_the_killer() {
 
     let sim = &s.scene.sim;
     assert!(
-        sim.substrate
-            .entities
-            .get(s.master)
-            .unwrap()
-            .slave_manager()
+        sim.substrate.slave_managers.get(s.master)
             .is_none()
     );
     for index in [0, 1] {
-        let slave = sim.substrate.entities.get(s.slaves[&index]).unwrap();
+        let (slave, slave_hot) = sim.substrate.entities.get_with_hot(s.slaves[&index]).unwrap();
         assert_eq!(slave.owner(), russians, "slave {index} joins the killer");
         assert_eq!(slave.seldom.slave.owner(), None);
-        assert_eq!(slave.mission.current().known(), Some(MissionType::Guard));
+        assert_eq!(
+            slave_hot.mission().current().known(),
+            Some(MissionType::Guard)
+        );
         assert_eq!(
             slave.mission_leaf.as_infantry().unwrap().doing(),
             32,
             "it cheers"
         );
     }
-    let inside = sim.substrate.entities.get(s.slaves[&2]).unwrap();
     assert!(
-        !inside.lifecycle.object_alive(),
+        !sim.substrate
+            .entities
+            .status(s.slaves[&2])
+            .unwrap()
+            .is_object_alive(),
         "the slave inside dies with it"
     );
     // The first freed is the last node's live slave: node 1.
@@ -269,7 +259,7 @@ fn a_destroyed_refinery_frees_its_slaves_to_the_killer() {
         &s.scene.sim.local_commands,
         &s.scene.sim.dispatch_reserved_slots,
         &mut s.scene.sim.frame_command_admissions,
-        *s.scene.sim.replaying_recorded_commands,
+        s.scene.sim.replaying_recorded_commands,
         CommandEnvelope::new(russians, tick + 1, move_order),
     );
     let doing = |s: &SlaveScene, id: u64| {
@@ -289,9 +279,8 @@ fn a_destroyed_refinery_frees_its_slaves_to_the_killer() {
             .sim
             .substrate
             .entities
-            .get(id)
+            .mission(id)
             .unwrap()
-            .mission
             .current()
             .known()
     };
@@ -365,11 +354,7 @@ fn deploy_and_undeploy_hand_the_slave_manager_over() {
         assert_eq!(sim.scenario_rng.logical_state(), expected.logical_state());
     };
     let pool = |sim: &Simulation, master: u64| -> Vec<u64> {
-        sim.substrate
-            .entities
-            .get(master)
-            .unwrap()
-            .slave_manager()
+        sim.substrate.slave_managers.get(master)
             .unwrap()
             .slaves()
             .collect()
@@ -377,10 +362,9 @@ fn deploy_and_undeploy_hand_the_slave_manager_over() {
     let alive = |sim: &Simulation, id: u64| {
         sim.substrate
             .entities
-            .get(id)
+            .status(id)
             .unwrap()
-            .lifecycle
-            .object_alive()
+            .is_object_alive()
     };
     let smin = sim
         .spawn_object_at_height("SMIN", "YuriCountry", 10, 10, 0, 0, &rules)
@@ -409,20 +393,12 @@ fn deploy_and_undeploy_hand_the_slave_manager_over() {
     assert_eq!(pool(&sim, yarefn), slaves);
     // 0x006B0D10: the idle manager moves to 4 on the way.
     let state = sim
-        .substrate
-        .entities
-        .get(yarefn)
-        .unwrap()
-        .slave_manager()
+        .substrate.slave_managers.get(yarefn)
         .unwrap()
         .state();
     assert_eq!(state, ManagerState::Deployed);
     assert!(
-        sim.substrate
-            .entities
-            .get(smin)
-            .unwrap()
-            .slave_manager()
+        sim.substrate.slave_managers.get(smin)
             .is_none()
     );
     assert!(
@@ -444,9 +420,15 @@ fn deploy_and_undeploy_hand_the_slave_manager_over() {
 
     // Built up (`building_up` done), as `undeploy_building` requires, and
     // elite: the unit takes the refinery's VeterancyClass (`0x0044A058`).
-    let refinery = sim.substrate.entities.get_mut(yarefn).unwrap();
-    refinery.finish_building_construction_for_test();
-    refinery.veterancy.set_elite();
+    sim.substrate
+        .entities
+        .finish_building_construction_for_test(yarefn);
+    sim.substrate
+        .entities
+        .get_mut(yarefn)
+        .unwrap()
+        .veterancy
+        .set_elite();
     assert!(
         sim.undeploy_building(
             yarefn,
@@ -457,11 +439,8 @@ fn deploy_and_undeploy_hand_the_slave_manager_over() {
         ),
         "undeploy to SMIN"
     );
-    sim.substrate
-        .entities
-        .get_mut(yarefn)
-        .unwrap()
-        .finish_pack_up_for_test();
+    let (refinery_entity, mission) = sim.substrate.entities.get_mut_with_mission(yarefn).unwrap();
+    refinery_entity.finish_pack_up_for_test(mission);
     sim.visit_building_down(
         yarefn,
         &rules,
@@ -469,7 +448,7 @@ fn deploy_and_undeploy_hand_the_slave_manager_over() {
         &mut crate::sim::world::FrameEffects::default(),
     );
     assert!(
-        std::mem::take(&mut *sim.mission_spawned_entities),
+        std::mem::take(&mut sim.mission_spawned_entities),
         "converted"
     );
     constructed(&sim, &mut expected);
@@ -566,17 +545,21 @@ fn an_attacker_of_a_packing_refinery_takes_the_slave_miner() {
         .spawn_object_at_height("TANK", "Americans", 16, 10, 0, 0, &rules)
         .expect("TANK");
     let frame = sim.session.binary_frame();
-    let attacker = sim.substrate.entities.get_mut(tank).unwrap();
-    attacker
-        .attack_target
-        .set_for_test(Some(TargetKind::Entity(refinery)));
-    attacker.passive_scan.timer_mut_for_test().arm(frame, 100);
-    let scan_timer = attacker.passive_scan.timer();
     sim.substrate
         .entities
-        .get_mut(refinery)
+        .attack_target_mut_for_test(tank)
         .unwrap()
-        .finish_building_construction_for_test();
+        .set_for_test(Some(TargetKind::Entity(refinery)));
+    let scan = sim
+        .substrate
+        .entities
+        .passive_scan_mut_for_test(tank)
+        .unwrap();
+    scan.timer_mut_for_test().arm(frame, 100);
+    let scan_timer = scan.timer();
+    sim.substrate
+        .entities
+        .finish_building_construction_for_test(refinery);
     let mut expected = SimRng::new(seed);
     while expected.logical_state() != sim.scenario_rng.logical_state() {
         let _ = expected.next_u32();
@@ -589,11 +572,12 @@ fn an_attacker_of_a_packing_refinery_takes_the_slave_miner() {
         Some(registry()),
         &mut crate::sim::world::FrameEffects::default()
     ));
-    sim.substrate
+    let (refinery_entity, mission) = sim
+        .substrate
         .entities
-        .get_mut(refinery)
-        .unwrap()
-        .finish_pack_up_for_test();
+        .get_mut_with_mission(refinery)
+        .unwrap();
+    refinery_entity.finish_pack_up_for_test(mission);
     sim.visit_building_down(
         refinery,
         &rules,
@@ -601,21 +585,21 @@ fn an_attacker_of_a_packing_refinery_takes_the_slave_miner() {
         &mut crate::sim::world::FrameEffects::default(),
     );
     assert!(
-        std::mem::take(&mut *sim.mission_spawned_entities),
+        std::mem::take(&mut sim.mission_spawned_entities),
         "converted"
     );
     let miner = sim
         .substrate
         .entities
-        .values()
-        .find(|entity| {
-            entity.lifecycle.object_alive() && sim.interner.resolve(entity.type_ref()) == "SMIN"
+        .values_with_status()
+        .find(|(entity, status)| {
+            status.is_object_alive() && sim.interner.resolve(entity.type_ref()) == "SMIN"
         })
         .expect("the Slave Miner")
+        .0
         .stable_id();
-    let attacker = sim.substrate.entities.get(tank).unwrap();
     assert_eq!(
-        attacker.attack_target.target(),
+        sim.substrate.entities.attack_target_of(tank),
         Some(TargetKind::Entity(miner))
     );
     // The Slave Miner's TechnoClass word and its one slave's, then the
@@ -626,7 +610,10 @@ fn an_attacker_of_a_packing_refinery_takes_the_slave_miner() {
     let delay = expected.next_range_u32_inclusive(4, 8);
     let mut rearmed = scan_timer;
     rearmed.arm(frame, delay);
-    assert_eq!(attacker.passive_scan.timer(), rearmed);
+    assert_eq!(
+        sim.substrate.entities.passive_scan(tank).unwrap().timer(),
+        rearmed
+    );
     assert_eq!(sim.scenario_rng.logical_state(), expected.logical_state());
 }
 
@@ -641,8 +628,8 @@ fn a_player_cell_order_relocates_a_refinery_with_its_existing_slave_manager() {
             "ore": if ore { serde_json::json!([[17,13,0,0,5],[24,13,0,0,5]]) }
                 else { serde_json::json!([[17,13,0,0,5]]) },
         }));
-        *s.scene.sim.ore_growth_config = OreGrowthConfig::disabled();
-        *s.scene.sim.input_delay_ticks = 0;
+        s.scene.sim.ore_growth_config = OreGrowthConfig::disabled();
+        s.scene.sim.input_delay_ticks = 0;
         s.scene
             .rules
             .set_buildup_control_for_test("YAREFN", [0, 17, 3]);
@@ -693,13 +680,16 @@ fn a_player_cell_order_relocates_a_refinery_with_its_existing_slave_manager() {
                 &s.scene.sim.local_commands,
                 &s.scene.sim.dispatch_reserved_slots,
                 &mut s.scene.sim.frame_command_admissions,
-                *s.scene.sim.replaying_recorded_commands,
+                s.scene.sim.replaying_recorded_commands,
                 CommandEnvelope::new(owner, execute, command),
             );
         }
         frame(&mut s);
-        let actor = s.scene.sim.entities().get(old).unwrap();
-        assert!(actor.building_down(), "player SELL must start immediately");
+        let (actor, actor_hot) = s.scene.sim.entities().get_with_hot(old).unwrap();
+        assert!(
+            actor.building_down(actor_hot.mission()),
+            "player SELL must start immediately"
+        );
         if !ore {
             assert_eq!(
                 actor.archive_target(),
@@ -709,28 +699,39 @@ fn a_player_cell_order_relocates_a_refinery_with_its_existing_slave_manager() {
         let mut converted = None;
         for _ in 0..800 {
             frame(&mut s);
-            if let Some(unit) = s.scene.sim.entities().values().find(|entity| {
-                entity.is_object_alive()
-                    && entity.slave_manager().is_some()
-                    && entity.category() == crate::map::entities::EntityCategory::Unit
-            }) {
+            if let Some((unit, _)) = s
+                .scene
+                .sim
+                .entities()
+                .values_with_status()
+                .find(|(entity, status)| {
+                    status.is_object_alive()
+                        && s
+                            .scene
+                            .sim
+                            .substrate
+                            .slave_managers
+                            .get(entity.stable_id())
+                            .is_some()
+                        && entity.category() == crate::map::entities::EntityCategory::Unit
+                })
+            {
                 converted = Some(unit.stable_id());
                 break;
             }
         }
         let converted = converted.expect("SELL must convert through the production frame");
         let sim = &s.scene.sim;
-        assert!(
-            sim.entities()
-                .get(old)
-                .is_none_or(|entity| !entity.is_object_alive())
-        );
-        let unit = sim.entities().get(converted).unwrap();
+        assert!(!sim.entities().is_object_alive(old));
+        let (unit, unit_hot) = sim.entities().get_with_hot(converted).unwrap();
         let destination = unit
             .navigation
             .nav_com()
             .expect("converted unit keeps the archived goal");
-        assert_eq!(unit.mission.effective().known(), Some(MissionType::Move));
+        assert_eq!(
+            unit_hot.mission().effective().known(),
+            Some(MissionType::Move)
+        );
         if !ore {
             assert_eq!(destination, NavTargetRef::cell(goal.0, goal.1));
         } else {
@@ -741,14 +742,27 @@ fn a_player_cell_order_relocates_a_refinery_with_its_existing_slave_manager() {
             );
             assert!(
                 matches!(
-                    unit.slave_manager().unwrap().state(),
+                    s.scene
+                        .sim
+                        .substrate
+                        .slave_managers
+                        .get(unit.stable_id())
+                        .unwrap()
+                        .state(),
                     ManagerState::PackingUp | ManagerState::Scanning
                 ),
                 "the converted Unit may already run the native PackingUp -> Scanning visit"
             );
         }
         assert_eq!(
-            unit.slave_manager().unwrap().slaves().collect::<Vec<_>>(),
+            s.scene
+                .sim
+                .substrate
+                .slave_managers
+                .get(unit.stable_id())
+                .unwrap()
+                .slaves()
+                .collect::<Vec<_>>(),
             [slave]
         );
         assert_eq!(
@@ -799,4 +813,622 @@ fn area_guard_starts_an_idle_slave_miners_hunt_at_once() {
         let miner = s.scene.sim.substrate.entities.get(s.master).unwrap();
         assert!(miner.navigation.nav_com().is_some(), "human {human}");
     }
+}
+
+/// Phobos P124 (`TemporalClass_Release_SlaveTargetFix`, `0x0071ADE4`):
+/// gamemd can crash when a Temporal weapon goes for a `Slaved=yes`
+/// infantryman, through a chain release whose link has no target left.
+/// VERA's ClearLinkedList skips that link's target and walks on. A Chrono
+/// Legionnaire warps a working slave out; in one game it erases it, in the
+/// other its master is destroyed mid-warp by the Legionnaire's own house, so
+/// the slave being warped passes to that house and is let go. Both play on
+/// without a dangling link or a half-warped slave. This shows the game;
+/// neither game reaches the target-less link itself, which
+/// `temporal::tests::a_chain_release_walks_past_links_whose_target_is_gone`
+/// drives.
+#[test]
+fn a_temporal_attack_on_a_slave_erases_it_or_lets_it_go_when_freed() {
+    for free_mid_warp in [false, true] {
+        let mut s = row_scene_edited(
+            &serde_json::json!({
+                "name": "temporal",
+                "manager_state": 0,
+                "nodes": [
+                    {"state": 0, "cell": [13, 13], "limbo": true},
+                    {"state": 0, "cell": [13, 13], "limbo": true},
+                ],
+                "ore": [
+                    [17, 13, 0, 0, 5], [18, 13, 0, 0, 5], [17, 14, 0, 0, 5],
+                    [18, 14, 0, 0, 5], [17, 12, 0, 0, 5], [18, 12, 0, 0, 5],
+                ],
+            }),
+            |text, _| {
+                *text = text.replacen(
+                    "[InfantryTypes]\n0=SLAV\n",
+                    "[InfantryTypes]\n0=SLAV\n1=CLEG\n",
+                    1,
+                );
+                *text = text.replacen(
+                    "[Warheads]\n0=KILLWH\n",
+                    "[Warheads]\n0=KILLWH\n1=ChronoBeam\n",
+                    1,
+                );
+                text.push_str(
+                    "[CLEG]\nStrength=125\nSpeed=4\nSight=6\n\
+                     Locomotor={4A582744-9839-11D1-B709-00A024DDAFD1}\nPrimary=NeutronRifle\n\
+                     [NeutronRifle]\nDamage=40\nROF=120\nRange=5\n\
+                     Projectile=InvisibleMedium\nWarhead=ChronoBeam\n\
+                     [InvisibleMedium]\nInviso=yes\n\
+                     [ChronoBeam]\nTemporal=yes\n\
+                     Verses=100%,100%,100%,100%,100%,100%,100%,100%,100%,100%,0%\n",
+                );
+            },
+        );
+        s.scene.sim.ore_growth_config = OreGrowthConfig::disabled();
+        s.scene.sim.session.game_options_mut_for_test().short_game = false;
+        let russians = s.scene.sim.interner.intern("Russians");
+        s.scene
+            .sim
+            .houses
+            .register(crate::sim::house_state::HouseState::new(
+                russians, 1, None, true, 0, 10,
+            ));
+        for _ in 0..21 {
+            frame(&mut s);
+        }
+        assert_eq!(node_states(&s), vec![SlaveState::Scanning; 2]);
+        let slave = s.slaves[&0];
+        let at = {
+            let (entity, status) = s.scene.sim.substrate.entities.get_with_status(slave).unwrap();
+            assert!(!status.in_limbo(), "the slave is out working");
+            (entity.position.rx(), entity.position.ry())
+        };
+        let cleg = (2..6)
+            .find_map(|dy| {
+                s.scene
+                    .sim
+                    .spawn_object("CLEG", "Russians", at.0, at.1 + dy, 0, &s.scene.rules)
+            })
+            .expect("a Legionnaire near the slave");
+        let rules = s.scene.rules.clone();
+        assert!(s.scene.sim.apply_command(
+            "Russians",
+            &Command::Attack {
+                attacker_id: cleg,
+                target_id: slave,
+            },
+            Some(&rules),
+        ));
+        let warped = |s: &SlaveScene| {
+            s.scene
+                .sim
+                .substrate
+                .entities
+                .get(slave)
+                .is_some_and(|entity| entity.temporal.chain_head() == Some(cleg))
+        };
+        let mut warping = false;
+        for _ in 0..120 {
+            frame(&mut s);
+            if warped(&s) {
+                warping = true;
+                break;
+            }
+        }
+        assert!(warping, "the Legionnaire warps the slave");
+        if free_mid_warp {
+            let killer = s
+                .scene
+                .sim
+                .spawn_object("MTNK", "Russians", 10, 20, 0, &rules)
+                .expect("killer");
+            let master = s.master;
+            kill(&mut s, master, Some(killer));
+            let entity = s.scene.sim.substrate.entities.get(slave).unwrap();
+            assert_eq!(entity.owner(), russians, "the slave joins the killer");
+            assert_eq!(entity.seldom.slave.owner(), None);
+        }
+        for _ in 0..600 {
+            frame(&mut s);
+        }
+        let sim = &s.scene.sim;
+        let target = sim.substrate.entities.get_with_status(slave);
+        let erased = target.is_none_or(|(_, status)| !status.is_object_alive());
+        if free_mid_warp {
+            // Now the Legionnaire's own house's, the slave is let go, not
+            // erased, and holds no warp.
+            let (entity, status) = target.expect("the freed slave");
+            assert!(!erased, "the freed slave lives");
+            assert_eq!(entity.temporal.chain_head(), None);
+            assert!(!status.is_warped_out());
+        } else {
+            assert!(erased, "the warp erases the slave");
+            // The manager no longer counts it as one of its slaves.
+            assert!(
+                !sim.substrate.slave_managers.get(s.master)
+                    .unwrap()
+                    .slaves()
+                    .any(|id| id == slave)
+            );
+        }
+        let (attacker, attacker_status) = sim.substrate.entities.get_with_status(cleg).unwrap();
+        assert!(attacker_status.is_object_alive());
+        assert!(
+            attacker.temporal.references().next().is_none(),
+            "free_mid_warp={free_mid_warp}: no link outlives the warp"
+        );
+    }
+}
+
+/// Issue 1: Ore sitting directly beneath a structural high bridge (`0x100`)
+/// cannot be targeted as a ground destination because `Move_To` / `Find_Path`
+/// always aim for the bridge deck. Slaves must skip structural-bridge ore cells
+/// during scans, cross *under* the elevated bridge to the ore beyond, harvest,
+/// and return under the bridge to deposit credits.
+#[test]
+fn slaves_cross_under_elevated_bridge_skipping_under_bridge_ore() {
+    use crate::map::bridge_facts::{
+        BRIDGE_FLAG_ANCHOR_SELF, BRIDGE_FLAG_STRUCTURAL, BRIDGE_FLAG_TRANSITION,
+    };
+
+    let mut s = row_scene(&serde_json::json!({
+        "name": "under_bridge_harvest",
+        "manager_state": 0,
+        "nodes": [
+            {"state": 0, "cell": [13, 13], "limbo": true},
+            {"state": 0, "cell": [13, 13], "limbo": true},
+        ],
+        "ore": [
+            // Ore directly under the structural bridge parapet/deck:
+            [16, 13, 0, 0, 5], [16, 14, 0, 0, 5],
+            [17, 13, 0, 0, 5], [17, 14, 0, 0, 5],
+            // Harvestable ore beyond the elevated bridge:
+            [19, 13, 0, 0, 5], [19, 14, 0, 0, 5],
+        ],
+    }));
+    s.scene.sim.ore_growth_config = OreGrowthConfig::disabled();
+
+    // Stamp a vertical structural high bridge across x=16..=17 (deck level 4
+    // above ground level 0). x=16 has 0x100 without 0x200 (parapet/side lane,
+    // just like Bridges Too Far 4's outer edge), and x=17 has 0x100|0x200|0x80.
+    {
+        let terrain = s.scene.sim.map.resolved_terrain.as_mut().unwrap();
+        for y in 8..=20u16 {
+            let side = terrain.cell_mut_for_test(16, y).unwrap();
+            side.bridge_facts.raw_flags = BRIDGE_FLAG_STRUCTURAL;
+            let deck = terrain.cell_mut_for_test(17, y).unwrap();
+            deck.bridge_facts.raw_flags =
+                BRIDGE_FLAG_STRUCTURAL | BRIDGE_FLAG_TRANSITION | BRIDGE_FLAG_ANCHOR_SELF;
+        }
+        let grid = s.scene.sim.map.path_grid.as_mut().unwrap();
+        let grid_mut = std::sync::Arc::make_mut(grid);
+        for y in 8..=20u16 {
+            grid_mut.set_cell_for_test(16, y, 0, true, false);
+            grid_mut.set_cell_for_test(17, y, 0, true, true);
+        }
+    }
+
+    let americans = s.scene.sim.interner.get("Americans").unwrap();
+    let credits_before = s.scene.sim.houses[&americans].economy().credits();
+    let mut crossed_under_bridge = false;
+    let mut climbed_onto_bridge = false;
+
+    for _ in 0..800 {
+        frame(&mut s);
+        let sim = &s.scene.sim;
+        for &sid in s.slaves.values() {
+            if let Some((slave, status)) = sim.substrate.entities.get_with_status(sid)
+                && !status.in_limbo()
+            {
+                if slave.position.rx() >= 19 {
+                    crossed_under_bridge = true;
+                }
+                if status.on_bridge() {
+                    climbed_onto_bridge = true;
+                }
+            }
+        }
+    }
+
+    let credits_after = s.scene.sim.houses[&americans].economy().credits();
+    assert!(
+        crossed_under_bridge,
+        "slaves must cross under the elevated bridge to reach the ore beyond"
+    );
+    assert!(
+        !climbed_onto_bridge,
+        "slaves must walk under the bridge on ground level, not onto the bridge deck"
+    );
+    assert!(
+        credits_after > credits_before,
+        "slaves must harvest beyond the bridge and return under it to deposit (credits {credits_before} -> {credits_after})"
+    );
+}
+
+/// Issue 1: A slave standing on top of an elevated bridge deck (`on_bridge ==
+/// true`) above an ore cell must not start harvesting ore from four levels
+/// beneath the bridge deck.
+#[test]
+fn slave_on_bridge_deck_does_not_harvest_ore_underneath() {
+    use crate::map::bridge_facts::{
+        BRIDGE_FLAG_ANCHOR_SELF, BRIDGE_FLAG_STRUCTURAL, BRIDGE_FLAG_TRANSITION,
+    };
+
+    let mut s = row_scene(&serde_json::json!({
+        "name": "slave_on_bridge_no_dig",
+        "manager_state": 5,
+        "nodes": [
+            {"state": 2, "cell": [16, 13], "mission": "move"},
+        ],
+        "ore": [
+            [16, 13, 0, 0, 5],
+            [19, 13, 0, 0, 5],
+        ],
+    }));
+    s.scene.sim.ore_growth_config = OreGrowthConfig::disabled();
+    {
+        let terrain = s.scene.sim.map.resolved_terrain.as_mut().unwrap();
+        let cell = terrain.cell_mut_for_test(16, 13).unwrap();
+        cell.bridge_facts.raw_flags =
+            BRIDGE_FLAG_STRUCTURAL | BRIDGE_FLAG_TRANSITION | BRIDGE_FLAG_ANCHOR_SELF;
+    }
+    let slave_id = s.slaves[&0];
+    if let Some((slave, status)) = s.scene.sim.substrate.entities.get_mut_with_status(slave_id) {
+        status.on_bridge_mut_for_test().store(true);
+        slave.position.set_z_for_test(4);
+    }
+
+    // Step through slave_manager_ai: state 2 (Moving) must NOT start harvesting
+    // while `on_bridge` is true.
+    for _ in 0..12 {
+        frame(&mut s);
+    }
+    let state = node_states(&s)[0];
+    assert_ne!(
+        state,
+        SlaveState::Harvesting,
+        "a slave on top of a bridge deck must not harvest ore underneath the deck"
+    );
+    let ore_stage = s
+        .scene
+        .sim
+        .map
+        .overlay_grid
+        .as_ref()
+        .unwrap()
+        .cell(16, 13)
+        .overlay_data;
+    assert_eq!(
+        ore_stage, 5,
+        "no ore bale may be extracted from beneath the bridge deck while on_bridge is true"
+    );
+}
+
+/// Build a multi-level scene with an elevated plateau (`level = 4`, `x <= 15`)
+/// overlooking a lower valley (`level = 0`, `x >= 16`) that shares the same
+/// global `ZoneId` (with a connecting ramp along `y = 20`).
+fn cliff_and_valley_scene(input: &serde_json::Value) -> SlaveScene {
+    let mut s = row_scene(input);
+    s.scene.sim.ore_growth_config = OreGrowthConfig::disabled();
+    {
+        let terrain = s.scene.sim.map.resolved_terrain.as_mut().unwrap();
+        for y in 0..terrain.height() {
+            for x in 0..=15u16 {
+                let cell = terrain.native_cell_identity((x as i16, y as i16));
+                terrain.write_native_cell_level(cell, 4);
+            }
+        }
+        // Connect the plateau and valley with a gentle 1-level-per-cell ramp at y=20..=21.
+        // A 1-level step checks the lower cell's slope, so the foot at x=19 (level 0)
+        // carries a slope too.
+        for y in 20..=21u16 {
+            for (x, level) in [(16u16, 3u8), (17, 2), (18, 1), (19, 0)] {
+                let cell = terrain.native_cell_identity((x as i16, y as i16));
+                terrain.write_native_cell_level(cell, level);
+                terrain.cell_mut_for_test(x, y).unwrap().slope_type = 2;
+            }
+        }
+        let grid = s.scene.sim.map.path_grid.as_mut().unwrap();
+        let grid_mut = std::sync::Arc::make_mut(grid);
+        for y in 0..grid_mut.height() {
+            for x in 0..=15u16 {
+                grid_mut.set_cell_for_test(x, y, 4, false, false);
+            }
+        }
+        for y in 20..=21u16 {
+            for (x, level) in [(16u16, 3u8), (17, 2), (18, 1)] {
+                grid_mut.set_cell_for_test(x, y, level, false, false);
+            }
+        }
+    }
+    // Keep the owner's Z consistent with the elevated plateau when standing on x <= 15.
+    if let Some(owner) = s.scene.sim.substrate.entities.get_mut(s.master)
+        && owner.position.rx() <= 15
+    {
+        owner.position.set_z_for_test(4);
+    }
+    s
+}
+
+/// Issue 2: When searching for a deploy site near valley ore (`level = 0`), a
+/// Slave Miner must pick a cell at the ore field's elevation instead of a
+/// closer 2D cell atop an elevated crossing/cliff (`level = 4`).
+#[test]
+fn slave_miner_deploys_at_ore_elevation_instead_of_elevated_crossing() {
+    let mut s = cliff_and_valley_scene(&serde_json::json!({
+        "name": "cliff_deploy_choice",
+        "owner": "unit",
+        "manager_state": 1,
+        "nodes": [
+            {"state": 0, "cell": [15, 15], "limbo": true},
+        ],
+        // Fill x=16..=18 around y=12..=14 with ore so no 2x2 non-overlay cell
+        // fits immediately west of (17, 13) in the valley; the closest 2D clear
+        // 2x2 cell is atop the cliff at x=14..=15 (level 4), while clear valley
+        // ground lies at x>=19 or y<=10 / y>=15 (level 0).
+        "ore": [
+            [16, 12, 0, 0, 5], [17, 12, 0, 0, 5], [18, 12, 0, 0, 5],
+            [16, 13, 0, 0, 5], [17, 13, 0, 0, 5], [18, 13, 0, 0, 5],
+            [16, 14, 0, 0, 5], [17, 14, 0, 0, 5], [18, 14, 0, 0, 5],
+        ],
+    }));
+
+    // Run ManagerState::Scanning directly via slave_manager_step and inspect
+    // the deploy cell chosen by find_deploy_cell.
+    s.scene
+        .sim
+        .slave_manager_step(
+            s.master,
+            &s.scene.rules,
+            Some(registry()),
+            &mut crate::sim::world::FrameEffects::default(),
+        )
+        .unwrap();
+
+    let owner = s.scene.sim.substrate.entities.get(s.master).unwrap();
+    let Some(NavTargetRef::Cell { rx, ry }) = owner.navigation.nav_com() else {
+        panic!("expected Slave Miner to receive a deploy destination");
+    };
+    let terrain = s.scene.sim.map.resolved_terrain.as_ref().unwrap();
+    let chosen_level = terrain.cell(rx, ry).unwrap().level;
+    assert_eq!(
+        chosen_level, 0,
+        "Slave Miner chose deploy cell ({rx},{ry}) at level {chosen_level} instead of valley level 0"
+    );
+    assert!(
+        rx >= 16,
+        "deploy cell ({rx},{ry}) must be in the valley, not on the elevated crossing"
+    );
+}
+
+/// Issue 2: A deployed Slave Miner refinery perched on an elevated crossing
+/// (`level = 4`) within 2D `SlaveMinerShortScan` of reachable valley ore
+/// (`level = 0`) must relocate down to the valley even when `correction +
+/// to_spot >= to_own`; an unreachable cliff-locked island must NOT trigger
+/// relocation; a `Travelling` Slave Miner that loses its path while still on
+/// the elevated plateau must re-scan instead of deploying atop the cliff; and
+/// a manual `Unload` deploy order on a `Travelling` Slave Miner must not be
+/// intercepted.
+#[test]
+fn refinery_perched_on_cliff_relocates_and_travelling_miner_does_not_deploy_on_cliff() {
+    // 1. Perched refinery at (12, 12) (level 4), reachable valley ore at (17, 13)
+    //    (level 0). Set scan_correction = 6 so `correction + to_spot` (6 + 1 = 7)
+    //    >= `to_own` (5): only the cliff-elevation branch in
+    //    `refinery_should_relocate` triggers relocation.
+    let mut s = cliff_and_valley_scene(&serde_json::json!({
+        "name": "perched_refinery_relocates",
+        "manager_state": 5,
+        "slave_ranges": [8, 14, 48, 6],
+        "nodes": [
+            {"state": 0, "cell": [13, 13], "limbo": true},
+        ],
+        "ore": [
+            [17, 13, 0, 0, 5],
+            [17, 14, 0, 0, 5],
+        ],
+    }));
+
+    let mut packed_up_or_converted = false;
+    for _ in 0..20 {
+        frame(&mut s);
+        if s.scene
+            .sim
+            .substrate
+            .slave_managers
+            .get(s.master)
+            .is_some_and(|m| m.state() == ManagerState::PackingUp)
+            || s.scene
+                .sim
+                .substrate
+                .slave_managers
+                .records()
+                .iter()
+                .any(|(&id, _)| {
+                    id != s.master
+                        && s.scene.sim.substrate.entities.get(id).is_some_and(|e| {
+                            e.category() == crate::map::entities::EntityCategory::Unit
+                        })
+                })
+        {
+            packed_up_or_converted = true;
+            break;
+        }
+    }
+
+    assert!(
+        packed_up_or_converted,
+        "a refinery perched on a cliff above reachable valley ore must pack up to relocate"
+    );
+
+    // 2. Travelling Slave Miner that lost its NavCom while still on the plateau
+    //    (level 4) with valley ore (level 0) in long-scan range.
+    let mut t = cliff_and_valley_scene(&serde_json::json!({
+        "name": "travelling_cliff_guard",
+        "owner": "unit",
+        "manager_state": 2,
+        "nodes": [
+            {"state": 0, "cell": [15, 15], "limbo": true},
+        ],
+        "ore": [
+            [17, 13, 0, 0, 5],
+            [17, 14, 0, 0, 5],
+        ],
+    }));
+
+    for _ in 0..11 {
+        frame(&mut t);
+    }
+
+    assert_eq!(
+        manager_state(&t),
+        ManagerState::Scanning,
+        "a Travelling Slave Miner stopped on a cliff must re-scan instead of deploying on the cliff"
+    );
+    let owner = t.scene.sim.substrate.entities.get(t.master).unwrap();
+    assert_eq!(
+        owner.category(),
+        crate::map::entities::EntityCategory::Unit,
+        "Slave Miner must remain mobile on the cliff instead of deploying there"
+    );
+
+    // 3. Unreachable cliff-locked valley (separate ZoneId via impassable cliff
+    //    wall along x = 16) must NOT trigger cliff relocation.
+    // The diagonal field is near enough for the short scan, but far enough
+    // for a spot on the wrong side of the wall to win the distance test.
+    for (correction, ore_y) in [(6, 13), (3, 19)] {
+        let mut u = cliff_and_valley_scene(&serde_json::json!({
+            "name": "unreachable_valley_no_relocate",
+            "manager_state": 5,
+            "slave_ranges": [8, 14, 48, correction],
+            "nodes": [
+                {"state": 0, "cell": [13, 13], "limbo": true},
+            ],
+            "ore": [
+                [17, ore_y, 0, 0, 5],
+            ],
+        }));
+        {
+            let grid = u.scene.sim.map.path_grid.as_mut().unwrap();
+            let grid_mut = std::sync::Arc::make_mut(grid);
+            for y in 0..grid_mut.height() {
+                grid_mut.set_blocked(16, y, true);
+            }
+            let rebuilt =
+                crate::sim::pathfinding::zone_map::ZoneGrid::following_path_grid(grid_mut);
+            assert!(
+                !rebuilt.can_reach(
+                    crate::rules::locomotor_type::MovementZone::Normal,
+                    (12, 12),
+                    crate::sim::movement::locomotor::MovementLayer::Ground,
+                    (17, ore_y),
+                    crate::sim::movement::locomotor::MovementLayer::Ground,
+                ),
+                "the wall must isolate the ore at (17,{ore_y})"
+            );
+            u.scene.sim.map.zone_grid = Some(rebuilt);
+        }
+        for _ in 0..15 {
+            frame(&mut u);
+        }
+        assert_eq!(
+            u.scene
+                .sim
+                .substrate
+                .slave_managers
+                .get(u.master)
+                .map(|manager| manager.state()),
+            Some(ManagerState::Working),
+            "refinery packed up for unreachable ore at (17,{ore_y}) with correction {correction}"
+        );
+    }
+
+    // 4. Manual deploy (`MissionType::Unload`) on a `Travelling` Slave Miner on
+    //    the plateau must NOT be hijacked back to `ManagerState::Scanning`.
+    let mut m = cliff_and_valley_scene(&serde_json::json!({
+        "name": "manual_unload_not_intercepted",
+        "owner": "unit",
+        "manager_state": 2,
+        "nodes": [
+            {"state": 0, "cell": [15, 15], "limbo": true},
+        ],
+        "ore": [
+            [17, 13, 0, 0, 5],
+            [17, 14, 0, 0, 5],
+        ],
+    }));
+    let now = m.scene.sim.session.binary_frame();
+    m.scene
+        .sim
+        .substrate
+        .mission_assign_exact(
+            m.master,
+            crate::sim::mission::MissionId::from_known(MissionType::Unload),
+            now,
+        )
+        .unwrap();
+    m.scene
+        .sim
+        .slave_manager_step(
+            m.master,
+            &m.scene.rules,
+            Some(registry()),
+            &mut crate::sim::world::FrameEffects::default(),
+        )
+        .unwrap();
+    assert_ne!(
+        m.scene
+            .sim
+            .substrate
+            .slave_managers
+            .get(m.master)
+            .map(crate::sim::slave_manager::SlaveManager::state),
+        Some(ManagerState::Scanning),
+        "a manual Unload order on a Travelling Slave Miner must not be canceled by the cliff guard"
+    );
+}
+
+/// Issue 2: On a map with cliffs, a scanning slave on the plateau (`level = 4`)
+/// must prefer reachable ore on its own elevation over closer 2D ore down in a
+/// cliff-separated valley (`level = 0`).
+#[test]
+fn slave_scanning_prefers_same_elevation_ore_over_closer_cliff_ore() {
+    let mut s = cliff_and_valley_scene(&serde_json::json!({
+        "name": "slave_same_elevation_pref",
+        "manager_state": 5,
+        "nodes": [
+            {"state": 1, "cell": [14, 13]},
+        ],
+        // Valley ore at (16, 13) is only 2 cells away in 2D (level 0), while
+        // plateau ore at (11, 13) is 3 cells away on the slave's own level 4.
+        "ore": [
+            [16, 13, 0, 0, 5],
+            [11, 13, 0, 0, 5],
+        ],
+    }));
+    let slave_id = s.slaves[&0];
+    if let Some(slave) = s.scene.sim.substrate.entities.get_mut(slave_id) {
+        slave.position.set_z_for_test(4);
+    }
+
+    let mut chosen = None;
+    for _ in 0..12 {
+        frame(&mut s);
+        if let Some(nav) = s
+            .scene
+            .sim
+            .substrate
+            .entities
+            .get(slave_id)
+            .and_then(|e| e.navigation.nav_com())
+        {
+            chosen = Some(nav);
+            break;
+        }
+    }
+
+    assert_eq!(
+        chosen,
+        Some(NavTargetRef::cell(11, 13)),
+        "scanning slave on the plateau must target same-elevation ore (11,13) over closer valley ore (16,13)"
+    );
 }

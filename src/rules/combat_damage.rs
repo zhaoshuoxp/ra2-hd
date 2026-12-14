@@ -55,6 +55,30 @@ pub struct CombatDamageDefaults {
     /// corner to, a signed int clamped to a cell Level's `-128..=127`.
     /// Default -4; 0 is Firestorm's floor.
     pub deform_lowest_level: i32,
+    /// Phobos `[CombatDamage] AutoDeath.AllowLimboed=`, constructor `yes`
+    /// (`Ext/Rules/Body.h:1027`): the type-level fallback.
+    pub auto_death_allow_limboed: bool,
+    /// Phobos `[CombatDamage] AutoDeath.TechnosExist.AllowLimboed=`, default
+    /// `no` (`Ext/Rules/Body.cpp:632`).
+    pub auto_death_technos_exist_allow_limboed: bool,
+    /// Phobos `[CombatDamage] AutoDeath.TechnosDontExist.AllowLimboed=`,
+    /// default `no` (`Ext/Rules/Body.cpp:631`).
+    pub auto_death_technos_dont_exist_allow_limboed: bool,
+    /// Phobos `[CombatDamage] AutoDeath.OnOwnerChange.IgnoreRevertOnExit=`,
+    /// default `no` (`Ext/Rules/Body.cpp:630`).
+    pub auto_death_on_owner_change_ignore_revert_on_exit: bool,
+    /// Phobos `[CombatDamage] Warhead.PreventScatter=`, default `no`
+    /// (`Ext/Rules/Body.h:553`): the global default a WarheadType without its
+    /// own Ares `PreventScatter=` inherits. `RulesExt::LoadFromINIFile` reads
+    /// it (`Ext/Rules/Body.cpp:659`); the value reaches each type through the
+    /// `AresPreventScatter_Override` hook (`src/Misc/Hooks.Ares.cpp:417`),
+    /// which replaces Ares' scatter call with `!PreventScatter`.
+    pub phobos_warhead_prevent_scatter: bool,
+    /// Phobos `[CombatDamage] MissileSpawnAttackCell=`, default `yes`
+    /// (`Ext/Rules/Body.h:887`). A spawn missile aims at the target object's
+    /// centre cell instead of the object itself; building targets keep the
+    /// object so its multi-cell footprint still decides the hit.
+    pub phobos_missile_spawn_attack_cell: bool,
     /// `RailgunDamageRadius=`: the most a Techno may sit from a railgun line
     /// and still be hit. `RulesClass::Constructor` writes 0x80
     /// (`0x00665CDE`); `ReadCombatDamage` (`0x0066BC18..0x0066BC31`) reads a
@@ -119,6 +143,18 @@ pub struct CombatDamageDefaults {
     /// constructor 1): that damage starts from the dropped Unit's current
     /// Health rather than its type's `Strength=` (`0x0074621D`).
     pub current_strength_damage: bool,
+    /// Phobos `[CombatDamage] FallingDownDamage=` (`Valueable<double>`,
+    /// default 1.0): the land ratio applied to a falling bomb's type
+    /// `Strength=`. Negative values use the current Health instead.
+    pub phobos_falling_down_damage: f64,
+    /// Phobos `[CombatDamage] FallingDownDamage.Water=`
+    /// (`Nullable<double>`): the water/beach ratio; unset falls through to
+    /// the type's land value and then this section's land value.
+    pub phobos_falling_down_damage_water: Option<f64>,
+    /// Phobos `[CombatDamage] FallingDownDamage.AllowEMP=` (`Valueable<bool>`,
+    /// default true): whether an EMP-locked bomb uses the custom ratio
+    /// instead of losing all current Health.
+    pub phobos_falling_down_allow_emp: bool,
     /// `TiberiumExplosive=` (`RulesClass+0x17E5`, ReadBool over the current
     /// value at `0x0066CE7E`; constructor false). Stock UnitClass::
     /// Death_Explosion only sums a dead local with it; Ares 1004BD90 (hook
@@ -175,7 +211,7 @@ impl CombatDamageDefaults {
         self.flame_damage = name;
     }
 
-    pub(crate) fn flame_damage(&self) -> Option<&str> {
+    pub fn flame_damage(&self) -> Option<&str> {
         self.flame_damage.as_deref()
     }
 
@@ -183,7 +219,7 @@ impl CombatDamageDefaults {
         self.flame_damage2 = name;
     }
 
-    pub(crate) fn flame_damage2(&self) -> Option<&str> {
+    pub fn flame_damage2(&self) -> Option<&str> {
         self.flame_damage2.as_deref()
     }
 
@@ -200,6 +236,26 @@ impl CombatDamageDefaults {
             deform_lowest_level: section
                 .read_int("DeformLowestLevel", DEFORM_LOWEST_LEVEL)
                 .clamp(i32::from(i8::MIN), i32::from(i8::MAX)),
+            auto_death_allow_limboed: crate::rules::phobos_switch::phobos_read(|| {
+                section.read_bool("AutoDeath.AllowLimboed", true)
+            }),
+            auto_death_technos_exist_allow_limboed: crate::rules::phobos_switch::phobos_read(
+                || section.read_bool("AutoDeath.TechnosExist.AllowLimboed", false),
+            ),
+            auto_death_technos_dont_exist_allow_limboed:
+                crate::rules::phobos_switch::phobos_read(|| {
+                    section.read_bool("AutoDeath.TechnosDontExist.AllowLimboed", false)
+                }),
+            auto_death_on_owner_change_ignore_revert_on_exit:
+                crate::rules::phobos_switch::phobos_read(|| {
+                    section.read_bool("AutoDeath.OnOwnerChange.IgnoreRevertOnExit", false)
+                }),
+            phobos_warhead_prevent_scatter: crate::rules::phobos_switch::phobos_read(|| {
+                section.read_bool("Warhead.PreventScatter", false)
+            }),
+            phobos_missile_spawn_attack_cell: crate::rules::phobos_switch::phobos_read(|| {
+                section.read_bool("MissileSpawnAttackCell", true)
+            }),
             railgun_damage_radius: section.read_int("RailgunDamageRadius", 0x80),
             ballistic_scatter: section.read_range("BallisticScatter", 0x100),
             crush: section.read_range("Crush", 0x180),
@@ -212,6 +268,15 @@ impl CombatDamageDefaults {
             drain_animation_type: None,
             falling_damage_multiplier: section.read_float("FallingDamageMultiplier", 1.0),
             current_strength_damage: section.read_bool("CurrentStrengthDamage", true),
+            phobos_falling_down_damage: crate::rules::phobos_switch::phobos_read(|| {
+                section.read_phobos_double("FallingDownDamage", 1.0)
+            }),
+            phobos_falling_down_damage_water: crate::rules::phobos_switch::phobos_read(|| {
+                section.read_phobos_nullable_double("FallingDownDamage.Water", None)
+            }),
+            phobos_falling_down_allow_emp: crate::rules::phobos_switch::phobos_read(|| {
+                section.read_bool("FallingDownDamage.AllowEMP", true)
+            }),
             tiberium_explosive: crate::rules::ares_switch::ares_way()
                 && section.read_bool("TiberiumExplosive", false),
             ivan_warhead: None,
@@ -243,6 +308,12 @@ impl Default for CombatDamageDefaults {
             collapse_chance: 100,
             terrain_deformation: false,
             deform_lowest_level: DEFORM_LOWEST_LEVEL,
+            auto_death_allow_limboed: true,
+            auto_death_technos_exist_allow_limboed: false,
+            auto_death_technos_dont_exist_allow_limboed: false,
+            auto_death_on_owner_change_ignore_revert_on_exit: false,
+            phobos_warhead_prevent_scatter: false,
+            phobos_missile_spawn_attack_cell: true,
             railgun_damage_radius: 0x80,
             ballistic_scatter: 0x100,
             crush: 0x180,
@@ -255,6 +326,9 @@ impl Default for CombatDamageDefaults {
             drain_animation_type: None,
             falling_damage_multiplier: 1.0,
             current_strength_damage: true,
+            phobos_falling_down_damage: 1.0,
+            phobos_falling_down_damage_water: None,
+            phobos_falling_down_allow_emp: true,
             tiberium_explosive: false,
             ivan_warhead: None,
             ivan_damage: 100,

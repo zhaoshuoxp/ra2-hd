@@ -46,7 +46,7 @@ fn a_railgun_shot_strikes_the_line_and_holds_its_particle_system() {
     );
 
     let mut sim = crate::sim::arena_fixture::rival_arena(rules, 0x7A11_6A00);
-    *sim.fog = FogState::new(32, 32);
+    sim.fog = FogState::new(32, 32);
     let owner = sim.interner.intern("Americans");
     sim.session.set_current_house_for_test(Some(owner));
     intern_rule_type_ids(&mut sim.interner, rules);
@@ -73,7 +73,7 @@ fn a_railgun_shot_strikes_the_line_and_holds_its_particle_system() {
         Some(rules),
     ));
     let health = |sim: &crate::sim::world::Simulation, id| {
-        sim.substrate.entities.get(id).unwrap().health.current()
+        sim.substrate.entities.health(id).unwrap().current()
     };
     let grid = path_grid_snapshot(&sim.map.path_grid).unwrap();
     let fired = (0..64).find(|_| {
@@ -191,8 +191,12 @@ fn railgun_line_damage_matches_native_hits_and_ground_stop() {
                 );
                 entity.set_owner_for_test(sim.interner.intern("Russians"));
                 entity.set_type_ref_for_test(sim.interner.intern("MTNK"));
-                entity.health.set_for_test(300);
                 sim.substrate.entities.insert(entity);
+                sim.substrate
+                    .entities
+                    .health_mut_for_test(id)
+                    .unwrap()
+                    .set_for_test(300);
                 id
             } else {
                 sim.spawn_object("MTNK", "Russians", rx, ry, 0, rules)
@@ -211,7 +215,7 @@ fn railgun_line_damage_matches_native_hits_and_ground_stop() {
             .map(|(name, &id)| {
                 (
                     name.clone(),
-                    sim.substrate.entities.get(id).unwrap().health.current(),
+                    sim.substrate.entities.health(id).unwrap().current(),
                 )
             })
             .collect();
@@ -241,7 +245,7 @@ fn railgun_line_damage_matches_native_hits_and_ground_stop() {
         let mut struck: Vec<_> = ids
             .iter()
             .filter(|(name, id)| {
-                sim.substrate.entities.get(**id).unwrap().health.current() == health[*name] - 150
+                sim.substrate.entities.health(**id).unwrap().current() == health[*name] - 150
             })
             .map(|(name, _)| name.as_str())
             .collect();
@@ -291,7 +295,7 @@ fn a_detached_railgun_never_holds_its_particle_system() {
     };
     let rules = &patched.rules;
     let mut sim = crate::sim::arena_fixture::rival_arena(rules, 0x7A11_6A01);
-    *sim.fog = FogState::new(32, 32);
+    sim.fog = FogState::new(32, 32);
     let owner = sim.interner.intern("Americans");
     sim.session.set_current_house_for_test(Some(owner));
     intern_rule_type_ids(&mut sim.interner, rules);

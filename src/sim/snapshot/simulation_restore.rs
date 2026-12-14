@@ -13,7 +13,6 @@ use crate::map::resolved_terrain::ResolvedTerrainGrid;
 use crate::sim::ares_firestorm::ares_firestorm_restore_zone_classes;
 use crate::sim::cell_rect::PlayfieldBounds;
 use crate::sim::entity_store::EntityStore;
-use crate::sim::ext_modules::restore_ext_modules;
 use crate::sim::factory_owners::validate_factory_country_references;
 use crate::sim::game_entity::validate_attached_stats_after_restore;
 use crate::sim::occupancy::OccupancyGrid;
@@ -56,7 +55,7 @@ pub(super) fn restore_object_timers_after_player_load(
 /// a pending unit delivery, a paid superweapon selection) loads only into
 /// a game Ares plays in; the player load checks it with the loading
 /// game's switch before restoring.
-pub(crate) fn validate_ares_state_for_load(
+pub fn validate_ares_state_for_load(
     entities: &EntityStore,
     super_weapons: &SuperWeapons,
     unit_deliveries: &UnitDeliveryState,
@@ -92,7 +91,7 @@ impl Simulation {
         if !reaches_fourth {
             return Ok(());
         }
-        for (&owner, house) in &*self.houses {
+        for (&owner, house) in &self.houses {
             let side = house.side_index();
             if side >= 0 && usize::try_from(side).unwrap_or(usize::MAX) >= side_count {
                 return Err(SnapshotRestoreError::InvalidHouseSide {
@@ -129,7 +128,7 @@ impl Simulation {
             check("object", object_id, "type", entity.type_ref())?;
             check("object", object_id, "owner", entity.owner())?;
         }
-        for (&key, house) in &*self.houses {
+        for (&key, house) in &self.houses {
             let object_id = u64::from(key.index());
             check("House", object_id, "key", key)?;
             check("House", object_id, "type", house.house_type_id())?;
@@ -170,17 +169,12 @@ impl Simulation {
     /// rejects any unmatched modeled native pointer, cleans only deliberate
     /// weak/derived identities, and reconstructs skipped indexes in dependency
     /// order.
-    pub(crate) fn restore_after_snapshot_load(&mut self) -> Result<(), SnapshotRestoreError> {
+    pub fn restore_after_snapshot_load(&mut self) -> Result<(), SnapshotRestoreError> {
         let retain_continuation = retains_snapshot_continuation(&self.session);
         // Wasm extension modules come back with their memory and globals;
         // no module code runs.
-        restore_ext_modules(
-            &mut self.substrate.entities,
-            &mut self.houses,
-            &mut self.trigger_runtime,
-            &mut self.ext_modules,
-        )
-        .map_err(SnapshotRestoreError::ExtModule)?;
+        self.restore_ext_modules_after_load()
+            .map_err(SnapshotRestoreError::ExtModule)?;
         for (_, entity) in self.substrate.entities.iter_sorted() {
             if !entity.seldom.type_facts.foundation().valid() {
                 return Err(SnapshotRestoreError::InvalidFoundation {
@@ -212,7 +206,14 @@ impl Simulation {
             .map_err(SnapshotRestoreError::InvalidRadiationSiteOrder)?;
         self.validate_planning_references()
             .map_err(|reason| SnapshotRestoreError::InvalidPlanningReferences { reason })?;
+        self.wake_teams().map_err(|error| {
+            log::warn!("the saved teams do not restore: {error}");
+            SnapshotRestoreError::InvalidTeamState {
+                reason: "the saved teams do not restore",
+            }
+        })?;
         self.team_script_vm
+            .definitions()
             .validate_restored_task_forces()
             .map_err(|reason| SnapshotRestoreError::InvalidTeamState { reason })?;
         if let Some(owner) = self.session.current_house()
@@ -268,14 +269,19 @@ impl Simulation {
         // UnInit's. A live infantryman with it would take the vehicle death
         // path; his corpse is an ordinary IsAlive object at Health 0.
         for (object_id, entity) in self.substrate.entities.iter_sorted() {
+            let status = self
+                .substrate
+                .entities
+                .status(object_id)
+                .unwrap_or_default();
             if entity.category() == crate::map::entities::EntityCategory::Infantry
-                && entity.death.is_dying()
-                && entity.lifecycle.object_alive()
+                && status.is_dying()
+                && status.is_object_alive()
             {
                 return Err(SnapshotRestoreError::InvalidInfantryDyingMark { object_id });
             }
         }
-        for (&owner, house) in &*self.houses {
+        for (&owner, house) in &self.houses {
             house.validate_scenario_name().map_err(|reason| {
                 SnapshotRestoreError::InvalidHouseScenarioName { owner, reason }
             })?;
@@ -357,7 +363,7 @@ impl Simulation {
                 });
             }
         }
-        if let Some(grid) = &*self.map.smudge_grid {
+        if let Some(grid) = &self.map.smudge_grid {
             for (object_id, object) in grid.objects() {
                 if object.object_alive() || !object.in_limbo() {
                     return Err(SnapshotRestoreError::InvalidSmudgeLifetime { object_id });
@@ -512,7 +518,7 @@ impl Simulation {
     /// through the dynamic terrain cells above, and its overlay identity and
     /// state byte through OverlayGrid.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn restore_map_authority_after_snapshot_load(
+    pub fn restore_map_authority_after_snapshot_load(
         &mut self,
         rules: &crate::rules::ruleset::RuleSet,
         overlay_registry: &crate::rules::overlay_types::OverlayTypeRegistry,
@@ -521,9 +527,9 @@ impl Simulation {
         self.restore_map_authority_after_load(rules, overlay_registry, prepare_terrain_assets, None)
     }
 
-    /// Player-file CellLoad4839F0 / Map no-init565190 crate resets.
-    /// Internal simulation continuations and Ares games keep their saved
-    /// crates.
+    /// Player-file load: the saved Cell Land values replace the map's, and the
+    /// saved crates stay (CellLoad4839F0 / Map no-init565190 cleared them
+    /// natively; every VERA game keeps them, as Ares does).
     pub(crate) fn restore_map_authority_after_user_load(
         &mut self,
         rules: &crate::rules::ruleset::RuleSet,
@@ -620,6 +626,9 @@ impl Simulation {
             validate_factory_country_references(&self.substrate.entities, &self.houses, rules)
                 .map_err(|reason| SnapshotRestoreError::InvalidFactoryCountry { reason })?;
         }
+        if rules.phobos() {
+            self.rebuild_phobos_stat_multipliers(rules);
+        }
         self.validate_disk_lasers_after_restore(rules)
             .map_err(
                 |(object_id, reason)| SnapshotRestoreError::InvalidDiskLaserState {
@@ -676,7 +685,7 @@ impl Simulation {
             });
         }
 
-        if let Some(saved_land) = saved_land.as_ref() {
+        if saved_land.is_some() {
             // MouseLoad restores Map+68/raw rows before LoadContent67E8CD's
             // hierarchy pass. A user file cannot invent that saved topology
             // from the Cell+4C values which CellLoad has just reset to zero.
@@ -688,13 +697,15 @@ impl Simulation {
             if !zones.is_native_load_pending() {
                 return Err(SnapshotRestoreError::NavigationAuthorityPublicationFailed);
             }
-            // Ares skips both resets, so a loaded Ares game keeps its crates:
-            // CellClass_Load_Crates (hook 0x00483BF1 -> 0x00483BFE, Ares.dll
-            // 1006ADE0) and MapClass_CTOR_NoInit_Crates (0x00565215 ->
-            // 0x0056522D, 1006AEC0).
-            if !retains_snapshot_continuation(&self.session) && !rules.ares() {
-                self.reset_crates_after_user_load(saved_land)?;
-            }
+            // Every game keeps its saved crates. Natively CellClass::Load
+            // clears a CRATE or WCRATE overlay (179, 242) and Map's no-init
+            // constructor empties all 256 crate slots, so a loaded game loses
+            // its crates and their emptied slots never regenerate (only a
+            // trigger's or a CrateBeneath= building's crate can take one).
+            // Ares skips both (CellClass_Load_Crates 0x00483BF1 -> 0x00483BFE,
+            // Ares.dll 1006ADE0; MapClass_CTOR_NoInit_Crates 0x00565215 ->
+            // 0x0056522D, 1006AEC0); VERA does so in every game, as a save
+            // bug fixed without a switch.
         }
 
         // Reproject runtime isometric replacements onto the pristine
@@ -791,6 +802,12 @@ impl Simulation {
                 .map_err(|error| SnapshotRestoreError::InvalidSavedCellLand(error.to_string()))?;
         }
 
+        // A save written before the veinhole runtime existed carries the
+        // `VEINHOLE` overlay but no monster instance. Rebuild one from the
+        // restored overlay exactly as a fresh map does; an already-saved
+        // runtime is retained through its centre index (or the linear scan).
+        crate::sim::veinhole::construct_monsters(self, rules, overlay_registry, false);
+
         // Ares 3.0 10014B70 (hook 0x483D94): a powered firestorm section's
         // Impassable class is a Recalc product the template lacks.
         if ares {
@@ -846,7 +863,7 @@ impl Simulation {
             &self.terrain_objects,
             &self.projectiles,
             &self.waves,
-            &self.team_script_vm,
+            &*self.team_script_vm,
             &self.houses,
             self.map.resolved_terrain.as_ref(),
             self.map.smudge_grid.as_ref(),
@@ -869,7 +886,7 @@ impl Simulation {
 /// dynamic queue stores and calls `InitGrowthQueues_All @ 0x00722D00` then
 /// `InitSpreadQueues_All @ 0x00722240`. Spread admission reads the ground
 /// CellClass object list, never the bridge/AltObject list.
-fn rebuild_native_tiberium_queues_after_snapshot_load(
+pub(super) fn rebuild_native_tiberium_queues_after_snapshot_load(
     playfield_bounds: Option<PlayfieldBounds>,
     playfield_size_height: Option<i32>,
     occupancy: &OccupancyGrid,

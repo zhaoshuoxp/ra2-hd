@@ -15,7 +15,7 @@ use crate::assets::asset_manager::AssetManager;
 /// The bytes of the INI `name` the game reads, `retail`, with the selected
 /// mod's additions for it, when the mod has additions for `name` and does
 /// not supply `name` itself.
-pub(crate) fn with_additions(assets: &AssetManager, name: &str, retail: &[u8]) -> Option<Vec<u8>> {
+pub fn with_additions(assets: &AssetManager, name: &str, retail: &[u8]) -> Option<Vec<u8>> {
     let dir = assets.mod_dir()?;
     let path = dir
         .join("hd_art")
@@ -92,7 +92,7 @@ fn apply(retail: &[u8], additions: &[u8]) -> (Vec<u8>, usize, Vec<String>) {
     (out, placed, missing)
 }
 
-#[cfg(test)]
+#[cfg(all(test, tests_rules_o_z))]
 mod ra2hd_art_additions_tests {
     use super::apply;
 

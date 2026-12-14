@@ -9,11 +9,7 @@ use crate::util::native_x87::{X87Chop53 as Fpu, X87Value};
 /// deterministic53-bit/chop FPU owner and conversion keeps the low dword.
 /// Consumed native controls: procedural_drawing_oracle/magnetic_wave.json and
 /// spatial_oracle/locomotor_track_residual.json.
-pub(crate) fn interpolate<const N: usize>(
-    first: [i32; N],
-    second: [i32; N],
-    t: X87Value,
-) -> [i32; N] {
+pub fn interpolate<const N: usize>(first: [i32; N], second: [i32; N], t: X87Value) -> [i32; N] {
     let other = Fpu::sub(Fpu::load_i32(1), t);
     std::array::from_fn(|axis| {
         Fpu::ftol_i64(Fpu::add(
@@ -30,13 +26,11 @@ pub(crate) fn interpolate<const N: usize>(
 /// IMUL/ADD that wrap. Ares 3.0 AbstractClass_Distance2DSquared_1/2
 /// (1005C1A0, hook 0x5F6515; 1005C240, hook 0x5F6560) square the same
 /// 32-bit differences in 64 bits and clamp the sum to `i32::MAX`, when Ares
-/// plays (`ares`, [`RuleSet::ares`]).
-///
-/// [`RuleSet::ares`]: crate::rules::ruleset::RuleSet::ares
-pub(crate) fn squared_xy_distance(from: [i32; 2], to: [i32; 2], ares: bool) -> i32 {
+/// plays or VERA's Fix Original Gameplay Bugs is on (`wide`).
+pub fn squared_xy_distance(from: [i32; 2], to: [i32; 2], wide: bool) -> i32 {
     let dx = from[0].wrapping_sub(to[0]);
     let dy = from[1].wrapping_sub(to[1]);
-    if ares {
+    if wide {
         let (dx, dy) = (i64::from(dx), i64::from(dy));
         i32::try_from(dy * dy + dx * dx).unwrap_or(i32::MAX)
     } else {
@@ -46,19 +40,19 @@ pub(crate) fn squared_xy_distance(from: [i32; 2], to: [i32; 2], ares: bool) -> i
 
 /// [`squared_xy_distance`] as nearest-candidate pickers compare it. A map the
 /// original reads (`[Map] Size` width plus height up to 512) keeps the native
-/// 32-bit result, sign-extended, with its Ares clamp. VERA's size extension
-/// reaches 1024: near a 300x300 map's corner, a 230-cell separation on both
-/// axes makes `(230·256)² * 2` pass `3 * 2³¹`, so the wrapped sum is negative
-/// and a far candidate reads as nearer. Those VERA-only maps compare the true
-/// 64-bit square instead.
-pub(crate) fn squared_xy_distance_for_map(
+/// 32-bit result, sign-extended, with its Ares clamp (`wide`). VERA's size
+/// extension reaches 1024: near a 300x300 map's corner, a 230-cell separation
+/// on both axes makes `(230·256)² * 2` pass `3 * 2³¹`, so the wrapped sum is
+/// negative and a far candidate reads as nearer. Those VERA-only maps compare
+/// the true 64-bit square instead.
+pub fn squared_xy_distance_for_map(
     from: [i32; 2],
     to: [i32; 2],
-    ares: bool,
+    wide: bool,
     vera_only_map: bool,
 ) -> i64 {
     if !vera_only_map {
-        return i64::from(squared_xy_distance(from, to, ares));
+        return i64::from(squared_xy_distance(from, to, wide));
     }
     squared_xy_leptons_for_map(from, to, true)
 }
@@ -75,7 +69,7 @@ pub(crate) fn squared_xy_distance_for_map(
 /// `0x5F6560` orders must come through here: FireAt's launch distance
 /// (`0x006FE4F6`), the Sonic-wave wobble (`0x0062FC14`), the rocket pitch
 /// (`0x00662AA2`/`0x00662CBF`) and the magnetic wave constructor (`75EA59`).
-pub(crate) fn squared_xy_leptons_for_map(from: [i32; 2], to: [i32; 2], vera_only_map: bool) -> i64 {
+pub fn squared_xy_leptons_for_map(from: [i32; 2], to: [i32; 2], vera_only_map: bool) -> i64 {
     if !vera_only_map {
         let dx = from[0].wrapping_sub(to[0]);
         let dy = from[1].wrapping_sub(to[1]);
@@ -89,11 +83,7 @@ pub(crate) fn squared_xy_leptons_for_map(from: [i32; 2], to: [i32; 2], vera_only
 /// [`squared_xy_leptons_for_map`] with the Z term (`(dz² + dy²) + dx²`), for
 /// kernels such as the Sonic-wave wobble (`0x0062FC14`) that square all three
 /// axes. The native arm keeps the 32-bit wrap.
-pub(crate) fn squared_xyz_leptons_for_map(
-    from: [i32; 3],
-    to: [i32; 3],
-    vera_only_map: bool,
-) -> i64 {
+pub fn squared_xyz_leptons_for_map(from: [i32; 3], to: [i32; 3], vera_only_map: bool) -> i64 {
     if !vera_only_map {
         let dx = from[0].wrapping_sub(to[0]);
         let dy = from[1].wrapping_sub(to[1]);

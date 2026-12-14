@@ -224,7 +224,7 @@ fn factory_rally_cell(
         bounds,
         size,
         session.binary_frame(),
-        rules.npatch_fixes(),
+        rules.refuses_naval_rally_on_land(),
         &RallyCellClick {
             clicked: (clicked.0 as i16, clicked.1 as i16),
             location: crate::sim::movement::ground_pose::position_world_coord(&entity.position),
@@ -290,7 +290,7 @@ impl Simulation {
             &mut self.local_commands,
             &self.dispatch_reserved_slots,
             &mut self.frame_command_admissions,
-            *self.replaying_recorded_commands,
+            self.replaying_recorded_commands,
             id,
             rules,
         )
@@ -548,7 +548,7 @@ mod tests {
             let mut sim = Simulation::new();
             let owner = sim.interner.intern("Local");
             let type_ref = sim.interner.intern("FACTORY");
-            let mut actor = GameEntity::new_at_frame_zero_for_test(
+            let (mut actor, mut hot) = GameEntity::new_at_frame_zero_for_test(
                 1,
                 5,
                 5,
@@ -562,16 +562,18 @@ mod tests {
                 5,
                 false,
             );
-            actor.lifecycle.set_in_limbo_for_test(false);
             actor.position.set_sub_x_for_test(SimFixed::from_num(64));
             actor.position.set_sub_y_for_test(SimFixed::from_num(64));
             actor.set_archive_target(Some(TargetKind::Cell(6, 5)));
-            sim.substrate.entities.insert(actor);
-            *sim.map.resolved_terrain = Some(terrain);
-            *sim.map.zone_grid = Some(zones.into());
-            *sim.substrate.raw_cell_occupation = raw;
-            *sim.playfield_bounds = Some(bounds());
-            *sim.playfield_size_height = Some(8);
+            hot.status_mut_for_test()
+                .lifecycle_mut_for_test()
+                .set_in_limbo_for_test(false);
+            sim.substrate.entities.insert_pair((actor, hot));
+            sim.map.resolved_terrain = Some(terrain);
+            sim.map.zone_grid = Some(zones.into());
+            sim.substrate.raw_cell_occupation = raw;
+            sim.playfield_bounds = Some(bounds());
+            sim.playfield_size_height = Some(8);
             sim.session.set_binary_frame_for_test(100);
             let rng = sim.scenario_rng.state();
             let prepared = factory_rally_cell_input(

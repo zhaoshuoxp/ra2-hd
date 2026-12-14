@@ -41,9 +41,9 @@ fn stream<'a>(corpus: &'a Value, state: &Value, name: &str) -> &'a str {
 }
 
 fn restore_rng(sim: &mut Simulation, corpus: &Value, state: &Value) {
-    *sim.main_rng = SimRng::from_native_state_hex_for_test(stream(corpus, state, "main"));
-    *sim.scenario_rng = SimRng::from_native_state_hex_for_test(stream(corpus, state, "scenario"));
-    *sim.mapgen_rng = SimRng::from_native_state_hex_for_test(stream(corpus, state, "mapgen"));
+    sim.main_rng = SimRng::from_native_state_hex_for_test(stream(corpus, state, "main"));
+    sim.scenario_rng = SimRng::from_native_state_hex_for_test(stream(corpus, state, "scenario"));
+    sim.mapgen_rng = SimRng::from_native_state_hex_for_test(stream(corpus, state, "mapgen"));
 }
 
 fn assert_rng(sim: &Simulation, corpus: &Value, state: &Value, label: &str) {
@@ -88,7 +88,7 @@ impl Scene {
         intern_rule_type_ids(&mut sim.interner, &rules);
         resolve_type_handles(&mut sim.interner, &mut sim.rule_handles, &rules);
         let bounds = &control["input"]["map"]["coordinate_bounds"];
-        *sim.playfield_bounds = Some(
+        sim.playfield_bounds = Some(
             crate::map::playfield::PlayfieldBounds::from_normalized_local_size(
                 int(&control["input"]["map"]["size"][0]),
                 int(&bounds[0]),
@@ -130,7 +130,7 @@ impl Scene {
             visibility.mark_visible(x, y);
         }
         sim.fog.by_owner_mut_for_test().insert(owner, visibility);
-        *sim.native_unique_ids = Some(NativeUniqueIdCursor::test_at_current_value(3));
+        sim.native_unique_ids = Some(NativeUniqueIdCursor::test_at_current_value(3));
         let wall_type = sim.interner.get("GAWALL").unwrap();
         Some(Self {
             sim,
@@ -305,8 +305,14 @@ impl Scene {
                 ],
                 "{label}: Location"
             );
+            let core = self
+                .sim
+                .substrate
+                .entities
+                .core_of(entity.stable_id())
+                .unwrap();
             assert_eq!(
-                entity.health.current(),
+                core.health().current(),
                 int(&native["health"]),
                 "{label}: health"
             );
@@ -314,22 +320,29 @@ impl Scene {
                 entity.building_power_health_sample(),
                 Some(int(&native["sampled_health"]))
             );
+            let status = core.status();
             assert_eq!(
-                u8::from(entity.lifecycle.object_alive()),
+                u8::from(status.is_object_alive()),
                 int(&native["alive"]) as u8
             );
             assert_eq!(
-                u8::from(entity.lifecycle.in_limbo()),
+                u8::from(status.in_limbo()),
                 int(&native["limbo"]) as u8
             );
             assert_eq!(
-                u8::from(entity.lifecycle.cell_marked()),
+                u8::from(status.cell_marked()),
                 int(&native["marked"]) as u8
             );
+            let passive = self
+                .sim
+                .substrate
+                .entities
+                .passive_scan(entity.stable_id())
+                .unwrap();
             assert_eq!(
                 [
-                    entity.passive_scan.timer().start_frame() as i32,
-                    entity.passive_scan.timer().duration() as i32
+                    passive.timer().start_frame() as i32,
+                    passive.timer().duration() as i32
                 ],
                 [
                     int(&native["passive_scan_timer"][0]),
@@ -590,10 +603,10 @@ fn wall_unlimbo_keeps_exact_overlay_request_and_constructor_building_location() 
     assert_eq!(overlay.world, [requested.x, requested.y, requested.z]);
     assert_eq!(overlay.cell, origin);
     assert!(overlay.queued && !overlay.alive && overlay.limbo);
-    let building = scene.sim.entities().get(id).unwrap();
+    let (building, status) = scene.sim.entities().get_with_status(id).unwrap();
     assert_eq!(
         crate::sim::movement::ground_pose::position_world_coord(&building.position),
         DriveCoord { x: 0, y: 0, z: 0 }
     );
-    assert!(!building.lifecycle.object_alive() && building.lifecycle.in_limbo());
+    assert!(!status.is_object_alive() && status.in_limbo());
 }

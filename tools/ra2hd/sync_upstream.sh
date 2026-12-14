@@ -28,8 +28,8 @@ runs="${RA2HD_RUNS:-$HOME/RA2HD/phase1/work/runs.noindex/sync}"
 # Tests of the files the fork changes (tools/ra2hd/README.md, "Topics").
 tests="sprite_atlas picture_atlas hd_terrain overlay_atlas bridge_atlas hd_art asset_manager
   options_profile upscale_pass redraw_gate frame_pacer architecture_guards ra2hd_app display_scale
-  hd_ui hd_text shell_surface_present text_engine bit_font ra2hd_fitted_tests hd_menu_scene ra2hd_loading_bezel ra2hd_wide_category_tests ra2hd_shell_art ra2hd_result_banner ra2hd_text_tests
-  ra2hd_theater_pictures ra2hd_cameo_names sidebar_smoothing ra2hd_edition_page"
+  hd_ui hd_text shell_surface_present text_engine bit_font hd_menu_scene ra2hd sidebar_smoothing
+  edge_smooth trainer hd_switch building_voxel main_menu_dialogs::options"
 
 check() {
   local stamp out
@@ -42,7 +42,8 @@ check() {
   # A failure here may be upstream's own: run the failing test on a clean
   # `upstream/main` worktree before blaming the fork (README, "Checks").
   # shellcheck disable=SC2086
-  python3 -m tools.cargo_run -- test --lib -- $tests > "$out/tests.log" 2>&1 \
+  # The fork's tests are in many crates since v0.5.0.
+  python3 -m tools.cargo_run -- test --workspace --lib --no-fail-fast -- $tests > "$out/tests.log" 2>&1 \
     || echo "fork tests: FAILURES, see $out/tests.log" >&2
   grep -E '^test result|FAILED$' "$out/tests.log" || true
   echo "== fidelity: dense scene to frame 3100, HD mod and none"

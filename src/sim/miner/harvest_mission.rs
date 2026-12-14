@@ -30,22 +30,22 @@ use super::miner_system::{
 
 /// One Unit Mission_Harvest73E5E0 call. Timer admission and its epilogue
 /// belong to the common dispatcher, not this handler.
-pub(crate) fn mission_harvest(
+pub fn mission_harvest(
     sim: &mut Simulation,
     rules: &RuleSet,
     overlay_registry: Option<&OverlayTypeRegistry>,
     id: u64,
     frame_effects: &mut FrameEffects<'_>,
 ) -> Result<Option<i32>, TiberiumImageError> {
-    let Some(entity) = sim.substrate.entities.get(id) else {
+    let Some((entity, status)) = sim.substrate.entities.get_with_status(id) else {
         return Ok(None);
     };
-    if entity.death.is_dying() {
+    if status.is_dying() {
         return Ok(None);
     }
     // The slave-master arm precedes the real-harvester gate in original
     //73E5E9..73E62F. A Slave Miner component is only an order marker.
-    let slave_master = entity.slave_manager().is_some()
+    let slave_master = sim.substrate.slave_managers.get(id).is_some()
         && sim
             .object_type(entity.type_ref(), rules)
             .is_some_and(|object| object.resource_destination && object.resource_gatherer);
@@ -59,10 +59,11 @@ pub(crate) fn mission_harvest(
             crate::sim::mission::MissionType::Harvest,
         )));
     }
-    if !entity.is_harvester() {
+    if !entity.is_harvester(sim.miner(id)) {
         return Ok(Some(450));
     }
-    let Some(mut snap) = build_miner_snapshot(&sim.substrate.entities, id) else {
+    let Some(mut snap) = build_miner_snapshot(&sim.substrate.entities, &sim.substrate.miners, id)
+    else {
         return Ok(None);
     };
     let result = harvest_mission_step(sim, rules, overlay_registry, &mut snap, frame_effects);
@@ -87,9 +88,9 @@ fn harvest_mission_step(
     // decoded from the entity's handler state — pins the cursor round-trip the
     // substate-authority flip relies on.
     #[cfg(debug_assertions)]
-    if let Some(entity) = sim.substrate.entities.get(snap.entity_id) {
+    if let Some(mission) = sim.substrate.entities.mission(snap.entity_id) {
         debug_assert_eq!(
-            MinerState::from_cursor(entity.mission.handler_state())
+            MinerState::from_cursor(mission.handler_state())
                 .unwrap_or(MinerState::SearchOre),
             snap.state,
             "Harvest dispatch entry: entity {} working cursor must equal the \
@@ -118,7 +119,7 @@ fn harvest_mission_step(
             &sim.house_alliances,
             &mut sim.lifecycle_test_events,
             &mut sim.sound_events,
-            &sim.team_script_vm,
+            &*sim.team_script_vm,
             &mut sim.houses,
             &mut sim.map,
             &mut sim.dirty_cells,
@@ -165,8 +166,8 @@ fn harvest_mission_step(
             snap.miner.cargo.len(),
             sim.substrate
                 .entities
-                .get(snap.entity_id)
-                .map_or(0, |entity| entity.native_stage().value()),
+                .stage(snap.entity_id)
+                .map_or(0, |stage| stage.value()),
         );
     }
     Ok(())

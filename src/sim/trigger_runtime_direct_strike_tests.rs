@@ -178,12 +178,12 @@ fn chemical_strike_uses_existing_fire_impact_and_retirement() {
     let (rules, mut sim, _) = world_with(rules(true), 64, &[]);
     let victim = place(&mut sim, &rules, "Carrier", (40, 40), 0, false, false);
     waypoint(&mut sim, (40, 40));
-    let health = sim.entities().get(victim).unwrap().health.current();
+    let health = sim.entities().health(victim).unwrap().current();
     assert!(run(&mut sim, &rules, 96));
     for _ in 0..4 {
         sim.advance_tick(&[], Some(&rules), None, None, 33);
     }
-    assert!(sim.entities().get(victim).unwrap().health.current() < health);
+    assert!(sim.entities().health(victim).unwrap().current() < health);
     assert_eq!(sim.projectiles.iter().count(), 0);
 }
 
@@ -250,7 +250,7 @@ fn direct_strikes_reject_missing_safe_prerequisites() {
     for kind in [96, 109] {
         assert!(!run(&mut sim, &rules, kind));
     }
-    *sim.map.resolved_terrain = terrain;
+    sim.map.resolved_terrain = terrain;
     waypoint(&mut sim, (40, 40));
     let missing = RuleSet::from_ini(&IniFile::from_str("")).unwrap();
     assert!(!run(&mut sim, &missing, 96));

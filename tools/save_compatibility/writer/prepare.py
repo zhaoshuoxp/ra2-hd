@@ -58,21 +58,56 @@ def main():
     commits["4a3b3ab311f85f5cdc54ee5e3cdfa43c3faec370"] = "ra2-ai-4a3b3ab31"
     commits["4ffbf189b55017629b34a8c32742af64d07e556e"] = "main-4ffbf189b5"
     commits["a91ae1cbb381febe433f19600ac114890b2dd4c1"] = "main-a91ae1cbb3"
+    commits["9b32d6cbd2468b73e61a88d87ec400cd0874d30a"] = "main-9b32d6cbd2"
+    commits["f5624a8bac8ca42a18214349cc8eebcd8b925856"] = "main-f5624a8ba"
+    commits["2fa56e65bf4c326eaf4edca735c5bf4587a7028f"] = "main-2fa56e65b"
+    commits["ccccbcf1d3f08fb2113e16feb81e25d2de94d451"] = "main-ccccbcf1d"
+    commits["26715e34eadf4c5208c984889543874c96f15e32"] = "main-26715e34e"
+    commits["05756bb86518e32593226bae5eed36f3e841c4eb"] = "bot-seats-05756bb86"
+    commits["c6e403ccd7272aac5c3c93f7dd0407f3fa4a9d4f"] = "phobos-shields-c6e403ccd"
+    commits["0e5acfe8e393bc43b8098d1cb69963083f4a1adc"] = "phobos-ore-spawners-0e5acfe8e"
+    commits["b6e9c163db0a0e254b301c56b4de178c8296e827"] = "phobos-pip-scale-b6e9c163d"
+    commits["5b310138ac15a89a1841ca019b0e3934ced2bad3"] = "per-factory-5b310138a"
+    commits["868d0ea9193e6ac095cb89d6cf255b94ee289d4c"] = "phobos-falling-damage-868d0ea91"
+    commits["b60ed8ef487098469234f737dffa6ae9a64f5741"] = "phobos-ore-gathering-b60ed8ef4"
+    commits["5cf991de3defbe7d1b044cb4a9b4f3ba054b7b0f"] = "phobos-alternate-flh-ports-5cf991de3"
+    commits["b4bac9ef9e203d66c18a6b55a119fcdbc47f9b76"] = "phobos-crate-improvements-b4bac9ef9"
+    commits["524eb5206f8e22119b46f7cae2c575ccb2e922df"] = "phobos-heal-base-no-scatter"
+    commits["601c371f9b2690edf39364b9c5906c8cb32f7783"] = "phobos-missing-cameo"
+    commits["abb143b0eacd0fcdc8afca3bdf48a37aef444962"] = "phobos-veinhole-weeds"
+    commits["88e5cda1c89a80155f65316f4fe5634d397c0443"] = "phobos-timer-blink-color"
+    commits["a169875fd61b8ae58295fb6194693fedda55ad70"] = "phobos-keep-target-on-move"
+    commits["8f313e2d829facfa02bb6fb99dbb946a14a7e34f"] = "phobos-destroy-anim"
+    commits["cf04c93238a51211b8dfc7991406614a9ca56a16"] = "phobos-prone-speed-land-only"
+    commits["433b2604b0bdf5c4e769587788ffce8db3bafd82"] = "phobos-prone-speed-and-keep-target"
+    commits["6a94808c228ed8e9f5e6a5c9d36f4ec6d9ead7e9"] = "phobos-deploy-direction"
+    commits["07d5f2ed83210f5a6a592d3b29e231a3cafb4f1b"] = "astar-corridor"
+    commits["15140f9f7f9ac6f12eab53d4154651412b1dfdb9"] = "move-together"
+    commits["529628ff6f3fb287a840f37f1be318982098d177"] = "adaptive-commander"
+    commits["c6f9726e24ae701799f8244c9570873929017c8e"] = "classified-cameos"
     tag = commits.get(git("rev-parse", "HEAD"))
     if not tag or git("branch", "--show-current") or git("status", "--porcelain", "-uno"):
         raise SystemExit("Run in a clean, detached checkout of a listed fixture revision.")
 
     staged = ROOT / "target" / "save-fixture-writer"
     staged.mkdir(parents=True, exist_ok=True)
-    helpers = (ROOT / "src/app/loading/init_helpers.rs").read_text(encoding="utf-8")
-    begin = helpers.index("pub(crate) fn bind_rules_art_metadata(")
-    end = helpers.index("/// Palette variants", helpers.index("pub(crate) fn bind_rules_asset_closure("))
-    imports = (
-        "use vera20k_core::assets::asset_manager::AssetManager;\n"
-        "use vera20k_core::rules::{ini_parser::IniFile, ruleset::RuleSet,"
-        "effect_asset_catalog::tolerant_anim_class_roots};\n"
-    )
-    (staged / "bindings.rs").write_text(imports + helpers[begin:end], encoding="utf-8")
+    if (ROOT / "src/rules/asset_binding.rs").is_file():
+        (staged / "bindings.rs").write_text(
+            "pub(crate) use vera20k_core::rules::asset_binding::{\n"
+            "    bind_rules_art_metadata, bind_rules_asset_closure,\n"
+            "};\n",
+            encoding="utf-8",
+        )
+    else:
+        helpers = (ROOT / "src/app/loading/init_helpers.rs").read_text(encoding="utf-8")
+        begin = helpers.index("pub(crate) fn bind_rules_art_metadata(")
+        end = helpers.index("/// Palette variants", helpers.index("pub(crate) fn bind_rules_asset_closure("))
+        imports = (
+            "use vera20k_core::assets::asset_manager::AssetManager;\n"
+            "use vera20k_core::rules::{ini_parser::IniFile, ruleset::RuleSet,"
+            "effect_asset_catalog::tolerant_anim_class_roots};\n"
+        )
+        (staged / "bindings.rs").write_text(imports + helpers[begin:end], encoding="utf-8")
     (staged / "scenario.rs").write_bytes((HERE / "scenario.rs").read_bytes())
     assets = staged / "assets"
     assets.mkdir(exist_ok=True)
@@ -127,3 +162,5 @@ fn write_commander(path: &std::path::Path) {
 
 if __name__ == "__main__":
     main()
+
+

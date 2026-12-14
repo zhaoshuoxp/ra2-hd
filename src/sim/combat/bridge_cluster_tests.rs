@@ -77,8 +77,8 @@ fn world(rules: &RuleSet, input: &Value) -> Simulation {
     intern_rule_type_ids(&mut sim.interner, rules);
     sim.resolve_type_handles(rules);
     sim.install_resolved_terrain_for_new_map(terrain);
-    *sim.map.bridge_state = Some(bridges);
-    *sim.map.overlay_grid = Some(overlays);
+    sim.map.bridge_state = Some(bridges);
+    sim.map.overlay_grid = Some(overlays);
     sim.session
         .set_no_damage_for_test(input["no_damage"].as_bool().unwrap());
     sim
@@ -203,27 +203,24 @@ fn nested_death_bridge_continuation_finishes_before_parent_area_returns() {
             // Both objects are in the deck list at the identical coordinate,
             // so OUTER's zero-spread death blast includes only the live INNER.
             {
-                let actor = sim.substrate.entities.get_mut(id).unwrap();
+                let (actor, status) = sim
+                    .substrate
+                    .entities
+                    .get_mut_with_status_for_test(id)
+                    .unwrap();
                 actor.position.put_location(DriveCoord {
                     x: 2688,
                     y: 5248,
                     z: 624,
                 });
                 actor.position.set_z_for_test(6);
-                actor.set_on_bridge(true);
+                status.set_on_bridge_for_test(true);
             }
             sim.reveal_entity_with_rules(id, &rules);
-            assert!(
-                sim.substrate
-                    .entities
-                    .get(id)
-                    .unwrap()
-                    .lifecycle
-                    .cell_marked()
-            );
+            assert!(sim.substrate.entities.status(id).unwrap().cell_marked());
             units.push(id);
         }
-        *sim.scenario_rng = SimRng::new(native["seed"].as_u64().unwrap());
+        sim.scenario_rng = SimRng::new(native["seed"].as_u64().unwrap());
         sim.dirty_cells.clear_tactical_for_test();
         let warhead = sim.interner.intern("WH");
         let hit = EntityDamageEvent::area(units[0], 100, 0, RAD_NO_ATTACKER, None, warhead);

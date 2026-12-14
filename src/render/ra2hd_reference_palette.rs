@@ -17,7 +17,7 @@ const REFERENCE_SHA256: &str = "ed785e62eed291480f3198dd44f6b656ebe3a9b75e9f6419
 static PALETTE: OnceLock<Vec<u8>> = OnceLock::new();
 
 /// Keep the game's `unittem.pal` when it is the pack's reference palette.
-pub(crate) fn remember(assets: &AssetManager) {
+pub fn remember(assets: &AssetManager) {
     if PALETTE.get().is_some() {
         return;
     }
@@ -34,6 +34,6 @@ pub(crate) fn remember(assets: &AssetManager) {
 }
 
 /// The reference palette kept by [`remember`].
-pub(crate) fn bytes() -> Option<Vec<u8>> {
+pub fn bytes() -> Option<Vec<u8>> {
     PALETTE.get().cloned()
 }

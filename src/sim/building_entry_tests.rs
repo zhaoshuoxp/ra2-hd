@@ -9,15 +9,11 @@ use serde_json::{Value, json};
 use super::*;
 use crate::map::entities::EntityCategory;
 use crate::rules::ini_parser::IniFile;
-use crate::rules::team_ai_ini::TeamAiDefinitionSource;
 use crate::sim::docking::bunker_install::BunkerState;
 use crate::sim::docking::bunker_link::BunkerLink;
 use crate::sim::house_state::HouseState;
 use crate::sim::passenger::PassengerRole;
 use crate::sim::pathfinding::PathGrid;
-use crate::sim::team_script_vm::TeamScriptAction;
-use crate::sim::team_script_vm::TeamScriptDefinition;
-use crate::sim::team_script_vm::team_can_add;
 use crate::sim::world::house_bunkers;
 use crate::sim::world::house_occupiables;
 
@@ -219,28 +215,6 @@ fn run_until(
         sim.advance_tick(&commands, Some(rules), Some(grid), None, 33);
     }
     done(sim)
-}
-
-/// A team running script action `action_id` (a seek), then 49, of
-/// `members`.
-fn seek_team(sim: &mut Simulation, action_id: i32, members: Vec<u64>) -> u64 {
-    let script = sim.interner.intern(&format!("SEEK {action_id}"));
-    sim.team_script_vm.register_script(TeamScriptDefinition {
-        id: script,
-        source: TeamAiDefinitionSource::FixedAimd,
-        actions: vec![
-            TeamScriptAction {
-                action_id,
-                argument: 0,
-            },
-            TeamScriptAction {
-                action_id: 49,
-                argument: 0,
-            },
-        ],
-    });
-    let owner = sim.interner.intern("YuriCountry");
-    sim.team_script_vm.create_team(owner, script, members, 0)
 }
 
 fn garrison_seek(sim: &mut Simulation, rules: &RuleSet, id: u64) -> bool {
@@ -586,10 +560,10 @@ fn the_nearest_own_reactor_with_room_takes_the_foot() {
 
     assert!(seek(&mut sim, &rules, foot));
 
-    let entity = sim.substrate.entities.get(foot).unwrap();
+    let (entity, hot) = sim.substrate.entities.get_with_hot(foot).unwrap();
     assert!(entity.seldom.building_entry.should_enter_absorber());
     assert_eq!(
-        entity.mission.queued(),
+        hot.mission().queued(),
         MissionId::from_known(MissionType::Enter)
     );
     assert_eq!(
@@ -614,7 +588,11 @@ fn of_equidistant_absorbers_the_later_built_takes_the_foot() {
         let reactors =
             cells.map(|(rx, ry)| spawn(&mut sim, &rules, "UABSORB", "YuriCountry", rx, ry));
         let coords = |id| {
-            let coords = object_get_coords(entity(&sim, id), sim.map.resolved_terrain.as_ref());
+            let coords = object_get_coords(
+                entity(&sim, id),
+                sim.substrate.entities.on_bridge(id),
+                sim.map.resolved_terrain.as_ref(),
+            );
             [coords.x, coords.y, coords.z]
         };
         let [first, later] =
@@ -668,7 +646,12 @@ fn the_latches_are_saved_and_hashed() {
             .should_enter_nearest_occupiable()
     );
     let latched = restored.state_hash();
-    set_should_enter_absorber_for_test(restored.substrate.entities.get_mut(foot).unwrap(), false);
+    restored
+        .substrate
+        .entities
+        .get_mut(foot)
+        .unwrap()
+        .set_should_enter_absorber_for_test(false);
     let absorber_cleared = restored.state_hash();
     assert_ne!(absorber_cleared, latched);
     set_should_enter_occupiable_for_test(
@@ -682,115 +665,6 @@ fn the_latches_are_saved_and_hashed() {
         false,
     );
     assert_ne!(restored.state_hash(), house_garrison_cleared);
-}
-
-/// Script action 62 (`0x006E9E83`) through the team pass: the member a
-/// reactor takes leaves the team, the one none takes stays, and the action
-/// is finished.
-#[test]
-fn script_action_62_sends_the_members_a_reactor_takes() {
-    let rules = rules();
-    let (mut sim, _) = arena(&rules);
-    let _reactor = spawn(&mut sim, &rules, "YAPOWR", "YuriCountry", 18, 10);
-    let infantry = spawn(&mut sim, &rules, "INIT", "YuriCountry", 10, 10);
-    let tank = spawn(&mut sim, &rules, "LTNK", "YuriCountry", 10, 12);
-    let team = seek_team(&mut sim, 62, vec![infantry, tank]);
-
-    sim.run_team_ai_pass(&rules, None, &mut FrameEffects::default());
-
-    let state = sim.team_script_vm.team(team).unwrap();
-    assert_eq!(state.members().collect::<Vec<_>>(), [tank]);
-    assert!(state.advance_pending());
-    assert_eq!(sim.team_script_vm.team_for_member(infantry), None);
-    let entity = sim.substrate.entities.get(infantry).unwrap();
-    assert!(entity.seldom.building_entry.seeking());
-    assert_eq!(
-        entity.mission.queued(),
-        MissionId::from_known(MissionType::Enter)
-    );
-    assert!(
-        !sim.substrate
-            .entities
-            .get(tank)
-            .unwrap()
-            .seldom
-            .building_entry
-            .seeking()
-    );
-}
-
-/// `TeamClass::Can_Add` refuses a Foot seeking a building's entry
-/// (`Is_Seeking_Building_Entry`, `0x006EA79B`).
-#[test]
-fn a_seeking_foot_is_not_recruited() {
-    let rules = rules();
-    let (mut sim, _) = arena(&rules);
-    let infantry = spawn(&mut sim, &rules, "INIT", "YuriCountry", 10, 10);
-    let team = seek_team(&mut sim, 62, Vec::new());
-    assert_eq!(
-        team_can_add(
-            sim.object_placement_scope_depth(),
-            &sim.substrate.entities,
-            &sim.interner,
-            &sim.team_script_vm,
-            team,
-            infantry,
-            true,
-            &rules
-        ),
-        Some(0)
-    );
-
-    set_should_enter_absorber_for_test(sim.substrate.entities.get_mut(infantry).unwrap(), true);
-
-    assert_eq!(
-        team_can_add(
-            sim.object_placement_scope_depth(),
-            &sim.substrate.entities,
-            &sim.interner,
-            &sim.team_script_vm,
-            team,
-            infantry,
-            true,
-            &rules
-        ),
-        None
-    );
-}
-
-/// Original RA2's Can_Add (game.exe `0x006B8DC0`) has no
-/// Is_Seeking_Building_Entry test: the seeking Foot is recruited.
-#[test]
-fn ra2_recruits_a_seeking_foot() {
-    let mut rules = rules();
-    rules.set_ra2_for_test(true);
-    let (mut sim, _) = arena(&rules);
-    let infantry = spawn(&mut sim, &rules, "INIT", "YuriCountry", 10, 10);
-    let team = seek_team(&mut sim, 62, Vec::new());
-    set_should_enter_absorber_for_test(sim.substrate.entities.get_mut(infantry).unwrap(), true);
-    assert!(
-        sim.substrate
-            .entities
-            .get(infantry)
-            .unwrap()
-            .seldom
-            .building_entry
-            .seeking()
-    );
-
-    assert_eq!(
-        team_can_add(
-            sim.object_placement_scope_depth(),
-            &sim.substrate.entities,
-            &sim.interner,
-            &sim.team_script_vm,
-            team,
-            infantry,
-            true,
-            &rules
-        ),
-        Some(0)
-    );
 }
 
 /// Mission_Unload pops the cargo head before scanning; when all eight
@@ -866,6 +740,7 @@ fn a_blocked_bio_reactor_restores_and_retries_its_cargo_head() {
     );
     let foot_coords = crate::sim::movement::ground_pose::object_get_coords(
         entity(&sim, passenger),
+        sim.substrate.entities.on_bridge(passenger),
         sim.map.resolved_terrain.as_ref(),
     );
     let (foot_rx, foot_ry, foot_sub_x, foot_sub_y, _) = crate::sim::anim_class::AnimWorldCoord {
@@ -935,7 +810,7 @@ fn a_blocked_bio_reactor_restores_and_retries_its_cargo_head() {
     }
 
     let held = serde_json::to_value(entity(&sim, reactor).passenger_role().cargo()).unwrap();
-    let health = entity(&sim, passenger).health.current();
+    let health = sim.substrate.entities.health(passenger).unwrap().current();
     let mut expected_rng = sim.scenario_rng.clone();
     expected_rng.next_range_u32_inclusive(0, 2);
     let rate_only_state = expected_rng.logical_state();
@@ -956,8 +831,11 @@ fn a_blocked_bio_reactor_restores_and_retries_its_cargo_head() {
             .inside_transport_id(),
         Some(reactor)
     );
-    assert!(entity(&sim, passenger).lifecycle.in_limbo());
-    assert_eq!(entity(&sim, passenger).health.current(), health);
+    assert!(sim.substrate.entities.in_limbo(passenger));
+    assert_eq!(
+        sim.substrate.entities.health(passenger).unwrap().current(),
+        health
+    );
     assert_eq!(sim.scenario_rng.logical_state(), rate_only_state);
     assert!(!sim.sound_events.iter().any(|event| matches!(
         event,
@@ -968,7 +846,11 @@ fn a_blocked_bio_reactor_restores_and_retries_its_cargo_head() {
     // The scan starts behind the facing; a foundation cell refuses the Foot
     // (its NavCom went with its entry, `0x004DF0D0`), so the first exit is
     // the first octant off the foundation.
-    let facing = entity(&sim, reactor).body_facing_current(sim.session.binary_frame());
+    let facing = sim
+        .substrate
+        .entities
+        .body_facing_current(reactor, sim.session.binary_frame())
+        .unwrap();
     let start = usize::from(crate::util::direction_tables::dir_from_facing16(
         facing.wrapping_add(0x7FFF),
     ));
@@ -1022,11 +904,12 @@ fn a_blocked_bio_reactor_restores_and_retries_its_cargo_head() {
             .unwrap()
             .is_empty()
     );
-    assert!(!entity(&sim, passenger).lifecycle.in_limbo());
-    assert!(entity(&sim, passenger).lifecycle.cell_marked());
+    assert!(!sim.substrate.entities.in_limbo(passenger));
+    assert!(sim.substrate.entities.status(passenger).unwrap().cell_marked());
     assert_eq!(sim.scenario_rng.logical_state(), successful_state);
     let building_coords = crate::sim::movement::ground_pose::object_get_coords(
         entity(&sim, reactor),
+        sim.substrate.entities.on_bridge(reactor),
         sim.map.resolved_terrain.as_ref(),
     );
     let (building_rx, building_ry, building_sub_x, building_sub_y, _) =
@@ -1086,9 +969,8 @@ fn a_bio_reactor_unlimbo_failure_keeps_the_placement_draw_and_restores_cargo() {
     let owner = entity(&sim, reactor).owner();
     sim.substrate
         .entities
-        .get_mut(reactor)
+        .body_facing_mut_for_test(reactor)
         .unwrap()
-        .body_facing
         .set(0, sim.session.binary_frame());
 
     // The first strict pair is north: Location (16,10), exit (16,9),
@@ -1115,12 +997,12 @@ fn a_bio_reactor_unlimbo_failure_keeps_the_placement_draw_and_restores_cargo() {
 
     let cargo_before =
         serde_json::to_value(entity(&sim, reactor).passenger_role().cargo()).unwrap();
-    let health_before = entity(&sim, passenger).health.current();
+    let health_before = sim.substrate.entities.health(passenger).unwrap().current();
     sim.substrate
         .entities
-        .get_mut(passenger)
+        .status_mut_for_test(passenger)
         .unwrap()
-        .lifecycle
+        .lifecycle_mut_for_test()
         .set_cell_marked_for_test(true);
     sim.power_states.map_mut_for_test().insert(
         owner,
@@ -1143,8 +1025,11 @@ fn a_bio_reactor_unlimbo_failure_keeps_the_placement_draw_and_restores_cargo() {
         released.passenger_role().inside_transport_id(),
         Some(reactor)
     );
-    assert!(released.lifecycle.in_limbo());
-    assert_eq!(released.health.current(), health_before);
+    assert!(sim.substrate.entities.in_limbo(passenger));
+    assert_eq!(
+        sim.substrate.entities.health(passenger).unwrap().current(),
+        health_before
+    );
     assert_eq!(sim.scenario_rng.logical_state(), expected_state);
     assert!(!sim.power_states[&owner].power_recheck_for_test());
 }
@@ -1205,8 +1090,9 @@ fn absorbed_infantry_tracking_is_restored_after_building_death_and_sale() {
         }
 
         let released = entity(&sim, passenger);
-        assert!(!released.lifecycle.in_limbo());
-        assert!(released.lifecycle.cell_marked());
+        let released_status = sim.substrate.entities.status(passenger).unwrap();
+        assert!(!released_status.in_limbo());
+        assert!(released_status.cell_marked());
         assert!(released.house_tracking_latches().is_counted());
         assert!(!released.house_tracking_latches().is_absorbed());
         assert_eq!(sim.houses[&owner].tracking().infantry(), 1);
@@ -1217,89 +1103,6 @@ fn absorbed_infantry_tracking_is_restored_after_building_death_and_sale() {
             1
         );
     }
-}
-
-/// A reactor destroyed while the Foot walks to it: its contact goes with
-/// the reactor, Mission_Enter's no-target arm idles it (`0x004D9425..
-/// 0x004D9466`), and its Guard head seeks again, finds no taker and clears
-/// the latch, so a team may recruit it again.
-#[test]
-fn a_seeker_whose_reactor_dies_gives_up_and_can_be_recruited() {
-    let rules = rules();
-    let (mut sim, grid) = arena(&rules);
-    let reactor = spawn(&mut sim, &rules, "YAPOWR", "YuriCountry", 24, 10);
-    let infantry = spawn(&mut sim, &rules, "INIT", "YuriCountry", 10, 10);
-    let _team = seek_team(&mut sim, 62, vec![infantry]);
-    assert!(run_until(&mut sim, &rules, &grid, 30, |sim| {
-        entity(sim, infantry).seldom.radio_contacts.slot(0) == Some(reactor)
-    }));
-
-    sim.despawn_entity(reactor);
-
-    assert!(run_until(&mut sim, &rules, &grid, 300, |sim| {
-        !entity(sim, infantry).seldom.building_entry.seeking()
-    }));
-    let foot = entity(&sim, infantry);
-    assert!(foot.passenger_role().is_none());
-    assert_ne!(
-        foot.mission.current(),
-        MissionId::from_known(MissionType::Enter)
-    );
-    let team = seek_team(&mut sim, 62, Vec::new());
-    assert!(
-        team_can_add(
-            sim.object_placement_scope_depth(),
-            &sim.substrate.entities,
-            &sim.interner,
-            &sim.team_script_vm,
-            team,
-            infantry,
-            true,
-            &rules
-        )
-        .is_some()
-    );
-}
-
-/// Two seekers for a reactor's last slot: the first HELLOs it and holds its
-/// one radio slot (`max(NumberOfDocks, 1)`), so the Infantry setter parks
-/// the other as its pending entry (`0x0051AC6D..0x0051ACC5`). Once the
-/// first is in, the full reactor answers the other's CAN_LOAD NEGATORY
-/// (`TryEnterTransport @ 0x0070D825`), which drops the entry, and its Guard
-/// head finds no taker and clears the latch.
-#[test]
-fn a_seeker_beaten_to_the_last_slot_gives_up() {
-    let rules = rules();
-    let (mut sim, grid) = arena(&rules);
-    let reactor = spawn(&mut sim, &rules, "YAPOWR", "YuriCountry", 16, 10);
-    absorb(&mut sim, &rules, reactor, 4);
-    let near = spawn(&mut sim, &rules, "INIT", "YuriCountry", 12, 10);
-    let far = spawn(&mut sim, &rules, "INIT", "YuriCountry", 8, 10);
-    let _team = seek_team(&mut sim, 62, vec![near, far]);
-    assert!(run_until(&mut sim, &rules, &grid, 30, |sim| {
-        [near, far]
-            .iter()
-            .all(|&id| entity(sim, id).seldom.building_entry.seeking())
-    }));
-
-    assert!(run_until(&mut sim, &rules, &grid, 900, |sim| {
-        entity(sim, near).passenger_role().inside_transport_id() == Some(reactor)
-            && !entity(sim, far).seldom.building_entry.seeking()
-    }));
-    assert_eq!(
-        entity(&sim, reactor)
-            .passenger_role()
-            .cargo()
-            .unwrap()
-            .count(),
-        5
-    );
-    let foot = entity(&sim, far);
-    assert!(foot.passenger_role().is_none());
-    assert_ne!(
-        foot.mission.current(),
-        MissionId::from_known(MissionType::Enter)
-    );
 }
 
 /// Retail rules (every layer, gamemd-exact): the Bio Reactor takes a Yuri
@@ -1358,10 +1161,10 @@ fn the_nearest_own_bunker_with_room_takes_an_occupier() {
     assert!(garrison_seek(&mut sim, &rules, infantry));
     assert!(!garrison_seek(&mut sim, &rules, tank));
 
-    let foot = entity(&sim, infantry);
+    let (foot, foot_hot) = sim.substrate.entities.get_with_hot(infantry).unwrap();
     assert!(foot.seldom.building_entry.should_enter_occupiable());
     assert_eq!(
-        foot.mission.current(),
+        foot_hot.mission().current(),
         MissionId::from_known(MissionType::Capture)
     );
     assert!(matches!(
@@ -1382,9 +1185,8 @@ fn the_nearest_own_bunker_with_room_takes_an_occupier() {
     }
     sim.substrate
         .entities
-        .get_mut(far)
+        .health_mut_for_test(far)
         .unwrap()
-        .health
         .set_for_test(100);
     // Ares 3.0 10017060 (hook 0x457D58) refuses a red building only when it
     // is civilian (TechLevel -1).
@@ -1392,33 +1194,6 @@ fn the_nearest_own_bunker_with_room_takes_an_occupier() {
         assert!(!garrison_seek(&mut sim, &rules, infantry));
         assert!(!entity(&sim, infantry).seldom.building_entry.seeking());
     }
-}
-
-/// Script action 63 (`0x006E9EC8`) through the team pass: the occupier a
-/// bunker admits leaves the team, the vehicle stays, and the action is
-/// finished.
-#[test]
-fn script_action_63_sends_the_members_a_bunker_admits() {
-    let rules = rules();
-    let (mut sim, _) = arena(&rules);
-    let _bunker = spawn(&mut sim, &rules, "NABNKR", "YuriCountry", 18, 10);
-    let infantry = spawn(&mut sim, &rules, "E1", "YuriCountry", 10, 10);
-    let tank = spawn(&mut sim, &rules, "LTNK", "YuriCountry", 10, 12);
-    let team = seek_team(&mut sim, 63, vec![infantry, tank]);
-
-    sim.run_team_ai_pass(&rules, None, &mut FrameEffects::default());
-
-    let state = sim.team_script_vm.team(team).unwrap();
-    assert_eq!(state.members().collect::<Vec<_>>(), [tank]);
-    assert!(state.advance_pending());
-    assert_eq!(sim.team_script_vm.team_for_member(infantry), None);
-    assert!(
-        entity(&sim, infantry)
-            .seldom
-            .building_entry
-            .should_enter_occupiable()
-    );
-    assert!(!entity(&sim, tank).seldom.building_entry.seeking());
 }
 
 /// Occupants are kept in admission order (`Occupants.AddItem`,
@@ -1485,76 +1260,6 @@ fn occupants_are_admitted_in_order_and_a_human_drops_its_seek() {
         })
         .collect();
     assert_eq!(cues, [(americans, None), (americans, Some((14, 10)))]);
-}
-
-/// Two occupiers of one team garrison in arrival order (`Occupants.AddItem`,
-/// `0x00522970..0x0052297C`), so the bunker fires first through the first
-/// one in (`+0x688[+0x69C]`, `0x00452742..0x00452759`), then the second.
-#[test]
-fn two_occupiers_garrison_in_arrival_order_and_fire_in_that_order() {
-    let rules = rules();
-    let (mut sim, grid) = arena(&rules);
-    let bunker = spawn(&mut sim, &rules, "NABNKR", "YuriCountry", 16, 10);
-    let near = spawn(&mut sim, &rules, "E1", "YuriCountry", 13, 10);
-    let far = spawn(&mut sim, &rules, "E1", "YuriCountry", 8, 12);
-    let _team = seek_team(&mut sim, 63, vec![far, near]);
-
-    assert!(run_until(&mut sim, &rules, &grid, 900, |sim| {
-        occupants(sim, bunker).len() == 2
-    }));
-
-    assert_eq!(occupants(&sim, bunker), [near, far]);
-    let object = rules.object("NABNKR").unwrap();
-    for (index, expected) in [(0, near), (1, far)] {
-        let building = sim.substrate.entities.get_mut(bunker).unwrap();
-        building
-            .passenger_role_mut_for_test()
-            .occupants_mut()
-            .set_fire_index_for_test(index);
-        assert_eq!(
-            crate::sim::combat::combat_weapon::firing_occupant_id(entity(&sim, bunker), object),
-            Some(expected)
-        );
-    }
-}
-
-/// A bunker filled while the occupier walks to it: the occupier arm asks
-/// CanBeOccupiedBy again on arrival, drops the destination and scatters
-/// (`0x005196DD..0x00519700`); Mission_Capture then idles it, and its Guard
-/// head finds no bunker with room and clears the latch.
-#[test]
-fn an_occupier_turned_away_at_a_full_bunker_gives_up() {
-    let rules = rules();
-    let (mut sim, grid) = arena(&rules);
-    let bunker = spawn(&mut sim, &rules, "NABNKR", "YuriCountry", 16, 10);
-    let infantry = spawn(&mut sim, &rules, "E1", "YuriCountry", 10, 10);
-    let _team = seek_team(&mut sim, 63, vec![infantry]);
-    assert!(run_until(&mut sim, &rules, &grid, 30, |sim| {
-        entity(sim, infantry)
-            .seldom
-            .building_entry
-            .should_enter_occupiable()
-    }));
-    for id in 1000..1005 {
-        sim.substrate
-            .entities
-            .get_mut(bunker)
-            .unwrap()
-            .passenger_role_mut_for_test()
-            .occupants_mut()
-            .add_for_test(id);
-    }
-
-    assert!(run_until(&mut sim, &rules, &grid, 900, |sim| {
-        !entity(sim, infantry).seldom.building_entry.seeking()
-    }));
-    let foot = entity(&sim, infantry);
-    assert!(!foot.lifecycle.in_limbo());
-    assert!(foot.passenger_role().is_none());
-    assert_ne!(
-        foot.mission.current(),
-        MissionId::from_known(MissionType::Capture)
-    );
 }
 
 /// SellBuilding's eject drops a human house's occupant's occupy seek once
@@ -1637,13 +1342,13 @@ fn the_guard_head_garrison_seek_answers_captures_rate() {
         &mut crate::sim::world::ObjectAiCtx::default(),
     );
 
-    let foot = entity(&sim, infantry);
+    let foot_mission = sim.substrate.entities.mission(infantry).unwrap();
     assert_eq!(
-        foot.mission.current(),
+        foot_mission.current(),
         MissionId::from_known(MissionType::Capture)
     );
     assert_eq!(
-        foot.mission.dispatch_timer(),
+        foot_mission.dispatch_timer(),
         crate::sim::mission::timer::MissionDispatchTimer::from_raw(now as i32, 14)
     );
     assert_eq!(sim.scenario_rng.logical_state(), before_rng);
@@ -1739,9 +1444,9 @@ fn the_nearest_free_own_tank_bunker_takes_the_tank() {
 
     assert!(tank_bunker_seek(&mut sim, &rules, tank));
 
-    let foot = entity(&sim, tank);
+    let (foot, foot_hot) = sim.substrate.entities.get_with_hot(tank).unwrap();
     assert_eq!(
-        foot.mission.current(),
+        foot_hot.mission().current(),
         MissionId::from_known(MissionType::Enter)
     );
     assert_eq!(foot.seldom.radio_contacts.slot(0), Some(free));
@@ -1763,9 +1468,9 @@ fn a_refused_foot_or_a_held_tank_bunker_gets_no_order() {
     let unarmed = spawn(&mut sim, &rules, "LTNK", "YuriCountry", 10, 12);
     let infantry = spawn(&mut sim, &rules, "INIT", "YuriCountry", 10, 14);
     for id in [drone, unarmed, infantry] {
-        let mission = entity(&sim, id).mission.clone();
+        let mission = sim.substrate.entities.mission(id).unwrap();
         assert!(!tank_bunker_seek(&mut sim, &rules, id));
-        assert_eq!(entity(&sim, id).mission, mission);
+        assert_eq!(sim.substrate.entities.mission(id).unwrap(), mission);
         assert_eq!(entity(&sim, id).bunker.link(), BunkerLink::None);
         assert!(entity(&sim, id).seldom.radio_contacts.is_empty());
     }
@@ -1779,12 +1484,12 @@ fn a_refused_foot_or_a_held_tank_bunker_gets_no_order() {
         .bunker
         .set_bunker_occupant_for_test(Some(occupant));
     let tank = spawn(&mut sim, &rules, "YTNK", "YuriCountry", 12, 16);
-    let mission = entity(&sim, tank).mission.clone();
+    let mission = sim.substrate.entities.mission(tank).unwrap();
 
     assert!(!tank_bunker_seek(&mut sim, &rules, tank));
 
-    let foot = entity(&sim, tank);
-    assert_eq!(foot.mission, mission);
+    let (foot, foot_hot) = sim.substrate.entities.get_with_hot(tank).unwrap();
+    assert_eq!(foot_hot.mission(), mission);
     assert_eq!(foot.navigation.nav_com(), None);
     assert_eq!(foot.bunker.link(), BunkerLink::None);
     assert!(foot.seldom.radio_contacts.is_empty());
@@ -1803,7 +1508,11 @@ fn of_equidistant_tank_bunkers_the_later_built_takes_the_tank() {
         let bunkers =
             cells.map(|(rx, ry)| spawn(&mut sim, &rules, "NATBNK", "YuriCountry", rx, ry));
         let coords = |id| {
-            let coords = object_get_coords(entity(&sim, id), sim.map.resolved_terrain.as_ref());
+            let coords = object_get_coords(
+                entity(&sim, id),
+                sim.substrate.entities.on_bridge(id),
+                sim.map.resolved_terrain.as_ref(),
+            );
             [coords.x, coords.y, coords.z]
         };
         let [first, later] =
@@ -1823,40 +1532,6 @@ fn of_equidistant_tank_bunkers_the_later_built_takes_the_tank() {
     }
 }
 
-/// Script action 61 (`0x006E9E3E`) through the team pass: of two Gattling
-/// Tanks and a Chaos Drone with one free bunker, the first tank in the
-/// list takes it and leaves the team; the second, though nearer, finds it
-/// held and the drone is refused, so both stay. The action is finished.
-#[test]
-fn script_action_61_sends_the_members_a_tank_bunker_takes() {
-    let rules = rules();
-    let (mut sim, _) = arena(&rules);
-    let bunker = spawn(&mut sim, &rules, "NATBNK", "YuriCountry", 18, 10);
-    let first = spawn(&mut sim, &rules, "YTNK", "YuriCountry", 10, 10);
-    let drone = spawn(&mut sim, &rules, "CAOS", "YuriCountry", 10, 12);
-    let second = spawn(&mut sim, &rules, "YTNK", "YuriCountry", 14, 12);
-    let team = seek_team(&mut sim, 61, vec![first, drone, second]);
-
-    sim.run_team_ai_pass(&rules, None, &mut FrameEffects::default());
-
-    let state = sim.team_script_vm.team(team).unwrap();
-    assert_eq!(state.members().collect::<Vec<_>>(), [drone, second]);
-    assert!(state.advance_pending());
-    assert_eq!(sim.team_script_vm.team_for_member(first), None);
-    let foot = entity(&sim, first);
-    assert_eq!(foot.seldom.radio_contacts.slot(0), Some(bunker));
-    assert_eq!(
-        foot.navigation.nav_com(),
-        Some(NavTargetRef::object(bunker))
-    );
-    assert_eq!(
-        foot.mission.current(),
-        MissionId::from_known(MissionType::Enter)
-    );
-    assert_eq!(entity(&sim, second).bunker.link(), BunkerLink::None);
-    assert!(entity(&sim, second).seldom.radio_contacts.is_empty());
-}
-
 /// A bunker destroyed while a seeker drives to it, or a seeker destroyed on
 /// its way: the despawn teardown drops the radio contact on the other
 /// side, so once the object is deleted a save names nothing gone and loads.
@@ -1870,7 +1545,7 @@ fn a_tank_bunker_approach_ends_with_either_side() {
         assert!(tank_bunker_seek(&mut sim, &rules, tank));
         let gone = if bunker_goes { bunker } else { tank };
 
-        sim.despawn_entity(gone);
+        sim.despawn_entity_for_test(gone);
 
         if bunker_goes {
             assert_eq!(entity(&sim, tank).bunker.link(), BunkerLink::None);
@@ -2045,7 +1720,7 @@ fn nearest_occupiable_production_matches_native_controls() {
         );
         if returned {
             assert_eq!(
-                actor.mission.current(),
+                sim.substrate.entities.mission(actor.stable_id()).unwrap().current(),
                 MissionId::from_known(MissionType::Capture),
                 "row {number}: mission"
             );

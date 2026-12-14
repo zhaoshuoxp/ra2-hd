@@ -37,6 +37,9 @@ pub(crate) struct Capture<'a> {
     /// The local player drawing reads the frame for, by name and id.
     pub(crate) observer: Option<&'a str>,
     pub(crate) observer_id: Option<InternedId>,
+    /// `Simulation::effective_fog_of_war` for `observer_id`, hoisted once per
+    /// frame capture.
+    pub(crate) observer_fog_of_war: bool,
     /// The object types the local sidebar asks
     /// ([`crate::app::sidebar_projection::SidebarTypes`]).
     pub(crate) sidebar_types: &'a crate::app::sidebar_projection::SidebarTypes,
@@ -49,6 +52,9 @@ pub(crate) struct Capture<'a> {
     /// Whether the match has status templates, which read the amounts
     /// ([`StatusFacts`]).
     pub(crate) status_amounts: bool,
+    /// Whether Planning Mode is active, so [`SceneFrame`] captures the local
+    /// player's planning draw graph (`render::planning_lines`).
+    pub(crate) capture_planning: bool,
     /// Where buildings on high terrain are placed
     /// ([`PresentationFrame::high_terrain_lift`]).
     pub(crate) high_terrain: HighTerrainLift,
@@ -90,7 +96,7 @@ pub(crate) type LocalLooks = std::collections::BTreeMap<u64, LocalLook>;
 
 /// One object's draw record: its state under [`GameEntity`]'s names.
 #[derive(Clone, Debug)]
-pub(crate) struct ObjectRecord {
+pub struct ObjectRecord {
     id: u64,
     category: EntityCategory,
     type_ref: InternedId,
@@ -169,7 +175,7 @@ pub(crate) struct ObjectRecord {
     /// What placing it reads of the world.
     pub(crate) place: Place,
     /// What the local player sees of it.
-    pub(crate) seen: Seen,
+    pub seen: Seen,
     /// What its status strip reads (`ui_overlays`).
     pub(crate) hud: crate::app::presentation::ui_overlays::HudFacts,
     /// What modules change of its look and what their status
@@ -189,10 +195,18 @@ struct ModuleFacts {
     local_look: LocalLook,
     /// Captured only while the match has status templates.
     status: Option<StatusFacts>,
+    /// The live weapon slot an insignia's `WeaponN` selection reads.
+    current_weapon_number: i32,
+    /// A transport's cargo, which the passenger insignia and PipScale draw.
+    cargo: Option<Cargo>,
 }
 
 impl ModuleFacts {
     fn capture(entity: &GameEntity, at: &Capture<'_>, seen: Seen) -> Option<Box<Self>> {
+        let cargo = entity.passenger_role().cargo().map(|cargo| Cargo {
+            count: cargo.count(),
+            total_size: cargo.total_size(),
+        });
         let facts = Self {
             tint: entity.module_tint(),
             image: at
@@ -215,11 +229,15 @@ impl ModuleFacts {
                 .copied()
                 .unwrap_or_default(),
             status: at.status_amounts.then(|| StatusFacts::capture(entity, at)),
+            current_weapon_number: entity.current_weapon_number(),
+            cargo,
         };
         let plain = facts.tint.is_none()
             && facts.image.is_none()
             && facts.local_look == LocalLook::default()
-            && facts.status.is_none();
+            && facts.status.is_none()
+            && facts.current_weapon_number == 0
+            && facts.cargo.is_none();
         (!plain).then(|| Box::new(facts))
     }
 }
@@ -269,9 +287,9 @@ impl StatusFacts {
 struct Answers {
     is_fully_deployed: bool,
     unit_deploying: bool,
+    // Body visibility only needs presence. The frame keeps animation ids sparsely for lighting.
+    has_deploy_anim: bool,
     current_turret_index: i32,
-    #[cfg(feature = "phobos")]
-    current_weapon_number: i32,
     is_falling_down: bool,
     is_warped_out: bool,
     is_warping_in: bool,
@@ -285,44 +303,57 @@ struct Answers {
     building_online: bool,
     building_cloak_stage: u8,
     driver_killed: bool,
-    #[cfg(feature = "phobos")]
     is_power_plant_enhancer_active: bool,
     emp_remaining: i32,
     is_under_emp: bool,
-    #[cfg(feature = "phobos")]
+    /// Boxed for the few objects that have a Phobos shield or active
+    /// AttachEffects, keeping both behind one pointer in `ObjectRecord`.
+    phobos: Option<Box<PhobosAnswers>>,
+}
+
+#[derive(Clone, Debug)]
+struct PhobosAnswers {
     shield: Option<crate::sim::shield::ShieldState>,
-    #[cfg(feature = "phobos")]
-    phobos_attach_effects: crate::sim::attach_effect::AttachEffectList,
+    attach_effects: crate::sim::attach_effect::AttachEffectList,
 }
 
 impl Answers {
-    fn of(entity: &GameEntity) -> Self {
+    fn of(
+        entity: &GameEntity,
+        status: crate::sim::entity_store::HotStatus,
+        health: crate::sim::combat::Health,
+        mission: crate::sim::mission::MissionCom,
+        unit_death_counter: crate::sim::animation::UnitDeathCounter,
+        stage: crate::sim::StageClass,
+    ) -> Self {
         Self {
             is_fully_deployed: entity.is_fully_deployed(),
             unit_deploying: entity.unit_deploying(),
+            has_deploy_anim: entity.deploy_anim().is_some(),
             current_turret_index: entity.current_turret_index(),
-            #[cfg(feature = "phobos")]
-            current_weapon_number: entity.current_weapon_number(),
             is_falling_down: entity.is_falling_down(),
-            is_warped_out: entity.is_warped_out(),
+            is_warped_out: status.is_warped_out(),
             is_warping_in: entity.is_warping_in(),
-            construction_stage_value: entity.construction_stage_value(),
+            construction_stage_value: stage.value(),
             building_construction_control: entity.built_construction_control(),
-            building_up: entity.building_up(),
-            building_down: entity.building_down(),
+            building_up: entity.building_up(mission),
+            building_down: entity.building_down(mission),
             in_construction_bstate: entity.in_construction_bstate(),
-            infantry_sprite_pose: entity.infantry_sprite_pose(),
+            infantry_sprite_pose: entity.infantry_sprite_pose(stage),
             building_online: entity.building_online(),
             building_cloak_stage: entity.building_cloak_stage(),
             driver_killed: entity.driver_killed(),
-            #[cfg(feature = "phobos")]
-            is_power_plant_enhancer_active: entity.is_power_plant_enhancer_active(),
+            is_power_plant_enhancer_active: entity.is_power_plant_enhancer_active(status, health),
             emp_remaining: entity.emp_remaining(),
-            is_under_emp: entity.is_under_emp(),
-            #[cfg(feature = "phobos")]
-            shield: entity.shield().cloned(),
-            #[cfg(feature = "phobos")]
-            phobos_attach_effects: entity.phobos_attach_effects().clone(),
+            is_under_emp: entity.is_under_emp(unit_death_counter),
+            phobos: (entity.shield().is_some() || !entity.phobos_attach_effects().is_empty()).then(
+                || {
+                    Box::new(PhobosAnswers {
+                        shield: entity.shield().cloned(),
+                        attach_effects: entity.phobos_attach_effects().clone(),
+                    })
+                },
+            ),
         }
     }
 }
@@ -506,7 +537,13 @@ pub(crate) struct StructureArt {
 }
 
 impl StructureArt {
-    fn of(entity: &GameEntity, at: &Capture<'_>) -> Option<Self> {
+    fn of(
+        entity: &GameEntity,
+        health: crate::sim::combat::Health,
+        mission: crate::sim::mission::MissionCom,
+        construction_stage_value: i32,
+        at: &Capture<'_>,
+    ) -> Option<Self> {
         use crate::sim::building_art;
         if entity.category() != EntityCategory::Structure {
             return None;
@@ -527,6 +564,9 @@ impl StructureArt {
             ],
             current_body_frame: building_art::current_body_frame(
                 entity,
+                health,
+                mission,
+                construction_stage_value,
                 object,
                 rules,
                 at.sim.object_tech_level(object),
@@ -534,7 +574,7 @@ impl StructureArt {
             gate_open_body_frame: gate_stages.and_then(|gate_stages| {
                 match at.sim.ext_module_door(entity.stable_id()) {
                     Some(open) => building_art::gate_held_body_frame(
-                        entity,
+                        health,
                         gate_stages,
                         object.strength,
                         rules.general.condition_yellow,
@@ -542,6 +582,8 @@ impl StructureArt {
                     ),
                     None => building_art::gate_open_body_frame(
                         entity,
+                        health,
+                        mission,
                         gate_stages,
                         object.strength,
                         rules.general.condition_yellow,
@@ -557,8 +599,16 @@ impl StructureArt {
 
 impl Place {
     /// `world_z_leptons` is `object_world_z_leptons` on the live map.
-    fn of(entity: &GameEntity, pose: &RenderPose, world_z_leptons: i32, at: &Capture<'_>) -> Self {
+    fn of(
+        entity: &GameEntity,
+        hot: crate::sim::entity_store::PresentationHot,
+        pose: &RenderPose,
+        world_z_leptons: i32,
+        at: &Capture<'_>,
+    ) -> Self {
         use crate::rules::locomotor_type::LocomotorKind;
+        let status = hot.status();
+        let attack_target = hot.attack_target();
         let sim = at.sim;
         let locomotor = entity.locomotor.as_ref().map(|loco| loco.active_kind());
         let psychically_detected = at.psychic.as_ref().is_some_and(|(viewer, sites)| {
@@ -576,7 +626,7 @@ impl Place {
             || (entity.seldom.selection.is_selected()
                 && entity.category() != EntityCategory::Structure)
             || (entity.category() == EntityCategory::Unit
-                && entity.attack_target.target().is_some()
+                && attack_target.is_some()
                 && at
                     .rules()
                     .object(sim.interner().resolve(entity.type_ref()))
@@ -604,6 +654,7 @@ impl Place {
             world_z_leptons,
             flight_height: crate::sim::movement::air_movement::queried_flight_height(
                 entity,
+                status.on_bridge(),
                 at.cells.as_ref(),
             ),
             landing_base: crate::sim::movement::air_movement::aircraft_landing_base(
@@ -614,6 +665,7 @@ impl Place {
             hover_draw_slope: if locomotor == Some(LocomotorKind::Hover) {
                 crate::sim::movement::hover::hover_draw_slope(
                     entity,
+                    status.on_bridge(),
                     at.cells.as_ref(),
                     pose.angles,
                 )
@@ -622,11 +674,11 @@ impl Place {
             },
             moving: crate::sim::movement::motion_query::is_moving(entity),
             world_z_leptons_off_map: crate::sim::movement::ground_pose::object_world_z_leptons(
-                entity, None,
+                entity,
+                status.on_bridge(),
+                None,
             ),
-            jumpjet_target_facing: entity
-                .attack_target
-                .target()
+            jumpjet_target_facing: attack_target
                 .filter(|_| {
                     entity.category() == EntityCategory::Infantry
                         && locomotor == Some(LocomotorKind::Jumpjet)
@@ -640,12 +692,19 @@ impl Place {
                         sim.resolved_terrain(),
                     )
                 }),
-            structure: StructureArt::of(entity, at),
+            structure: StructureArt::of(
+                entity,
+                hot.health(),
+                hot.mission(),
+                hot.stage().value(),
+                at,
+            ),
             airstrike_designation: AirstrikeDesignation::of(entity, at),
             action_line: draws_action_line
                 .then(|| {
                     crate::app::presentation::target_lines::action_line_endpoints(
                         entity,
+                        status.on_bridge(),
                         sim,
                         Some(at.rules()),
                         at.cells.as_ref(),
@@ -666,11 +725,11 @@ impl Place {
                 .seldom
                 .radio_contacts
                 .slot(0)
-                .and_then(|id| sim.entities().get(id))
-                .map(|contact| Contact {
+                .and_then(|id| sim.entities().get_with_hot(id))
+                .map(|(contact, contact_hot)| Contact {
                     category: contact.category(),
                     type_ref: contact.type_ref(),
-                    mission: Mission::of(&contact.mission),
+                    mission: Mission::of(&contact_hot.mission()),
                 }),
         }
     }
@@ -678,15 +737,19 @@ impl Place {
 
 /// What the local player sees of an object.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Seen {
+pub struct Seen {
     /// `instances::observer_draw_context` for the local player.
-    pub(crate) observer: ObserverDrawContext,
+    pub observer: ObserverDrawContext,
     /// `GameEntity::visual_character`'s screen answer for that context.
     pub(crate) visual_character: u8,
     /// `GameEntity::is_disguised_to` the local player.
     pub(crate) disguised_to_observer: bool,
     /// `GameEntity::disguise_hides_house_from` the local player.
     pub(crate) disguise_hides_house: bool,
+    /// Whether VERA's translucent fog conceals this object from the local
+    /// player, captured against live building foundations so rendering beside
+    /// a presentation copy never reads the detached entity store.
+    pub(crate) translucent_fog_concealed: bool,
 }
 
 impl Seen {
@@ -729,26 +792,64 @@ impl Seen {
                 sim.interner(),
             )
         };
+        let translucent_fog_concealed = !observer.owner_is_allied
+            && at.observer_id.is_some_and(|viewer| {
+                crate::app::match_runtime::tactical_queries::translucent_fog_conceals_hostile_entity(
+                    sim,
+                    viewer,
+                    entity,
+                    at.observer_fog_of_war,
+                )
+            });
         Self {
             observer,
             visual_character,
             disguised_to_observer: at.observer_id.is_some_and(disguised_to),
             disguise_hides_house: at.observer_id.is_some_and(hides_house),
+            translucent_fog_concealed,
         }
     }
 }
 
 impl ObjectRecord {
-    fn capture(entity: &GameEntity, at: &Capture<'_>) -> Self {
-        let pose = RenderPose::read(entity, at.binary_frame, at.high_terrain);
-        let answers = Answers::of(entity);
+    fn capture(
+        entity: &GameEntity,
+        hot: crate::sim::entity_store::PresentationHot,
+        at: &Capture<'_>,
+    ) -> Self {
+        let status = hot.status();
+        let pose = RenderPose::read(
+            entity,
+            hot.body_facing(),
+            status.on_bridge(),
+            hot.ion_blast_lift_pixels(),
+            at.binary_frame,
+            at.high_terrain,
+        );
+        let answers = Answers::of(
+            entity,
+            status,
+            hot.health(),
+            hot.mission(),
+            hot.unit_death_counter(),
+            hot.stage(),
+        );
         // `object_location` on the live map, which placing, the HUD and the
         // radar all read.
-        let location =
-            crate::sim::movement::ground_pose::object_location(entity, at.sim.resolved_terrain());
-        let place = Place::of(entity, &pose, location.z, at);
+        let location = crate::sim::movement::ground_pose::object_location(
+            entity,
+            status.on_bridge(),
+            at.sim.resolved_terrain(),
+        );
+        let place = Place::of(entity, hot, &pose, location.z, at);
         let seen = Seen::of(entity, at);
-        let hud = crate::app::presentation::ui_overlays::HudFacts::capture(entity, at, location);
+        let hud = crate::app::presentation::ui_overlays::HudFacts::capture(
+            entity,
+            status,
+            hot.health(),
+            at,
+            location,
+        );
 
         let scene =
             crate::app::presentation::frame_scene::SceneFacts::capture(entity, at, location);
@@ -760,29 +861,29 @@ impl ObjectRecord {
             type_ref: entity.type_ref(),
             owner: entity.owner(),
             is_voxel: entity.is_voxel(),
-            on_bridge: entity.on_bridge(),
-            ion_blast_lift: entity.ion_blast_lift_pixels(),
+            on_bridge: status.on_bridge(),
+            ion_blast_lift: hot.ion_blast_lift_pixels(),
             position: entity.position,
-            body_facing: entity.body_facing,
-            body_frame_counter: entity.body_frame_counter,
-            unit_firing_counter: entity.unit_firing_counter,
-            unit_death_counter: entity.unit_death_counter,
-            foot_occupation_enabled: entity.foot_occupation_enabled(),
+            body_facing: hot.body_facing(),
+            body_frame_counter: hot.body_frame_counter(),
+            unit_firing_counter: hot.unit_firing_counter(),
+            unit_death_counter: hot.unit_death_counter(),
+            foot_occupation_enabled: hot.foot_occupation_enabled_flag(),
             on_carryall: entity.is_on_carryall(),
             parasite_infested: entity.parasite.is_infested(),
-            turret_anim_frame: entity.turret_anim_frame,
-            health: entity.health,
+            turret_anim_frame: hot.turret_anim_frame(),
+            health: hot.health(),
             veterancy: entity.veterancy,
             flashing: Flashing {
-                frames: entity.flashing.frames(),
+                frames: hot.flashing().frames(),
             },
             deactivated: Deactivated {
-                offline: entity.deactivated.is_offline(),
+                offline: status.is_offline(),
             },
             repairing: Repairing {
                 on: entity.building.repairing.is_on(),
             },
-            lifecycle: entity.lifecycle,
+            lifecycle: status.lifecycle(),
             in_tube: entity.low_bridge_tube_state.is_some(),
             locomotor: entity.locomotor.as_ref().map(|locomotor| {
                 LocomotorView::of(locomotor, || {
@@ -793,15 +894,16 @@ impl ObjectRecord {
             navigation: Navigation {
                 nav_com: entity.navigation.nav_com(),
             },
-            last_fire_frame: entity.last_fire_frame,
+            last_fire_frame: hot.last_fire_frame(),
             // The frame owns what it draws: the simulation moves on before
             // the frame reaches the screen. Only a Structure holds art.
             building_art: entity.building_art.clone(),
             animation: entity.animation,
-            miner: entity.miner().map(|miner| Miner {
+            miner: at.sim.miner(entity.stable_id()).map(|miner| Miner {
                 harvesting_at_rest: miner.harvesting()
                     && !crate::sim::movement::motion_query::is_moving_now(
                         entity,
+                        hot.body_facing(),
                         crate::sim::movement::SpeedRules::new(
                             at.rules(),
                             at.sim.interner(),
@@ -819,7 +921,7 @@ impl ObjectRecord {
                 docked: manager.count_docked_spawns(),
             }),
             invulnerability: entity.invulnerability,
-            airstrike_tint: entity.airstrike_tint,
+            airstrike_tint: hot.airstrike_tint(),
             temporal: Temporal {
                 warped: entity.temporal.is_warped(),
             },
@@ -834,7 +936,7 @@ impl ObjectRecord {
             },
             passenger_role: PassengerRole::of(entity.passenger_role()),
             rocking: entity.rocking.as_ref().map(|_| ()),
-            mission: Mission::of(&entity.mission),
+            mission: Mission::of(&hot.mission()),
             tether: Tether {
                 partner: entity.seldom.tether.partner().is_some(),
             },
@@ -856,9 +958,9 @@ impl ObjectRecord {
             scene,
             pose,
             shp_body_facing: if at.rules().ares() {
-                entity.body_facing_current_ares(at.binary_frame)
+                hot.body_facing().current_ares(at.binary_frame)
             } else {
-                entity.body_facing_current(at.binary_frame)
+                hot.body_facing().current(at.binary_frame)
             },
             tether_draw,
         }
@@ -868,7 +970,7 @@ impl ObjectRecord {
         self.id
     }
 
-    pub(crate) fn category(&self) -> EntityCategory {
+    pub fn category(&self) -> EntityCategory {
         self.category
     }
 
@@ -896,11 +998,29 @@ impl ObjectRecord {
         self.body_facing.current(frame)
     }
 
-    pub(crate) fn is_object_alive(&self) -> bool {
+    /// Project a presentation object record into a diagnostic motion observation.
+    pub(crate) fn actor_motion_observation(
+        &self,
+        sim: &Simulation,
+    ) -> crate::app::match_diagnostics::ActorMotionObservation {
+        crate::app::match_diagnostics::ActorMotionObservation::from_parts(
+            sim.interner().resolve(self.type_ref()),
+            self.locomotor.as_ref().map(LocomotorView::active_kind),
+            self.locomotor.as_ref().and_then(LocomotorView::drive_track),
+            self.applied_fraction.bits(),
+            self.place.moving,
+            (
+                self.mission.current().raw(),
+                self.mission.queued().raw(),
+            ),
+        )
+    }
+
+    pub fn is_object_alive(&self) -> bool {
         self.lifecycle.object_alive()
     }
 
-    pub(crate) fn in_limbo(&self) -> bool {
+    pub fn in_limbo(&self) -> bool {
         self.lifecycle.in_limbo()
     }
 
@@ -912,13 +1032,22 @@ impl ObjectRecord {
         self.answers.unit_deploying
     }
 
+    pub(crate) fn has_deploy_anim(&self) -> bool {
+        self.answers.has_deploy_anim
+    }
+
     pub(crate) fn current_turret_index(&self) -> i32 {
         self.answers.current_turret_index
     }
 
-    #[cfg(feature = "phobos")]
     pub(crate) fn current_weapon_number(&self) -> i32 {
-        self.answers.current_weapon_number
+        self.module
+            .as_ref()
+            .map_or(0, |facts| facts.current_weapon_number)
+    }
+
+    pub(crate) fn cargo(&self) -> Option<&Cargo> {
+        self.module.as_ref().and_then(|facts| facts.cargo.as_ref())
     }
 
     pub(crate) fn is_falling_down(&self) -> bool {
@@ -969,7 +1098,6 @@ impl ObjectRecord {
         self.answers.driver_killed
     }
 
-    #[cfg(feature = "phobos")]
     pub(crate) fn is_power_plant_enhancer_active(&self) -> bool {
         self.answers.is_power_plant_enhancer_active
     }
@@ -983,9 +1111,11 @@ impl ObjectRecord {
         self.answers.is_under_emp
     }
 
-    #[cfg(feature = "phobos")]
     pub(crate) fn shield(&self) -> Option<&crate::sim::shield::ShieldState> {
-        self.answers.shield.as_ref()
+        self.answers
+            .phobos
+            .as_deref()
+            .and_then(|phobos| phobos.shield.as_ref())
     }
 
     /// The simulation module's tint and intensity.
@@ -1013,9 +1143,11 @@ impl ObjectRecord {
             .and_then(|module| module.status.as_ref())
     }
 
-    #[cfg(feature = "phobos")]
     pub(crate) fn phobos_attach_effects(&self) -> &crate::sim::attach_effect::AttachEffectList {
-        &self.answers.phobos_attach_effects
+        match self.answers.phobos.as_deref() {
+            Some(phobos) => &phobos.attach_effects,
+            None => <crate::sim::attach_effect::AttachEffectList as crate::util::sparse::SparseDefault>::sparse_default(),
+        }
     }
 }
 
@@ -1148,7 +1280,7 @@ impl Mission {
     }
 }
 
-/// `GameEntity::miner` as drawing reads it.
+/// The miner record as drawing reads it.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Miner {
     harvesting_at_rest: bool,
@@ -1221,41 +1353,27 @@ impl Tether {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct PassengerRole {
     inside_transport: bool,
-    #[cfg(feature = "phobos")]
-    cargo: Option<Cargo>,
 }
 
 impl PassengerRole {
     fn of(role: &crate::sim::passenger::PassengerRole) -> Self {
         Self {
             inside_transport: role.is_inside_transport(),
-            #[cfg(feature = "phobos")]
-            cargo: role.cargo().map(|cargo| Cargo {
-                count: cargo.count(),
-                total_size: cargo.total_size(),
-            }),
         }
     }
 
     pub(crate) fn is_inside_transport(&self) -> bool {
         self.inside_transport
     }
-
-    #[cfg(feature = "phobos")]
-    pub(crate) fn cargo(&self) -> Option<&Cargo> {
-        self.cargo.as_ref()
-    }
 }
 
 /// A transport's `PassengerCargo` as drawing reads it.
-#[cfg(feature = "phobos")]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Cargo {
     count: u32,
     total_size: i32,
 }
 
-#[cfg(feature = "phobos")]
 impl Cargo {
     pub(crate) fn count(&self) -> u32 {
         self.count
@@ -1428,7 +1546,7 @@ impl Listed {
             listed.ids.push(object.id);
             listed
                 .spans
-                .push(crate::app::presentation::display_members::ScreenSpan::of(
+                .push(crate::app::presentation::display_members::screen_span_of(
                     object,
                 ));
             if object.category() == EntityCategory::Structure {
@@ -1445,7 +1563,7 @@ impl Listed {
 
 /// Every stored object's record, for one world state and local player.
 #[derive(Debug)]
-pub(crate) struct PresentationFrame {
+pub struct PresentationFrame {
     /// In ascending stable-id order.
     objects: Vec<ObjectRecord>,
     /// Each record's stable id, in the same order: what [`Self::object`]
@@ -1478,10 +1596,19 @@ pub(crate) struct PresentationFrame {
     /// Object+88's held canopy identities, copied from GameEntity at capture.
     /// The frame rebuilds this sparse lookup each time; ordinary objects add no entry.
     parachute_animations: crate::util::lookup_hash::LookupMap<u64, u64>,
+    /// Retained vehicle deployment animation ids, copied sparsely at capture
+    /// so animation tinting and lighting never read the detached entity store.
+    deploy_animations: crate::util::lookup_hash::LookupMap<u64, crate::sim::anim_class::AnimId>,
     /// Each control group's members, with the queued assignments
     /// (`Simulation::projected_control_groups`), for the group digits
     /// (`ui_overlays`).
     control_groups: [Vec<u64>; 10],
+    /// The local command house's build-area provider cells. The presentation
+    /// copy has no entities, so the placement outline reads these retained
+    /// cells rather than the copy's empty entity store.
+    build_area_provider_cells: Vec<(u16, u16)>,
+    /// The player [`Self::build_area_provider_cells`] was resolved for.
+    build_area_provider_owner: Option<InternedId>,
     /// What the scene's other drawers read of the world's objects
     /// (`frame_scene`).
     pub(crate) scene: crate::app::presentation::frame_scene::SceneFrame,
@@ -1495,14 +1622,17 @@ pub(crate) struct PresentationFrame {
 impl PresentationFrame {
     /// Free the frame's 20,000 object records on the pool. The frame holds
     /// none of the match's resources, so a Rules write need not wait for it.
-    pub(crate) fn retire(self: Box<Self>) {
-        crate::sim::parallel::drop_on_pool(self);
+    /// Drop this frame on the worker pool when this is the last strong reference.
+    pub(crate) fn retire(self: std::sync::Arc<Self>) {
+        if let Ok(frame) = std::sync::Arc::try_unwrap(self) {
+            crate::sim::parallel::drop_on_pool(frame);
+        }
     }
 
     /// The records of `runtime`'s objects, as its local player (the
     /// scenario's current house) sees them, with the sidebar's answers for
     /// `sidebar_types`, placing buildings as gamemd draws them.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn capture(
         runtime: &SimRuntime,
         sidebar_types: &crate::app::sidebar_projection::SidebarTypes,
@@ -1514,6 +1644,7 @@ impl PresentationFrame {
             status_rows,
             &LocalLooks::new(),
             false,
+            true,
             HighTerrainLift::Native,
         )
     }
@@ -1528,21 +1659,26 @@ impl PresentationFrame {
         status_rows: bool,
         local_looks: &LocalLooks,
         status_amounts: bool,
+        capture_planning: bool,
         high_terrain: HighTerrainLift,
     ) -> Self {
         let sim = &runtime.simulation;
         let observer_id = sim.session().current_house();
         let observer = observer_id.map(|id| sim.interner().resolve(id));
+        let observer_fog_of_war =
+            observer_id.is_some_and(|viewer| sim.effective_fog_of_war(Some(viewer)));
         let at = Capture {
             runtime,
             sim,
             binary_frame: sim.session().binary_frame(),
             observer,
             observer_id,
+            observer_fog_of_war,
             sidebar_types,
             status_rows,
             local_looks,
             status_amounts,
+            capture_planning,
             high_terrain,
             cells: sim
                 .resolved_terrain()
@@ -1560,28 +1696,33 @@ impl PresentationFrame {
         // captured here.
         let mut display_order = None;
         let mut anim_coords = Default::default();
-        let mut parachute_animations = Default::default();
+        let mut parachute_animations = crate::util::lookup_hash::LookupMap::default();
+        let mut deploy_animations = crate::util::lookup_hash::LookupMap::default();
         let mut control_groups = Default::default();
         let mut records = None;
         let mut scene = None;
         let sort = || display_order = Some(NativeDisplayOrder::from_world(sim, Some(at.rules())));
+        let phobos = at.rules().phobos();
         let gather = || {
             anim_coords = sim.anim_absolute_coords().collect();
-            parachute_animations = sim
-                .entities()
-                .values()
-                .filter_map(|entity| {
-                    entity
-                        .parachute_animation()
-                        .map(|animation| (entity.stable_id(), animation))
-                })
-                .collect();
+            for entity in sim.entities().values() {
+                if let Some(animation) = entity.parachute_animation() {
+                    parachute_animations.insert(entity.stable_id(), animation);
+                }
+                if phobos
+                    && entity.category() == EntityCategory::Unit
+                    && let Some(animation) = entity.deploy_anim()
+                {
+                    deploy_animations.insert(entity.stable_id(), animation);
+                }
+            }
             control_groups = sim.projected_control_groups();
         };
         let record = || {
             let objects = sim
                 .entities()
-                .par_map(|_, entity| ObjectRecord::capture(entity, &at));
+                .presentation_columns()
+                .par_map(|_, entity, hot| ObjectRecord::capture(entity, hot, &at));
             records = Some((Listed::of(&objects), objects));
         };
         crate::sim::parallel::alongside(
@@ -1618,14 +1759,17 @@ impl PresentationFrame {
             display_order,
             anim_coords,
             parachute_animations,
+            deploy_animations,
             control_groups,
+            build_area_provider_cells: Vec::new(),
+            build_area_provider_owner: None,
             scene,
             psychic_detection,
             high_terrain,
         }
     }
 
-    pub(crate) fn object(&self, id: u64) -> Option<&ObjectRecord> {
+    pub fn object(&self, id: u64) -> Option<&ObjectRecord> {
         self.index
             .slot(&self.ids, id)
             .and_then(|slot| self.record_at(slot))
@@ -1647,7 +1791,7 @@ impl PresentationFrame {
 
     /// The Display members of `sim`, filed once for this frame's draws.
     /// `sim` is the world the frame was captured from.
-    pub(crate) fn display_members(
+    pub fn display_members(
         &self,
         sim: &Simulation,
     ) -> &crate::app::presentation::display_members::DisplayMembers {
@@ -1679,10 +1823,38 @@ impl PresentationFrame {
         self.parachute_animations.get(&id).copied()
     }
 
+    /// Retained deployment animation of object `id` at capture.
+    pub(crate) fn deploy_animation(&self, id: u64) -> Option<crate::sim::anim_class::AnimId> {
+        self.deploy_animations.get(&id).copied()
+    }
+
     /// Each control group's members at capture, with the queued assignments
     /// (`Simulation::projected_control_groups`).
     pub(crate) fn control_groups(&self) -> &[Vec<u64>; 10] {
         &self.control_groups
+    }
+
+    /// Only armed placement needs the extra provider walk. Capture before the
+    /// world is lent, while its occupancy and live entities still agree.
+    pub(super) fn capture_build_area(&mut self, runtime: &SimRuntime) {
+        let sim = &runtime.simulation;
+        // Placement follows the command house under custom control grants.
+        let owner = sim
+            .control_projection()
+            .local_command_house()
+            .or_else(|| sim.session().current_house());
+        self.build_area_provider_owner = owner;
+        self.build_area_provider_cells = owner.map_or_else(Vec::new, |owner| {
+            sim.build_area_provider_cells(&runtime.resources.rules, owner)
+        });
+    }
+
+    /// Build-area provider cells captured for `owner`, or an empty slice when
+    /// this frame was captured for another local player.
+    pub(crate) fn build_area_provider_cells(&self, owner: InternedId) -> &[(u16, u16)] {
+        (self.build_area_provider_owner == Some(owner))
+            .then_some(self.build_area_provider_cells.as_slice())
+            .unwrap_or(&[])
     }
 
     /// Whether `object` stands for its own sound handles
@@ -1700,13 +1872,13 @@ impl PresentationFrame {
     }
 
     /// Every record, in stable-id order.
-    pub(crate) fn objects(&self) -> impl ExactSizeIterator<Item = &ObjectRecord> {
+    pub fn objects(&self) -> impl ExactSizeIterator<Item = &ObjectRecord> {
         self.objects.iter()
     }
 
     /// Every building's record, in stable-id order: the [`Self::objects`]
     /// whose category is Structure, found without reading the others.
-    pub(crate) fn structures(&self) -> impl ExactSizeIterator<Item = &ObjectRecord> {
+    pub fn structures(&self) -> impl ExactSizeIterator<Item = &ObjectRecord> {
         self.structures.iter().map(|&slot| &self.objects[slot])
     }
 
@@ -1734,17 +1906,17 @@ impl ObjectRecord {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl PresentationFrame {
     /// The frame of `sim` under `rules`, for a test that draws a world it
     /// built without a `SimHost`.
-    pub(crate) fn of_test(sim: &Simulation, rules: &crate::rules::ruleset::RuleSet) -> Self {
+    pub fn of_test(sim: &Simulation, rules: &crate::rules::ruleset::RuleSet) -> Self {
         Self::of_test_with_status_rows(sim, rules, false)
     }
 
     /// [`Self::of_test`], capturing VERA's Convenience Help rows when
     /// `status_rows`.
-    pub(crate) fn of_test_with_status_rows(
+    pub fn of_test_with_status_rows(
         sim: &Simulation,
         rules: &crate::rules::ruleset::RuleSet,
         status_rows: bool,
@@ -1786,6 +1958,65 @@ impl ObjectRecord {
         )
     }
 
+    /// The record of a test-built `entity` alone in an empty world under
+    /// empty rules, with `body_facing` installed in the dense SoA column
+    /// before presentation capture.
+    pub(crate) fn of_test_with_body_facing(
+        entity: &GameEntity,
+        body_facing: crate::sim::movement::FacingClass,
+    ) -> Self {
+        Self::of_test_in_with_body_facing(
+            entity,
+            body_facing,
+            None,
+            crate::rules::ruleset::RuleSet::empty_for_test(),
+        )
+    }
+
+    /// The record of a test-built `entity` alone in an empty world under
+    /// empty rules, with `stage_value` installed in the dense `StageClass`
+    /// column before presentation capture.
+    pub(crate) fn of_test_with_stage_value(entity: &GameEntity, stage_value: i32) -> Self {
+        Self::of_test_with_stage_and_body_facing(
+            entity,
+            stage_value,
+            crate::sim::movement::FacingClass::default(),
+        )
+    }
+
+    /// [`Self::of_test_with_stage_value`] with `body_facing` installed in the
+    /// dense SoA column before presentation capture.
+    pub(crate) fn of_test_with_stage_and_body_facing(
+        entity: &GameEntity,
+        stage_value: i32,
+        body_facing: crate::sim::movement::FacingClass,
+    ) -> Self {
+        let mut sim = Simulation::new();
+        *sim.interner_mut_for_test() = crate::sim::intern::test_interner();
+        let needed = entity.type_ref().index().max(entity.owner().index()) as usize + 1;
+        let interner = sim.interner_mut_for_test();
+        while interner.len() < needed {
+            let filler = interner.len();
+            interner.intern(&format!("TEST-FILLER-{filler}"));
+        }
+        sim.entities_mut_for_test().insert(entity.clone());
+        *sim.entities_mut_for_test()
+            .body_facing_mut_for_test(entity.stable_id())
+            .unwrap() = body_facing;
+        sim.entities_mut_for_test()
+            .set_native_stage_value_for_test(entity.stable_id(), stage_value);
+        PresentationFrame::of_test(&sim, &crate::rules::ruleset::RuleSet::empty_for_test())
+            .object(entity.stable_id())
+            .cloned()
+            .expect("the inserted entity has a record")
+    }
+
+    /// Inject a flash countdown into a test record without an `EntityStore`.
+    pub(crate) fn with_flashing_frames_for_test(mut self, frames: i32) -> Self {
+        self.flashing = Flashing { frames };
+        self
+    }
+
     /// Inject the simulation module's tint into a test record, as a module
     /// modifier or a local look would capture it.
     pub(crate) fn set_module_tint_for_test(&mut self, tint: Option<([u8; 3], f64)>) {
@@ -1812,6 +2043,40 @@ impl ObjectRecord {
         terrain: Option<&crate::map::resolved_terrain::ResolvedTerrainGrid>,
         rules: &crate::rules::ruleset::RuleSet,
     ) -> Self {
+        Self::of_test_in_with_body_facing(
+            entity,
+            crate::sim::movement::FacingClass::default(),
+            terrain,
+            rules,
+        )
+    }
+
+    /// [`Self::of_test_in`] with `body_facing` installed in the dense SoA
+    /// column before presentation capture.
+    pub(crate) fn of_test_in_with_body_facing(
+        entity: &GameEntity,
+        body_facing: crate::sim::movement::FacingClass,
+        terrain: Option<&crate::map::resolved_terrain::ResolvedTerrainGrid>,
+        rules: &crate::rules::ruleset::RuleSet,
+    ) -> Self {
+        Self::of_test_in_with_hot(
+            entity,
+            body_facing,
+            crate::sim::entity_store::HotStatus::default(),
+            terrain,
+            rules,
+        )
+    }
+
+    /// [`Self::of_test_in`] with explicit `body_facing` and `status` installed
+    /// in the dense SoA columns before presentation capture.
+    pub(crate) fn of_test_in_with_hot(
+        entity: &GameEntity,
+        body_facing: crate::sim::movement::FacingClass,
+        status: crate::sim::entity_store::HotStatus,
+        terrain: Option<&crate::map::resolved_terrain::ResolvedTerrainGrid>,
+        rules: &crate::rules::ruleset::RuleSet,
+    ) -> Self {
         let mut sim = Simulation::new();
         *sim.interner_mut_for_test() = crate::sim::intern::test_interner();
         // A fixture may have interned the entity's names elsewhere: give the
@@ -1824,6 +2089,37 @@ impl ObjectRecord {
         }
         *sim.resolved_terrain_mut_for_test() = terrain.cloned();
         sim.entities_mut_for_test().insert(entity.clone());
+        *sim.entities_mut_for_test()
+            .body_facing_mut_for_test(entity.stable_id())
+            .unwrap() = body_facing;
+        *sim.entities_mut_for_test()
+            .status_mut_for_test(entity.stable_id())
+            .unwrap() = status;
+        PresentationFrame::of_test(&sim, rules)
+            .object(entity.stable_id())
+            .cloned()
+            .expect("the inserted entity has a record")
+    }
+
+    /// [`Self::of_test_in`] with an explicit [`crate::sim::entity_store::HotRow`]
+    /// installed in the dense SoA columns before presentation capture.
+    pub(crate) fn of_test_in_with_row(
+        entity: &GameEntity,
+        hot: crate::sim::entity_store::HotRow,
+        terrain: Option<&crate::map::resolved_terrain::ResolvedTerrainGrid>,
+        rules: &crate::rules::ruleset::RuleSet,
+    ) -> Self {
+        let mut sim = Simulation::new();
+        *sim.interner_mut_for_test() = crate::sim::intern::test_interner();
+        let needed = entity.type_ref().index().max(entity.owner().index()) as usize + 1;
+        let interner = sim.interner_mut_for_test();
+        while interner.len() < needed {
+            let filler = interner.len();
+            interner.intern(&format!("TEST-FILLER-{filler}"));
+        }
+        *sim.resolved_terrain_mut_for_test() = terrain.cloned();
+        sim.entities_mut_for_test()
+            .insert_with_hot_for_test(entity.clone(), hot);
         PresentationFrame::of_test(&sim, rules)
             .object(entity.stable_id())
             .cloned()

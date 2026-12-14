@@ -15,19 +15,12 @@
 //!   is read from the system, never bundled. Where it is missing (Windows,
 //!   Linux) the fork's bundled Noto Sans CJK SC Medium draws (phase 4, the
 //!   owner's pick, `render::ra2hd_cjk_face`).
-//! - Each glyph keeps its exact pen and is rasterised by swash at the size
-//!   it draws in window pixels, with coverage anti-aliasing ([`render`]).
-//!   The glyph atlas already keys glyphs by that size; the HD ones also
-//!   carry [`PHASE`], a pen phase the native path never makes.
+//! - Each glyph is rasterised at the size it draws in window pixels, with
+//!   coverage anti-aliasing: upstream's own smooth raster since v0.5.0
+//!   (#5762), which replaced the fork's.
 //!
 //! Presentation only: nothing here reaches the simulation, a save or the
 //! network.
-
-use swash::scale::{Render, ScaleContext, Source};
-use swash::zeno::{Format, Vector};
-
-use super::RasterGlyph;
-use super::atlas::{GlyphKey, SIZE_STEPS, SUBPIXEL_STEPS};
 
 /// The HD CJK face's baseline shift (`fonts::BundledFont::baseline_shift`).
 pub(super) const CJK_BASELINE_SHIFT: f32 = crate::render::ra2hd_cjk_face::BASELINE_SHIFT;
@@ -58,41 +51,6 @@ pub(super) fn cjk_families(mut families: Vec<String>) -> Vec<String> {
     families.retain(|family| !family.starts_with('.'));
     families.sort_by_key(|family| !family.contains("W6"));
     families
-}
-
-/// The [`GlyphKey::phase`] of an HD glyph. Native phases hold an x and a y
-/// step below `PHASE_STEPS` (8) in four bits each, so they never reach it.
-pub(super) const PHASE: u8 = 0xFF;
-
-/// Rasterise `key`, an HD glyph of `font` at the variation `coords`, at its
-/// window size and sub-pixel offset: coverage bytes and where they hang from
-/// the pen. `None` for a glyph with no pixels.
-pub(super) fn render(
-    scale_cx: &mut ScaleContext,
-    font: swash::FontRef<'_>,
-    coords: &[i16],
-    key: GlyphKey,
-) -> Option<RasterGlyph> {
-    debug_assert_eq!(key.phase, PHASE);
-    let mut scaler = scale_cx
-        .builder(font)
-        .size(key.size as f32 / SIZE_STEPS)
-        .normalized_coords(coords.iter())
-        .build();
-    let subpixel = f32::from(key.subpixel) / f32::from(SUBPIXEL_STEPS);
-    let image = Render::new(&[Source::Outline])
-        .format(Format::Alpha)
-        .offset(Vector::new(subpixel, 0.0))
-        .render(&mut scaler, key.glyph)?;
-    let placement = image.placement;
-    if placement.width == 0 || placement.height == 0 || image.data.iter().all(|&a| a == 0) {
-        return None;
-    }
-    Some(RasterGlyph {
-        size: [placement.width, placement.height],
-        offset: [placement.left, -placement.top],
-        alpha: image.data,
-    })
 }
 
 #[cfg(all(test, tests_render_s_z))]

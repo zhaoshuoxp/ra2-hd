@@ -23,7 +23,12 @@ const BAR_RGB: [f64; 3] = [6.0, 6.0, 6.0];
 const TITLE_RGB: [f64; 3] = [168.0, 156.0, 192.0];
 /// The emblem and "20K", one pixel per point and two, so neither a plain
 /// nor a Retina screen draws them scaled.
+///
+/// VERA20K branding artwork: the GPLv3 grants no trademark or branding rights
+/// (see `LEGAL.md#vera20k-branding`). Forks and modified builds must replace
+/// these PNGs (or remove their use) before distributing.
 const LOGO_1X_PNG: &[u8] = include_bytes!("title_bar_logo.png");
+/// Retina (`@2x`) counterpart of [`LOGO_1X_PNG`]; same branding rules apply.
 const LOGO_2X_PNG: &[u8] = include_bytes!("title_bar_logo@2x.png");
 /// The part of the window title the logo stands for.
 const LOGO_TITLE: &str = "VERA20K";
@@ -33,7 +38,7 @@ const BUTTONS_GAP: f64 = 14.0;
 const TITLE_GAP: f64 = 4.0;
 
 /// Colours `window`'s title bar and puts the logo after its buttons.
-pub(super) fn style(window: &Window) {
+pub fn style(window: &Window) {
     let Some(mtm) = MainThreadMarker::new() else {
         return;
     };

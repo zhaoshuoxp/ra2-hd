@@ -66,15 +66,14 @@ const NOTES: [&str; 10] = [
 /// A match plays a mod's map additions unless it is a campaign mission, a
 /// cooperative one too, or on a random map, which reads its rules while it is
 /// made.
-pub(crate) fn reach(startup: &crate::app::match_bootstrap::LoadingStartup) -> bool {
-    startup.match_spec().rules().mod_map_additions()
-        && !crate::map::rmg::is_seed_selection(startup.physical_map_file())
+pub fn reach(mod_map_additions: bool, physical_map_file: &str) -> bool {
+    mod_map_additions && !crate::map::rmg::is_seed_selection(physical_map_file)
 }
 
 /// What a mod's folder adds to each map, in the order the game lists the
 /// folder: a later file's keys win over an earlier one's.
 #[derive(Debug)]
-pub(crate) struct MapAdditions {
+pub struct MapAdditions {
     names: Vec<String>,
     files: Vec<IniFile>,
 }
@@ -84,7 +83,7 @@ impl MapAdditions {
     /// the same merge as other additions. The client may also ask for map
     /// object replacement or another mode-dependent INI. Those are not a
     /// plain INI merge and must not be silently ignored.
-    pub(crate) fn client_mode(
+    pub fn client_mode(
         assets: &crate::assets::asset_manager::AssetManager,
         map: &str,
         mode: &crate::skirmish_launch::SkirmishLaunchMode,
@@ -168,9 +167,9 @@ impl MapAdditions {
     /// The additions of the mod in `dir`; `None` when the folder holds none,
     /// holds another file the game reads (see the module), or cannot be
     /// listed. `roots` are the INI files this game reads under names
-    /// `config.toml` can pick: the Rules, Art, AI, sound and theater files. An
+    /// `VERA.INI` can pick: the Rules, Art, AI, sound and theater files. An
     /// addition that cannot be read is the error, which a player is shown.
-    pub(crate) fn read(dir: &Path, roots: &[String]) -> Result<Option<Self>, String> {
+    pub fn read(dir: &Path, roots: &[String]) -> Result<Option<Self>, String> {
         let listing = match crate::util::case_insensitive_path::native_listing(dir) {
             Ok(listing) => listing,
             Err(error) => {
@@ -225,17 +224,17 @@ impl MapAdditions {
         Ok(Some(additions))
     }
 
-    pub(crate) fn names(&self) -> &[String] {
+    pub fn names(&self) -> &[String] {
         &self.names
     }
 
-    pub(crate) fn files(&self) -> &[IniFile] {
+    pub fn files(&self) -> &[IniFile] {
         &self.files
     }
 
     /// What the additions hold, in their order, as one digest for the network
     /// rules agreement (`ProcessAssets::multiplayer_rules_digest`).
-    pub(crate) fn digest(&self) -> String {
+    pub fn digest(&self) -> String {
         let mut bytes = b"VERA20k map additions v1\0".to_vec();
         for file in &self.files {
             bytes.extend_from_slice(file.multiplayer_digest().as_bytes());
@@ -277,10 +276,94 @@ fn read_file(path: &Path) -> Result<IniFile, String> {
     IniFile::from_bytes(&bytes).map_err(|error| error.to_string())
 }
 
-#[cfg(all(test, tests_app))]
+#[cfg(all(
+    test,
+    tests_app_leaf,
+    not(all(target_arch = "wasm32", target_os = "unknown"))
+))]
 mod tests {
     use super::*;
+    use crate::assets::asset_manager::test_support::audio_test_install;
     use crate::map::source::test_support::TestDirectory;
+    use crate::util::ares_launch::AresSetting;
+    use crate::util::ini_roots::IniRootConfig;
+
+    #[test]
+    fn an_extracted_client_folder_supplies_skirmish_maps_and_mode_code() {
+        let install = audio_test_install("asset-client-catalog");
+        let mod_dir = TestDirectory::new("extracted-client");
+        for dir in ["Resources", "INI/Map Code", "Maps/Standard"] {
+            std::fs::create_dir_all(mod_dir.path().join(dir)).unwrap();
+        }
+        for (file, data) in [
+            (
+                "Resources/ClientDefinitions.ini",
+                "[Settings]\nMPMapsPath=INI\\maps.ini\n",
+            ),
+            (
+                "INI/maps.ini",
+                "[GameModes]\n0=Standard\n1=ClientOnly\n[Standard]\nCustomIniPath=INI\\Standard.ini\n\
+                 [MultiMaps]\n0=Maps\\Standard\\other\n1=Maps\\Standard\\delta\n\
+                 [Maps\\Standard\\other]\nGameModes=ClientOnly\n\
+                 [Maps\\Standard\\delta]\nDescription=(2) River Delta\nGameModes=Standard\nMaxPlayers=2\n",
+            ),
+            ("INI/Map Code/Standard.ini", "[General]\nTeamRetaliate=no\n"),
+            (
+                "Maps/Standard/delta.map",
+                "[Map]\nSize=0,0,25,25\nLocalSize=1,4,23,18\nTheater=TEMPERATE\n\
+                 [Waypoints]\n0=10005\n1=20015\n2=15007\n",
+            ),
+            ("Maps/Standard/other.map", "[Waypoints]\n0=10005\n1=20015\n"),
+            (
+                "MPModesMD.ini",
+                "[Battle]\n1=GUI:Battle,STT:ModeBattle,MPBattleMD.ini,standard,true\n\
+                 [FreeForAll]\n2=GUI:FreeForAll,STT:ModeFreeForAll,MPFreeForAllMD.ini,freeforall,true\n",
+            ),
+            ("Ares.dll", ""),
+            ("Ares.dll.inj", ""),
+        ] {
+            mod_dir.write(file, data.as_bytes());
+        }
+        let mut assets = crate::asset_tools::root::open_mod_manager(
+            install.path(),
+            mod_dir.path(),
+            false,
+            Some(&IniRootConfig::default()),
+            AresSetting::Auto,
+        )
+        .unwrap();
+        let modes = crate::skirmish_modes::skirmish_modes_from_assets(&assets).unwrap();
+        let records = crate::map::scenario_sources::list_skirmish_scenario_records_with_assets(
+            install.path(),
+            &mut assets,
+            None,
+        )
+        .unwrap();
+
+        assert_eq!(assets.ares_setting(), AresSetting::On);
+        assert_eq!(modes.len(), 1);
+        let [map] = records.as_slice() else {
+            panic!("expected the single catalog map, got {}", records.len());
+        };
+        assert_eq!(map.file_name, "Maps/Standard/delta.map");
+        assert_eq!(map.display_name, "(2) River Delta");
+        assert_eq!(map.player_capacity, 2);
+        assert!(crate::map::skirmish_scenarios::record_matches_mode(
+            map, &modes[0]
+        ));
+        let mut mode = crate::skirmish_launch::SkirmishLaunchMode::from_game_mode(&modes[0]);
+        mode.map_filter.clear(); // A replay blueprint only carries the native mode identity.
+        let code = MapAdditions::client_mode(&assets, &map.file_name, &mode)
+            .unwrap()
+            .unwrap();
+        assert!(
+            !code.files()[0]
+                .section_or_empty("General")
+                .read_bool("TeamRetaliate", true)
+        );
+        mode.map_filter = "clientonly".to_string();
+        assert!(MapAdditions::client_mode(&assets, &map.file_name, &mode).is_err());
+    }
 
     #[test]
     fn a_folder_of_unread_ini_files_adds_them_and_a_game_file_makes_it_a_mod() {
@@ -288,7 +371,16 @@ mod tests {
         // As its author ships it: the last line has no line end.
         dir.write("AI teams.ini", b"[Basic]\nIgnoreGlobalAITriggers=yes");
         dir.write("AI bases.INI", b"[General]\nAIMinorSuperReadyPercent=1\n");
-        for other in ["README.md", "LICENSE", "mod.ini", "veraui.ini", ".DS_Store"] {
+        for other in [
+            "README.md",
+            "LICENSE",
+            "mod.ini",
+            "veraui.ini",
+            ".DS_Store",
+            // The mod's text (`i18n::is_mod_strings_file`).
+            "strings.ini",
+            "strings.th.ini",
+        ] {
             dir.write(other, b"[Mod]\nName=Hard\n");
         }
         std::fs::create_dir(dir.path().join("Screenshots")).unwrap();
@@ -298,7 +390,7 @@ mod tests {
         let basic = additions.files()[1].section("Basic").unwrap();
         assert_eq!(basic.get_for_test("IgnoreGlobalAITriggers"), Some("yes"));
         // An archive, a campaign mission's INI, and a Rules file under the
-        // name config.toml picked.
+        // name VERA.INI picked.
         for game_file in ["expandmd99.mix", "ALL04DMD.INI", "RulesX.ini"] {
             dir.write(game_file, b"[General]\n");
             let read = MapAdditions::read(dir.path(), &roots).unwrap();

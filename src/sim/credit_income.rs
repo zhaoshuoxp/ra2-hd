@@ -62,7 +62,7 @@ use crate::sim::world::building_operational_state;
 use crate::sim::world::gated::LifecycleTestEvents;
 
 /// `BuildingClass+0x6D0`/`+0x6D8` ProduceCash timer (oil derricks).
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct ProduceCash {
     /// Seeded to the constructor's dead state (`start = construction frame`,
     /// `duration = 0`, `BuildingClass::Constructor @ 0x0043B92B..0x0043B937`);
@@ -92,18 +92,24 @@ impl ProduceCash {
     fn arm(&mut self, frame: u32, delay: i32) {
         self.timer = CdTimer::started(frame as i32, delay);
     }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn arm_for_test(&mut self, frame: u32, delay: i32) {
+        self.arm(frame, delay);
+    }
 }
 
 /// The type's timer (slot 0, `+0x6D0`) or upgrade slot `slot - 1`'s Ares
 /// BuildingExt timer (`AresPart::cash_upgrade_timers`), in the order Ares'
 /// ProduceCash hooks walk them. The upgrade timers sit in the object's Ares
 /// part, so a game without them adds nothing to an object's record.
-fn ares_cash_timer_mut(
-    entity: &mut crate::sim::game_entity::GameEntity,
+fn ares_cash_timer_mut<'a>(
+    entity: &'a mut crate::sim::game_entity::GameEntity,
+    produce_cash: &'a mut ProduceCash,
     slot: usize,
-) -> &mut CdTimer {
+) -> &'a mut CdTimer {
     match slot {
-        0 => &mut entity.produce_cash.timer,
+        0 => &mut produce_cash.timer,
         upgrade => &mut entity.seldom.ares.cash_upgrade_timers[upgrade - 1],
     }
 }
@@ -185,6 +191,13 @@ fn produce_cash_fires(timer: CdTimer, frame: u32) -> bool {
     timer.remaining(frame as i32) == 1
 }
 
+impl crate::sim::world::Simulation {
+    /// [`add_credits`] on `owner`'s wallet (`HouseClass::Add_Credits @ 0x004F9950`).
+    pub fn add_credits(&mut self, owner: InternedId, amount: i32) {
+        add_credits(&mut self.houses, owner, amount);
+    }
+}
+
 /// [`Economy::add_credits`](crate::sim::economy::Economy::add_credits) on
 /// `owner`'s wallet (`HouseClass::Add_Credits @ 0x004F9950`).
 pub fn add_credits(houses: &mut Houses, owner: InternedId, amount: i32) {
@@ -219,7 +232,7 @@ pub(crate) fn transact_money(houses: &mut Houses, owner: InternedId, amount: i32
 /// [`Economy::available_money`](crate::sim::economy::Economy::available_money)
 /// of `owner`'s wallet (the money interface's slot `+0x18`,
 /// `Available_Money @ 0x004F6990`); 0 for a house that does not exist.
-pub(crate) fn available_money(houses: &Houses, owner: InternedId) -> i32 {
+pub fn available_money(houses: &Houses, owner: InternedId) -> i32 {
     houses
         .get(&owner)
         .map_or(0, |house| house.economy().available_money())
@@ -292,8 +305,8 @@ fn stock_produce_cash_on_owner_change(
     let delay = obj.produce_cash_delay;
     let frame = session.binary_frame();
     add_credits(houses, new_owner, startup);
-    if let Some(entity) = substrate.entities.get_mut(stable_id) {
-        entity.produce_cash.arm(frame, delay);
+    if let Some(cash) = substrate.entities.produce_cash_mut(stable_id) {
+        cash.arm(frame, delay);
     }
 }
 
@@ -367,7 +380,8 @@ fn ares_produce_cash_on_owner_change(
     let types = ares_cash_types(interner, entity, rules);
     let frame = session.binary_frame() as i32;
     let mut amount = 0_i32;
-    let Some(entity) = substrate.entities.get_mut(stable_id) else {
+    let Some((entity, produce_cash)) = substrate.entities.get_mut_with_produce_cash(stable_id)
+    else {
         return;
     };
     for (slot, kind) in types.into_iter().enumerate() {
@@ -379,7 +393,8 @@ fn ares_produce_cash_on_owner_change(
         }
         amount = amount.wrapping_add(kind.produce_cash_startup);
         if kind.produce_cash_delay != 0 {
-            ares_cash_timer_mut(entity, slot).start(frame, kind.produce_cash_delay.wrapping_add(1));
+            ares_cash_timer_mut(entity, produce_cash, slot)
+                .start(frame, kind.produce_cash_delay.wrapping_add(1));
         }
     }
     if amount == 0
@@ -412,9 +427,9 @@ pub(crate) fn produce_cash_on_grand_opening(
         .and_then(|entity| interner.object_type(entity.type_ref(), rules))
         .map_or(0, |object| object.produce_cash_delay);
     if delay != 0
-        && let Some(entity) = substrate.entities.get_mut(id)
+        && let Some(cash) = substrate.entities.produce_cash_mut(id)
     {
-        entity.produce_cash.arm(session.binary_frame(), delay);
+        cash.arm(session.binary_frame(), delay);
     }
 }
 
@@ -433,14 +448,15 @@ pub(crate) fn ares_produce_cash_on_put(
     if delay == 0 {
         return;
     }
-    let Some(host) = substrate.entities.get_mut(host_id) else {
+    let Some((host, produce_cash)) = substrate.entities.get_mut_with_produce_cash(host_id) else {
         return;
     };
     let Ok(slot) = usize::try_from(host.building_upgrades().count()) else {
         return;
     };
     if (1..=host.seldom.ares.cash_upgrade_timers.len()).contains(&slot) {
-        *ares_cash_timer_mut(host, slot) = CdTimer::started(session.binary_frame() as i32, delay);
+        *ares_cash_timer_mut(host, produce_cash, slot) =
+            CdTimer::started(session.binary_frame() as i32, delay);
     }
 }
 
@@ -508,7 +524,13 @@ fn stock_produce_cash_step(
         return;
     }
     let frame = binary_frame;
-    if !produce_cash_fires(entity.produce_cash.timer(), frame) {
+    if !produce_cash_fires(
+        entities
+            .produce_cash(stable_id)
+            .expect("live entity has produce_cash")
+            .timer(),
+        frame,
+    ) {
         return;
     }
     let owner = entity.owner();
@@ -517,8 +539,8 @@ fn stock_produce_cash_step(
     };
     let amount = obj.produce_cash_amount;
     let delay = obj.produce_cash_delay;
-    if let Some(entity) = entities.get_mut(stable_id) {
-        entity.produce_cash.arm(frame, delay);
+    if let Some(cash) = entities.produce_cash_mut(stable_id) {
+        cash.arm(frame, delay);
     }
     if houses
         .get(&owner)
@@ -573,14 +595,15 @@ fn ares_produce_cash_step(
     let types = ares_cash_types(interner, entity, rules);
     let frame = binary_frame as i32;
     let mut amount = 0_i32;
-    let Some(entity) = substrate.entities.get_mut(stable_id) else {
+    let Some((entity, produce_cash)) = substrate.entities.get_mut_with_produce_cash(stable_id)
+    else {
         return;
     };
     for (slot, kind) in types.into_iter().enumerate() {
         let Some(kind) = kind.filter(|kind| kind.produce_cash_delay > 0) else {
             continue;
         };
-        let timer = ares_cash_timer_mut(entity, slot);
+        let timer = ares_cash_timer_mut(entity, produce_cash, slot);
         let left = timer.remaining(frame);
         if left < 2 {
             timer.start(frame, kind.produce_cash_delay.wrapping_add(1));
@@ -1500,9 +1523,17 @@ mod tests {
                 .entry(owner)
                 .or_default()
                 .start_blackout(0, if outage { 1000 } else { 0 });
-            let entity = sim.substrate.entities.get_mut(id).unwrap();
-            entity.produce_cash.timer = CdTimer::started(0, 100);
-            entity.mission.apply_test_fixture(MissionTestFixture {
+            let (_, produce_cash) = sim
+                .substrate
+                .entities
+                .get_mut_with_produce_cash(id)
+                .unwrap();
+            produce_cash.timer = CdTimer::started(0, 100);
+            sim.substrate
+                .entities
+                .mission_mut_for_test(id)
+                .unwrap()
+                .apply_test_fixture(MissionTestFixture {
                 current: MissionId::from_raw(current),
                 queued: MissionId::from_raw(queued),
                 suspended: MissionId::NONE,
@@ -1528,12 +1559,7 @@ mod tests {
                 if pays { 20 } else { 0 }
             );
             assert_eq!(
-                sim.entities()
-                    .get(id)
-                    .unwrap()
-                    .produce_cash
-                    .timer
-                    .start_frame(),
+                sim.entities().produce_cash(id).unwrap().timer.start_frame(),
                 99
             );
         }
@@ -1571,18 +1597,13 @@ mod tests {
         );
         let result = sim.advance_tick(&[order], Some(&rules), Some(&grid), None, 67);
         assert_eq!(result.executed_commands, 1, "the Attack order is admitted");
-        let disc = sim.substrate.entities.get(disk).unwrap();
-        // The MEGAMISSION arm queues Attack behind the Guard the disc took at
-        // Unlimbo (`UnitClass::Enter_Idle_Mode 0x00738970`); the per-object
-        // AI's Ready->Commence promotes it on a later visit
-        // (`mission_host_promote`).
         assert_eq!(
-            disc.mission.queued().known(),
+            sim.substrate.entities.mission(disk).unwrap().queued().known(),
             Some(MissionType::Attack),
             "the order queues Attack"
         );
         assert_eq!(
-            disc.attack_target.target(),
+            sim.substrate.entities.attack_target_of(disk),
             Some(TargetKind::Entity(refinery)),
             "the order installs the Target"
         );
@@ -1597,20 +1618,26 @@ mod tests {
             }
         }
         let linked_at = linked_at.expect("the DrainWeapon shot links the disc to the refinery");
-        let disc = sim.substrate.entities.get(disk).unwrap();
+        let (disc, disc_hot) = sim.substrate.entities.get_with_hot(disk).unwrap();
         // The object-AI stage (promotion + handler dispatch) precedes the
         // combat phase within a tick, so on the linking tick Attack is the
         // committed mission and its no-target exit has not yet run.
         assert_eq!(
-            disc.mission.current().known(),
+            disc_hot.mission().current().known(),
             Some(MissionType::Attack),
             "Attack is committed on the linking tick (tick {linked_at})"
         );
         assert!(
-            disc.attack_target.target().is_none(),
+            sim.substrate.entities.attack_target_of(disk).is_none(),
             "Assign_Target(NULL) at 0x006FDF97 leaves no Target on the same tick (tick {linked_at})"
         );
-        assert!(!disc.passive_scan.acquired());
+        assert!(
+            !sim.substrate
+                .entities
+                .passive_scan(disk)
+                .unwrap()
+                .acquired()
+        );
         assert_eq!(
             sim.substrate
                 .entities
@@ -1633,9 +1660,9 @@ mod tests {
         // destination, so it queues Guard. The drain link persists and keeps
         // paying out after the mission drops.
         run_ticks(&mut sim, &rules, 120);
-        let disc = sim.substrate.entities.get(disk).unwrap();
+        let (disc, disc_hot) = sim.substrate.entities.get_with_hot(disk).unwrap();
         assert_eq!(
-            disc.mission.current().known(),
+            disc_hot.mission().current().known(),
             Some(MissionType::Guard),
             "the no-target Attack exit commits Guard"
         );
@@ -1836,16 +1863,18 @@ mod tests {
             &sim.interner,
             disk,
         );
-        sim.substrate
+        let (entity, status) = sim
+            .substrate
             .entities
-            .get_mut(disk)
-            .unwrap()
-            .set_temporal_for_test(crate::sim::temporal::TemporalState::warped_by_for_test(
-                disk,
-            ));
+            .get_mut_with_status_for_test(disk)
+            .unwrap();
+        entity.set_temporal_for_test(
+            status,
+            crate::sim::temporal::TemporalState::warped_by_for_test(disk),
+        );
         run_ticks(&mut sim, &rules, 1);
-        let disc = sim.entities().get(disk).unwrap();
-        assert!(disc.is_warped_out(), "the fixture keeps the disc warped");
+        let (disc, disc_status) = sim.entities().get_with_status(disk).unwrap();
+        assert!(disc_status.is_warped_out(), "the fixture keeps the disc warped");
         assert_eq!(disc.drain.anim, None);
         assert!(anim_uninited(
             &sim.substrate.anims,

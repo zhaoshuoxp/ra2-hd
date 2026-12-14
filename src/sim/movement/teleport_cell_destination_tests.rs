@@ -147,7 +147,7 @@ fn fixture(row: &Value, rules: &RuleSet) -> (Simulation, u64, InternedId) {
         assert_eq!(native["land"], 0, "fixture has only native land0");
     }
     sim.install_resolved_terrain_for_new_map(ResolvedTerrainGrid::from_cells(32, 32, cells));
-    *sim.map.overlay_grid = Some(overlays);
+    sim.map.overlay_grid = Some(overlays);
     let owner = sim.interner.intern("Americans");
     let mut house = HouseState::new(owner, 0, None, input["human"].as_bool().unwrap(), 0, 10);
     house.set_player_control_for_test(
@@ -169,31 +169,38 @@ fn fixture(row: &Value, rules: &RuleSet) -> (Simulation, u64, InternedId) {
             &mut crate::sim::world::FrameEffects::default(),
         )
         .unwrap();
-    let actor = sim.substrate.entities.get_mut(id).unwrap();
+    let status = sim.substrate.entities.status_mut_for_test(id).unwrap();
+    status.lifecycle_mut_for_test().set_in_limbo_for_test(false);
+    status
+        .lifecycle_mut_for_test()
+        .set_cell_marked_for_test(true);
+    status.set_on_bridge_for_test(signed(&before["actor"]["on_bridge"]) != 0);
+    sim.substrate
+        .entities
+        .mission_mut_for_test(id)
+        .unwrap()
+        .apply_test_fixture(MissionTestFixture {
+            current: MissionId::from_raw(signed(&before["actor"]["mission"])),
+            suspended: MissionId::NONE,
+            queued: MissionId::from_raw(signed(&before["actor"]["queued_mission"])),
+            movement_bypass_latch: 0,
+            handler_state: before["actor"]["mission_status"].as_u64().unwrap() as u32,
+            mission_start_frame: 0,
+            ai_counter: 0,
+            dispatch_timer: MissionDispatchTimer::from_raw(
+                signed(&before["actor"]["mission_timer"][0]),
+                signed(&before["actor"]["mission_timer"][1]),
+            ),
+        });
+    let (actor, stage_slot) = sim.substrate.entities.get_mut_with_stage(id).unwrap();
     assert_eq!(actor.category(), EntityCategory::Infantry);
     assert_eq!(
         actor.locomotor.as_ref().unwrap().active_kind(),
         LocomotorKind::Teleport
     );
-    actor.lifecycle.set_in_limbo_for_test(false);
-    actor.lifecycle.set_cell_marked_for_test(true);
     actor
         .position
         .put_location(coord(&before["actor"]["coords"]));
-    actor.set_on_bridge(signed(&before["actor"]["on_bridge"]) != 0);
-    actor.mission.apply_test_fixture(MissionTestFixture {
-        current: MissionId::from_raw(signed(&before["actor"]["mission"])),
-        suspended: MissionId::NONE,
-        queued: MissionId::from_raw(signed(&before["actor"]["queued_mission"])),
-        movement_bypass_latch: 0,
-        handler_state: before["actor"]["mission_status"].as_u64().unwrap() as u32,
-        mission_start_frame: 0,
-        ai_counter: 0,
-        dispatch_timer: MissionDispatchTimer::from_raw(
-            signed(&before["actor"]["mission_timer"][0]),
-            signed(&before["actor"]["mission_timer"][1]),
-        ),
-    });
     actor
         .mission_leaf
         .set_infantry_doing_verified(signed(&before["actor"]["doing"]))
@@ -202,13 +209,13 @@ fn fixture(row: &Value, rules: &RuleSet) -> (Simulation, u64, InternedId) {
     infantry.set_is_prone_for_test(signed(&before["actor"]["prone"]) != 0);
     infantry.set_cell_entry_blocked_for_test(signed(&before["actor"]["entry_blocked"]) != 0);
     let stage = &before["actor"]["stage"];
-    actor.install_native_stage_fixture(StageClass::from_native_fixture(
+    *stage_slot = StageClass::from_native_fixture(
         signed(&stage[0]),
         signed(&stage[1]) as u8,
         CdTimer::from_raw(signed(&stage[2]), signed(&stage[3])),
         signed(&stage[4]),
         signed(&stage[5]),
-    ));
+    );
     //123 is the corpus's opaque retained pointer token, never dereferenced by
     //the selected caller. Preserve identity through early-return controls.
     let aux = before["actor"]["aux"].as_u64().unwrap();
@@ -281,18 +288,28 @@ fn fixture(row: &Value, rules: &RuleSet) -> (Simulation, u64, InternedId) {
             )
             .unwrap();
         let supplied = coord(&transport["coords"]);
-        let vehicle = sim.substrate.entities.get_mut(target).unwrap();
-        vehicle.lifecycle.set_in_limbo_for_test(false);
-        vehicle.lifecycle.set_cell_marked_for_test(true);
+        sim.substrate
+            .entities
+            .health_mut_for_test(target)
+            .unwrap()
+            .set_for_test(signed(&transport["health"]));
+        let (vehicle, status) = sim
+            .substrate
+            .entities
+            .get_mut_with_status_for_test(target)
+            .unwrap();
+        status.lifecycle_mut_for_test().set_in_limbo_for_test(false);
+        status
+            .lifecycle_mut_for_test()
+            .set_cell_marked_for_test(true);
         vehicle.position.put_location(supplied);
-        vehicle.health.set_for_test(signed(&transport["health"]));
-        vehicle.set_on_bridge(
+        status.set_on_bridge_for_test(
             transport
                 .get("on_bridge")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
         );
-        let layer = if vehicle.on_bridge() {
+        let layer = if status.on_bridge() {
             MovementLayer::Bridge
         } else {
             MovementLayer::Ground
@@ -320,9 +337,8 @@ fn fixture(row: &Value, rules: &RuleSet) -> (Simulation, u64, InternedId) {
             assert_ne!(before["actor"]["target"], "0x0");
             sim.substrate
                 .entities
-                .get_mut(id)
+                .attack_target_mut_for_test(id)
                 .unwrap()
-                .attack_target
                 .set_for_test(Some(crate::sim::combat::TargetKind::Entity(target)));
         }
         assert_eq!((cell.0, cell.1), pair(&row["transport_input"]["mapcoords"]));
@@ -345,10 +361,9 @@ fn fixture(row: &Value, rules: &RuleSet) -> (Simulation, u64, InternedId) {
 }
 
 fn import_rng(sim: &mut Simulation, native: &Value) {
-    *sim.main_rng = SimRng::from_native_state_hex_for_test(native["main"].as_str().unwrap());
-    *sim.scenario_rng =
-        SimRng::from_native_state_hex_for_test(native["scenario"].as_str().unwrap());
-    *sim.mapgen_rng = SimRng::from_native_state_hex_for_test(native["mapgen"].as_str().unwrap());
+    sim.main_rng = SimRng::from_native_state_hex_for_test(native["main"].as_str().unwrap());
+    sim.scenario_rng = SimRng::from_native_state_hex_for_test(native["scenario"].as_str().unwrap());
+    sim.mapgen_rng = SimRng::from_native_state_hex_for_test(native["mapgen"].as_str().unwrap());
 }
 
 fn assert_rng(sim: &Simulation, native: &Value, context: &str) {
@@ -376,17 +391,17 @@ fn assert_runtime(sim: &Simulation, id: u64, native: &Value, context: &str) {
         .unwrap();
     let runtime = loco.teleport_runtime().unwrap();
     assert_eq!(
-        runtime.warp.as_ref().and_then(|warp| warp.destination),
+        runtime.armed_destination(),
         nullable_coord(&native["armed_xyz"]),
         "{context}: armed+1C"
     );
     assert_eq!(
-        runtime.resolved,
+        runtime.resolved_destination(),
         nullable_coord(&native["resolved_xyz"]),
         "{context}: resolved+28"
     );
     assert_eq!(
-        runtime.requested,
+        runtime.is_moving(),
         signed(&native["request_byte"]) != 0,
         "{context}: request+34"
     );
@@ -402,7 +417,9 @@ fn assert_runtime(sim: &Simulation, id: u64, native: &Value, context: &str) {
 }
 
 fn assert_state(sim: &Simulation, id: u64, owner: InternedId, native: &Value, context: &str) {
-    let actor = sim.substrate.entities.get(id).unwrap();
+    let (actor, hot) = sim.substrate.entities.get_with_hot(id).unwrap();
+    let status = hot.status();
+    let mission = hot.mission();
     let expected = &native["actor"];
     assert_eq!(
         super::super::ground_pose::position_world_coord(&actor.position),
@@ -410,26 +427,26 @@ fn assert_state(sim: &Simulation, id: u64, owner: InternedId, native: &Value, co
         "{context}: physical Location"
     );
     assert_eq!(
-        actor.on_bridge(),
+        status.on_bridge(),
         signed(&expected["on_bridge"]) != 0,
         "{context}: OnBridge"
     );
     assert_eq!(
-        actor.mission.current().raw(),
+        mission.current().raw(),
         signed(&expected["mission"]),
         "{context}: current mission"
     );
     assert_eq!(
-        actor.mission.queued().raw(),
+        mission.queued().raw(),
         signed(&expected["queued_mission"]),
         "{context}: queued mission"
     );
     assert_eq!(
-        actor.mission.handler_state(),
+        mission.handler_state(),
         expected["mission_status"].as_u64().unwrap() as u32,
         "{context}: handler state"
     );
-    let dispatch = actor.mission.dispatch_timer();
+    let dispatch = mission.dispatch_timer();
     assert_eq!(
         json!([dispatch.start_frame(), dispatch.delay()]),
         expected["mission_timer"],
@@ -450,7 +467,7 @@ fn assert_state(sim: &Simulation, id: u64, owner: InternedId, native: &Value, co
         signed(&expected["entry_blocked"]) != 0,
         "{context}: entry blocked"
     );
-    let stage = actor.native_stage();
+    let stage = sim.substrate.entities.stage(actor.stable_id()).unwrap();
     let serialized = serde_json::to_value(stage).unwrap();
     assert_eq!(
         json!([
@@ -640,14 +657,14 @@ fn full_transport_arrival_replays_original_warp_in_refusal_tail() {
             .unwrap()
             .teleport_runtime_mut()
             .unwrap();
-        runtime.warp = Some(super::TeleportState {
-            phase: super::TeleportPhase::ChronoDelay,
-            destination: nullable_coord(&row["before"]["locomotor"]["armed_xyz"]),
-            delay_timer: crate::sim::timer::CdTimer::started(
+        runtime.install_warp(super::TeleportState::new(
+            super::TeleportPhase::ChronoDelay,
+            nullable_coord(&row["before"]["locomotor"]["armed_xyz"]),
+            crate::sim::timer::CdTimer::started(
                 signed(&row["input"]["teleport_timer"][0]),
                 signed(&row["input"]["teleport_timer"][2]),
             ),
-        });
+        ));
         // Fixture construction is not part of the executed native tail.
         import_rng(&mut sim, &row["rng_before"]);
         sim.per_cell_process(
@@ -668,9 +685,8 @@ fn full_transport_arrival_replays_original_warp_in_refusal_tail() {
         assert_eq!(
             sim.substrate
                 .entities
-                .get(id)
+                .mission(id)
                 .unwrap()
-                .mission
                 .queued()
                 .raw(),
             signed(&row["after"]["actor"]["queued_mission"]),
@@ -789,6 +805,7 @@ fn stop_does_not_touch_a_stashed_native_cleg_request() {
     assert!(end_admitted_piggyback(
         &sim.substrate.occupancy,
         &mut sim.substrate.entities,
+            &sim.substrate.miners,
         &sim.interner,
         &sim.houses,
         sim.map.resolved_terrain.as_ref(),
@@ -856,7 +873,7 @@ fn native_cleg_reservation_survives_snapshot_and_is_hashed() {
                     .begin_piggyback(LocomotorKind::Walk, sim.session.binary_frame())
             );
         }
-        *sim.scenario_rng = SimRng::new(0);
+        sim.scenario_rng = SimRng::new(0);
         let hash = sim.state_hash();
         let bytes = GameSnapshot::save(&sim, 0, 0, "CLEG supplied command cells", 0);
         let mut restored = GameSnapshot::load(&bytes).unwrap().sim;
@@ -909,7 +926,7 @@ fn native_cleg_reservation_survives_snapshot_and_is_hashed() {
         assert_eq!(*actual, expected);
         //A legal stopped instance retains its resolver reservation. Holding
         //armed/request/physical/RNG fixed while changing +28 must change hash.
-        actual.resolved = None;
+        actual.forget_resolved_destination();
         assert_ne!(
             restored.state_hash(),
             hash,
@@ -925,13 +942,14 @@ fn native_cleg_reservation_survives_snapshot_and_is_hashed() {
             .unwrap()
             .teleport_instance_for_test_mut()
             .unwrap()
-            .resolved = expected.resolved;
+            .store_resolved_option(expected.resolved_destination());
         assert_eq!(restored.state_hash(), hash, "exact resolver restoration");
         for world in [&mut sim, &mut restored] {
             if stashed {
                 assert!(end_admitted_piggyback(
                     &world.substrate.occupancy,
                     &mut world.substrate.entities,
+            &world.substrate.miners,
                     &world.interner,
                     &world.houses,
                     world.map.resolved_terrain.as_ref(),
@@ -995,9 +1013,12 @@ fn two_ordinary_cleg_moves_publish_class_destinations_before_process() {
             .unwrap()
             .teleport_runtime()
             .unwrap();
-        assert!(runtime.requested);
-        assert_eq!(runtime.warp.as_ref().unwrap().destination, runtime.resolved);
-        let selected = runtime.resolved.unwrap();
+        assert!(runtime.is_moving());
+        assert_eq!(
+            runtime.warp().unwrap().destination_coord(),
+            runtime.resolved_destination()
+        );
+        let selected = runtime.resolved_destination().unwrap();
         assert_eq!(
             (selected.x / 256, selected.y / 256),
             (i32::from(target_rx), 10)
@@ -1063,7 +1084,7 @@ fn a_deferred_restore_keeps_a_cleg_object_navcom() {
             .unwrap()
             .teleport_runtime()
             .unwrap()
-            .requested,
+            .is_moving(),
         "his Teleport Move_To ran"
     );
 }

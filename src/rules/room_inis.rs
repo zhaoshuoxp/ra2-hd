@@ -1,7 +1,7 @@
 //! Frozen gameplay INI sources for a VERA multiplayer room. Roles are selected by the
 //! game. Only the host's resolved INI dependencies travel, and guests expand includes
 //! against those supplied bytes. Retail data is addressed by digest in local archives.
-mod official;
+pub mod official;
 mod recorded;
 pub use recorded::RecordedRoomRules;
 pub use official::OfficialRuleset;
@@ -54,13 +54,13 @@ pub struct RoomIniPack {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Sources {
-    version: u8,
-    names: [String; 5],
-    roots: [Option<Content>; 5],
+pub struct Sources {
+    pub version: u8,
+    pub names: [String; 5],
+    pub roots: [Option<Content>; 5],
     #[serde(deserialize_with = "bounded_includes")]
-    includes: BTreeMap<String, Content>,
-    mod_rules: bool,
+    pub includes: BTreeMap<String, Content>,
+    pub mod_rules: bool,
 }
 
 fn bounded_includes<'de, D: serde::Deserializer<'de>>(
@@ -93,7 +93,7 @@ fn bounded_includes<'de, D: serde::Deserializer<'de>>(
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "snake_case")]
-enum Content {
+pub enum Content {
     Retail(String),
     Edit {
         base: String,
@@ -264,52 +264,53 @@ impl RoomIniPack {
                 continue;
             };
             roots[i] = Some(add(name, bytes)?);
-            if retail_sources::expands_directives(assets.ships_ares()) {
-                let parsed = IniFile::from_bytes(bytes)?;
-                let mut failed = None;
-                let mut read = 0usize;
-                process_directives(
-                    parsed,
-                    name,
-                    |reference| {
-                        let key = include_identity(reference);
-                        if !dependency_name(&key) {
-                            failed = Some("unsupported gameplay include name");
+            // Every build expands the room INIs' own directives: Ares'
+            // `[#include]` when the game reads the Ares way, Phobos' `$Include`
+            // and `$Inherits` from their data.
+            let parsed = IniFile::from_bytes(bytes)?;
+            let mut failed = None;
+            let mut read = 0usize;
+            process_directives(
+                parsed,
+                name,
+                |reference| {
+                    let key = include_identity(reference);
+                    if !dependency_name(&key) {
+                        failed = Some("unsupported gameplay include name");
+                        return Ok(None);
+                    }
+                    let found = match assets
+                        .local_ref_bounded(&key, MAX_INPUT_BYTES.saturating_sub(read))
+                    {
+                        Ok(Some(found)) => found,
+                        Ok(None) => return Ok(None),
+                        Err(_) => {
+                            failed = Some("included room INI exceeds limit");
                             return Ok(None);
                         }
-                        let found = match assets
-                            .local_ref_bounded(&key, MAX_INPUT_BYTES.saturating_sub(read))
-                        {
-                            Ok(Some(found)) => found,
-                            Ok(None) => return Ok(None),
+                    };
+                    read += found.bytes.len();
+                    if !includes.contains_key(&key) {
+                        if includes.len() >= MAX_INCLUDES {
+                            failed = Some("too many room INI includes");
+                            return Ok(None);
+                        }
+                        match add(&key, found.bytes) {
+                            Ok(content) => {
+                                includes.insert(key, content);
+                            }
                             Err(_) => {
-                                failed = Some("included room INI exceeds limit");
+                                failed = Some("room INIs too large");
                                 return Ok(None);
-                            }
-                        };
-                        read += found.bytes.len();
-                        if !includes.contains_key(&key) {
-                            if includes.len() >= MAX_INCLUDES {
-                                failed = Some("too many room INI includes");
-                                return Ok(None);
-                            }
-                            match add(&key, found.bytes) {
-                                Ok(content) => {
-                                    includes.insert(key, content);
-                                }
-                                Err(_) => {
-                                    failed = Some("room INIs too large");
-                                    return Ok(None);
-                                }
                             }
                         }
-                        Ok(Some(found.bytes.to_vec()))
-                    },
-                    DirectiveOptions::production(),
-                )?;
-                if let Some(message) = failed {
-                    anyhow::bail!(message);
-                }
+                    }
+                    Ok(Some(found.bytes.to_vec()))
+                },
+                DirectiveOptions::production(),
+            )?;
+            if let Some(message) = failed {
+                anyhow::bail!(message);
             }
         }
         let bytes = serde_json::to_vec(&Sources {
@@ -441,51 +442,50 @@ impl BoundRoomInis {
                     source_sha256: sha256_hex(&raw),
                 },
             };
-            if retail_sources::expands_directives(assets.ships_ares()) {
-                let mut read_bytes = 0usize;
-                let mut input_error = None;
-                let expanded = process_directives(
-                    selected.ini,
-                    name,
-                    |reference| {
-                        let key = include_identity(reference);
-                        let Some(content) = wire.includes.get(&key) else {
-                            if ini_name(&key) {
-                                raw_sources.entry(key).or_insert(None);
-                            }
-                            return Ok(None);
-                        };
-                        let data = match includes.entry(key.clone()) {
-                            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
-                            std::collections::btree_map::Entry::Vacant(entry) => {
-                                // Resolve an external dependency only when the game reader asks for it.
-                                match content.read_include(&key, assets, &stock, &mut remaining) {
-                                    Ok(bytes) => entry.insert(bytes),
-                                    Err(error) => {
-                                        input_error = Some(error);
-                                        return Ok(None);
-                                    }
+            // The same expansion every build applies to the same INI.
+            let mut read_bytes = 0usize;
+            let mut input_error = None;
+            let expanded = process_directives(
+                selected.ini,
+                name,
+                |reference| {
+                    let key = include_identity(reference);
+                    let Some(content) = wire.includes.get(&key) else {
+                        if ini_name(&key) {
+                            raw_sources.entry(key).or_insert(None);
+                        }
+                        return Ok(None);
+                    };
+                    let data = match includes.entry(key.clone()) {
+                        std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                        std::collections::btree_map::Entry::Vacant(entry) => {
+                            // Resolve an external dependency only when the game reader asks for it.
+                            match content.read_include(&key, assets, &stock, &mut remaining) {
+                                Ok(bytes) => entry.insert(bytes),
+                                Err(error) => {
+                                    input_error = Some(error);
+                                    return Ok(None);
                                 }
                             }
-                        };
-                        read_bytes = read_bytes.saturating_add(data.len());
-                        if read_bytes > MAX_INPUT_BYTES {
-                            return Err("room INI includes exceed limit".into());
                         }
-                        Ok(Some(data.clone()))
-                    },
-                    DirectiveOptions::production(),
-                )?;
-                if let Some(error) = input_error {
-                    return Err(error);
-                }
-                ensure!(
-                    read_bytes <= MAX_INPUT_BYTES,
-                    "room INI includes exceed limit"
-                );
-                selected.ini = expanded.ini;
-                selected.directive_diagnostics = expanded.diagnostics;
+                    };
+                    read_bytes = read_bytes.saturating_add(data.len());
+                    if read_bytes > MAX_INPUT_BYTES {
+                        return Err("room INI includes exceed limit".into());
+                    }
+                    Ok(Some(data.clone()))
+                },
+                DirectiveOptions::production(),
+            )?;
+            if let Some(error) = input_error {
+                return Err(error);
             }
+            ensure!(
+                read_bytes <= MAX_INPUT_BYTES,
+                "room INI includes exceed limit"
+            );
+            selected.ini = expanded.ini;
+            selected.directive_diagnostics = expanded.diagnostics;
             raw_sources.insert(name.clone(), Some(raw.into()));
             files.insert(name.clone(), Some(selected));
         }
@@ -510,129 +510,5 @@ impl BoundRoomInis {
             raw: raw_sources,
             shared_files,
         })
-    }
-}
-
-#[cfg(all(test, tests_rules_o_z))]
-mod tests {
-    use super::*;
-    use crate::assets::asset_manager::{
-        MediaArchiveMode,
-        test_support::{TestDirectory, audio_test_install},
-    };
-
-    #[test]
-    fn stock_room_uses_the_guests_retail_archives_under_loose_overrides() {
-        let baseline = b"[General]\nBuildSpeed=.70\n";
-        let art = b"[UNIT]\nFrames=1\n";
-        let ai = b"[AI]\nValue=1\n";
-        let open = |label: &str, edited: bool| {
-            let dir = audio_test_install(label);
-            let archive = crate::map::source::test_support::make_new_format_mix_bytes(&[
-                ("rulesmd.ini", &baseline[..]),
-                ("artmd.ini", &art[..]),
-                ("aimd.ini", &ai[..]),
-            ]);
-            std::fs::write(dir.path().join("expandmd01.mix"), archive).unwrap();
-            if edited {
-                std::fs::write(dir.path().join("rulesmd.ini"), "[General]\nBuildSpeed=9\n")
-                    .unwrap();
-            }
-            let assets =
-                AssetManager::with_mod(dir.path(), None, MediaArchiveMode::STOCK_DIGITAL).unwrap();
-            (dir, assets)
-        };
-        let (_h, host) = open("host-stock-inis", false);
-        let (_g, guest) = open("guest-edited-inis", true);
-        let pack = RoomIniPack::capture(&host, "", true).unwrap();
-        let wire: Sources = serde_json::from_slice(&pack.bytes).unwrap();
-        assert!(matches!(wire.roots[0], Some(Content::Retail(_))));
-        let bound = BoundRoomInis::bind(&guest, &pack.manifest, &pack.bytes, "").unwrap();
-        assert_eq!(bound.raw("RULESMD.INI"), Some(Some(&baseline[..])));
-    }
-
-    #[test]
-    fn text_dependencies_must_match_locally_and_never_travel_with_room_inis() {
-        let open = |label: &str, value: &str| {
-            let dir = TestDirectory::new(label);
-            for (file, text) in [
-                (
-                    "rulesmd.ini",
-                    "[#include]\n1=extra.txt\n[General]\nValue=base\n",
-                ),
-                ("artmd.ini", "[Art]\nA=1\n"),
-                ("aimd.ini", "[AI]\nA=1\n"),
-                ("extra.txt", value),
-            ] {
-                std::fs::write(dir.path().join(file), text).unwrap();
-            }
-            let assets = AssetManager::from_loose_root_with_ares_for_test(dir.path());
-            (dir, assets)
-        };
-        let original = "[General]\nValue=local_dependency_34\n";
-        let (_h, host) = open("host-text-include", original);
-        let (_g, guest) = open("guest-text-include", original);
-        let (_d, different) = open("different-text-include", "[General]\nValue=other\n");
-        let pack = RoomIniPack::capture(&host, "", true).unwrap();
-        assert!(
-            !String::from_utf8_lossy(&pack.bytes).contains(&base64_encode(original.as_bytes()))
-        );
-        let bound = BoundRoomInis::bind(&guest, &pack.manifest, &pack.bytes, "").unwrap();
-        let ini = &bound.get("rulesmd.ini").unwrap().as_ref().unwrap().ini;
-        assert_eq!(
-            ini.section("General").unwrap().get_for_test("Value"),
-            Some("local_dependency_34")
-        );
-        assert!(BoundRoomInis::bind(&different, &pack.manifest, &pack.bytes, "").is_err());
-    }
-
-    #[test]
-    fn include_expansion_uses_the_hosts_present_and_missing_files() {
-        let open = |label: &str, extra: bool| {
-            let dir = TestDirectory::new(label);
-            for (file, text) in [
-                (
-                    "rulesmd.ini",
-                    "[#include]\n1=host.ini\n2=optional.ini\n[General]\nValue=root\n",
-                ),
-                ("host.ini", "[General]\nValue=host\n"),
-                ("aimd.ini", "[AI]\nX=1\n"),
-                ("artmd.ini", "[Art]\nY=1\n"),
-            ] {
-                std::fs::write(dir.path().join(file), text).unwrap();
-            }
-            if extra {
-                std::fs::write(dir.path().join("optional.ini"), "[General]\nValue=guest\n")
-                    .unwrap();
-            }
-            let assets = AssetManager::from_loose_root_with_ares_for_test(dir.path());
-            (dir, assets)
-        };
-        let (_h, host) = open("host-includes", false);
-        let (_g, guest) = open("guest-includes", true);
-        let pack = RoomIniPack::capture(&host, "", true).unwrap();
-        let bound = BoundRoomInis::bind(&guest, &pack.manifest, &pack.bytes, "").unwrap();
-        assert_eq!(
-            bound
-                .get("rulesmd.ini")
-                .unwrap()
-                .as_ref()
-                .unwrap()
-                .ini
-                .section("General")
-                .unwrap()
-                .get_for_test("Value"),
-            Some("host")
-        );
-        assert_eq!(bound.raw("optional.ini"), Some(None));
-        let mut wire: Sources = serde_json::from_slice(&pack.bytes).unwrap();
-        wire.includes
-            .insert("unused.ini".into(), Content::File(String::new()));
-        let bytes = serde_json::to_vec(&wire).unwrap();
-        let manifest = RoomIniManifest {
-            byte_length: bytes.len(),
-            source_sha256: sha256_hex(&bytes),
-        };
-        assert!(BoundRoomInis::bind(&guest, &manifest, &bytes, "").is_err());
     }
 }

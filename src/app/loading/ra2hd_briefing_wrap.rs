@@ -49,7 +49,7 @@ const PROJECTIONS: [(&str, [i32; 3]); 14] = [
 
 /// A YR mission's briefing shape, in authored page pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct BriefingShape {
+pub struct BriefingShape {
     /// The briefing's top left on the authored page.
     origin: [i32; 2],
     /// The projection frame's left edge on the page and its top and bottom.
@@ -61,7 +61,7 @@ pub(crate) struct BriefingShape {
 /// The shape for a briefing whose CSF key is `briefing_key` (YR keys end in
 /// `md`, as `LoadBrief:ALL01md`) at `origin` on an 800-wide authored page,
 /// or None for every other briefing.
-pub(crate) fn shape(briefing_key: &str, origin: [i32; 2], wide_800: bool) -> Option<BriefingShape> {
+pub fn shape(briefing_key: &str, origin: [i32; 2], wide_800: bool) -> Option<BriefingShape> {
     let key = briefing_key.to_ascii_lowercase();
     let mission = key.strip_prefix("loadbrief:")?.strip_suffix("md")?;
     let [left, upper, lower] = PROJECTIONS
@@ -80,7 +80,7 @@ pub(crate) fn shape(briefing_key: &str, origin: [i32; 2], wide_800: bool) -> Opt
 
 impl BriefingShape {
     /// The authored top left of the briefing.
-    pub(crate) fn origin(&self) -> [i32; 2] {
+    pub fn origin(&self) -> [i32; 2] {
         self.origin
     }
 
@@ -129,7 +129,7 @@ impl BriefingShape {
 
     /// `text` broken into lines that fit the shape, each with its measured
     /// width, one `line_height` apart.
-    pub(crate) fn lines(&self, font: &BitFont, text: &str) -> Vec<(String, u32)> {
+    pub fn lines(&self, font: &BitFont, text: &str) -> Vec<(String, u32)> {
         let line_height = font.cell_height().max(1.0);
         let top = self.origin[1] as f32;
         wrap(
@@ -204,7 +204,7 @@ fn wrap(
     lines
 }
 
-#[cfg(test)]
+#[cfg(all(test, tests_app_frontend_pages))]
 mod tests {
     use super::*;
 

@@ -74,12 +74,12 @@ fn fixture_frame_with_sight(
         height_grid.is_none(),
         "fixture heights belong in its PathGrid"
     );
-    *world.fog = std::mem::take(fog);
-    *world.substrate.entities = entities.clone();
-    *world.interner = interner.clone();
+    world.fog = std::mem::take(fog);
+    world.substrate.entities = entities.clone();
+    world.interner = interner.clone();
     *world.house_alliances_mut_for_test() = alliances.clone();
-    *world.map.resolved_terrain = terrain.cloned();
-    *world.map.path_grid = path_grid.cloned().map(std::sync::Arc::new);
+    world.map.resolved_terrain = terrain.cloned();
+    world.map.path_grid = path_grid.cloned().map(std::sync::Arc::new);
     seat_fixture_clients(world, alliances, &[]);
     let mut context = crate::sim::world::UninitContext::new(
         rules.unwrap_or(crate::rules::ruleset::RuleSet::empty_for_test()),
@@ -158,7 +158,7 @@ fn fixture_frame_with_sight(
         config,
         rules.unwrap_or(crate::rules::ruleset::RuleSet::empty_for_test()),
     );
-    *fog = std::mem::take(&mut *world.fog);
+    *fog = std::mem::take(&mut world.fog);
 }
 
 /// Seat every house the fixture names, by its objects or its alliances, as a
@@ -220,7 +220,7 @@ fn fixture_visibility_with_rules(
 }
 
 fn spawn_with_vision(store: &mut EntityStore, id: u64, owner: &str, rx: u16, ry: u16, range: u16) {
-    let mut entity = GameEntity::new_at_frame_zero_for_test(
+    let entity = GameEntity::new_at_frame_zero_for_test(
         id,
         rx,
         ry,
@@ -234,8 +234,12 @@ fn spawn_with_vision(store: &mut EntityStore, id: u64, owner: &str, rx: u16, ry:
         range,
         false,
     );
-    entity.lifecycle.set_in_limbo_for_test(false);
-    store.insert(entity);
+    let id = store.insert_pair(entity);
+    store
+        .status_mut_for_test(id)
+        .unwrap()
+        .lifecycle_mut_for_test()
+        .set_in_limbo_for_test(false);
 }
 
 fn ti() -> intern::StringInterner {
@@ -408,7 +412,7 @@ fn shroud_current_sight_matches_original_native_sequences() {
     for case in corpus["cases"].as_array().unwrap() {
         let name = case["name"].as_str().unwrap();
         let mut sight_world = crate::sim::world::Simulation::default();
-        *sight_world.interner = interner.clone();
+        sight_world.interner = interner.clone();
         let mut fog = FogState {
             width: 32,
             height: 32,
@@ -431,8 +435,8 @@ fn shroud_current_sight_matches_original_native_sequences() {
                         count += 1;
                         spawn_with_vision(&mut store, count, "Americans", 10, 10, 2);
                     }
-                    *sight_world.fog = std::mem::take(&mut fog);
-                    *sight_world.substrate.entities = store.clone();
+                    sight_world.fog = std::mem::take(&mut fog);
+                    sight_world.substrate.entities = store.clone();
                     seat_fixture_clients(&mut sight_world, &HouseAllianceMap::new(), &[]);
                     let context = crate::sim::world::UninitContext::default();
                     if op == "reveal" {
@@ -483,7 +487,7 @@ fn shroud_current_sight_matches_original_native_sequences() {
                         store.remove(count);
                         count -= 1;
                     }
-                    fog = std::mem::take(&mut *sight_world.fog);
+                    fog = std::mem::take(&mut sight_world.fog);
                     apply_gap_generators(&mut fog, &HouseAlliances::default(), &gaps, &interner);
                 }
                 "unshroud" => reveal_radius(&mut fog, owner, 10, 10, 2),
@@ -560,8 +564,8 @@ fn shroud_current_sight_provenance_changes_future_conceal_and_hash() {
     let mut store = EntityStore::new();
     spawn_with_vision(&mut store, 1, "Americans", 10, 10, 3);
     let mut sim = crate::sim::world::Simulation::with_seed(142);
-    *sim.interner = ti();
-    *sim.fog = fixture_visibility(
+    sim.interner = ti();
+    sim.fog = fixture_visibility(
         &store,
         Some(&PathGrid::new(32, 32)),
         &Default::default(),
@@ -569,7 +573,7 @@ fn shroud_current_sight_provenance_changes_future_conceal_and_hash() {
         &sim.interner,
     );
     let sight_hash = sim.state_hash();
-    let mut mapped = (*sim.fog).clone();
+    let mut mapped = sim.fog.clone();
     // Keep the public observation identical, but replace the source's selected
     // state with a past mapping receipt.
     mapped.sight_admissions.clear();
@@ -580,7 +584,7 @@ fn shroud_current_sight_provenance_changes_future_conceal_and_hash() {
             state.set_transient_visible_for_test(true);
         }
     }
-    let sight = std::mem::replace(&mut *sim.fog, mapped);
+    let sight = std::mem::replace(&mut sim.fog, mapped);
     assert_ne!(sim.state_hash(), sight_hash);
     apply_gap_generators(
         &mut sim.fog,
@@ -589,7 +593,7 @@ fn shroud_current_sight_provenance_changes_future_conceal_and_hash() {
         &sim.interner,
     );
     assert!(!sim.fog.is_cell_revealed(owner, 10, 10));
-    *sim.fog = sight;
+    sim.fog = sight;
     apply_gap_generators(
         &mut sim.fog,
         &sim.house_alliances,
@@ -617,6 +621,161 @@ fn shroud_current_sight_timer_gate_matches_original_signed_frame_cases() {
             case["due"].as_bool().unwrap(),
             "{case}"
         );
+    }
+}
+
+#[test]
+fn ares_sight_and_cached_coverage_share_the_extended_footprint() {
+    use crate::rules::{ini_parser::IniFile, ruleset::RuleSet};
+    let mut store = EntityStore::new();
+    spawn_with_vision(&mut store, 1, "Americans", 40, 40, 30);
+    let owner = intern::test_intern("Americans");
+    let grid = PathGrid::new(80, 80);
+    for ares in [false, true] {
+        let mut rules =
+            RuleSet::from_ini(&IniFile::from_str("[General]\nRevealByHeight=yes\n")).unwrap();
+        rules.set_ares_for_test(ares);
+        let config = VisionConfig::new(&rules, None, false, []);
+        let fog = fixture_visibility_with_rules(
+            &store,
+            Some(&grid),
+            &Default::default(),
+            &config,
+            &ti(),
+            Some(&rules),
+        );
+        let admission = fog.sight_admission(1, owner).unwrap();
+        assert_eq!(admission.radius, 30);
+        assert_eq!(admission.cells.len(), if ares { 2521 } else { 309 });
+        assert_eq!(fog.is_cell_visible(owner, 70, 40), ares);
+        assert!(!fog.is_cell_visible(owner, 71, 40));
+        assert!(!fog.is_cell_visible(owner, 65, 65));
+        assert!(fog.is_cell_visible(owner, 50, 40));
+        assert!(
+            admission
+                .cells
+                .iter()
+                .all(|&(x, y)| fog.is_cell_visible(owner, x, y))
+        );
+        let restored: FogState =
+            save_codec::deserialize(&save_codec::serialize(&fog).unwrap()).unwrap();
+        assert_eq!(restored.sight_admission(1, owner), Some(admission));
+    }
+}
+
+#[test]
+fn ares_sight_limits_rings_and_checks_levels_toward_the_viewer() {
+    let config = VisionConfig {
+        ares: true,
+        ..VisionConfig::default()
+    };
+    let mut cells = Vec::new();
+    config.extend_area_cells(&mut cells, (260, 260), u16::MAX, 0, None, (522, 522));
+    assert_eq!(cells.len(), 175789);
+    assert!(cells.contains(&(4, 260)));
+    assert!(!cells.contains(&(3, 260)));
+    let (outer, inner) = moving_sight_border(i32::MAX, true);
+    ares_border_into((260, 260, 0), outer, inner, &mut cells);
+    assert!(cells.contains(&(4, 260)));
+    assert!(cells.contains(&(7, 260)));
+    assert!(!cells.contains(&(8, 260)));
+    assert!(!cells.contains(&(3, 260)));
+    assert_eq!(moving_sight_border(i32::MIN, true), (3, -3));
+    let mut levels = vec![0; 80 * 80];
+    levels[42 * 80 + 71] = 4;
+    cells.clear();
+    config.extend_area_cells(
+        &mut cells,
+        (40, 40),
+        30,
+        0,
+        Some(CellLevels::Plane(&levels)),
+        (80, 80),
+    );
+    assert!(!cells.contains(&(70, 40)));
+    assert!(cells.contains(&(69, 40)));
+    assert!(cells.contains(&(10, 40)));
+    let outline = VisionConfig {
+        ares: true,
+        reveal_by_height: false,
+        ..VisionConfig::default()
+    }
+    .with_outline(true);
+    cells.clear();
+    outline.extend_area_cells(&mut cells, (40, 40), 30, 0, None, (80, 80));
+    assert!(cells.contains(&(70, 40)));
+    assert!(cells.contains(&(67, 40)));
+    assert!(!cells.contains(&(66, 40)));
+    assert!(!cells.contains(&(40, 40)));
+    // A height check must consider the centre even on an incremental pass.
+    cells.clear();
+    config
+        .with_outline(true)
+        .extend_area_cells(&mut cells, (40, 40), 30, 0, None, (80, 80));
+    assert!(cells.contains(&(40, 40)));
+
+    let mut fog = FogState::new(80, 80);
+    let owner = intern::test_intern("Americans");
+    for ares in [false, true, false] {
+        fog.refresh_sight_border(owner, (40, 40, 0), 30, 27, ares, None);
+        assert_eq!(fog.last_border_cells().contains(&(70, 40)), ares);
+        assert!(!fog.last_border_cells().contains(&(40, 40)));
+    }
+}
+
+/// A border's bounds from the rings' extents are its cells' bounds, whether
+/// or not they wrap round the coordinates, and a reused list holds only the
+/// latest border's cells, in spiral order.
+#[test]
+fn sight_border_bounds_are_the_bounds_of_its_cells() {
+    let mut cells = vec![(7, 7); 400];
+    let origins = [
+        (0, 0),
+        (4, 9),
+        (40, 3),
+        (40, 40),
+        (100, 200),
+        (32_760, 32_762),
+        (32_767, 0),
+        (32_768, 65_535),
+        (65_535, 65_535),
+    ];
+    for (x, y) in origins {
+        for z in [-2_000, 0, 1_000] {
+            for radius in -1..=13 {
+                for inner in -1..=9 {
+                    let last = radius.clamp(3, 11) as usize;
+                    let start = if inner <= 0 {
+                        0
+                    } else {
+                        REVEAL_RING_SIZES[inner.min(8) as usize - 1]
+                    };
+                    if start > REVEAL_RING_SIZES[last] {
+                        // The spiral has no such slice.
+                        continue;
+                    }
+                    let origin = (x, y, z);
+                    let bounds = sight_border_into(origin, radius, inner, &mut cells);
+                    let center = height_shifted_cell_origin(origin);
+                    let center = (center.0 as i16, center.1 as i16);
+                    let expected: Vec<(u16, u16)> = REVEAL_SPIRAL[start..REVEAL_RING_SIZES[last]]
+                        .iter()
+                        .map(|&(dx, dy)| {
+                            (
+                                center.0.wrapping_add(i16::from(dx)) as u16,
+                                center.1.wrapping_add(i16::from(dy)) as u16,
+                            )
+                        })
+                        .collect();
+                    assert_eq!(cells, expected, "{origin:?} {radius} {inner}");
+                    assert_eq!(
+                        bounds,
+                        CellBounds::of(&cells),
+                        "{origin:?} {radius} {inner}"
+                    );
+                }
+            }
+        }
     }
 }
 
@@ -679,11 +838,11 @@ fn source_release_and_zero_sight_gate_preserve_original_cached_metadata() {
         z: input[2].as_i64().unwrap() as i32,
     };
     let mut world = crate::sim::world::Simulation::default();
-    *world.interner = ti();
-    *world.fog = FogState::new(128, 128);
+    world.interner = ti();
+    world.fog = FogState::new(128, 128);
     let owner = world.interner.intern("Americans");
     let amcv = rules.object("AMCV").unwrap();
-    let mut entity = GameEntity::new_at_frame_zero_for_test(
+    let (mut entity, hot) = GameEntity::new_at_frame_zero_for_test(
         1,
         0,
         0,
@@ -697,10 +856,16 @@ fn source_release_and_zero_sight_gate_preserve_original_cached_metadata() {
         0,
         false,
     );
-    entity.lifecycle.set_in_limbo_for_test(false);
     entity.position.put_location(coord);
     entity.seldom.sight.stamp_type_sight(amcv.sight);
-    world.substrate.entities.insert(entity);
+    let id = world.substrate.entities.insert_pair((entity, hot));
+    world
+        .substrate
+        .entities
+        .status_mut_for_test(id)
+        .unwrap()
+        .lifecycle_mut_for_test()
+        .set_in_limbo_for_test(false);
     seat_fixture_clients(&mut world, &HouseAllianceMap::new(), &[]);
     let config = default_config();
     let mut context = crate::sim::world::UninitContext::default();
@@ -754,8 +919,10 @@ fn source_release_and_zero_sight_gate_preserve_original_cached_metadata() {
             expected["latch"].as_u64().unwrap() != 0,
             "the accepted viewer contribution has its own active bit"
         );
+        let (entity, status) = world.entities().get_with_status(1).unwrap();
         let location = crate::sim::movement::ground_pose::object_location(
-            world.entities().get(1).unwrap(),
+            entity,
+            status.on_bridge(),
             None,
         );
         assert_eq!(
@@ -849,4 +1016,21 @@ fn source_release_and_zero_sight_gate_preserve_original_cached_metadata() {
         "native client cache metadata survives the snapshot round trip"
     );
     assert_eq!(cache_hash(&restored), cache_hash(&world.fog));
+    // Deserialized FogState starts unseeded so all_source_sight_viewers_in falls
+    // back safely until begin_sight_frame seeds sight_source_viewers_seen.
+    let mut restored = restored;
+    let other_viewer = world.interner.intern("Russians");
+    assert!(
+        !restored.all_source_sight_viewers_in(&[owner]),
+        "unseeded deserialized FogState must fall back rather than assume clients cover sight_sources"
+    );
+    let _ = restored.begin_sight_frame(&world.substrate.entities, world.map.path_grid.as_deref());
+    assert!(
+        restored.all_source_sight_viewers_in(&[owner]),
+        "seeded FogState recognizes owner covers all sight_sources"
+    );
+    assert!(
+        !restored.all_source_sight_viewers_in(&[other_viewer]),
+        "seeded FogState detects a viewer missing from clients"
+    );
 }

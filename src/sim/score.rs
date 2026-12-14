@@ -84,30 +84,43 @@ pub struct CooperativeScoreRow {
 /// this module's one per-client read stays in one place: the architecture
 /// guard pins `is_observer_house` here to a single site, because a value that
 /// differs per client must not steer anything a peer shares.
+/// Non-passive, non-observer contender house: every peer holds the same
+/// observer list from room launch, and the architecture guard pins
+/// `is_observer_house` here to a single site.
+fn is_non_observer_house(
+    house: &crate::sim::house_state::HouseState,
+    session: &ScenarioSession,
+) -> bool {
+    !house.multiplay_passive() && !session.is_observer_house(house.name())
+}
+
 fn score_contenders(houses: &Houses, session: &ScenarioSession) -> Vec<InternedId> {
     houses
         .in_order()
-        .filter(|house| !house.multiplay_passive() && !session.is_observer_house(house.name()))
+        .filter(|house| is_non_observer_house(house, session))
         .map(|house| house.name())
         .collect()
 }
 
 impl Simulation {
     /// `0x0046DA70`/`0x0049B7E0`: one row per House that is not
-    /// `MultiplayPassive` and is human (`+0x1EC`, `0x0050B730` in GameMode
-    /// != 0), in `Houses[]` order.
+    /// `MultiplayPassive` (or a seated lobby observer) and is human
+    /// (`+0x1EC`, `0x0050B730` in GameMode != 0), in `Houses[]` order.
     pub fn cooperative_score_rows(&self) -> Vec<CooperativeScoreRow> {
-        cooperative_score_rows(&self.houses)
+        cooperative_score_rows(&self.houses, &self.session)
     }
 }
 
 /// `0x0046DA70`/`0x0049B7E0`: one row per House that is not
-/// `MultiplayPassive` and is human (`+0x1EC`, `0x0050B730` in GameMode
-/// != 0), in `Houses[]` order.
-pub fn cooperative_score_rows(houses: &Houses) -> Vec<CooperativeScoreRow> {
+/// `MultiplayPassive` (or a seated lobby observer) and is human (`+0x1EC`,
+/// `0x0050B730` in GameMode != 0), in `Houses[]` order.
+pub fn cooperative_score_rows(
+    houses: &Houses,
+    session: &ScenarioSession,
+) -> Vec<CooperativeScoreRow> {
     houses
         .in_order()
-        .filter(|house| !house.multiplay_passive() && house.is_human())
+        .filter(|house| is_non_observer_house(house, session) && house.is_human())
         .map(|house| {
             let stats = house.stats();
             CooperativeScoreRow {
@@ -432,7 +445,7 @@ mod tests {
         let mut sim = natural_terminal_sim(0x51C0_9ABC);
         // At normal play's cadence the ending frame hashes off the interval.
         // It does not commit, so its tick stays the last committed one.
-        sim.hash_state_every(crate::sim::replay::PLAY_HASH_INTERVAL);
+        sim.hash_state_every(vera20k_sim_world::sim::replay::PLAY_HASH_INTERVAL);
         sim.session.set_tick_for_test(7);
 
         let first = sim.advance_tick(&[], None, None, None, 67);
@@ -608,7 +621,7 @@ mod tests {
         tracking.set_active_for_test(EntityCategory::Structure, yard, 2);
         let _ = enemy;
 
-        let rows = cooperative_score_rows(&sim.houses);
+        let rows = cooperative_score_rows(&sim.houses, &sim.session);
         assert_eq!(
             rows,
             vec![

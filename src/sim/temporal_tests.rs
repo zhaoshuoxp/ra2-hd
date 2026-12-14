@@ -14,7 +14,11 @@ use crate::sim::world::retain_process_state_for_load;
 /// Experience awards an erase gives a Trainable head: the Update's
 /// (`0x0071A917`) and Record_The_Kill's; Ares 1004BBC0 replaces the first.
 fn erase_awards(rules: &RuleSet) -> usize {
-    if rules.ares_form() { 1 } else { 2 }
+    if rules.ares_form() || rules.pays_temporal_erase_once() {
+        1
+    } else {
+        2
+    }
 }
 
 const RULES: &str = "\
@@ -235,10 +239,7 @@ fn head_of(sim: &Simulation, id: u64) -> Option<u64> {
 }
 
 fn erased(sim: &Simulation, id: u64) -> bool {
-    sim.substrate
-        .entities
-        .get(id)
-        .is_none_or(|entity| !entity.lifecycle.object_alive())
+    !sim.substrate.entities.is_object_alive(id)
 }
 
 /// Link the attackers onto `target` in chain order (the first is the head),
@@ -264,9 +265,13 @@ fn chain(
             .temporal
             .link = Some(Box::new(link));
     }
-    let victim = sim.substrate.entities.get_mut(target).unwrap();
+    let (victim, victim_status) = sim
+        .substrate
+        .entities
+        .get_mut_with_status_for_test(target)
+        .unwrap();
     victim.temporal.head = attackers.first().copied();
-    victim.set_warped_out(!attackers.is_empty());
+    victim_status.set_warped_out_for_test(!attackers.is_empty());
     sim.substrate
         .set_building_online_for_temporal(target, attackers.is_empty(), rules.ares_form());
 }
@@ -658,7 +663,7 @@ fn native_update_corpus() {
         // Enter_Idle_Mode(0, 1) on an Attack-mission Foot queues Guard.
         for &id in &own_idles {
             assert_eq!(
-                entity(&sim, id).mission.queued().known(),
+                sim.substrate.entities.mission(id).unwrap().queued().known(),
                 Some(MissionType::Guard),
                 "{name}: idle"
             );
@@ -697,13 +702,27 @@ fn native_open_topped_boundary_is_distance_3d() {
 /// victim's House (`0x00702D61`), which also prices the kill's score.
 #[test]
 fn erase_awards_price_each_cost_by_its_house() {
-    let rules = rules_from(
+    erase_awards_scene(false);
+}
+
+/// NPATCH's single award (issue #2942) under Fix Original Gameplay Bugs
+/// without NPatch: the Update's `Add` (`0x0071A917`, no alliance test) is
+/// skipped, and Record_The_Kill's award, priced by the victim's House, is
+/// the whole payment.
+#[test]
+fn fix_original_bugs_pays_a_temporal_erase_once() {
+    erase_awards_scene(true);
+}
+
+fn erase_awards_scene(fix: bool) {
+    let mut rules = rules_from(
         &format!(
             "{RULES}[Countries]\n0=Americans\n1=Russians\n\
          [Americans]\nCostUnitsMult=.5\n[Russians]\nCostInfantryMult=.5\n"
         ),
         ART,
     );
+    rules.general.fix_original_bugs = fix;
     let mut sim = sim(9);
     for house in sim.houses.values_mut() {
         house.project_country_mults(&rules, &sim.interner);
@@ -718,6 +737,8 @@ fn erase_awards_price_each_cost_by_its_house() {
     // its own House, so the remaining award is again Russian and American.
     let awards = if rules.ares_form() {
         &[(750, 450)][..]
+    } else if fix {
+        &[(1500, 450)][..]
     } else {
         &[(750, 450), (1500, 450)][..]
     };
@@ -787,7 +808,7 @@ fn let_go_hands_over_progress_or_frees_the_target() {
         rules.ares_form(),
     );
     assert_eq!(head_of(&sim, tank), None);
-    assert!(!entity(&sim, tank).is_warped_out());
+    assert!(!sim.substrate.entities.is_warped_out(tank));
 }
 
 impl TemporalLink {
@@ -816,10 +837,96 @@ fn pointer_expiry_passes_the_chain_on() {
     sim.uninit_with_rules(tank, &rules);
     assert_eq!(link(&sim, b).target, None);
     assert_eq!(
-        entity(&sim, b).mission.queued().known(),
+        sim.substrate.entities.mission(b).unwrap().queued().known(),
         Some(MissionType::Guard),
         "the target arm idles its attacker"
     );
+}
+
+/// Phobos P124 (`TemporalClass_Release_SlaveTargetFix`, `0x0071ADE4`):
+/// ClearLinkedList (`0x0071ADE0`) writes through its link's target at
+/// `0x0071ADE9`, so a release that walks onto a chain link whose target is
+/// already gone (as a slave's can be when it is freed mid-warp) crashes
+/// gamemd. Phobos returns from the call there (`0x0071AE47`), so the links
+/// past it keep pointing at the released target. VERA's ClearLinkedList
+/// skips that link's target write and idle, walks on and clears it.
+/// Each chain here is released both ways a release walks it: the house
+/// blow-up release (`0x0071AD40`) of a head with the chain after it, through
+/// Next, and the Update release (`0x0071A76B`) of a head with the chain
+/// before it (a predecessor), through Prev. The target-less links sit at the
+/// end, in the middle, and twice in a longer chain. No release panics, the
+/// victim is let go, no link outlives the release on any side, and only the
+/// links that held the target are idled, in the order the walk unwinds.
+/// With the old stop restored (return on a link without a target) the middle
+/// chain keeps a link on the victim and fails.
+#[test]
+fn a_chain_release_walks_past_links_whose_target_is_gone() {
+    let rules = rules();
+    // The links from the head outward; false marks a link without a target.
+    let shapes: [&[bool]; 3] = [
+        &[true, false],
+        &[true, false, true],
+        &[true, false, true, false, true],
+    ];
+    for shape in shapes {
+        for through_prev in [true, false] {
+            let case = format!("shape={shape:?} through_prev={through_prev}");
+            let mut sim = sim(0x124);
+            let victim = spawn(&mut sim, &rules, "E1", "Americans", 12, 10);
+            let outward: Vec<u64> = (0..shape.len())
+                .map(|n| spawn(&mut sim, &rules, "CLEG", "Russians", 10, 10 + n as u16))
+                .collect();
+            let head = outward[0];
+            // Through Next the head is the first link; through Prev (a head
+            // with a predecessor) it is the last, its chain behind it.
+            let mut order = outward.clone();
+            if through_prev {
+                order.reverse();
+            }
+            chain(&mut sim, &rules, victim, &order, 500);
+            sim.substrate
+                .entities
+                .get_mut(victim)
+                .unwrap()
+                .temporal
+                .head = Some(head);
+            for (&attacker, &has_target) in outward.iter().zip(shape) {
+                if !has_target {
+                    sim.substrate.temporal_link_mut(attacker).unwrap().target = None;
+                }
+            }
+            let targeted = |id: u64| shape[outward.iter().position(|&o| o == id).unwrap()];
+            assert!(sim.substrate.entities.is_warped_out(victim), "{case}");
+            let _ = take_idle_trace();
+
+            let mut effects = FrameEffects::default();
+            if through_prev {
+                sim.temporal_update_head(head, &rules, None, &mut effects);
+            } else {
+                temporal_release_chain_no_idle(&mut sim.substrate, head, &rules, &mut effects);
+                sim.apply_call_follow_ups(&rules, &mut effects);
+            }
+
+            assert!(!sim.substrate.entities.is_warped_out(victim), "{case}");
+            assert_eq!(head_of(&sim, victim), None, "{case}");
+            for &attacker in &order {
+                assert_eq!(
+                    entity(&sim, attacker).temporal.references().next(),
+                    None,
+                    "{case}: no link of {attacker} outlives the release"
+                );
+            }
+            // The walk idles from the far end back to the head; the house
+            // blow-up release never idles its own head.
+            let expected: Vec<u64> = outward
+                .iter()
+                .rev()
+                .copied()
+                .filter(|&id| targeted(id) && (through_prev || id != head))
+                .collect();
+            assert_eq!(take_idle_trace(), expected, "{case}");
+        }
+    }
 }
 
 #[test]
@@ -831,13 +938,13 @@ fn trigger_online_is_independent_of_temporal_and_corrupt_chain_clear_does_not_re
     let other = spawn(&mut sim, &rules, "CLEG", "Russians", 10, 12);
     let mut effects = FrameEffects::default();
     assert!(sim.go_building_offline(building, &rules, &mut effects));
-    assert!(!entity(&sim, building).is_warped_out());
+    assert!(!sim.substrate.entities.is_warped_out(building));
     sim.temporal_initiate_warp(cleg, Some(building), &rules, None, &mut effects);
     assert!(!entity(&sim, building).building_online());
     assert!(sim.go_building_online(building, &rules, &mut effects));
     assert!(entity(&sim, building).building_online());
     assert!(
-        entity(&sim, building).is_warped_out(),
+        sim.substrate.entities.is_warped_out(building),
         "452260 has no Temporal gate"
     );
     let saved = crate::sim::snapshot::GameSnapshot::save(&sim, 0, 0, "Independent online", 0);
@@ -847,7 +954,7 @@ fn trigger_online_is_independent_of_temporal_and_corrupt_chain_clear_does_not_re
     loaded.restore_after_snapshot_load().unwrap();
     loaded.resolve_type_handles(&rules);
     assert!(entity(&loaded, building).building_online());
-    assert!(entity(&loaded, building).is_warped_out());
+    assert!(loaded.substrate.entities.is_warped_out(building));
     crate::sim::world::Simulation::temporal_let_go(
         &mut sim.substrate,
         &mut sim.houses,
@@ -865,7 +972,7 @@ fn trigger_online_is_independent_of_temporal_and_corrupt_chain_clear_does_not_re
     sim.substrate.temporal_link_mut(other).unwrap().target = Some(building);
     sim.substrate.temporal_link_mut(cleg).unwrap().prev = Some(other);
     sim.temporal_update_head(cleg, &rules, None, &mut effects);
-    assert!(!entity(&sim, building).is_warped_out());
+    assert!(!sim.substrate.entities.is_warped_out(building));
     assert!(!entity(&sim, building).building_online());
 }
 
@@ -1007,11 +1114,11 @@ fn only_temporal_fire_reaches_a_warped_target() {
         sim.advance_tick(&commands, Some(&rules), Some(&grid), None, 33);
     }
     assert_eq!(head_of(&sim, tank), Some(cleg), "still warped");
-    assert_eq!(entity(&sim, tank).health.current(), 400);
+    assert_eq!(sim.substrate.entities.health(tank).unwrap().current(), 400);
     assert!(
-        entity(&sim, gi)
-            .attack_target
-            .target()
+        sim.substrate
+            .entities
+            .attack_target_of(gi)
             .is_none_or(|attack| attack != crate::sim::combat::TargetKind::Entity(tank)),
         "the illegal target is dropped"
     );
@@ -1049,7 +1156,7 @@ fn a_warp_in_progress_survives_a_snapshot() {
     // but reconstructs the hierarchy only at the map-authority restore seam.
     // Provide the empty overlay owner that the production seam requires.
     let terrain = sim.map.resolved_terrain.as_ref().unwrap().clone();
-    *sim.map.overlay_grid = Some(crate::sim::overlay_grid::OverlayGrid::new(
+    sim.map.overlay_grid = Some(crate::sim::overlay_grid::OverlayGrid::new(
         terrain.width(),
         terrain.height(),
     ));
@@ -1057,7 +1164,7 @@ fn a_warp_in_progress_survives_a_snapshot() {
     sim.restore_map_authority_after_snapshot_load(&rules, &overlays, None)
         .expect("publish fixture map authority");
     // A load restarts the Scenario stream from Seed0; put the source there too.
-    *sim.scenario_rng = crate::sim::rng::SimRng::new(0);
+    sim.scenario_rng = crate::sim::rng::SimRng::new(0);
     let saved_hash = sim.state_hash();
     let bytes = crate::sim::snapshot::GameSnapshot::save(&sim, 0, 0, "temporal", 0);
     let mut restored = crate::sim::snapshot::GameSnapshot::load(&bytes)
@@ -1329,9 +1436,13 @@ fn native_initiate_warp_corpus() {
             .map(|n| spawn(&mut sim, &rules, "CLEG", "Russians", 2 + n as u16, 2))
             .collect();
         if input["attackers"][0]["warped"].as_bool() == Some(true) {
-            let attacker = sim.substrate.entities.get_mut(attackers[0]).unwrap();
+            let (attacker, attacker_status) = sim
+                .substrate
+                .entities
+                .get_mut_with_status_for_test(attackers[0])
+                .unwrap();
             attacker.temporal.head = Some(u64::MAX);
-            attacker.set_warped_out(true);
+            attacker_status.set_warped_out_for_test(true);
         }
         if let Some(order) = input["chain"].as_array() {
             let order: Vec<u64> = order
@@ -1362,7 +1473,7 @@ fn native_initiate_warp_corpus() {
             .set_selected_for_test(true);
         if flag("gattling") {
             // Spun up with its loop playing, so one decay tick shows.
-            sim.substrate.entities.get_mut(target).unwrap().gattling =
+            *sim.substrate.entities.get_mut(target).unwrap().gattling =
                 crate::sim::combat::gattling::GattlingState::from_fields(0, 100, true);
         }
         let notices_before = sim.sound_events.len();
@@ -1431,7 +1542,7 @@ fn native_initiate_warp_corpus() {
         // `0x0071B10B`: UpdateGattlingStage(1) on the victim, the original's
         // only tick count here: RateDown 50 takes the spin from 100 to 50 and
         // releases the loop.
-        let gattling = entity(&sim, target).gattling;
+        let gattling = *entity(&sim, target).gattling;
         let released = sim.sound_events[notices_before..].iter().any(|event| {
             matches!(event, SimSoundEvent::GattlingLoopRelease { owner }
                 if *owner == crate::sim::combat::gattling::gattling_sound_owner(target))
@@ -1609,9 +1720,8 @@ fn native_first_head_building_warning_and_release_corpus() {
         for id in [target, attackers[0]] {
             sim.substrate
                 .entities
-                .get_mut(id)
+                .mission_mut_for_test(id)
                 .unwrap()
-                .mission
                 .write_dispatch_epilogue(
                     timer[0].as_i64().unwrap() as i32,
                     timer[2].as_i64().unwrap() as i32,
@@ -1620,9 +1730,9 @@ fn native_first_head_building_warning_and_release_corpus() {
         // Match native's declared post-construction seed boundary once;
         // never reset the streams between start and either release.
         let seed = input["rng_seed"].as_u64().unwrap();
-        *sim.scenario_rng = SimRng::new(seed);
-        *sim.main_rng = SimRng::new(seed);
-        *sim.mapgen_rng = SimRng::new(seed);
+        sim.scenario_rng = SimRng::new(seed);
+        sim.main_rng = SimRng::new(seed);
+        sim.mapgen_rng = SimRng::new(seed);
         sim.session
             .set_binary_frame_for_test(input["frame"].as_u64().unwrap() as u32);
         sim.sound_events.clear_for_test();
@@ -1655,14 +1765,14 @@ fn native_first_head_building_warning_and_release_corpus() {
                 other => panic!("{name}: unknown native phase {other}"),
             }
             let state = &phase["state"];
-            let victim = entity(&sim, target);
+            let (victim, victim_status) = sim.substrate.entities.get_with_status(target).unwrap();
             assert_eq!(
                 native_name(head_of(&sim, target), target, &attackers),
                 state["target_head"].as_str().unwrap(),
                 "{name}/{phase_name}: head"
             );
             assert_eq!(
-                victim.is_warped_out(),
+                victim_status.is_warped_out(),
                 state["target_warped"].as_i64().unwrap() != 0,
                 "{name}/{phase_name}: warped"
             );
@@ -1704,7 +1814,7 @@ fn native_first_head_building_warning_and_release_corpus() {
                 ("target_dispatch", target),
                 ("firer_dispatch", attackers[0]),
             ] {
-                let timer = entity(&sim, id).mission.dispatch_timer();
+                let timer = sim.substrate.entities.mission(id).unwrap().dispatch_timer();
                 assert_eq!(
                     json!([timer.start_frame(), 0, timer.delay()]),
                     state["timers"][alias],

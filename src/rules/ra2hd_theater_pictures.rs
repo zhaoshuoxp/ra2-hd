@@ -315,7 +315,7 @@ fn shp_of(picture: &str) -> String {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, tests_rules_o_z))]
 mod ra2hd_theater_pictures_tests {
     use super::*;
     use crate::rules::ini_parser::IniFile;

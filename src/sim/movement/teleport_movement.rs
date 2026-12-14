@@ -56,7 +56,7 @@ use crate::sim::projectile::ProjectileStore;
 use crate::sim::rng::SimRng;
 use crate::sim::scenario_session::ScenarioSession;
 use crate::sim::smudge_grid::SmudgeGrid;
-use crate::sim::team_script_vm::TeamScriptVm;
+use crate::sim::teams::TeamRoster;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::trigger_runtime::TriggerRuntime;
 use crate::sim::vision::FogState;
@@ -100,10 +100,10 @@ impl crate::sim::world::Simulation {
         sound: WarpSound,
         rules: &crate::rules::ruleset::RuleSet,
     ) {
-        let Some(entity) = substrate.entities.get(id) else {
+        let Some((entity, status)) = substrate.entities.get_with_status(id) else {
             return;
         };
-        let world = super::ground_pose::object_location(entity, terrain).into();
+        let world = super::ground_pose::object_location(entity, status.on_bridge(), terrain).into();
         let object = interner.object_type(entity.type_ref(), rules);
         let name = match sound {
             WarpSound::Out => object
@@ -148,10 +148,11 @@ pub(crate) fn teleport_warp_out(
     id: u64,
     rules: &crate::rules::ruleset::RuleSet,
 ) {
-    let Some(entity) = substrate.entities.get(id) else {
+    let Some((entity, status)) = substrate.entities.get_with_status(id) else {
         return;
     };
-    let location = super::ground_pose::object_location(entity, resolved_terrain.as_ref());
+    let location =
+        super::ground_pose::object_location(entity, status.on_bridge(), resolved_terrain.as_ref());
     let world = crate::sim::anim_class::AnimWorldCoord {
         x: location.x,
         y: location.y,
@@ -200,332 +201,16 @@ pub(crate) fn teleport_warp_out(
     }
 }
 
-/// Phase within the teleport state machine.
-///
-/// Phase 0 relocates instantly in one frame, then the chrono delay timer
-/// runs against global frames while the unit materializes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-pub enum TeleportPhase {
-    /// Instant relocation between the owner's Mark(UP) and Mark(DOWN). Executes in
-    /// one frame, then transitions to ChronoDelay.
-    Relocate,
-    /// Post-warp chrono delay: unit sits at destination 50% translucent,
-    /// The global-frame timer expires even while the owner is hidden in
-    /// cargo; the class AI prologue's extra Process retires warp-in.
-    ChronoDelay,
-}
-
-/// State for an in-progress teleport.
-///
-/// Set by `teleport_move_to()` and cleared when the chrono delay
-/// expires. Presentation reads the owned warp-in flag to apply translucency.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-pub struct TeleportState {
-    phase: TeleportPhase,
-    /// Armed XYZ (+1C in the complete native object), independently nullable
-    /// from the retained resolver coordinate. No cell-centre mirror is stored.
-    destination: Option<DriveCoord>,
-    /// Teleport+3C's global-frame timer. Hidden cargo keeps this epoch;
-    /// it does not pause merely because the infantry has no active AI turn.
-    /// Native7194B1..719573 starts it;719BF0 checks globalFrame-start.
-    delay_timer: crate::sim::timer::CdTimer,
-}
-
-impl TeleportState {
-    pub fn phase(&self) -> TeleportPhase {
-        self.phase
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn chrono_delay_ticks(&self) -> u32 {
-        self.delay_timer.duration().max(0) as u32
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn destination(&self) -> Option<DriveCoord> {
-        self.destination
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn target_cell(&self) -> Option<(u16, u16)> {
-        self.destination
-            .map(|coord| ((coord.x / 256) as u16, (coord.y / 256) as u16))
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn for_test(phase: TeleportPhase, rx: u16, ry: u16, ticks: u32) -> Self {
-        Self {
-            phase,
-            destination: Some(DriveCoord::cell(rx, ry, 0)),
-            delay_timer: crate::sim::timer::CdTimer::started(0, ticks as i32),
-        }
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn set_destination_for_test(&mut self, destination: DriveCoord) {
-        self.destination = Some(destination);
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn set_ticks_for_test(&mut self, ticks: u32) {
-        self.delay_timer =
-            crate::sim::timer::CdTimer::from_raw(self.delay_timer.start_frame(), ticks as i32);
-    }
-
-    /// The warp-in byte (`TechnoClass+0x271`) of the ordinary teleport:
-    /// written 1 by the arrival (`0x00719579`), cleared by TimerCheck
-    /// (`0x00719BF0`). The ordinary teleport never writes `+0x270`.
-    pub fn warp_in_active(&self) -> bool {
-        self.phase == TeleportPhase::ChronoDelay && self.delay_timer.duration() > 0
-    }
-}
-
-/// Techno `+0x284`, the frames the Chronosphere's warp-in waits
-/// (`0x00719B23`). The Techno constructor clears it (`0x006F2DDE`); a blocked
-/// landing stores `[General] ChronoDelay=` (state 3, `0x00719983`), which
-/// stays for every later warp of the object. Chrono reinforcement65F212 also
-/// stores ChronoReinfDelay here before Process state3 overwrites it.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(transparent)]
-pub(crate) struct ChronoWarpDelay(i32);
-
-impl ChronoWarpDelay {
-    /// The stored frames.
-    pub(crate) const fn get(self) -> i32 {
-        self.0
-    }
-
-    /// State3's ChronoDelay719983 and reinforcement's ChronoReinfDelay65F212.
-    pub(crate) fn store(&mut self, frames: i32) {
-        self.0 = frames;
-    }
-}
-
-/// The Chronosphere's warp on the Teleport a Chrono Warp piggybacks over a
-/// Foot's locomotor (`SuperClass::Launch 0x006CC989..0x006CCB6A`): Teleport
-/// Process's states (`+0x38`, `0x007197CC..0x00719BE2`, run by
-/// `movement::teleport_chrono`), its timer, latch and warp-in. Temporal also
-/// writes the Techno's +270 byte, which outlives this piggyback.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct ChronoWarp {
-    /// Teleport `+0x38`.
-    state: u8,
-    /// Techno `+0x280`: reinforcement65F29F requests state3. Process719338
-    /// transfers it into +38; it remains nonzero until state7 clears it.
-    pending_state: u8,
-    /// Teleport `+0x3C..+0x44`.
-    timer: crate::sim::timer::CdTimer,
-    /// Techno `+0x288` ChronoDestCoords.
-    destination: DriveCoord,
-    /// Techno `+0x27C`: set by case 4, cleared by state 2.
-    latched: bool,
-    /// Pre-overlap saves kept Teleport's last +270 write here. The entity
-    /// store consumes it when converting one of those saves.
-    #[serde(rename = "warped_out")]
-    legacy_warped_out: bool,
-    /// Techno `+0x271` WarpingIn: set by state 2, cleared by TimerCheck's
-    /// expiry and state 7.
-    warping_in: bool,
-}
-
-impl std::hash::Hash for ChronoWarp {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.state.hash(state);
-        self.timer.hash(state);
-        self.destination.hash(state);
-        self.latched.hash(state);
-        self.is_departing().hash(state); // retain the historical Teleport hash
-        self.warping_in.hash(state);
-        // Existing Chronosphere warps have native pending0. Its absence and
-        // zero have identical consumers; preserve their established hash fold.
-        if self.pending_state != 0 {
-            b"chrono-pending-v376".hash(state);
-            self.pending_state.hash(state);
-        }
-    }
-}
-
-impl ChronoWarp {
-    /// Case 4's arming of a fresh Teleport, whose constructor starts its
-    /// timer at the current frame with no duration (`0x0071804C..0x00718058`),
-    /// with the latch (`0x006CCC3D`) and the destination (`0x006CCC48`). The
-    /// Super's owner goes to the object's `warped_by_house` (Techno `+0x42C`,
-    /// `0x006CCC67`), which a Magnetron's drop also writes.
-    pub(crate) fn new(destination: DriveCoord, frame: u32) -> Self {
-        Self {
-            state: 0,
-            pending_state: 0,
-            timer: crate::sim::timer::CdTimer::started(frame as i32, 0),
-            destination,
-            latched: true,
-            legacy_warped_out: false,
-            warping_in: false,
-        }
-    }
-
-    /// Chrono reinforcement65F208: the newly placed member starts
-    /// warping in without the Chronosphere's warp-out latch or 60-frame wait.
-    /// The success-list pass publishes pending3 separately, after Mark0.
-    pub(crate) fn reinforcement(destination: DriveCoord, frame: u32) -> Self {
-        Self {
-            latched: false,
-            warping_in: true,
-            ..Self::new(destination, frame)
-        }
-    }
-
-    pub(crate) fn pending_state(&self) -> u8 {
-        self.pending_state
-    }
-
-    /// Reinforcement65F29F publishes Techno+280 after removing occupation.
-    pub(crate) fn set_pending_state(&mut self, state: u8) {
-        self.pending_state = state;
-    }
-
-    pub(crate) fn state(&self) -> u8 {
-        self.state
-    }
-
-    /// Teleport `+0x38`, which the Process's warp states
-    /// (`0x007197CC..0x00719BE2`) and TimerCheck's expiry (`0x00719BF0`)
-    /// store.
-    pub(crate) fn set_state(&mut self, state: u8) {
-        self.state = state;
-    }
-
-    pub(crate) fn timer(&self) -> crate::sim::timer::CdTimer {
-        self.timer
-    }
-
-    pub(crate) fn start_timer(&mut self, frame: u32, duration: i32) {
-        self.timer.start(frame as i32, duration);
-    }
-
-    pub(crate) fn destination(&self) -> DriveCoord {
-        self.destination
-    }
-
-    /// Techno `+0x288`, moved by the Process's blocked-landing search.
-    pub(crate) fn set_destination(&mut self, destination: DriveCoord) {
-        self.destination = destination;
-    }
-
-    /// Techno `+0x27C`.
-    pub(crate) fn latched(&self) -> bool {
-        self.latched
-    }
-
-    pub(crate) fn take_legacy_warp_out(&mut self) -> bool {
-        std::mem::take(&mut self.legacy_warped_out)
-    }
-
-    /// Only states 1 and 2 follow the departure timer's start at 7197DF
-    /// and precede the state-2 clear. Used for historical hash continuity.
-    pub(crate) fn is_departing(&self) -> bool {
-        self.latched && matches!(self.state, 1 | 2)
-    }
-
-    /// Techno `+0x271`.
-    pub(crate) fn warping_in(&self) -> bool {
-        self.warping_in
-    }
-
-    /// Techno `+0x27C` and `+0x271`, on this Chronosphere warp.
-    pub(crate) fn set_bytes(&mut self, latched: bool, warping_in: bool) {
-        self.latched = latched;
-        self.warping_in = warping_in;
-    }
-
-    /// Techno `+0x271`, cleared by TimerCheck's expiry and state 7.
-    pub(crate) fn set_warping_in(&mut self, warping_in: bool) {
-        self.warping_in = warping_in;
-    }
-}
-
-/// Teleport718000 owns both the armed destination and resolver718B70's
-/// persistent +28 XYZ. Stop718230 clears the request/armed XYZ but retains
-/// +28; the next resolver releases that reservation before selecting another.
-/// This complete payload travels with BEGIN/END and snapshot persistence.
-/// Original Cell-request controls: infantry_scatter_destination --teleport-cell
-/// (Infantry) and tools/spatial_oracle/cmin_dock (Unit).
-#[derive(Debug, Default, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-pub struct TeleportRuntime {
-    resolved: Option<DriveCoord>,
-    requested: bool,
-    warp: Option<TeleportState>,
-    #[serde(default)]
-    chrono: Option<ChronoWarp>,
-}
-
-impl TeleportRuntime {
-    /// Original718080 reads class+34 ==1, independently of the warp adapter.
-    pub(crate) fn is_moving(&self) -> bool {
-        self.requested
-    }
-
-    pub(crate) fn warp(&self) -> Option<&TeleportState> {
-        self.warp.as_ref()
-    }
-
-    pub(crate) fn resolved_destination(&self) -> Option<DriveCoord> {
-        self.resolved
-    }
-
-    /// Teleport::Destination7180A0 copies complete-object+1C while moving.
-    /// The armed request belongs to the ordinary warp adapter, independently
-    /// of the resolver's +28 reservation and ChronoWarp's Techno+288 target.
-    pub(crate) fn armed_destination(&self) -> Option<DriveCoord> {
-        self.warp.as_ref().and_then(|warp| warp.destination)
-    }
-
-    pub(crate) fn chrono(&self) -> Option<&ChronoWarp> {
-        self.chrono.as_ref()
-    }
-
-    pub(crate) fn chrono_mut(&mut self) -> Option<&mut ChronoWarp> {
-        self.chrono.as_mut()
-    }
-
-    /// Case 4's arming of a fresh Teleport (`0x006CCC3D..0x006CCC67`).
-    pub(crate) fn arm_chrono(&mut self, warp: ChronoWarp) {
-        // Both adapters represent the same native Process state/timer. Once
-        // a chrono warp owns it, an ordinary Move_To adapter cannot outlive it.
-        self.warp = None;
-        self.chrono = Some(warp);
-    }
-
-    /// State 7's return to state 0 (`0x00719BB4..0x00719BDF`): with every
-    /// byte clear the warp is over. It also drops Is_Moving (`+0x34`).
-    pub(crate) fn end_chrono(&mut self) {
-        self.chrono = None;
-        self.requested = false;
-    }
-
-    /// Update_Position's `+0x28` Marked coordinate (`0x007186B9..0x007186E4`).
-    pub(crate) fn set_resolved_destination(&mut self, coord: DriveCoord) {
-        self.resolved = Some(coord);
-    }
-
-    /// Ares 3.0 InfantryClass_Remove_Teleport (1005CD50, hook 0x51DF27):
-    /// Limbo resets `+0x28` to the null coordinate, so the next REMOVE leaves
-    /// the Location's occupation instead of the old Marked one.
-    pub(crate) fn forget_resolved_destination(&mut self) {
-        self.resolved = None;
-    }
-
-    pub(super) fn stop(&mut self) {
-        self.requested = false;
-        if let Some(warp) = self.warp.as_mut() {
-            warp.destination = None;
-            if warp.phase == TeleportPhase::Relocate {
-                self.warp = None;
-            }
-        }
-    }
-}
+pub use vera20k_sim_world::sim::movement::teleport_state::{
+    ChronoWarp, ChronoWarpDelay, TeleportPhase, TeleportRuntime, TeleportState,
+};
 
 impl crate::sim::game_entity::GameEntity {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn chrono_warp_for_test(&self) -> Option<&ChronoWarp> {
+        self.chrono_warp()
+    }
+
     /// The Chronosphere warp, on the active Teleport or one a Drive suspended:
     /// it holds the owner's `+0x271` and `+0x27C` whichever locomotor is active.
     pub(crate) fn chrono_warp(&self) -> Option<&ChronoWarp> {
@@ -544,7 +229,7 @@ impl crate::sim::game_entity::GameEntity {
     }
 
     /// Techno `+0x27C`, the Chronosphere's warp latch.
-    pub(crate) fn chrono_warp_latch(&self) -> bool {
+    pub fn chrono_warp_latch(&self) -> bool {
         self.chrono_warp().is_some_and(ChronoWarp::latched)
     }
 
@@ -583,11 +268,7 @@ impl crate::sim::game_entity::GameEntity {
             .unwrap()
             .teleport_instance_for_test_mut()
             .unwrap();
-        runtime.resolved = state.as_ref().and_then(|state| state.destination);
-        runtime.requested = state
-            .as_ref()
-            .is_some_and(|state| state.phase == TeleportPhase::Relocate);
-        runtime.warp = state;
+        runtime.install_state_for_test(state);
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -595,8 +276,7 @@ impl crate::sim::game_entity::GameEntity {
         self.locomotor
             .as_mut()?
             .teleport_instance_for_test_mut()?
-            .warp
-            .as_mut()
+            .warp_mut_for_test()
     }
 }
 
@@ -669,7 +349,7 @@ impl crate::sim::world::Simulation {
             &self.house_alliances,
             &mut self.lifecycle_test_events,
             &mut self.sound_events,
-            &self.team_script_vm,
+            &*self.team_script_vm,
             &self.houses,
             self.map.zone_grid.as_ref(),
             &self.map.path_grid,
@@ -702,7 +382,7 @@ pub(crate) fn teleport_move_to(
     alliances: &HouseAlliances,
     lifecycle_test_events: &mut LifecycleTestEvents,
     sounds: &mut FrameChannel<SimSoundEvent>,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     zone_grid: Option<&ZoneGrid>,
     path_grid_slot: &Option<std::sync::Arc<PathGrid>>,
@@ -724,9 +404,9 @@ pub(crate) fn teleport_move_to(
     use crate::sim::movement::locomotor::MovementLayer;
 
     let target = ((requested.x / 256) as u16, (requested.y / 256) as u16);
-    let actor = substrate
+    let (actor, status) = substrate
         .entities
-        .get(id)
+        .get_with_status(id)
         .ok_or("Teleport MoveTo lost owner")?;
     if actor
         .locomotor
@@ -741,15 +421,20 @@ pub(crate) fn teleport_move_to(
     // locomotor is powered off, refuses too. Then the owner's vt+0x37C
     // (`0x0071810D`), its vt+0x380 and the warp bytes.
     let ares_refuses = rules.ares_form()
-        && (actor.deactivated.is_offline()
+        && (status.is_offline()
             || !actor
                 .locomotor
                 .as_ref()
                 .is_some_and(|locomotor| locomotor.is_powered()));
     if ares_refuses
-        || actor.is_under_emp()
+        || actor.is_under_emp(
+            substrate
+                .entities
+                .unit_death_counter(id)
+                .unwrap_or_default(),
+        )
         || actor.parasite.is_paralyzed(session.binary_frame())
-        || actor.is_warped_out()
+        || status.is_warped_out()
         || actor.is_warping_in()
     {
         // The refusal's NavCom store (`0x00718213`).
@@ -812,7 +497,7 @@ pub(crate) fn teleport_move_to(
                 .and_then(|actor| actor.locomotor.as_mut())
                 .and_then(|locomotor| locomotor.teleport_runtime_mut())
             {
-                runtime.requested = true;
+                runtime.mark_requested();
             }
             return Ok(true);
         }
@@ -935,6 +620,7 @@ pub(crate) fn teleport_move_to(
         if mission_ready_to_commence(
             &substrate.occupancy,
             &substrate.entities,
+            &substrate.miners,
             &*interner,
             houses,
             resolved_terrain.as_ref(),
@@ -950,9 +636,9 @@ pub(crate) fn teleport_move_to(
         // placement into their live object target. Pure Cell NavCom
         // has no RTTI receiver and keeps priority0. Original executed
         // object controls: infantry_teleport_destination transport_rows.
-        let priority = substrate.entities.get(id).is_some_and(|actor| {
+        let priority = substrate.entities.get_with_hot(id).is_some_and(|(actor, hot)| {
             if !matches!(
-                actor.mission.effective().known(),
+                hot.mission().effective().known(),
                 Some(
                     crate::sim::mission::MissionType::Enter
                         | crate::sim::mission::MissionType::Eaten
@@ -1009,7 +695,7 @@ pub(crate) fn teleport_move_to(
             .unwrap()
             .teleport_runtime_mut()
             .unwrap()
-            .resolved = resolved;
+            .store_resolved_option(resolved);
         let point = resolved.unwrap_or(DriveCoord { x: 0, y: 0, z: 0 });
         let cell = NativeCellQuery::canonical(resolved_terrain.as_ref().unwrap())
             .lookup_world(point.x, point.y);
@@ -1019,6 +705,7 @@ pub(crate) fn teleport_move_to(
             &substrate.occupancy,
             &substrate.raw_cell_occupation,
             &substrate.entities,
+            &substrate.slave_managers,
             &*interner,
             terrain_objects,
             session,
@@ -1080,7 +767,7 @@ pub(crate) fn teleport_move_to(
         .unwrap()
         .teleport_runtime_mut()
         .unwrap()
-        .resolved = resolved;
+        .store_resolved_option(resolved);
     let Some(resolved) = resolved else {
         // Original719286..7192AE restores the physical raw receiver
         // before returning false;7181F9 then calls the class NULL arm.
@@ -1133,8 +820,11 @@ pub(crate) fn teleport_move_to(
         true,
         rules.ares_form(),
     );
+    let (entity, status) = substrate.entities.get_mut_with_status(id).unwrap();
+    let on_bridge = status.on_bridge();
     Ok(arm_teleport(
-        substrate.entities.get_mut(id).unwrap(),
+        entity,
+        on_bridge,
         resolved,
         resolved_terrain.as_ref(),
         &rules.general,
@@ -1412,7 +1102,7 @@ fn teleport_unit_marked(
     debug_tools: &DebugTools,
     fog: &FogState,
     alliances: &HouseAlliances,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     zone_grid: Option<&ZoneGrid>,
     path_grid_slot: &Option<std::sync::Arc<PathGrid>>,
@@ -1438,6 +1128,7 @@ fn teleport_unit_marked(
             &substrate.occupancy,
             &substrate.raw_cell_occupation,
             &substrate.entities,
+            &substrate.slave_managers,
             interner,
             terrain_objects,
             session,
@@ -1598,8 +1289,8 @@ impl crate::sim::world::Simulation {
         id: u64,
         ares: bool,
     ) {
-        let Some(coord) = substrate.entities.get(id).and_then(|entity| {
-            (!entity.lifecycle.in_limbo() && teleport_process_active(entity))
+        let Some(coord) = substrate.entities.get_with_status(id).and_then(|(entity, status)| {
+            (!status.in_limbo() && teleport_process_active(entity))
                 .then(|| super::ground_pose::position_world_coord(&entity.position))
         }) else {
             return;
@@ -1628,8 +1319,8 @@ pub(crate) fn warp_destination_reached(
         .as_ref()
         .and_then(|l| l.teleport_runtime())
         .and_then(|runtime| runtime.warp())
-        .filter(|state| state.phase == TeleportPhase::Relocate)
-        .and_then(|state| state.destination)
+        .filter(|state| state.phase() == TeleportPhase::Relocate)
+        .and_then(|state| state.destination_coord())
         .is_some_and(|destination| {
             super::ground_pose::position_world_coord(&entity.position) == destination
         })
@@ -1645,12 +1336,13 @@ pub(crate) fn warp_destination_reached(
 /// at the request, from the same coordinates while the owner stays put.
 fn arm_teleport(
     entity: &mut crate::sim::game_entity::GameEntity,
+    on_bridge: bool,
     destination: DriveCoord,
     terrain: Option<&crate::map::resolved_terrain::ResolvedTerrainGrid>,
     rules: &GeneralRules,
     is_harvester: bool,
 ) -> bool {
-    let owner = super::ground_pose::object_get_coords(entity, terrain);
+    let owner = super::ground_pose::object_get_coords(entity, on_bridge, terrain);
     let distance_leptons = crate::util::native_x87::sqrt_approx_length([
         owner.x.wrapping_sub(destination.x),
         owner.z.wrapping_sub(destination.z),
@@ -1663,16 +1355,16 @@ fn arm_teleport(
     };
 
     // Attach the teleport state machine — starts in Relocate (instant).
-    let teleport_state = TeleportState {
-        phase: TeleportPhase::Relocate,
-        destination: Some(destination),
+    let teleport_state = TeleportState::new(
+        TeleportPhase::Relocate,
+        Some(destination),
         // Duration is prepared here; native Process starts the timer on the
         // actual relocation frame, before reaching its PerCell callback.
-        delay_timer: crate::sim::timer::CdTimer::from_raw(
+        crate::sim::timer::CdTimer::from_raw(
             crate::sim::timer::PAUSED_START_FRAME,
             chrono_ticks as i32,
         ),
-    };
+    );
     let Some(runtime) = entity
         .locomotor
         .as_mut()
@@ -1680,9 +1372,7 @@ fn arm_teleport(
     else {
         return false;
     };
-    runtime.resolved = Some(destination);
-    runtime.requested = true;
-    runtime.warp = Some(teleport_state);
+    runtime.arm_warp(destination, teleport_state);
 
     true
 }
@@ -1712,12 +1402,12 @@ impl crate::sim::world::Simulation {
                 .locomotor
                 .as_ref()
                 .and_then(|locomotor| locomotor.teleport_runtime())
-                .and_then(|runtime| runtime.warp.as_ref())
-                .filter(|warp| warp.phase == TeleportPhase::ChronoDelay)
+                .and_then(|runtime| runtime.warp())
+                .filter(|warp| warp.phase() == TeleportPhase::ChronoDelay)
             else {
                 return false;
             };
-            (warp.delay_timer, false)
+            (warp.delay_timer(), false)
         };
         if !timer.expired(frame) {
             return false;
@@ -1739,14 +1429,14 @@ impl crate::sim::world::Simulation {
             {
                 // The ordinary adapter's lifetime ends when its native
                 // warp-in flag clears. Resolved +28/request stay owned.
-                runtime.warp = None;
+                runtime.clear_warp();
             }
         }
         if self
             .substrate
             .entities
-            .get(id)
-            .is_some_and(|entity| entity.attack_target.target().is_none())
+            .attack_target(id)
+            .is_some_and(|tar_com| tar_com.target().is_none())
         {
             self.shorten_passive_scan_timer(id);
             if !crate::sim::world::passive_target_acquire(self, id, rules, ctx) {
@@ -1794,8 +1484,8 @@ pub(crate) fn process_teleport(
         .get(id)
         .and_then(|entity| entity.locomotor.as_ref())
         .and_then(|locomotor| locomotor.teleport_runtime())
-        .and_then(|runtime| runtime.warp.as_ref())
-        .map(|warp| warp.phase)
+        .and_then(|runtime| runtime.warp())
+        .map(|warp| warp.phase())
     else {
         return false;
     };
@@ -1807,7 +1497,7 @@ pub(crate) fn process_teleport(
     let reached = entities
         .get(id)
         .is_some_and(|entity| warp_destination_reached(entity, terrain));
-    let Some(entity) = entities.get_mut(id) else {
+    let Some((entity, status)) = entities.get_mut_with_status(id) else {
         return false;
     };
     // Temporarily take the same owned warp while committing Object coordinates.
@@ -1816,27 +1506,26 @@ pub(crate) fn process_teleport(
         .locomotor
         .as_mut()
         .and_then(|locomotor| locomotor.teleport_runtime_mut())
-        .and_then(|runtime| runtime.warp.take())
+        .and_then(|runtime| runtime.take_warp())
     else {
         return false;
     };
     let mut finished = false;
 
     // Track phase before processing to detect transitions.
-    let phase_before = teleport.phase;
+    let phase_before = teleport.phase();
 
-    match teleport.phase {
+    match teleport.phase() {
         // 0x007197AF: Stop_Moving only; the caller runs the NULL assign.
         TeleportPhase::Relocate if reached => {
             finished = true;
         }
         TeleportPhase::Relocate => {
-            teleport
-                .delay_timer
-                .start(frame, teleport.delay_timer.duration());
+            let duration = teleport.delay_timer().duration();
+            teleport.start_delay(frame, duration);
             // Instant relocation in one frame.
             let destination = teleport
-                .destination
+                .destination_coord()
                 .expect("armed Teleport has destination XYZ");
             entity.position.put_world_xy([destination.x, destination.y]);
             // Process719631..7196B2: SetCoords, resolve destination bridge,
@@ -1859,16 +1548,16 @@ pub(crate) fn process_teleport(
                     (destination.x / 256) as i16,
                     (destination.y / 256) as i16,
                 ));
-                entity
-                    .on_bridge
+                status
+                    .on_bridge_mut()
                     .store(terrain.native_cell_flags(cell) & 0x100 != 0);
                 entity.position.store_cell_level_on_deck(
                     terrain.native_cell_ground_fields(cell).0,
-                    entity.on_bridge(),
+                    status.on_bridge(),
                     terrain.corrected_high_bridge_deck_at(cell),
                 );
             }
-            let on_bridge = entity.on_bridge();
+            let on_bridge = status.on_bridge();
             entity.position.set_height(on_bridge, 0, terrain, None);
             // The path layer follows the destination's OnBridge. The cell
             // lists move through the caller's Mark pair around this
@@ -1878,10 +1567,10 @@ pub(crate) fn process_teleport(
             }
             // Harvester instant-warp: when chrono delay is 0, finish in one
             // frame (cleanup runs at end of this frame) — no post-warp lock.
-            if teleport.delay_timer.duration() == 0 {
+            if teleport.delay_timer().duration() == 0 {
                 finished = true;
             } else {
-                teleport.phase = TeleportPhase::ChronoDelay;
+                teleport.enter_chrono_delay();
             }
         }
         TeleportPhase::ChronoDelay => unreachable!("delay handled by the shared TimerCheck"),
@@ -1899,9 +1588,13 @@ pub(crate) fn process_teleport(
         // its destination. A relocation's Stop (`0x00719725`) follows the
         // arrival Per_Cell_Process, so the object turn makes it
         // ([`super::locomotor::LocomotorState::teleport_process_stop`]).
-        runtime.requested = false;
+        runtime.clear_requested();
     }
-    runtime.warp = (!finished).then_some(teleport);
+    if finished {
+        runtime.clear_warp();
+    } else {
+        runtime.install_warp(teleport);
+    }
     false
 }
 
@@ -1963,30 +1656,35 @@ mod tests {
             let mut sim = crate::sim::world::Simulation::new();
             let mut actor = teleport_owner(1, "CLEG", 5, 5);
             actor.set_category_for_test(crate::map::entities::EntityCategory::Infantry);
-            actor
-                .lifecycle
-                .set_in_limbo_for_test(input["in_limbo"].as_bool().unwrap());
             if input["in_open_transport"].as_bool().unwrap() {
                 actor.set_passenger_role_for_test(
                     crate::sim::passenger::PassengerRole::inside_for_test(3, true),
                 );
             }
-            // Like the native control, a non-null TarCom avoids the separate
-            // scan/idle callback path. Production boarding tests cover it.
-            actor
-                .attack_target
-                .set_for_test(Some(crate::sim::combat::TargetKind::Entity(2)));
-            actor.install_teleport_state_for_test(Some(TeleportState {
-                phase: TeleportPhase::ChronoDelay,
-                destination: Some(DriveCoord::cell(5, 5, 0)),
-                delay_timer: crate::sim::timer::CdTimer::started(
+            actor.install_teleport_state_for_test(Some(TeleportState::new(
+                TeleportPhase::ChronoDelay,
+                Some(DriveCoord::cell(5, 5, 0)),
+                crate::sim::timer::CdTimer::started(
                     input["timer_start"].as_i64().unwrap() as i32,
                     input["timer_duration"].as_i64().unwrap() as i32,
                 ),
-            }));
+            )));
             sim.session
                 .set_binary_frame_for_test(input["frame"].as_u64().unwrap() as u32);
             sim.substrate.entities.insert(actor);
+            sim.substrate
+                .entities
+                .status_mut_for_test(1)
+                .unwrap()
+                .lifecycle_mut_for_test()
+                .set_in_limbo_for_test(input["in_limbo"].as_bool().unwrap());
+            // Like the native control, a non-null TarCom avoids the separate
+            // scan/idle callback path. Production boarding tests cover it.
+            sim.substrate
+                .entities
+                .attack_target_mut_for_test(1)
+                .unwrap()
+                .set_for_test(Some(crate::sim::combat::TargetKind::Entity(2)));
             let mut bridge_changed = false;
             assert!(!sim.temporal_ai_prologue(
                 1,
@@ -1994,19 +1692,19 @@ mod tests {
                 &mut crate::sim::world::ObjectAiCtx::default(),
                 &mut bridge_changed,
             ));
-            let actor = sim.substrate.entities.get(1).unwrap();
+            let (actor, actor_status) = sim.substrate.entities.get_with_status(1).unwrap();
             assert_eq!(
                 actor.is_warping_in(),
                 row["output"]["warping_in"].as_bool().unwrap(),
                 "{row}"
             );
             assert_eq!(
-                actor.attack_target.target().unwrap(),
+                sim.substrate.entities.attack_target_of(1).unwrap(),
                 crate::sim::combat::TargetKind::Entity(2)
             );
             assert_eq!((actor.position.rx(), actor.position.ry()), (5, 5));
             assert_eq!(
-                actor.lifecycle.in_limbo(),
+                actor_status.in_limbo(),
                 input["in_limbo"].as_bool().unwrap()
             );
             assert!(!bridge_changed);
@@ -2020,9 +1718,10 @@ mod tests {
             .entities
             .insert(teleport_owner(1, "CLEG", 5, 5));
         let rules = default_rules();
-        let owner = sim.substrate.entities.get_mut(1).unwrap();
+        let (owner, status) = sim.substrate.entities.get_mut_with_status_for_test(1).unwrap();
         assert!(arm_teleport(
             owner,
+            status.on_bridge(),
             DriveCoord::cell(20, 20, 0),
             None,
             &rules,
@@ -2033,6 +1732,7 @@ mod tests {
 
         assert!(arm_teleport(
             owner,
+            status.on_bridge(),
             DriveCoord::cell(20, 20, 0),
             None,
             &rules,
@@ -2069,6 +1769,7 @@ mod tests {
             let [x, y, z] = destination;
             assert!(arm_teleport(
                 &mut entity,
+                false,
                 DriveCoord { x, y, z },
                 None,
                 &rules,
@@ -2094,8 +1795,10 @@ mod tests {
             .insert(teleport_owner(1, "CMIN", 5, 5));
         let rules = default_rules();
 
+        let (entity, status) = sim.substrate.entities.get_mut_with_status_for_test(1).unwrap();
         assert!(arm_teleport(
-            sim.substrate.entities.get_mut(1).unwrap(),
+            entity,
+            status.on_bridge(),
             DriveCoord::cell(20, 20, 0),
             None,
             &rules,
@@ -2137,8 +1840,10 @@ mod tests {
         sim.substrate
             .entities
             .insert(teleport_owner(1, "CMIN", 20, 20));
+        let (entity, status) = sim.substrate.entities.get_mut_with_status_for_test(1).unwrap();
         assert!(arm_teleport(
-            sim.substrate.entities.get_mut(1).unwrap(),
+            entity,
+            status.on_bridge(),
             DriveCoord::cell(10, 9, 0),
             None,
             &default_rules(),
@@ -2147,9 +1852,9 @@ mod tests {
 
         process(&mut sim, 1);
 
-        let entity = sim.substrate.entities.get(1).unwrap();
+        let (entity, status) = sim.substrate.entities.get_with_status(1).unwrap();
         assert_eq!((entity.position.rx(), entity.position.ry()), (10, 9));
-        assert!(entity.on_bridge());
+        assert!(status.on_bridge());
         assert_eq!(entity.position.z(), 9);
     }
 
@@ -2162,8 +1867,10 @@ mod tests {
         sim.substrate.entities.insert(e);
         let rules = default_rules();
 
+        let (entity, status) = sim.substrate.entities.get_mut_with_status_for_test(1).unwrap();
         assert!(arm_teleport(
-            sim.substrate.entities.get_mut(1).unwrap(),
+            entity,
+            status.on_bridge(),
             DriveCoord::cell(20, 20, 0),
             None,
             &rules,

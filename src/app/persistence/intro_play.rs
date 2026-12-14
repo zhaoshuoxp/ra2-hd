@@ -47,7 +47,8 @@ fn key_for(ra2hd_app: bool, ra2_mode: bool) -> &'static str {
 ///
 /// An unreadable or malformed profile keeps the native default and still
 /// records the value, exactly as WinMain's read-then-write pair does.
-pub(crate) fn consume(settings_dir: &Path) -> bool {
+pub fn consume(settings_dir: &Path) -> bool {
+    // RA2 HD fork (topic 23): the RA2HD app keeps Red Alert 2's intro flag apart.
     let key = key();
     let path = super::profile_file::path(settings_dir);
     let play = match crate::util::file_system::read(&path) {
@@ -80,7 +81,7 @@ pub(crate) fn consume(settings_dir: &Path) -> bool {
     play
 }
 
-#[cfg(all(test, tests_app))]
+#[cfg(all(test, tests_app_leaf))]
 mod tests {
     use super::*;
     use crate::rules::ini_parser::IniFile;

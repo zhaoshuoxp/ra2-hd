@@ -1,13 +1,14 @@
-//! VERA20k core — the GPU-free engine crate (`vera20k-core`).
-//!
-//! Asset parsing, rules, maps, the simulation, lockstep and headless scenario
-//! loading. It never depends on rendering, windowing, audio playback or the
-//! app; the client crate (`src/lib.rs`) re-exports these modules, so
-//! `crate::sim::...` paths read the same in both crates.
+// Copyright (c) 2026 Halvor Nikolai Rusten and VERA20K contributors.
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional GPLv3 Section 7 terms apply where applicable; see LEGAL.md.
 
-// The client's tests build this crate with `test-support` but without
-// cfg(test), so test-only code there lacks its in-crate test callers; the
-// normal and cfg(test) builds keep the dead-code and unused-import lints.
+//! VERA20k core — the GPU-free engine facade crate (`vera20k-core`).
+//!
+//! Re-exports the layered engine crates (`util`, `assets`, `rules`, `map`,
+//! `skirmish_launch`, `sim`, `net`, `headless_scenario`, `play_cli`) and hosts
+//! the standalone engine binaries (`sim-bench`, `parity-digest`, `vera20k-play`,
+//! `snapshot-layout`, `lan-fault-proxy`).
+
 #![cfg_attr(
     all(feature = "test-support", not(test)),
     allow(
@@ -17,55 +18,38 @@
     )
 )]
 
-// A focused test build leaves out the other test groups, and with them the
-// callers of test-only helpers outside the group (tools/README.md, "Test groups").
-#![cfg_attr(
-    test_focus,
-    allow(
-        dead_code,
-        unused_imports,
-        reason = "a focused test build compiles only its group's tests"
-    )
-)]
-
 #[cfg(all(target_arch = "wasm32", target_os = "unknown", not(feature = "wasm")))]
 compile_error!("browser builds require --features wasm");
 
-// Asset parsers — .mix, .shp, .vxl, .pal, .tmp, .hva, .csf, .aud
-// No dependencies on game modules. Standalone parser library.
-pub mod assets;
-/// The game asset store, including the gameplay INIs bound to an online room.
-pub type GameAssetManager = assets::asset_manager::AssetStore<rules::room_inis::BoundRoomInis>;
+// The instrumented game runs the same workloads as the standalone benchmark.
+// Its modules refer to this facade by the package name in both builds.
+#[cfg(vera20k_pgo_train)]
+extern crate self as vera20k_core;
+#[cfg(vera20k_pgo_train)]
+#[path = "bin/sim-bench.rs"]
+mod training;
+#[cfg(vera20k_pgo_train)]
+pub use training::run as run_pgo_training;
 
-// Game data from rules.ini and art.ini.
-// Defines every unit type, building, weapon, warhead.
-pub mod rules;
-
-// Opaque process-RNG cursor receipt shared by map generation and simulation.
-// Neither owner depends on the other's implementation through this DTO.
-pub mod rng_continuation;
-
-// Game simulation — EntityStore, fixed-point math, deterministic logic.
-// NEVER depends on render/, ui/, audio/, net/.
-pub mod sim;
-
-// Map loading, terrain tiles, theater system.
-pub mod map;
-
-// Multiplayer — deterministic lockstep command transport.
-pub mod net;
-
-// Shared utilities — config, fixed-point math, color helpers.
-pub mod util;
-
-/// Headless retail-scenario loading for parity runs (no GPU, no window).
-pub mod headless_scenario;
-
-// App-level skirmish startup contract shared by the menu shell and map loader.
-pub mod skirmish_launch;
-pub mod skirmish_modes;
-
-// Fixture files that library tests read from the checkout; client tests reach
-// them through the `test-support` feature.
+pub use vera20k_headless::headless_scenario;
 #[cfg(any(test, feature = "test-support"))]
-pub mod test_fixture;
+pub use vera20k_map::retail_battle_fixture;
+pub use vera20k_map::{map, rng_continuation, rules, skirmish_modes};
+pub use vera20k_net::net;
+pub use vera20k_play_cli::play_cli;
+pub use vera20k_rules::{GameAssetManager, assets};
+#[cfg(any(test, feature = "test-support"))]
+pub use vera20k_rules::test_fixture;
+pub mod sim {
+    pub use vera20k_sim::sim::*;
+    pub use vera20k_sim_ext::sim::ext_modules;
+}
+pub use vera20k_sim_commander as sim_commander;
+pub use vera20k_sim_ext as sim_ext;
+pub use vera20k_skirmish_launch::{bot_files, skirmish_launch};
+pub use vera20k_util::util;
+
+/// The drivers of VERA AI's commanders, the simulation modules and the team
+/// scripts, for every match the client starts or loads (`SimHost::new`,
+/// `StagedPlayerSave::load`).
+pub use vera20k_headless::headless_scenario::{attach_snapshot_drivers, sim_drivers};

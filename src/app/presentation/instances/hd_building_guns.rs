@@ -69,6 +69,8 @@ pub(super) fn picture(
     hd.entry(
         model,
         crate::render::vxl_raster::voxel_facing_step_u16(facing),
+        // A building's gun has one picture a heading (no HVA animation).
+        0,
         house,
     )
 }

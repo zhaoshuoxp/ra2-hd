@@ -126,12 +126,12 @@ pub const STORED_DEPTH_CLEAR: f32 = 1.0;
 /// candidates 32768..65534 too, while equality at 65535 still rejects.
 pub const EMPTY_Z: u16 = u16::MAX;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn stored_depth(z: u16) -> f32 {
     f32::from(z) / f32::from(u16::MAX)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn stored_z(depth: f32) -> u16 {
     (depth * f32::from(u16::MAX)).round() as u16
 }
@@ -245,6 +245,12 @@ pub const Z_GRADIENT_VOXEL_BRIDGE_SPLIT_FLAG: u32 = 0x400;
 /// it ([`unit_composite`]). A frame drawn straight to the screen carries
 /// [`Z_GRADIENT_RAW_FRAME_FLAG`] instead.
 pub const Z_GRADIENT_VOXEL_VIEW_CLIP_FLAG: u32 = 0x1000;
+
+/// Bit in `SpriteInstance::z_gradient` that directs the SHP shader to read its
+/// unclipped `(top, height)` blit rectangle from `zshape_origin` (used when an
+/// HD picture replaces a cached unclipped voxel body). Mutually exclusive with
+/// [`Z_GRADIENT_LINEAR_SHAPE_FLAG`], whose channel bits share bits 12..13.
+pub const Z_GRADIENT_COMPOSITE_RECT_FLAG: u32 = 0x2000;
 
 /// Whether a packed gradient is a Unit final composite's
 /// ([`pack_voxel_z_gradient`]), whose blit `fx_params.w` clips to the view.
@@ -375,11 +381,7 @@ pub fn voxel_depth_region(
 /// `(DEFAULT_Z - screen_row) & 0xFFFF` plus `z_adjust`, less the rect's height
 /// in steps, three of quantisation and 127 of z-shape; a seed that wraps
 /// inside the rect puts small seeds beside large ones.
-pub(crate) fn shp_candidate_may_be_negative(
-    rect: [i32; 2],
-    z_adjust: i32,
-    z_origin_row: i32,
-) -> bool {
+pub fn shp_candidate_may_be_negative(rect: [i32; 2], z_adjust: i32, z_origin_row: i32) -> bool {
     let [top, height] = rect.map(i64::from);
     // The bottom-seeded entry adds one (`sprite_seed_z`).
     let first = i64::from(DEFAULT_Z) - (top - i64::from(z_origin_row)) + 1;
@@ -393,7 +395,7 @@ pub(crate) fn shp_candidate_may_be_negative(
 /// suffice. Split and clip boundaries may seed independent regions.
 /// None means that no valid bounded range was established, not safe hardware Z.
 /// Z rows count from `z_origin_row` (`CameraUniform::native_z_origin_row`).
-pub(crate) fn voxel_depth_range(
+pub fn voxel_depth_range(
     rect: [i32; 2],
     packed_gradient: u32,
     z_adjust: i32,

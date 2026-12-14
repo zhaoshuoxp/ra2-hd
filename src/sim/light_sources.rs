@@ -12,6 +12,7 @@ use crate::rules::ruleset::RuleSet;
 use crate::sim::entity_store::EntityStore;
 use crate::sim::intern::StringInterner;
 use crate::sim::scenario_session::ScenarioSession;
+use crate::sim::radiation::{RadSiteId, RadiationLightDelta};
 use crate::sim::scenario_session::{ScenarioLightingProfile, ScenarioLightingState};
 use crate::sim::superweapon::lightning_storm::LightningStorm;
 use crate::sim::superweapon::psychic_dominator::PsychicDominatorState;
@@ -50,6 +51,9 @@ pub enum LightingEvent {
         source: Option<PointLight>,
     },
     Radiation {
+        /// Stable site identity, not the center: Phobos can hold several
+        /// independently lit sites on one center.
+        site: RadSiteId,
         center: (u16, u16),
         source: Option<PointLight>,
     },
@@ -106,6 +110,20 @@ impl LightingSources {
     /// Queue an outgoing lighting event, in production order.
     pub(crate) fn publish(&mut self, event: LightingEvent) {
         self.pending.push(event);
+    }
+
+    /// Apply ordered lighting deltas produced by the radiation subsystem.
+    pub fn apply_radiation_deltas(
+        &mut self,
+        deltas: impl IntoIterator<Item = RadiationLightDelta>,
+    ) {
+        for delta in deltas {
+            self.publish(LightingEvent::Radiation {
+                site: delta.site,
+                center: delta.center,
+                source: delta.source,
+            });
+        }
     }
 
     /// Supply a controlled producer history across the core/client test boundary.
@@ -217,7 +235,7 @@ pub fn rebuild_lighting_sources_for_test(
 /// (`+0x6E4`, [`Self::light_building`] at Grand_Opening) and, in a
 /// campaign, each other, which its Unlimbo lit (`0x00440D4D`). The
 /// outgoing timeline restarts empty.
-pub(crate) fn rebuild_lighting_sources_after_load(
+pub fn rebuild_lighting_sources_after_load(
     entities: &EntityStore,
     interner: &StringInterner,
     session: &ScenarioSession,
@@ -227,16 +245,17 @@ pub(crate) fn rebuild_lighting_sources_after_load(
     *lighting_sources = LightingSources::default();
     let uses_local_shroud = session.uses_local_player_shroud();
     let ids: Vec<_> = entities
-        .values()
-        .filter(|entity| {
-            entity.lifecycle.object_alive()
-                && !entity.lifecycle.in_limbo()
-                && entity.lifecycle.cell_marked()
-                && !entity.death.is_dying()
-                && entity.health.current() > 0
+        .iter_with_core()
+        .filter(|(_, entity, core)| {
+            let status = core.status();
+            status.is_object_alive()
+                && !status.in_limbo()
+                && status.cell_marked()
+                && !status.is_dying()
+                && core.is_alive()
                 && (uses_local_shroud || entity.building_art.actually_placed())
         })
-        .map(|entity| entity.stable_id())
+        .map(|(id, _, _)| id)
         .collect();
     for id in ids {
         light_building(entities, interner, lighting_sources, id, rules);

@@ -29,7 +29,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// Whether edge smoothing is on for this process.
-pub(crate) fn enabled() -> bool {
+pub fn enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
         let on = std::env::var_os("VERA20K_EDGE_SMOOTH").is_some_and(|value| value == "1");
@@ -50,14 +50,14 @@ struct Resources {
 }
 
 /// The process's one edge smoothing pass.
-pub(crate) fn pass() -> &'static EdgeSmoothPass {
+pub fn pass() -> &'static EdgeSmoothPass {
     static PASS: OnceLock<EdgeSmoothPass> = OnceLock::new();
     PASS.get_or_init(|| EdgeSmoothPass {
         resources: Mutex::new(None),
     })
 }
 
-pub(crate) struct EdgeSmoothPass {
+pub struct EdgeSmoothPass {
     resources: Mutex<Option<Resources>>,
 }
 
@@ -67,7 +67,7 @@ impl EdgeSmoothPass {
     /// it when `smooth`. A copy comes first because a pass cannot read the
     /// texture it draws to.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn encode(
+    pub fn encode(
         &self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,

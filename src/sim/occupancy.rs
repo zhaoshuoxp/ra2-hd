@@ -11,10 +11,14 @@
 //! - Part of sim/ — depends on sim/movement/locomotor (MovementLayer).
 //! - sim/ NEVER depends on render/, ui/, audio/, net/.
 
+#[path = "occupancy_scan.rs"]
+mod scan;
+
 use std::collections::BTreeSet;
 
 use crate::map::entities::EntityCategory;
-use crate::sim::cell_map::{CellMap, CellWrites};
+use crate::sim::cell_map::CellMap;
+use crate::sim::entity_store::EntitySlot;
 use crate::sim::game_entity::GameEntity;
 use crate::sim::intern::InternedId;
 use crate::sim::movement::locomotor::MovementLayer;
@@ -23,7 +27,7 @@ use crate::util::fixed_math::SimFixed;
 /// UnitClass vehicle-occupation bit in both CellClass occupation planes.
 pub(crate) const VEHICLE_OCCUPATION_BIT: u8 = 0x20;
 /// Generic ObjectClass occupation bit used by landed AircraftClass objects.
-pub(crate) const OBJECT_OCCUPATION_BIT: u8 = 0x40;
+pub const OBJECT_OCCUPATION_BIT: u8 = 0x40;
 pub(crate) const BUILDING_OCCUPATION_BIT: u8 = 0x80;
 
 /// Object identities on a CellClass ground/deck list. Terrain remains owned
@@ -32,6 +36,14 @@ pub(crate) const BUILDING_OCCUPATION_BIT: u8 = 0x80;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CellObjectMember {
     Entity(u64),
+    Terrain(u64),
+}
+
+/// Like [`CellObjectMember`], carrying each entity occupant's optional cached
+/// generational [`EntitySlot`] so hot grid walks skip id-index hashing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CellObjectMemberSlot {
+    Entity { id: u64, slot: Option<EntitySlot> },
     Terrain(u64),
 }
 
@@ -170,11 +182,12 @@ pub(crate) fn air_spatial_query_bucket_order(
 /// [`entity_layer`]: crate::sim::world::entity_layer
 pub(crate) fn cell_list_layer_for_entity(
     entity: &GameEntity,
+    status: crate::sim::entity_store::HotStatus,
     terrain: Option<&crate::map::resolved_terrain::ResolvedTerrainGrid>,
 ) -> Option<MovementLayer> {
-    (crate::sim::world::entity_layer(entity, terrain, None)
+    (crate::sim::world::entity_layer(entity, status, terrain, None)
         == crate::sim::world::display_layers::DisplayLayer::GROUND)
-        .then_some(if entity.on_bridge() {
+        .then_some(if status.on_bridge() {
             MovementLayer::Bridge
         } else {
             MovementLayer::Ground
@@ -235,7 +248,7 @@ impl RawCellOccupation {
 /// Identity of the CellClass holding a raw byte. All missing map slots share
 /// one receiver; stamping its coordinate never changes this storage key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RawCellKey {
+pub enum RawCellKey {
     Real(u16, u16),
     Dummy,
 }
@@ -262,22 +275,92 @@ impl RawCellKey {
 /// representation for an unoccupied cell. This state is independent of the
 /// CellClass-style object lists.
 ///
-/// A fork ([`Self::fork`]) keeps its own copy of the fallback cell, which
-/// lives beside the map: its writes of that cell cannot be merged.
+/// Bounded per-cell dirty log for incremental [`crate::sim::world::EntryFacts`]
+/// cell invalidation across phases and ticks. Starts as `all = true` on
+/// `Default`, `Clone`, and `Deserialize` so fresh/cloned/restored grids force
+/// an O(1) generation bump on first sync. Never serialized or hashed.
+struct EntryCellTouchLog {
+    cells: Vec<(u16, u16)>,
+    all: bool,
+}
+
+impl Default for EntryCellTouchLog {
+    fn default() -> Self {
+        Self::everything()
+    }
+}
+
+impl Clone for EntryCellTouchLog {
+    fn clone(&self) -> Self {
+        Self::everything()
+    }
+}
+
+impl EntryCellTouchLog {
+    const MAX_LOGGED: usize = 8192;
+
+    const fn everything() -> Self {
+        Self {
+            cells: Vec::new(),
+            all: true,
+        }
+    }
+
+    #[inline]
+    fn note(&mut self, rx: u16, ry: u16) {
+        if self.all {
+            return;
+        }
+        let coord = (rx, ry);
+        if self.cells.last() == Some(&coord) {
+            return;
+        }
+        if self.cells.len() >= Self::MAX_LOGGED {
+            self.mark_all();
+            return;
+        }
+        self.cells.push(coord);
+    }
+
+    #[inline]
+    fn mark_all(&mut self) {
+        self.cells.clear();
+        self.all = true;
+    }
+
+    /// Drain all dirty coordinates since the last call, returning `true` if
+    /// the whole cell cache must be invalidated (`all` was set). Retains
+    /// backing `Vec` capacity across calls.
+    #[inline]
+    fn drain(&mut self, mut visit: impl FnMut((u16, u16))) -> bool {
+        if self.all {
+            self.all = false;
+            self.cells.clear();
+            return true;
+        }
+        for coord in self.cells.drain(..) {
+            visit(coord);
+        }
+        false
+    }
+}
+
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
-pub(crate) struct RawCellOccupationGrid {
+pub struct RawCellOccupationGrid {
     cells: CellMap<RawCellOccupation>,
     // The process-global fallback Cell is not Scenario save payload. Map
     // Resize reconstructs it: Cell47BC2D/30 owners=-1,47BD95/9B raw bytes=0.
     #[serde(skip)]
     dummy: RawCellOccupation,
-    /// A fork's: its base's fallback cell, which a reset restores. Never
-    /// saved, compared or printed.
+    /// Monotonic counter bumped on raw cell occupation writes so parallel team
+    /// prep can invalidate precomputed centers in O(1). Never serialized,
+    /// compared, or hashed.
     #[serde(skip)]
-    base_dummy: Option<RawCellOccupation>,
+    writes: u64,
+    #[serde(skip)]
+    entry_dirty: EntryCellTouchLog,
 }
 
-/// The derived form, without a fork's `base_dummy`.
 impl std::fmt::Debug for RawCellOccupationGrid {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RawCellOccupationGrid")
@@ -297,18 +380,61 @@ impl PartialEq for RawCellOccupationGrid {
 impl Eq for RawCellOccupationGrid {}
 
 impl RawCellOccupationGrid {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn new_for_test() -> Self {
+        Self::new()
+    }
+
     pub(crate) fn new() -> Self {
         Self::default()
     }
 
-    /// The fallback cell, for a write a fork's commit cannot carry.
+    /// Monotonic counter bumped on every raw occupation mutation.
+    #[inline]
+    pub const fn writes(&self) -> u64 {
+        self.writes
+    }
+
+    /// Drain real cells modified since the last call; returns `true` when the
+    /// full table must be invalidated.
+    #[inline]
+    pub(crate) fn drain_entry_dirty(&mut self, visit: impl FnMut((u16, u16))) -> bool {
+        self.entry_dirty.drain(visit)
+    }
+
     fn dummy_mut(&mut self) -> &mut RawCellOccupation {
-        self.cells.note_unmergeable_write();
+        self.writes = self.writes.wrapping_add(1);
         &mut self.dummy
     }
 
-    pub(crate) fn bits_at(&self, key: RawCellKey, layer: MovementLayer) -> u8 {
+    pub fn bits_at(&self, key: RawCellKey, layer: MovementLayer) -> u8 {
         self.occupant_at(key, layer).0
+    }
+
+    /// Read both raw ground and bridge-deck occupation bytes + infantry owners
+    /// for a real cell `(x, y)` in a single flat `CellMap` lookup.
+    #[inline]
+    pub(crate) fn occupants_both_at_xy(
+        &self,
+        x: u16,
+        y: u16,
+    ) -> ((u8, Option<InternedId>), (u8, Option<InternedId>)) {
+        match self.cells.get(&(x, y)) {
+            Some(cell) => (
+                (cell.ground, cell.ground_infantry_owner),
+                (cell.deck, cell.deck_infantry_owner),
+            ),
+            None => ((0, None), (0, None)),
+        }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn occupant_at_for_test(
+        &self,
+        key: RawCellKey,
+        layer: MovementLayer,
+    ) -> (u8, Option<InternedId>) {
+        self.occupant_at(key, layer)
     }
 
     /// The receiver's raw byte on `layer` and the infantry owner retained
@@ -335,7 +461,7 @@ impl RawCellOccupationGrid {
     /// particular, a later missing lookup does not allocate a cell. `owner` is
     /// the object's vtable `+0x38` answer: an infantryman's house, `None` (-1)
     /// for an anim (`0x00410490`).
-    pub(crate) fn write_occupant(
+    pub fn write_occupant(
         &mut self,
         key: RawCellKey,
         layer: MovementLayer,
@@ -346,12 +472,16 @@ impl RawCellOccupationGrid {
         match key {
             RawCellKey::Real(x, y) if put => {
                 if mask != 0 && matches!(layer, MovementLayer::Ground | MovementLayer::Bridge) {
+                    self.writes = self.writes.wrapping_add(1);
+                    self.entry_dirty.note(x, y);
                     self.cells
                         .get_or_insert_with((x, y), Default::default)
                         .write(layer, mask, owner, true);
                 }
             }
             RawCellKey::Real(x, y) => {
+                self.writes = self.writes.wrapping_add(1);
+                self.entry_dirty.note(x, y);
                 self.update_and_prune(x, y, |cell| cell.write(layer, mask, None, false));
             }
             RawCellKey::Dummy => self.dummy_mut().write(layer, mask, owner, put),
@@ -386,7 +516,7 @@ impl RawCellOccupationGrid {
         *self.dummy_mut() = RawCellOccupation::default();
     }
 
-    pub(crate) fn dummy_for_hash(
+    pub fn dummy_for_hash(
         &self,
     ) -> Option<(u8, u8, Option<InternedId>, Option<InternedId>)> {
         (self.dummy != RawCellOccupation::default()).then_some((
@@ -397,7 +527,7 @@ impl RawCellOccupationGrid {
         ))
     }
 
-    pub(crate) fn mark_ground(&mut self, rx: u16, ry: u16, mask: u8) {
+    pub fn mark_ground(&mut self, rx: u16, ry: u16, mask: u8) {
         self.mark_ground_at(RawCellKey::Real(rx, ry), mask);
     }
 
@@ -410,6 +540,8 @@ impl RawCellOccupationGrid {
         }
         match key {
             RawCellKey::Real(rx, ry) => {
+                self.writes = self.writes.wrapping_add(1);
+                self.entry_dirty.note(rx, ry);
                 self.cells
                     .get_or_insert_with((rx, ry), Default::default)
                     .ground |= mask;
@@ -428,13 +560,15 @@ impl RawCellOccupationGrid {
     pub(crate) fn clear_ground_at(&mut self, key: RawCellKey, mask: u8) {
         match key {
             RawCellKey::Real(rx, ry) => {
+                self.writes = self.writes.wrapping_add(1);
+                self.entry_dirty.note(rx, ry);
                 self.update_and_prune(rx, ry, |cell| cell.ground &= !mask);
             }
             RawCellKey::Dummy => self.dummy_mut().ground &= !mask,
         }
     }
 
-    pub(crate) fn ground_bits(&self, rx: u16, ry: u16) -> u8 {
+    pub fn ground_bits(&self, rx: u16, ry: u16) -> u8 {
         self.cells.get(&(rx, ry)).map_or(0, |cell| cell.ground)
     }
 
@@ -453,7 +587,7 @@ impl RawCellOccupationGrid {
     /// changes, matching native's retained House index. Repair CanEnter uses
     /// this raw slot even when no infantry object remains in the selected list.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn mark_ground_infantry(&mut self, rx: u16, ry: u16, mask: u8, owner: InternedId) {
+    pub fn mark_ground_infantry_for_test(&mut self, rx: u16, ry: u16, mask: u8, owner: InternedId) {
         let key = RawCellKey::Real(rx, ry);
         self.write_occupant(key, MovementLayer::Ground, mask, Some(owner), true);
     }
@@ -468,8 +602,10 @@ impl RawCellOccupationGrid {
         self.write_occupant(key, MovementLayer::Ground, mask, None, false);
     }
 
-    pub(crate) fn mark_deck(&mut self, rx: u16, ry: u16, mask: u8) {
+    pub fn mark_deck(&mut self, rx: u16, ry: u16, mask: u8) {
         if mask != 0 {
+            self.writes = self.writes.wrapping_add(1);
+            self.entry_dirty.note(rx, ry);
             self.cells
                 .get_or_insert_with((rx, ry), Default::default)
                 .deck |= mask;
@@ -477,11 +613,13 @@ impl RawCellOccupationGrid {
     }
 
     pub(crate) fn clear_deck(&mut self, rx: u16, ry: u16, mask: u8) {
+        self.writes = self.writes.wrapping_add(1);
+        self.entry_dirty.note(rx, ry);
         self.update_and_prune(rx, ry, |cell| cell.deck &= !mask);
     }
 
-    #[cfg(test)]
-    pub(crate) fn deck_bits(&self, rx: u16, ry: u16) -> u8 {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn deck_bits(&self, rx: u16, ry: u16) -> u8 {
         self.cells.get(&(rx, ry)).map_or(0, |cell| cell.deck)
     }
 
@@ -493,7 +631,7 @@ impl RawCellOccupationGrid {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn mark_deck_infantry(&mut self, rx: u16, ry: u16, mask: u8, owner: InternedId) {
+    pub fn mark_deck_infantry_for_test(&mut self, rx: u16, ry: u16, mask: u8, owner: InternedId) {
         let key = RawCellKey::Real(rx, ry);
         self.write_occupant(key, MovementLayer::Bridge, mask, Some(owner), true);
     }
@@ -539,7 +677,7 @@ impl RawCellOccupationGrid {
 /// An absent entry is exactly zero; wrapping increments that reach zero and
 /// guarded decrements that reach zero remove the sparse entry.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct HiddenOccupationGrid {
+pub struct HiddenOccupationGrid {
     cells: CellMap<u32>,
 }
 
@@ -552,7 +690,22 @@ impl HiddenOccupationGrid {
         self.cells.get(&(rx, ry)).copied().unwrap_or(0)
     }
 
-    /// Apply the post-object-list enter contribution for one building.
+    /// A positive hidden count hides objects unless a ground building stands
+    /// on the cell and accounts for its only contribution. Only a count of
+    /// one needs the ground occupancy lookup.
+    pub(crate) fn cell_hides_objects(&self, occupancy: &OccupancyGrid, rx: u16, ry: u16) -> bool {
+        match self.count(rx, ry) {
+            0 => false,
+            1 => occupancy
+                .first_building_on_layer(rx, ry, MovementLayer::Ground)
+                .is_none(),
+            _ => true,
+        }
+    }
+
+    /// Apply the building's contribution. Return every cell we visited,
+    /// including any explicit additions or removals, so the caller can
+    /// invalidate the sleep decisions that read those cells.
     /// `ares` is the caller's `rules.ares_form()`, for the guarded decrement.
     pub(crate) fn enter_building(
         &mut self,
@@ -561,27 +714,31 @@ impl HiddenOccupationGrid {
         profile: crate::rules::object_type::BuildingHiddenOccupancyProfile,
         map_size: Option<(u16, u16)>,
         ares: bool,
-    ) -> bool {
+    ) -> Option<BTreeSet<(u16, u16)>> {
         if !profile.can_hide_things {
-            return false;
+            return None;
         }
 
-        for cell in hidden_diagonal_cells(origin, foundation, profile.occupy_height, map_size) {
+        let mut affected =
+            hidden_diagonal_cells(origin, foundation, profile.occupy_height, map_size);
+        for &cell in &affected {
             self.increment(cell);
         }
         for slot in 0..crate::rules::object_type::HIDDEN_OCCUPY_SLOT_COUNT {
             if let Some(offset) = profile.add_occupy[slot]
                 && let Some(cell) = hidden_offset_cell(origin, offset, map_size)
             {
+                affected.insert(cell);
                 self.increment(cell);
             }
             if let Some(offset) = profile.remove_occupy[slot]
                 && let Some(cell) = hidden_offset_cell(origin, offset, map_size)
             {
+                affected.insert(cell);
                 self.decrement_guarded(cell, ares);
             }
         }
-        true
+        Some(affected)
     }
 
     /// Reverse the post-object-list contribution for one building. RemoveOccupy
@@ -594,20 +751,23 @@ impl HiddenOccupationGrid {
         profile: crate::rules::object_type::BuildingHiddenOccupancyProfile,
         map_size: Option<(u16, u16)>,
         ares: bool,
-    ) -> bool {
+    ) -> Option<BTreeSet<(u16, u16)>> {
         if !profile.can_hide_things {
-            return false;
+            return None;
         }
 
-        for cell in hidden_diagonal_cells(origin, foundation, profile.occupy_height, map_size) {
+        let mut affected =
+            hidden_diagonal_cells(origin, foundation, profile.occupy_height, map_size);
+        for &cell in &affected {
             self.decrement_guarded(cell, ares);
         }
         for offset in profile.add_occupy.into_iter().flatten() {
             if let Some(cell) = hidden_offset_cell(origin, offset, map_size) {
+                affected.insert(cell);
                 self.decrement_guarded(cell, ares);
             }
         }
-        true
+        Some(affected)
     }
 
     fn increment(&mut self, cell: (u16, u16)) {
@@ -738,7 +898,7 @@ fn hidden_map_cell(rx: i32, ry: i32, map_size: Option<(u16, u16)>) -> Option<(u1
 }
 
 /// Single occupant entry in a cell.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CellOccupant {
     pub entity_id: u64,
     pub layer: MovementLayer,
@@ -754,6 +914,21 @@ pub struct CellOccupant {
     /// ordering information — so the category is recorded per occupant.
     #[serde(skip)]
     pub is_building: bool,
+    /// Transient generational `EntityStore` slot hint for hot grid scans.
+    /// Always validated against `EntityStore` generations; never serialized or
+    /// compared as authoritative state.
+    #[serde(skip)]
+    pub(crate) slot: Option<EntitySlot>,
+}
+
+impl PartialEq for CellOccupant {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.entity_id == other.entity_id
+            && self.layer == other.layer
+            && self.sub_cell == other.sub_cell
+            && self.is_building == other.is_building
+    }
 }
 
 /// Requested insertion order for a cell's selected gamemd object list.
@@ -773,19 +948,64 @@ impl CellListInsertion {
     }
 }
 
+/// Inline-1 occupant storage for a cell: most occupied cells hold a single
+/// vehicle, building, or infantryman, so storing one occupant inline avoids a
+/// per-cell heap `Vec` allocation and pointer chase on grid reads.
+#[derive(Debug, Clone, Default)]
+enum CellOccupantsStorage {
+    #[default]
+    Empty,
+    One(CellOccupant),
+    Many(Vec<CellOccupant>),
+}
+
 /// All occupants of a single cell.
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default)]
 pub struct CellOccupancy {
-    /// Occupant list. Common case is 0-3 infantry or 1 vehicle per cell.
-    pub occupants: Vec<CellOccupant>,
+    storage: CellOccupantsStorage,
+}
+
+impl serde::Serialize for CellOccupancy {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(serde::Serialize)]
+        #[serde(rename = "CellOccupancy")]
+        struct CellOccupancyWire<'a> {
+            occupants: &'a [CellOccupant],
+        }
+        CellOccupancyWire {
+            occupants: self.as_slice(),
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for CellOccupancy {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename = "CellOccupancy")]
+        struct CellOccupancyWire {
+            occupants: Vec<CellOccupant>,
+        }
+        let wire = CellOccupancyWire::deserialize(deserializer)?;
+        Ok(Self::from_vec(wire.occupants))
+    }
 }
 
 impl crate::sim::cell_map::CellValue for CellOccupancy {
     #[inline]
     fn copy_cell_from(&mut self, source: &Self) {
-        // Keep the destination's list allocation: a cell's occupants change
-        // rarely, and a map's copy runs every tick.
-        self.occupants.clone_from(&source.occupants);
+        match (&mut self.storage, &source.storage) {
+            (_, CellOccupantsStorage::Empty) => self.storage = CellOccupantsStorage::Empty,
+            (_, CellOccupantsStorage::One(occ)) => self.storage = CellOccupantsStorage::One(*occ),
+            (CellOccupantsStorage::Many(dst), CellOccupantsStorage::Many(src)) => {
+                // Keep the destination's list allocation when a multi-occupant
+                // cell updates during presentation sync.
+                dst.clone_from(src);
+            }
+            (_, CellOccupantsStorage::Many(src)) => {
+                self.storage = CellOccupantsStorage::Many(src.clone());
+            }
+        }
     }
 }
 
@@ -797,9 +1017,140 @@ impl crate::sim::cell_map::CellValue for RawCellOccupation {
 }
 
 impl CellOccupancy {
+    fn from_vec(mut occupants: Vec<CellOccupant>) -> Self {
+        let storage = match occupants.len() {
+            0 => CellOccupantsStorage::Empty,
+            1 => CellOccupantsStorage::One(occupants.pop().expect("len == 1")),
+            _ => CellOccupantsStorage::Many(occupants),
+        };
+        Self { storage }
+    }
+
+    /// Borrow all occupants in this cell across layers.
+    #[inline]
+    pub fn as_slice(&self) -> &[CellOccupant] {
+        match &self.storage {
+            CellOccupantsStorage::Empty => &[],
+            CellOccupantsStorage::One(occ) => std::slice::from_ref(occ),
+            CellOccupantsStorage::Many(vec) => vec.as_slice(),
+        }
+    }
+
+    #[inline]
+    fn as_mut_slice(&mut self) -> &mut [CellOccupant] {
+        match &mut self.storage {
+            CellOccupantsStorage::Empty => &mut [],
+            CellOccupantsStorage::One(occ) => std::slice::from_mut(occ),
+            CellOccupantsStorage::Many(vec) => vec.as_mut_slice(),
+        }
+    }
+
+    /// Whether this cell holds no occupants on any layer.
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        matches!(self.storage, CellOccupantsStorage::Empty)
+    }
+
+    /// Total number of occupants across all layers.
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.as_slice().len()
+    }
+
+    /// Iterate all occupants across layers.
+    #[inline]
+    pub fn iter(&self) -> std::slice::Iter<'_, CellOccupant> {
+        self.as_slice().iter()
+    }
+
+    /// First occupant in stored order, if any.
+    #[inline]
+    pub fn first(&self) -> Option<&CellOccupant> {
+        self.as_slice().first()
+    }
+
+    fn insert_occupant(
+        &mut self,
+        new_occupant: CellOccupant,
+        insertion: CellListInsertion,
+        spare: &mut Vec<CellOccupant>,
+    ) {
+        match &mut self.storage {
+            CellOccupantsStorage::Empty => {
+                self.storage = CellOccupantsStorage::One(new_occupant);
+            }
+            CellOccupantsStorage::One(existing) => {
+                let existing = *existing;
+                let mut vec = std::mem::take(spare);
+                vec.clear();
+                vec.reserve(2);
+                match insertion {
+                    CellListInsertion::PrependNonBuilding => {
+                        vec.push(new_occupant);
+                        vec.push(existing);
+                    }
+                    CellListInsertion::AppendBuilding => {
+                        vec.push(existing);
+                        vec.push(new_occupant);
+                    }
+                }
+                self.storage = CellOccupantsStorage::Many(vec);
+            }
+            CellOccupantsStorage::Many(vec) => match insertion {
+                CellListInsertion::PrependNonBuilding => {
+                    let index = vec
+                        .iter()
+                        .position(|o| o.layer == new_occupant.layer)
+                        .unwrap_or(0);
+                    vec.insert(index, new_occupant);
+                }
+                CellListInsertion::AppendBuilding => {
+                    let index = vec
+                        .iter()
+                        .rposition(|o| o.layer == new_occupant.layer)
+                        .map_or(vec.len(), |i| i + 1);
+                    vec.insert(index, new_occupant);
+                }
+            },
+        }
+    }
+
+    fn retain_occupants(
+        &mut self,
+        mut keep: impl FnMut(&CellOccupant) -> bool,
+        spare: &mut Vec<CellOccupant>,
+    ) {
+        match &mut self.storage {
+            CellOccupantsStorage::Empty => {}
+            CellOccupantsStorage::One(occ) => {
+                if !keep(occ) {
+                    self.storage = CellOccupantsStorage::Empty;
+                }
+            }
+            CellOccupantsStorage::Many(vec) => {
+                vec.retain(keep);
+                if vec.is_empty() {
+                    let emptied = std::mem::take(vec);
+                    if spare.capacity() == 0 {
+                        *spare = emptied;
+                    }
+                    self.storage = CellOccupantsStorage::Empty;
+                } else if vec.len() == 1 {
+                    let only = vec.pop().expect("len == 1");
+                    let emptied = std::mem::take(vec);
+                    if spare.capacity() == 0 {
+                        *spare = emptied;
+                    }
+                    self.storage = CellOccupantsStorage::One(only);
+                }
+            }
+        }
+    }
+
     /// All occupants on a selected movement layer in gamemd list order.
+    #[inline]
     pub fn iter_layer(&self, layer: MovementLayer) -> impl Iterator<Item = &CellOccupant> + '_ {
-        self.occupants.iter().filter(move |o| o.layer == layer)
+        self.as_slice().iter().filter(move |o| o.layer == layer)
     }
 
     /// Read the selected CellClass object-list head at the time of the call.
@@ -818,32 +1169,35 @@ impl CellOccupancy {
     }
 
     /// Infantry occupants on a given layer, preserving layer-list order.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn infantry(&self, layer: MovementLayer) -> impl Iterator<Item = (u64, u8)> + '_ {
-        self.occupants
+        self.as_slice()
             .iter()
             .filter(move |o| o.layer == layer && o.sub_cell.is_some())
             .map(|o| (o.entity_id, o.sub_cell.unwrap()))
     }
 
     /// Whether this cell has any occupants on the given layer.
+    #[inline]
     pub fn is_empty_on(&self, layer: MovementLayer) -> bool {
-        !self.occupants.iter().any(|o| o.layer == layer)
+        !self.as_slice().iter().any(|o| o.layer == layer)
     }
 
     /// Whether this cell holds a structure on the given layer.
     ///
     /// Vehicles do not count: this is the predicate for gamemd's per-cell
     /// building lookup, which returns only BuildingClass objects.
+    #[inline]
     pub fn has_building_on(&self, layer: MovementLayer) -> bool {
-        self.occupants
+        self.as_slice()
             .iter()
             .any(|o| o.layer == layer && o.is_building)
     }
 
     /// Count occupants on a given layer.
+    #[inline]
     pub fn count_on(&self, layer: MovementLayer) -> usize {
-        self.occupants.iter().filter(|o| o.layer == layer).count()
+        self.as_slice().iter().filter(|o| o.layer == layer).count()
     }
 
     /// Snapshot one selected native Cell object list before callbacks mutate it.
@@ -871,33 +1225,47 @@ impl CellOccupancy {
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct OccupancyGrid {
     cells: CellMap<CellOccupancy>,
+    #[serde(skip)]
+    targets: scan::TargetGrid,
     /// VERA-only: the emptied list of a cell an object last left, kept for
     /// the next vacant cell an object enters, so a cell crossing and a
     /// blocked mover's lift and put-back free and allocate nothing. Always
     /// empty; only its capacity is kept. Never saved, hashed or read.
     #[serde(skip)]
     spare_list: Vec<CellOccupant>,
-    /// Monotonic counter bumped on every cell-membership mutation, so tests can
-    /// tell whether membership changed between two points. Never serialized,
+    /// Monotonic counter bumped whenever a building enters cell occupancy
+    /// (`CellListInsertion::AppendBuilding`), allowing Phase 1 parallel sleep
+    /// and steady-AI commits to detect newly placed buildings in O(1). Never
+    /// serialized or hashed.
+    #[serde(skip)]
+    building_entries: u64,
+    /// Monotonic counter bumped whenever a building enters OR leaves cell
+    /// occupancy, allowing line-of-fire / approach caches to detect any
+    /// building layout change in O(1). Never serialized or hashed.
+    #[serde(skip)]
+    building_changes: u64,
+    /// Monotonic counter bumped on every cell-membership mutation, so callers
+    /// can tell whether membership changed between two points. Never serialized,
     /// never part of the state hash.
-    #[cfg(any(test, feature = "test-support"))]
     #[serde(skip)]
     generation: u64,
-    /// A fork's `generation` at its making or last take or reset: its base's.
-    /// Never serialized or printed.
-    #[cfg(any(test, feature = "test-support"))]
     #[serde(skip)]
-    fork_generation: u64,
+    entry_dirty: EntryCellTouchLog,
+    /// Last `EntityStore::slot_layout_version` that cached `CellOccupant.slot`
+    /// hints were synced to. Never serialized or hashed.
+    #[serde(skip)]
+    synced_layout: Option<u64>,
+    /// True when any `CellOccupant` may have `slot == None`.
+    #[serde(skip)]
+    has_unresolved_slots: bool,
 }
 
-/// The derived form, without a fork's `fork_generation`.
 impl std::fmt::Debug for OccupancyGrid {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut grid = f.debug_struct("OccupancyGrid");
         grid.field("cells", &self.cells)
-            .field("spare_list", &self.spare_list);
-        #[cfg(any(test, feature = "test-support"))]
-        grid.field("generation", &self.generation);
+            .field("spare_list", &self.spare_list)
+            .field("generation", &self.generation);
         grid.finish()
     }
 }
@@ -909,6 +1277,28 @@ impl Default for OccupancyGrid {
 }
 
 impl OccupancyGrid {
+    /// Return `(has_ground_entity, has_bridge_entity)` for `(rx, ry)` from one
+    /// flat `CellMap` lookup without constructing flattening iterators.
+    #[inline]
+    pub(crate) fn has_ground_and_deck_objects(&self, rx: u16, ry: u16) -> (bool, bool) {
+        let Some(cell) = self.cells.get(&(rx, ry)) else {
+            return (false, false);
+        };
+        let mut ground = false;
+        let mut deck = false;
+        for occupant in cell.as_slice() {
+            match occupant.layer {
+                MovementLayer::Ground => ground = true,
+                MovementLayer::Bridge => deck = true,
+                _ => {}
+            }
+            if ground && deck {
+                break;
+            }
+        }
+        (ground, deck)
+    }
+
     /// Check identity/list invariants without reinterpreting saved membership
     /// through current terrain, alive state, phase, or a new admission query.
     /// Buildings may occur in several cells; neither that nor pending Uninit is
@@ -919,7 +1309,7 @@ impl OccupancyGrid {
     ) -> Result<(), String> {
         for (cell, occupants) in self.cells.iter() {
             let mut seen = BTreeSet::new();
-            for occupant in &occupants.occupants {
+            for occupant in occupants.as_slice() {
                 if !matches!(
                     occupant.layer,
                     MovementLayer::Ground | MovementLayer::Bridge
@@ -956,10 +1346,11 @@ impl OccupancyGrid {
     ) -> Result<(), String> {
         self.validate_memberships(entities)?;
         for occupants in self.cells.values_mut() {
-            for occupant in &mut occupants.occupants {
-                let entity = entities
-                    .get(occupant.entity_id)
+            for occupant in occupants.as_mut_slice() {
+                let (slot, entity) = entities
+                    .get_in_hot_slot(occupant.entity_id)
                     .expect("validated reference");
+                occupant.slot = Some(slot);
                 occupant.is_building = entity.category() == EntityCategory::Structure;
                 occupant.sub_cell = if entity.category() == EntityCategory::Infantry {
                     entity.sub_cell()
@@ -968,6 +1359,10 @@ impl OccupancyGrid {
                 };
             }
         }
+        self.entry_dirty.mark_all();
+        self.targets = scan::TargetGrid::default();
+        self.synced_layout = Some(entities.slot_layout_version());
+        self.has_unresolved_slots = false;
         Ok(())
     }
 
@@ -1013,20 +1408,21 @@ impl OccupancyGrid {
     #[cfg(test)]
     pub fn rebuild(entities: &crate::sim::entity_store::EntityStore) -> Self {
         let mut grid = Self::new();
-        let mut ordered: Vec<&GameEntity> = entities.values().collect();
-        ordered.sort_by_key(|entity| entity.stable_id());
-        for entity in ordered {
+        let mut ordered: Vec<(&GameEntity, crate::sim::entity_store::HotStatus)> =
+            entities.values_with_status().collect();
+        ordered.sort_by_key(|(entity, _)| entity.stable_id());
+        for (entity, status) in ordered {
             // Global storage, native-alive, limbo, and cell-list membership are
             // independent facts. Only an object whose Mark transaction succeeded
             // participates in this rebuilt cache.
-            if !entity.lifecycle.cell_marked() {
+            if !status.cell_marked() {
                 continue;
             }
             // Entities inside transports don't occupy cells.
             if entity.passenger_role().is_inside_transport() {
                 continue;
             }
-            let Some(layer) = cell_list_layer_for_entity(entity, None) else {
+            let Some(layer) = cell_list_layer_for_entity(entity, status, None) else {
                 continue;
             };
             let sid = entity.stable_id();
@@ -1036,8 +1432,9 @@ impl OccupancyGrid {
                 None
             };
             let insertion = CellListInsertion::from_category(entity.category());
+            let slot = entities.slot_of(sid);
             for (rx, ry) in entity_occupancy_cells(entity) {
-                grid.add(rx, ry, sid, layer, sub, insertion);
+                grid.add_with_slot(rx, ry, sid, slot, layer, sub, insertion);
             }
         }
         grid
@@ -1081,29 +1478,82 @@ impl OccupancyGrid {
     pub fn new() -> Self {
         Self {
             cells: CellMap::new(),
+            targets: scan::TargetGrid::default(),
             spare_list: Vec::new(),
-            #[cfg(any(test, feature = "test-support"))]
+            building_entries: 0,
+            building_changes: 0,
             generation: 0,
-            #[cfg(any(test, feature = "test-support"))]
-            fork_generation: 0,
+            entry_dirty: EntryCellTouchLog::everything(),
+            synced_layout: None,
+            has_unresolved_slots: false,
         }
+    }
+
+    /// Keep cached `CellOccupant.slot` hints aligned with `entities`'s current
+    /// layout version after `EntityStore::compact()`. O(1) no-op on ticks
+    /// without compaction or unresolved entries.
+    pub(crate) fn sync_entity_slots(&mut self, entities: &crate::sim::entity_store::EntityStore) {
+        let version = entities.slot_layout_version();
+        if self.synced_layout == Some(version) && !self.has_unresolved_slots {
+            return;
+        }
+        let refresh_all = self.synced_layout != Some(version);
+        self.cells.for_each_value_mut_transient(|cell| {
+            for occ in cell.as_mut_slice() {
+                if !refresh_all && occ.slot.is_some() {
+                    continue;
+                }
+                occ.slot = entities.slot_of(occ.entity_id);
+            }
+        });
+        self.synced_layout = Some(version);
+        self.has_unresolved_slots = false;
+    }
+
+    /// Expose the underlying dense occupancy bitset `(side, side_shift, filled)`
+    /// for bitmask-accelerated ring scans when no out-of-range coordinates exist.
+    #[inline]
+    pub(crate) fn dense_filled(&self) -> Option<(usize, u8, &[u64])> {
+        self.cells.dense_filled()
+    }
+
+    /// Direct dense slot read after confirming the slot's bit in `dense_filled()`.
+    #[inline]
+    pub(crate) fn get_dense_slot(&self, slot: usize) -> Option<&CellOccupancy> {
+        self.cells.get_dense_slot(slot)
+    }
+
+    /// Drain cells modified since the last call; returns `true` when the full
+    /// `EntryFacts` cell table must be invalidated.
+    #[inline]
+    pub(crate) fn drain_entry_dirty(&mut self, visit: impl FnMut((u16, u16))) -> bool {
+        self.entry_dirty.drain(visit)
+    }
+
+    /// Monotonic counter bumped whenever a building enters cell occupancy.
+    #[inline]
+    pub(crate) const fn building_entries(&self) -> u64 {
+        self.building_entries
+    }
+
+    /// Monotonic counter bumped whenever a building enters or leaves cell occupancy.
+    #[inline]
+    pub(crate) const fn building_changes(&self) -> u64 {
+        self.building_changes
     }
 
     /// Current mutation generation. Bumped on every `add`/`remove`/`remove_on_layer`
     /// (and thus `move_entity`). Compare across two points to detect whether cell
     /// membership changed in between. Transient — not hashed, resets to 0 on rebuild.
-    #[cfg(any(test, feature = "test-support"))]
+    #[inline]
     pub fn generation(&self) -> u64 {
         self.generation
     }
 
-    /// Bump the test-support `generation`; a no-op in other builds.
+    /// Bump `generation` on cell-membership mutation.
     #[inline]
     fn bump_generation(&mut self) {
-        #[cfg(any(test, feature = "test-support"))]
-        {
-            self.generation = self.generation.wrapping_add(1);
-        }
+        self.generation = self.generation.wrapping_add(1);
     }
 
     /// Add an entity to a cell. For structures, caller must invoke once per
@@ -1117,47 +1567,73 @@ impl OccupancyGrid {
         sub_cell: Option<u8>,
         insertion: CellListInsertion,
     ) {
+        self.add_with_slot(rx, ry, entity_id, None, layer, sub_cell, insertion);
+    }
+
+    /// Add an entity to a cell together with its generational `EntityStore`
+    /// slot hint for hot grid scans.
+    #[inline]
+    pub(crate) fn add_with_slot(
+        &mut self,
+        rx: u16,
+        ry: u16,
+        entity_id: u64,
+        slot: Option<EntitySlot>,
+        layer: MovementLayer,
+        sub_cell: Option<u8>,
+        insertion: CellListInsertion,
+    ) {
         self.bump_generation();
+        self.entry_dirty.note(rx, ry);
+        self.targets.note(rx, ry);
+        let is_building = insertion == CellListInsertion::AppendBuilding;
+        if is_building {
+            self.building_entries = self.building_entries.wrapping_add(1);
+            self.building_changes = self.building_changes.wrapping_add(1);
+        }
+        if slot.is_none() {
+            self.has_unresolved_slots = true;
+        }
         let new_occupant = CellOccupant {
             entity_id,
             layer,
             sub_cell,
-            is_building: insertion == CellListInsertion::AppendBuilding,
+            is_building,
+            slot,
         };
         let spare = &mut self.spare_list;
-        let occ = self.cells.get_or_insert_with((rx, ry), || CellOccupancy {
-            occupants: std::mem::take(spare),
-        });
-        match insertion {
-            CellListInsertion::PrependNonBuilding => {
-                let index = occ
-                    .occupants
-                    .iter()
-                    .position(|o| o.layer == layer)
-                    .unwrap_or(0);
-                occ.occupants.insert(index, new_occupant);
-            }
-            CellListInsertion::AppendBuilding => {
-                let index = occ
-                    .occupants
-                    .iter()
-                    .rposition(|o| o.layer == layer)
-                    .map_or(occ.occupants.len(), |i| i + 1);
-                occ.occupants.insert(index, new_occupant);
-            }
-        }
+        let occ = self
+            .cells
+            .get_or_insert_with((rx, ry), CellOccupancy::default);
+        occ.insert_occupant(new_occupant, insertion, spare);
     }
 
     /// Remove an entity from a cell, walking ALL layers. No-op if entity not found.
     /// For structures, caller must invoke once per foundation cell.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn remove(&mut self, rx: u16, ry: u16, entity_id: u64) {
         self.bump_generation();
+        self.entry_dirty.note(rx, ry);
+        self.targets.note(rx, ry);
+        let spare = &mut self.spare_list;
+        let mut removed_building = false;
         if let Some(occ) = self.cells.get_mut(&(rx, ry)) {
-            occ.occupants.retain(|o| o.entity_id != entity_id);
-            if occ.occupants.is_empty() {
+            occ.retain_occupants(
+                |o| {
+                    let keep = o.entity_id != entity_id;
+                    if !keep && o.is_building {
+                        removed_building = true;
+                    }
+                    keep
+                },
+                spare,
+            );
+            if occ.is_empty() {
                 self.cells.remove(&(rx, ry));
             }
+        }
+        if removed_building {
+            self.building_changes = self.building_changes.wrapping_add(1);
         }
     }
 
@@ -1175,15 +1651,27 @@ impl OccupancyGrid {
     /// the remove/add halves on the verified independent layers.
     pub fn remove_on_layer(&mut self, rx: u16, ry: u16, entity_id: u64, layer: MovementLayer) {
         self.bump_generation();
+        self.entry_dirty.note(rx, ry);
+        self.targets.note(rx, ry);
+        let spare = &mut self.spare_list;
+        let mut removed_building = false;
         if let Some(occ) = self.cells.get_mut(&(rx, ry)) {
-            occ.occupants
-                .retain(|o| !(o.entity_id == entity_id && o.layer == layer));
-            if occ.occupants.is_empty()
-                && let Some(emptied) = self.cells.remove(&(rx, ry))
-                && self.spare_list.capacity() == 0
-            {
-                self.spare_list = emptied.occupants;
+            occ.retain_occupants(
+                |o| {
+                    let keep = !(o.entity_id == entity_id && o.layer == layer);
+                    if !keep && o.is_building {
+                        removed_building = true;
+                    }
+                    keep
+                },
+                spare,
+            );
+            if occ.is_empty() {
+                self.cells.remove(&(rx, ry));
             }
+        }
+        if removed_building {
+            self.building_changes = self.building_changes.wrapping_add(1);
         }
     }
 
@@ -1212,6 +1700,39 @@ impl OccupancyGrid {
         self.cells.get(&(rx, ry))
     }
 
+    /// Like [`Self::cell_objects`], preserving each entity occupant's optional
+    /// generational slot hint.
+    pub(crate) fn cell_objects_with_slots<'a, I>(
+        &'a self,
+        rx: u16,
+        ry: u16,
+        layer: MovementLayer,
+        terrain_ids: I,
+    ) -> impl Iterator<Item = CellObjectMemberSlot> + 'a
+    where
+        I: IntoIterator<Item = u64> + 'a,
+        I::IntoIter: 'a,
+    {
+        let mut terrain = terrain_ids
+            .into_iter()
+            .filter(move |_| layer == MovementLayer::Ground)
+            .peekable();
+        let mut entities = self
+            .get(rx, ry)
+            .into_iter()
+            .flat_map(move |cell| cell.iter_layer(layer))
+            .peekable();
+        std::iter::from_fn(move || {
+            if terrain.peek().is_some() && entities.peek().is_none_or(|member| member.is_building) {
+                return terrain.next().map(CellObjectMemberSlot::Terrain);
+            }
+            entities.next().map(|member| CellObjectMemberSlot::Entity {
+                id: member.entity_id,
+                slot: member.slot,
+            })
+        })
+    }
+
     /// Borrow the live mixed list without allocating a replacement member
     /// vector. Callers decide whether to capture the next member before or
     /// after a receiver callback; those two native traversals are different.
@@ -1229,23 +1750,11 @@ impl OccupancyGrid {
         I: IntoIterator<Item = u64> + 'a,
         I::IntoIter: 'a,
     {
-        let mut terrain = terrain_ids
-            .into_iter()
-            .filter(move |_| layer == MovementLayer::Ground)
-            .peekable();
-        let mut entities = self
-            .get(rx, ry)
-            .into_iter()
-            .flat_map(move |cell| cell.iter_layer(layer))
-            .peekable();
-        std::iter::from_fn(move || {
-            if terrain.peek().is_some() && entities.peek().is_none_or(|member| member.is_building) {
-                return terrain.next().map(CellObjectMember::Terrain);
-            }
-            entities
-                .next()
-                .map(|member| CellObjectMember::Entity(member.entity_id))
-        })
+        self.cell_objects_with_slots(rx, ry, layer, terrain_ids)
+            .map(|member| match member {
+                CellObjectMemberSlot::Entity { id, .. } => CellObjectMember::Entity(id),
+                CellObjectMemberSlot::Terrain(id) => CellObjectMember::Terrain(id),
+            })
     }
 
     /// First BuildingClass identity on a selected native list, preserving
@@ -1320,14 +1829,13 @@ impl OccupancyGrid {
     pub fn contains_entity(&self, rx: u16, ry: u16, entity_id: u64) -> bool {
         self.cells
             .get(&(rx, ry))
-            .is_some_and(|occ| occ.occupants.iter().any(|o| o.entity_id == entity_id))
+            .is_some_and(|occ| occ.iter().any(|o| o.entity_id == entity_id))
     }
 
     /// The list (ground or deck) this cell links the entity in, if any.
     pub(crate) fn listed_layer(&self, rx: u16, ry: u16, entity_id: u64) -> Option<MovementLayer> {
         self.cells
             .get(&(rx, ry))?
-            .occupants
             .iter()
             .find(|o| o.entity_id == entity_id)
             .map(|o| o.layer)
@@ -1347,16 +1855,20 @@ impl OccupancyGrid {
         let Self {
             cells,
             spare_list: _,
-            #[cfg(any(test, feature = "test-support"))]
+            building_entries: _,
+            building_changes: _,
             generation,
-            #[cfg(any(test, feature = "test-support"))]
-                fork_generation: _,
+            targets: _,
+            entry_dirty: _,
+            synced_layout: _,
+            has_unresolved_slots: _,
         } = self;
         cells.sync_into(&mut mirror.cells);
-        #[cfg(any(test, feature = "test-support"))]
-        {
-            mirror.generation = *generation;
-        }
+        mirror.generation = *generation;
+        mirror.targets = scan::TargetGrid::default();
+        mirror.entry_dirty.mark_all();
+        mirror.synced_layout = None;
+        mirror.has_unresolved_slots = true;
     }
 }
 
@@ -1366,199 +1878,12 @@ impl RawCellOccupationGrid {
         let Self {
             cells,
             dummy,
-            base_dummy: _,
+            writes: _,
+            entry_dirty: _,
         } = self;
         cells.sync_into(&mut mirror.cells);
         mirror.dummy = dummy.clone();
-    }
-}
-
-/// One object's turn's writes in a fork of the grid
-/// ([`OccupancyGrid::take_fork_writes`]), for [`OccupancyGrid::commit_writes`].
-#[derive(Debug)]
-pub(crate) struct OccupancyWrites {
-    cells: CellWrites<CellOccupancy>,
-    /// The membership changes the turn made, which the test-support
-    /// generation counts.
-    #[cfg(any(test, feature = "test-support"))]
-    bumps: u64,
-}
-
-#[cfg_attr(
-    not(any(test, feature = "test-support")),
-    expect(dead_code, reason = "no pass runs object turns on forks yet")
-)]
-impl OccupancyWrites {
-    /// The turn met a write a commit cannot carry ([`CellWrites::structural`]).
-    pub(crate) fn structural(&self) -> bool {
-        self.cells.structural()
-    }
-
-    /// The cells the turn wrote, each once, in the order first written
-    /// ([`CellWrites::cells`]).
-    pub(crate) fn cells(&self) -> impl Iterator<Item = (u16, u16)> + '_ {
-        self.cells.cells()
-    }
-}
-
-/// Forks (VERA-only, sim-scale): the cell map's ([`CellMap::share`] and on),
-/// for object turns run side by side. A fork starts with an empty spare
-/// list, and its generation reads as its base's plus its own changes.
-#[cfg_attr(
-    not(any(test, feature = "test-support")),
-    expect(dead_code, reason = "no pass runs object turns on forks yet")
-)]
-impl OccupancyGrid {
-    /// Make this grid the frozen base its [`Self::fork`]s read.
-    pub(crate) fn share(&mut self) {
-        self.cells.share();
-    }
-
-    /// Own the cells again; panics while a fork of them is alive.
-    pub(crate) fn unshare(&mut self) {
-        self.cells.unshare();
-    }
-
-    /// A grid that reads this shared one and keeps its own writes.
-    pub(crate) fn fork(&self) -> Self {
-        Self {
-            cells: self.cells.fork(),
-            spare_list: Vec::new(),
-            #[cfg(any(test, feature = "test-support"))]
-            generation: self.generation,
-            #[cfg(any(test, feature = "test-support"))]
-            fork_generation: self.generation,
-        }
-    }
-
-    /// What this fork wrote since its last take or reset, leaving it as
-    /// [`Self::reset_fork`] does.
-    pub(crate) fn take_fork_writes(&mut self) -> OccupancyWrites {
-        let writes = OccupancyWrites {
-            cells: self.cells.take_fork_writes(),
-            #[cfg(any(test, feature = "test-support"))]
-            bumps: self.generation.wrapping_sub(self.fork_generation),
-        };
-        self.reset_generation();
-        writes
-    }
-
-    /// Drop what this fork wrote: it reads its base again.
-    pub(crate) fn reset_fork(&mut self) {
-        self.cells.reset_fork();
-        self.reset_generation();
-    }
-
-    /// A fork's generation goes back to its base's.
-    fn reset_generation(&mut self) {
-        #[cfg(any(test, feature = "test-support"))]
-        {
-            self.generation = self.fork_generation;
-        }
-    }
-
-    /// Apply one turn's writes from a fork to this grid, unshared since, as
-    /// the turn's adds and removals would have left it: the same lists in
-    /// the same order, and a generation bumped as often. A cell the commit
-    /// empties gives its list to the spare when the spare holds none, as
-    /// [`Self::remove_on_layer`] does. Structural writes are refused.
-    pub(crate) fn commit_writes(&mut self, writes: OccupancyWrites) {
-        let OccupancyWrites {
-            cells,
-            #[cfg(any(test, feature = "test-support"))]
-            bumps,
-        } = writes;
-        #[cfg(any(test, feature = "test-support"))]
-        {
-            if !cells.structural() {
-                self.generation = self.generation.wrapping_add(bumps);
-            }
-        }
-        let spare = &mut self.spare_list;
-        self.cells.commit_writes(cells, |emptied| {
-            if spare.capacity() == 0 {
-                *spare = emptied.occupants;
-                spare.clear();
-            }
-        });
-    }
-
-    /// Begin a pass for [`Self::written_this_pass`].
-    pub(crate) fn begin_pass(&mut self) {
-        self.cells.begin_pass();
-    }
-
-    /// Whether `cell`'s list was written since [`Self::begin_pass`], directly
-    /// or by a commit ([`CellMap::written_this_pass`]).
-    pub(crate) fn written_this_pass(&self, cell: (u16, u16)) -> bool {
-        self.cells.written_this_pass(cell)
-    }
-}
-
-/// Forks (VERA-only, sim-scale): the cell map's ([`CellMap::share`] and on).
-/// A fork's write of the fallback cell, which lives beside the map, cannot
-/// be merged ([`CellWrites::structural`]).
-#[cfg_attr(
-    not(any(test, feature = "test-support")),
-    expect(dead_code, reason = "no pass runs object turns on forks yet")
-)]
-impl RawCellOccupationGrid {
-    /// Make this grid the frozen base its [`Self::fork`]s read.
-    pub(crate) fn share(&mut self) {
-        self.cells.share();
-    }
-
-    /// Own the cells again; panics while a fork of them is alive.
-    pub(crate) fn unshare(&mut self) {
-        self.cells.unshare();
-    }
-
-    /// A grid that reads this shared one and keeps its own writes.
-    pub(crate) fn fork(&self) -> Self {
-        Self {
-            cells: self.cells.fork(),
-            dummy: self.dummy,
-            base_dummy: Some(self.dummy),
-        }
-    }
-
-    /// What this fork wrote since its last take or reset, leaving it as
-    /// [`Self::reset_fork`] does.
-    pub(crate) fn take_fork_writes(&mut self) -> CellWrites<RawCellOccupation> {
-        let writes = self.cells.take_fork_writes();
-        self.reset_dummy();
-        writes
-    }
-
-    /// Drop what this fork wrote: it reads its base again.
-    pub(crate) fn reset_fork(&mut self) {
-        self.cells.reset_fork();
-        self.reset_dummy();
-    }
-
-    /// A fork's fallback cell goes back to its base's.
-    fn reset_dummy(&mut self) {
-        self.dummy = self
-            .base_dummy
-            .expect("a fork keeps its base's fallback cell");
-    }
-
-    /// Apply one turn's writes from a fork to this grid, unshared since, as
-    /// the turn's writes would have left it. Structural writes are refused.
-    pub(crate) fn commit_writes(&mut self, writes: CellWrites<RawCellOccupation>) {
-        self.cells.commit_writes(writes, drop);
-    }
-
-    /// Begin a pass for [`Self::written_this_pass`].
-    pub(crate) fn begin_pass(&mut self) {
-        self.cells.begin_pass();
-    }
-
-    /// Whether `cell`'s bytes were written since [`Self::begin_pass`],
-    /// directly or by a commit ([`CellMap::written_this_pass`]). The fallback
-    /// cell has none: a fork's write of it is structural.
-    pub(crate) fn written_this_pass(&self, cell: (u16, u16)) -> bool {
-        self.cells.written_this_pass(cell)
+        mirror.entry_dirty.mark_all();
     }
 }
 
@@ -1585,9 +1910,9 @@ mod tests {
     #[test]
     fn infantry_owner_indices_follow_selected_plane_and_functional_bits() {
         let mut grid = RawCellOccupationGrid::new();
-        grid.mark_ground_infantry(7, 9, 1 << 2, InternedId::from_index(41));
-        grid.mark_ground_infantry(7, 9, 1 << 3, InternedId::from_index(42));
-        grid.mark_deck_infantry(7, 9, 1 << 4, InternedId::from_index(99));
+        grid.mark_ground_infantry_for_test(7, 9, 1 << 2, InternedId::from_index(41));
+        grid.mark_ground_infantry_for_test(7, 9, 1 << 3, InternedId::from_index(42));
+        grid.mark_deck_infantry_for_test(7, 9, 1 << 4, InternedId::from_index(99));
 
         assert_eq!(grid.ground_bits(7, 9) & 0x1C, 0x0C);
         assert_eq!(
@@ -1642,169 +1967,294 @@ mod tests {
         assert_eq!(grid.deck_bits(11, 12), 0x80);
     }
 
-    fn put(grid: &mut OccupancyGrid, cell: (u16, u16), id: u64) {
-        let insertion = CellListInsertion::PrependNonBuilding;
-        grid.add(cell.0, cell.1, id, MovementLayer::Ground, None, insertion);
-    }
-
-    fn lift(grid: &mut OccupancyGrid, cell: (u16, u16), id: u64) {
-        grid.remove_on_layer(cell.0, cell.1, id, MovementLayer::Ground);
-    }
-
-    fn save<T: serde::Serialize>(value: &T) -> Vec<u8> {
-        crate::util::save_codec::serialize(value).unwrap()
-    }
-
-    /// Lists of one and two objects, and the raw bytes of two vehicles and
-    /// an infantryman among them.
-    fn grids() -> (OccupancyGrid, RawCellOccupationGrid) {
+    #[test]
+    fn inline_occupancy_transitions_order_sync_and_serde_wire_format() {
         let mut grid = OccupancyGrid::new();
-        for (cell, id) in [((3, 4), 2), ((3, 4), 1), ((5, 6), 3), ((7, 8), 4)] {
-            put(&mut grid, cell, id);
+        grid.add(
+            5,
+            6,
+            10,
+            MovementLayer::Ground,
+            None,
+            CellListInsertion::AppendBuilding,
+        );
+        assert!(matches!(
+            grid.get(5, 6).unwrap().storage,
+            CellOccupantsStorage::One(_)
+        ));
+        grid.add(
+            5,
+            6,
+            20,
+            MovementLayer::Ground,
+            Some(2),
+            CellListInsertion::PrependNonBuilding,
+        );
+        assert!(matches!(
+            grid.get(5, 6).unwrap().storage,
+            CellOccupantsStorage::Many(_)
+        ));
+        let ids: Vec<u64> = grid
+            .get(5, 6)
+            .unwrap()
+            .iter_layer(MovementLayer::Ground)
+            .map(|o| o.entity_id)
+            .collect();
+        assert_eq!(ids, vec![20, 10]);
+
+        // Mirror sync handles Many -> One -> Empty transitions cleanly.
+        let mut mirror = OccupancyGrid::new();
+        grid.sync_into(&mut mirror);
+        assert_eq!(
+            mirror
+                .get(5, 6)
+                .unwrap()
+                .iter_layer(MovementLayer::Ground)
+                .map(|o| o.entity_id)
+                .collect::<Vec<_>>(),
+            vec![20, 10]
+        );
+
+        // Removing one downgrades Many back to inline One.
+        grid.remove_on_layer(5, 6, 20, MovementLayer::Ground);
+        assert!(matches!(
+            grid.get(5, 6).unwrap().storage,
+            CellOccupantsStorage::One(_)
+        ));
+        grid.sync_into(&mut mirror);
+        assert!(matches!(
+            mirror.get(5, 6).unwrap().storage,
+            CellOccupantsStorage::One(_)
+        ));
+        assert_eq!(
+            mirror
+                .get(5, 6)
+                .unwrap()
+                .iter_layer(MovementLayer::Ground)
+                .map(|o| o.entity_id)
+                .collect::<Vec<_>>(),
+            vec![10]
+        );
+
+        // Wire format keeps `{ occupants: Vec<CellOccupant> }` byte-identically.
+        #[derive(serde::Serialize)]
+        #[serde(rename = "CellOccupancy")]
+        struct LegacyCellOccupancy {
+            occupants: Vec<CellOccupant>,
         }
-        let mut raw = RawCellOccupationGrid::new();
-        raw.mark_ground(3, 4, VEHICLE_OCCUPATION_BIT);
-        raw.mark_ground(5, 6, VEHICLE_OCCUPATION_BIT);
-        raw.mark_ground_infantry(7, 8, 1 << 2, InternedId::from_index(41));
-        (grid, raw)
-    }
+        let cell = grid.get(5, 6).unwrap();
+        let legacy = LegacyCellOccupancy {
+            occupants: cell.as_slice().to_vec(),
+        };
+        let bytes = crate::util::save_codec::serialize(cell).unwrap();
+        assert_eq!(bytes, crate::util::save_codec::serialize(&legacy).unwrap());
+        let restored: CellOccupancy = crate::util::save_codec::deserialize(&bytes).unwrap();
+        assert!(matches!(restored.storage, CellOccupantsStorage::One(_)));
+        assert_eq!(restored.len(), 1);
+        assert_eq!(restored.as_slice()[0].entity_id, 10);
+        assert_eq!(restored.as_slice()[0].layer, MovementLayer::Ground);
+        assert_eq!(restored.as_slice()[0].sub_cell, None);
+        assert!(!restored.as_slice()[0].is_building);
 
-    /// One turn's writes: a lift and put-back that reorders a list, a move
-    /// that empties one cell and makes another, a cell emptied and refilled,
-    /// and cells of an extended map's array and beyond the largest one.
-    fn turn(grid: &mut OccupancyGrid, raw: &mut RawCellOccupationGrid) {
-        lift(grid, (3, 4), 2);
-        put(grid, (3, 4), 2);
-        raw.clear_ground(3, 4, VEHICLE_OCCUPATION_BIT);
-        raw.mark_ground(3, 4, VEHICLE_OCCUPATION_BIT);
-        lift(grid, (5, 6), 3);
-        put(grid, (9, 9), 3);
-        raw.clear_ground(5, 6, VEHICLE_OCCUPATION_BIT);
-        raw.mark_ground(9, 9, VEHICLE_OCCUPATION_BIT);
-        lift(grid, (7, 8), 4);
-        put(grid, (7, 8), 4);
-        raw.clear_ground_infantry(7, 8, 1 << 2);
-        put(grid, (600, 2), 5);
-        put(grid, (2000, 3), 6);
-        raw.mark_deck(600, 2, OBJECT_OCCUPATION_BIT);
-    }
-
-    const TURN_CELLS: [(u16, u16); 6] = [(3, 4), (5, 6), (9, 9), (7, 8), (600, 2), (2000, 3)];
-
-    /// A fork's writes, taken and committed to its unshared base, leave both
-    /// grids as the same writes made directly do: the same lists, bytes,
-    /// counts, generation and saved form, the extended cells included.
-    #[test]
-    fn committed_writes_leave_the_grids_as_the_same_writes_made_directly() {
-        let (mut grid, mut raw) = grids();
-        let mut copy = (grid.clone(), raw.clone());
-        turn(&mut copy.0, &mut copy.1);
-        grid.share();
-        raw.share();
-        let mut fork = (grid.fork(), raw.fork());
-        turn(&mut fork.0, &mut fork.1);
-        let writes = (fork.0.take_fork_writes(), fork.1.take_fork_writes());
-        assert!(!writes.0.structural() && !writes.1.structural());
-        assert_eq!(writes.0.cells().collect::<Vec<_>>(), TURN_CELLS);
-        drop(fork);
-        grid.unshare();
-        raw.unshare();
-        grid.commit_writes(writes.0);
-        raw.commit_writes(writes.1);
-        assert_eq!(format!("{grid:?}"), format!("{:?}", copy.0));
-        assert_eq!(grid.occupied_cell_count(), copy.0.occupied_cell_count());
-        assert_eq!(save(&grid), save(&copy.0));
-        assert_eq!(raw, copy.1);
-        assert_eq!(raw.entry_count(), copy.1.entry_count());
-        assert_eq!(save(&raw), save(&copy.1));
-    }
-
-    /// `written_this_pass` is false before a pass's first write of a cell and
-    /// true after a direct write or a commit of it, an extended map's growth
-    /// in between, until the next pass; reads, a fork and a copy say false.
-    #[test]
-    fn written_this_pass_follows_direct_writes_and_commits() {
-        let (mut grid, mut raw) = grids();
-        lift(&mut grid, (3, 4), 1);
-        assert!(!grid.written_this_pass((3, 4)), "before the first pass");
-        grid.begin_pass();
-        raw.begin_pass();
-        assert!(!grid.written_this_pass((3, 4)), "written before the pass");
-        let _ = (
-            grid.get(5, 6),
-            raw.bits_at(RawCellKey::Real(3, 4), MovementLayer::Ground),
+        // Mixed Ground + Bridge ordering, Many -> Many sync, Many -> Empty
+        // downgrade, serde for Empty/Many, and restore_memberships slot fill.
+        grid.add(
+            5,
+            6,
+            30,
+            MovementLayer::Bridge,
+            None,
+            CellListInsertion::PrependNonBuilding,
         );
-        put(&mut grid, (3, 4), 1);
-        raw.mark_ground(5, 6, VEHICLE_OCCUPATION_BIT);
-        put(&mut grid, (600, 2), 5);
-        assert_eq!(
-            [(3, 4), (5, 6), (600, 2)].map(|cell| grid.written_this_pass(cell)),
-            [true, false, true]
+        grid.add(
+            5,
+            6,
+            40,
+            MovementLayer::Ground,
+            Some(3),
+            CellListInsertion::PrependNonBuilding,
         );
         assert_eq!(
-            [(3, 4), (5, 6)].map(|cell| raw.written_this_pass(cell)),
-            [false, true]
+            grid.get(5, 6)
+                .unwrap()
+                .iter_layer(MovementLayer::Ground)
+                .map(|o| o.entity_id)
+                .collect::<Vec<_>>(),
+            vec![40, 10]
         );
-        grid.share();
-        raw.share();
-        let mut fork = (grid.fork(), raw.fork());
-        lift(&mut fork.0, (7, 8), 4);
-        put(&mut fork.0, (7, 8), 4);
-        put(&mut fork.0, (11, 11), 6);
-        lift(&mut fork.0, (11, 11), 6);
-        fork.1.clear_ground(3, 4, VEHICLE_OCCUPATION_BIT);
-        assert!(!fork.0.written_this_pass((7, 8)), "a fork says false");
-        let writes = (fork.0.take_fork_writes(), fork.1.take_fork_writes());
-        drop(fork);
-        grid.unshare();
-        raw.unshare();
-        assert!(!grid.written_this_pass((7, 8)));
-        grid.commit_writes(writes.0);
-        raw.commit_writes(writes.1);
         assert_eq!(
-            [(7, 8), (11, 11)].map(|cell| grid.written_this_pass(cell)),
-            [true, true],
-            "a commit stamps what it writes, a cell made and emptied too"
+            grid.get(5, 6)
+                .unwrap()
+                .iter_layer(MovementLayer::Bridge)
+                .map(|o| o.entity_id)
+                .collect::<Vec<_>>(),
+            vec![30]
         );
-        assert!(raw.written_this_pass((3, 4)));
-        let loaded: OccupancyGrid = crate::util::save_codec::deserialize(&save(&grid)).unwrap();
-        for copy in [grid.clone(), loaded] {
-            assert!(!copy.written_this_pass((3, 4)), "a copy starts unstamped");
+        grid.sync_into(&mut mirror);
+        assert_eq!(mirror.get(5, 6).unwrap().len(), 3);
+        grid.add(
+            5,
+            6,
+            50,
+            MovementLayer::Bridge,
+            None,
+            CellListInsertion::PrependNonBuilding,
+        );
+        grid.sync_into(&mut mirror);
+        assert_eq!(
+            mirror
+                .get(5, 6)
+                .unwrap()
+                .iter_layer(MovementLayer::Bridge)
+                .map(|o| o.entity_id)
+                .collect::<Vec<_>>(),
+            vec![50, 30]
+        );
+
+        // Serde round-trip for Many and Empty matches LegacyCellOccupancy bytes.
+        let many_cell = grid.get(5, 6).unwrap();
+        let many_legacy = LegacyCellOccupancy {
+            occupants: many_cell.as_slice().to_vec(),
+        };
+        let many_bytes = crate::util::save_codec::serialize(many_cell).unwrap();
+        assert_eq!(
+            many_bytes,
+            crate::util::save_codec::serialize(&many_legacy).unwrap()
+        );
+        let many_restored: CellOccupancy =
+            crate::util::save_codec::deserialize(&many_bytes).unwrap();
+        assert!(matches!(many_restored.storage, CellOccupantsStorage::Many(_)));
+        assert_eq!(many_restored.len(), 4);
+
+        let empty_cell = CellOccupancy::default();
+        let empty_legacy = LegacyCellOccupancy {
+            occupants: Vec::new(),
+        };
+        let empty_bytes = crate::util::save_codec::serialize(&empty_cell).unwrap();
+        assert_eq!(
+            empty_bytes,
+            crate::util::save_codec::serialize(&empty_legacy).unwrap()
+        );
+        let empty_restored: CellOccupancy =
+            crate::util::save_codec::deserialize(&empty_bytes).unwrap();
+        assert!(empty_restored.is_empty());
+
+        // `restore_memberships` repopulates generational slot hints.
+        let mut store = crate::sim::entity_store::EntityStore::new();
+        for id in [10u64, 30, 40, 50] {
+            store.insert(GameEntity::test_default(id, "MTNK", "Americans", 5, 6));
         }
-        grid.begin_pass();
-        assert!(!grid.written_this_pass((3, 4)));
+        grid.restore_memberships(&store).unwrap();
+        for occ in grid.get(5, 6).unwrap().as_slice() {
+            assert_eq!(occ.slot, store.slot_of(occ.entity_id));
+        }
+
+        // Remove all occupants (Many -> Empty) removes cell and syncs cleanly.
+        for (id, layer) in [
+            (50, MovementLayer::Bridge),
+            (30, MovementLayer::Bridge),
+            (40, MovementLayer::Ground),
+            (10, MovementLayer::Ground),
+        ] {
+            grid.remove_on_layer(5, 6, id, layer);
+        }
+        assert!(grid.get(5, 6).is_none());
+        grid.sync_into(&mut mirror);
+        assert!(mirror.get(5, 6).is_none());
     }
 
-    /// A reset drops a fork's writes, the fallback cell's too: it reads its
-    /// base and starts the next turn's writes afresh.
     #[test]
-    fn a_reset_returns_a_fork_to_its_base() {
-        let (mut grid, mut raw) = grids();
-        let before = (format!("{grid:?}"), format!("{raw:?}"));
-        grid.share();
-        raw.share();
-        let mut fork = (grid.fork(), raw.fork());
-        turn(&mut fork.0, &mut fork.1);
-        fork.1
-            .mark_ground_at(RawCellKey::Dummy, VEHICLE_OCCUPATION_BIT);
-        fork.0.reset_fork();
-        fork.1.reset_fork();
-        assert_eq!((format!("{:?}", fork.0), format!("{:?}", fork.1)), before);
-        assert!(fork.0.take_fork_writes().cells().next().is_none());
-        assert!(!fork.1.take_fork_writes().structural());
-        lift(&mut fork.0, (5, 6), 3);
+    fn sync_entity_slots_refreshes_after_compaction_and_dense_filled_matches() {
+        let mut store = crate::sim::entity_store::EntityStore::new();
+        let mut grid = OccupancyGrid::new();
+        // Spawn enough entities to trigger real slot relocation on compaction.
+        let mut ids = Vec::new();
+        for i in 1..=80u64 {
+            let rx = (i % 16) as u16 + 2;
+            let ry = (i / 16) as u16 + 2;
+            store.insert(GameEntity::test_default(i, "MTNK", "Americans", rx, ry));
+            let slot = store.slot_of(i);
+            grid.add_with_slot(
+                rx,
+                ry,
+                i,
+                slot,
+                MovementLayer::Ground,
+                None,
+                CellListInsertion::PrependNonBuilding,
+            );
+            ids.push((i, rx, ry));
+        }
+        let mut mirror = OccupancyGrid::new();
+        grid.sync_into(&mut mirror);
+
+        // Removing 70 of 80 entities triggers `EntityStore::compact()`,
+        // relocating survivors and bumping `slot_layout_version`.
+        let layout_before = store.slot_layout_version();
+        for &(id, rx, ry) in &ids[..70] {
+            grid.remove_on_layer(rx, ry, id, MovementLayer::Ground);
+            store.remove(id);
+        }
+        assert_ne!(store.slot_layout_version(), layout_before);
+
+        // Sync grid after compaction and verify every surviving slot hint is fresh
+        // without causing `CellMap` full-rebuild churn.
+        grid.sync_entity_slots(&store);
+        for &(id, rx, ry) in &ids[70..] {
+            let occ = grid
+                .get(rx, ry)
+                .unwrap()
+                .iter()
+                .find(|o| o.entity_id == id)
+                .unwrap();
+            assert_eq!(occ.slot, store.slot_of(id));
+        }
+        grid.sync_into(&mut mirror);
+        assert_eq!(mirror.occupied_cell_count(), grid.occupied_cell_count());
+
+        // Dense filled bitset agrees cell-for-cell with `get(rx, ry)`.
+        let (side, shift, filled) = grid.dense_filled().expect("grid with coords <= 32 is dense");
+        assert_eq!(side, 1 << shift);
+        for rx in 0..32u16 {
+            for ry in 0..32u16 {
+                let slot = (usize::from(rx) << shift) | usize::from(ry);
+                let bit = (filled[slot / 64] >> (slot % 64)) & 1 != 0;
+                assert_eq!(bit, grid.get(rx, ry).is_some(), "({rx},{ry})");
+                assert_eq!(
+                    grid.get_dense_slot(slot).is_some(),
+                    bit,
+                    "dense slot ({rx},{ry})"
+                );
+            }
+        }
+
+        // An outside-dense coordinate disables `dense_filled` and still gets
+        // its slot synced by `sync_entity_slots`.
+        store.insert(GameEntity::test_default(999, "MTNK", "Americans", 2000, 5));
+        grid.add(
+            2000,
+            5,
+            999,
+            MovementLayer::Ground,
+            None,
+            CellListInsertion::PrependNonBuilding,
+        );
+        assert!(grid.dense_filled().is_none());
+        grid.sync_entity_slots(&store);
         assert_eq!(
-            fork.0.take_fork_writes().cells().collect::<Vec<_>>(),
-            [(5, 6)]
+            grid.get(2000, 5).unwrap().as_slice()[0].slot,
+            store.slot_of(999)
         );
     }
+}
 
-    /// A shared grid and a fork live only inside an object pass.
-    #[test]
-    #[should_panic(expected = "save of a shared or forked cell map")]
-    fn a_fork_is_never_saved() {
-        let (mut grid, _) = grids();
-        grid.share();
-        save(&grid.fork());
+#[cfg(any(test, feature = "test-support"))]
+impl OccupancyGrid {
+    /// [`Self::validate_memberships`] for a fixture's closing check.
+    pub fn validate_memberships_for_test(
+        &self,
+        entities: &crate::sim::entity_store::EntityStore,
+    ) -> Result<(), String> {
+        self.validate_memberships(entities)
     }
 }

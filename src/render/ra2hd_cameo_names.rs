@@ -27,7 +27,7 @@ use super::ra2hd_result_banner::{coverage, face_for, over};
 
 /// A cameo's name and where its canvas lies in its atlas piece.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct CameoName {
+pub struct CameoName {
     pub text: String,
     /// The canvas's top-left in the piece's pixels (minus the crop).
     pub canvas_origin: [f32; 2],
@@ -52,7 +52,7 @@ const OUTLINE: f32 = 0.75;
 /// (the buildable ones), whatever order the atlas's maps give; when those
 /// disagree (the placeholder cameo every unpictured type shows), it takes
 /// none.
-pub(crate) fn piece_names(
+pub fn piece_names(
     pieces: &[[u32; 4]],
     atlas_size: [u32; 2],
     entries: impl Iterator<Item = (String, [f32; 2], [f32; 2], [f32; 2])>,
@@ -142,7 +142,7 @@ const YURI_WORDS: [&str; 4] = [
 
 /// `text` without a leading side word, unless that is all it says; an
 /// infantry type's (`person`) keeps Yuri's.
-pub(crate) fn short_name(text: &str, person: bool) -> &str {
+pub fn short_name(text: &str, person: bool) -> &str {
     let yuri: &[&str] = if person { &[] } else { &YURI_WORDS };
     SIDE_WORDS
         .iter()
@@ -191,7 +191,7 @@ fn halves(font: swash::FontRef<'_>, text: &str) -> Option<(String, String)> {
 
 /// Letter `name` onto `rgba`, a piece scaled to `factor` times its pixels
 /// (`width` x `height` there). False when it could not be lettered.
-pub(crate) fn letter(
+pub fn letter(
     rgba: &mut [u8],
     width: usize,
     height: usize,
@@ -295,7 +295,7 @@ const RETAIL_NAME_ROWS: usize = 11;
 /// scaled by `factor` (one with no RA2 HD picture): the rows above are
 /// mirrored down over it and darkened towards the bottom edge, so the
 /// lettered name reads as on an HD cameo.
-pub(crate) fn cover_retail_name(rgba: &mut [u8], width: usize, height: usize, factor: usize) {
+pub fn cover_retail_name(rgba: &mut [u8], width: usize, height: usize, factor: usize) {
     let band = RETAIL_NAME_ROWS * factor;
     if rgba.len() != width * height * 4 || height <= 2 * band {
         return;
@@ -319,7 +319,7 @@ pub(crate) fn cover_retail_name(rgba: &mut [u8], width: usize, height: usize, fa
 /// The faces names are lettered in, each read from disk on its first use
 /// and kept for the rest of one lettering pass.
 #[derive(Default)]
-pub(crate) struct Faces {
+pub struct Faces {
     latin: Option<Option<(Vec<u8>, usize)>>,
     han: Option<Option<(Vec<u8>, usize)>>,
 }
@@ -350,7 +350,7 @@ impl Faces {
 /// unbuildable side types (the construction yards, `NAPSYB`, whose
 /// `PSYBICON` no mix holds); the trainer's All Technology leaves them off
 /// the strip.
-pub(crate) fn iconless_types(
+pub fn iconless_types(
     rules: &crate::rules::ruleset::RuleSet,
     assets: &crate::assets::asset_manager::AssetManager,
 ) -> std::collections::HashSet<String> {
@@ -377,7 +377,7 @@ pub(crate) fn iconless_types(
         .collect()
 }
 
-#[cfg(test)]
+#[cfg(all(test, tests_render_a_r))]
 mod ra2hd_cameo_names_tests {
     use super::*;
 

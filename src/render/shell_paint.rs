@@ -35,7 +35,7 @@ use vera20k_gui::shell::list::{
 /// farther back, so this must exceed `MOVIE_DEPTH`. 0xE2-only (the main-menu
 /// MNSCRN parent bg); kept here so the whole compose order lives in one place.
 /// VERA's widescreen main menu's blurred picture, behind the background.
-pub(crate) const WIDE_BACKDROP_DEPTH: f32 = 0.00099;
+pub const WIDE_BACKDROP_DEPTH: f32 = 0.00099;
 pub const PARENT_BACKGROUND_DEPTH: f32 = 0.00098;
 pub const MOVIE_DEPTH: f32 = 0.00095;
 pub const CHROME_DEPTH: f32 = 0.00085;
@@ -119,23 +119,14 @@ const WIDE_LIST_SHADE: f32 = 0.5;
 
 /// VERA: the darker ground of a list box `window` over a wide page's picture,
 /// inside its frame ring, from the atlas's white `pixel`.
-pub(crate) fn wide_list_shade(
-    pixel: ChromeAtlasEntry,
-    window: RectPx,
-    depth: f32,
-) -> SpriteInstance {
+pub fn wide_list_shade(pixel: ChromeAtlasEntry, window: RectPx, depth: f32) -> SpriteInstance {
     let inside = RectPx::new(window.x + 1, window.y + 1, window.w - 1, window.h - 1);
     wide_shade(pixel, inside, WIDE_LIST_SHADE, depth)
 }
 
 /// VERA: black over `rect` of a wide page's picture at `alpha`, from the
 /// atlas's white `pixel`.
-pub(crate) fn wide_shade(
-    pixel: ChromeAtlasEntry,
-    rect: RectPx,
-    alpha: f32,
-    depth: f32,
-) -> SpriteInstance {
+pub fn wide_shade(pixel: ChromeAtlasEntry, rect: RectPx, alpha: f32, depth: f32) -> SpriteInstance {
     quad(
         [rect.x as f32, rect.y as f32],
         [rect.w as f32, rect.h as f32],
@@ -204,6 +195,54 @@ pub fn push_tinted_entry(
         1.0,
         depth,
     ));
+}
+
+/// One chrome atlas entry as a horizontal 3-slice over `rect`: its `caps`
+/// (left, right) native columns at whole-pixel scale, and its middle
+/// stretched to fill the rest, so a face keeps its bevel ends at any width.
+pub fn push_entry_sliced(
+    out: &mut Vec<SpriteInstance>,
+    entry: ChromeAtlasEntry,
+    rect: RectPx,
+    caps: (i32, i32),
+    scale: ShellScale,
+    depth: f32,
+) {
+    let (native_w, native_h) = entry.native_size();
+    if native_w <= 0 || native_h <= 0 || rect.w <= 0 {
+        return;
+    }
+    let grow = |n: i32| (n as f32 * scale.factor()).round() as i32;
+    let (mut left, mut right) = (grow(caps.0), grow(caps.1));
+    if left + right > rect.w {
+        // Too narrow for both caps: share what there is.
+        let total = (left + right).max(1);
+        left = left * rect.w / total;
+        right = rect.w - left;
+    }
+    let middle = rect.w - left - right;
+    let ux = entry.uv_size[0] / native_w as f32;
+    let mut push = |x: i32, w: i32, source_x: i32, source_w: i32| {
+        if w <= 0 || source_w <= 0 {
+            return;
+        }
+        let uv_origin = [
+            entry.uv_origin[0] + source_x as f32 * ux,
+            entry.uv_origin[1],
+        ];
+        let uv_size = [source_w as f32 * ux, entry.uv_size[1]];
+        out.push(quad(
+            [x as f32, rect.y as f32],
+            [w as f32, rect.h as f32],
+            (uv_origin, uv_size),
+            [1.0; 3],
+            1.0,
+            depth,
+        ));
+    };
+    push(rect.x, left, 0, caps.0);
+    push(rect.x + left, middle, caps.0, native_w - caps.0 - caps.1);
+    push(rect.x + left + middle, right, native_w - caps.1, caps.1);
 }
 
 /// One chrome atlas entry at its native size, top-left at `(x, y)`.
@@ -561,7 +600,7 @@ const LOWER_STRIP_END_W: f32 = 16.0;
 
 /// A VERA wide page's lower strip: LWSCRNL's (`entry`) two ends at the page's
 /// scale and its middle stretched between them.
-pub(crate) fn paint_wide_lower_strip(
+pub fn paint_wide_lower_strip(
     entry: Option<ChromeAtlasEntry>,
     strip: RectPx,
     scale: ShellScale,
@@ -618,7 +657,7 @@ pub fn push_right_panel_column(
 /// draw order (later on top): the parent paint's SDTP frame 1
 /// (`0x0072E8C0`) when steady, or the slide engine's SDTP and SDWRNTMP
 /// draws of one tick ([`crate::ui::shell::slide::SlideColumn::panel_art`]).
-pub(crate) fn paint_top_panel(
+pub fn paint_top_panel(
     atlas: &MainMenuShellChromeAtlas,
     panel: RightPanelRects,
     art: &[PanelArt],
@@ -637,7 +676,7 @@ pub(crate) fn paint_top_panel(
 /// The slide engine's top-panel draws of one tick (`0x006071E0`) in draw
 /// order, later on top: each shape `entry` resolves, stretched with the
 /// panel and placed by [`panel_art_origin`], from `depth` forward.
-pub(crate) fn push_panel_art(
+pub fn push_panel_art(
     out: &mut Vec<SpriteInstance>,
     panel: RightPanelRects,
     art: &[PanelArt],
@@ -664,7 +703,7 @@ pub(crate) fn push_panel_art(
 /// The slide engine's SDBTNANM draws (`0x006071E0`): each frame right-aligned
 /// over its tile row of [`paint_chrome`]'s column, in draw order (later on
 /// top), in place of the buttons.
-pub(crate) fn paint_slide_column(
+pub fn paint_slide_column(
     atlas: &MainMenuShellChromeAtlas,
     panel: RightPanelRects,
     draws: &[ColumnDraw],
@@ -683,7 +722,7 @@ pub(crate) fn paint_slide_column(
 /// Each slide draw's SDBTNANM `frames` entry in the cell its native canvas
 /// occupies on its tile row, scaled like the button authored there, from
 /// `depth` forward.
-pub(crate) fn push_column_frames(
+pub fn push_column_frames(
     out: &mut Vec<SpriteInstance>,
     panel: RightPanelRects,
     frames: &[Option<ChromeAtlasEntry>],
@@ -724,7 +763,7 @@ pub fn column_button(
 /// shell backdrop (`0x0072E820(0)`, painted by `0x0052FEC0` between dialogs)
 /// draws it: every tile row closed (SDBTNANM frame 10), the state a slide-out
 /// ends in.
-pub(crate) fn shuttered_column(panel: RightPanelRects) -> Vec<ColumnDraw> {
+pub fn shuttered_column(panel: RightPanelRects) -> Vec<ColumnDraw> {
     (0..panel.tile_count.max(0) as u32)
         .map(|row| ColumnDraw { row, frame: 10 })
         .collect()
@@ -1018,6 +1057,12 @@ mod tests {
             assert_eq!(panel.stretch(), (1.0, 1.0), "{w}x{h}");
             assert_eq!(panel.tile.w, RIGHT_PANEL_WIDTH, "{w}x{h}");
         }
+
+        // A window smaller than 800x600 shrinks the panel, and its art with it
+        // (a 960x480 window: the map button no longer overhangs).
+        let small = retail.scaled(crate::ui::shell::geom::shell_scale(960, 480));
+        let (x, y) = small.stretch();
+        assert!((x - 0.8).abs() < 0.01 && (y - 0.8).abs() < 0.01, "{x}x{y}");
     }
 
     #[test]

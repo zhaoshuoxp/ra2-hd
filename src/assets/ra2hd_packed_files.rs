@@ -117,7 +117,7 @@ pub fn is_dir(dir: &Path) -> bool {
     dir.is_dir() || archive_of(dir).is_some_and(|archive| index(&archive).is_some())
 }
 
-#[cfg(test)]
+#[cfg(all(test, tests_assets))]
 mod tests {
     use super::*;
 

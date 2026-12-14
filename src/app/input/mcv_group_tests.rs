@@ -80,12 +80,12 @@ fn scene(yard: bool, blocked: bool) -> Option<(SimRuntime, MatchInputState, u64,
             additive: false,
         }],
     );
-    assert_eq!(input.selection_order, [reserve]);
+    assert_eq!(input.selection_order(), [reserve]);
     schedule_control_group_assignment(
         &mut runtime.simulation,
         "Americans",
         9,
-        input.selection_order.clone(),
+        input.selection_order().to_vec(),
     )
     .unwrap();
     frame(&mut runtime, &mut input, vec![]);
@@ -97,12 +97,12 @@ fn scene(yard: bool, blocked: bool) -> Option<(SimRuntime, MatchInputState, u64,
             additive: false,
         }],
     );
-    assert_eq!(input.selection_order, [original]);
+    assert_eq!(input.selection_order(), [original]);
     schedule_control_group_assignment(
         &mut runtime.simulation,
         "Americans",
         2,
-        input.selection_order.clone(),
+        input.selection_order().to_vec(),
     )
     .unwrap();
     frame(&mut runtime, &mut input, vec![]);
@@ -139,7 +139,7 @@ fn deploy(runtime: &mut SimRuntime, input: &mut MatchInputState, original: u64) 
     let commands = deploy_key_commands(
         &runtime.simulation,
         Some(&runtime.resources.rules),
-        &input.selection_order,
+        input.selection_order(),
         runtime.simulation.session().current_house(),
     );
     assert!(
@@ -156,11 +156,11 @@ fn converted(
 ) -> u64 {
     for _ in 0..600 {
         if runtime.simulation.entities().get(original).is_none() {
-            let replacement = runtime
+            let (replacement, replacement_status) = runtime
                 .simulation
                 .entities()
-                .values()
-                .find(|entity| {
+                .values_with_status()
+                .find(|(entity, _)| {
                     runtime
                         .simulation
                         .interner()
@@ -168,9 +168,9 @@ fn converted(
                         .is_some_and(|object| object.id == type_id)
                 })
                 .expect("conversion constructed its new object");
-            assert!(replacement.lifecycle.object_alive());
+            assert!(replacement_status.is_object_alive());
             assert!(
-                !replacement.in_limbo(),
+                !replacement_status.in_limbo(),
                 "successful Unlimbo precedes the native Group copy"
             );
             return replacement.stable_id();
@@ -200,7 +200,7 @@ fn assert_recall_and_saved_view(
         Some(&runtime.simulation),
         GroupPressAction::Recall,
         &runtime.simulation.projected_control_groups()[2],
-        &input.selection_order,
+        input.selection_order(),
     )
     .unwrap();
     assert!(recall.clear);
@@ -217,7 +217,7 @@ fn assert_recall_and_saved_view(
             additive: !recall.clear,
         }],
     );
-    assert_eq!(input.selection_order, [converted]);
+    assert_eq!(input.selection_order(), [converted]);
     assert_eq!(runtime.simulation.projected_control_groups()[9], [reserve]);
     let saved = input
         .capture_saved_local_view(
@@ -233,7 +233,7 @@ fn assert_recall_and_saved_view(
     PreparedSavedLocalView::new(saved, &runtime.simulation, &runtime.resources.rules)
         .unwrap()
         .commit_into(&mut restored, &mut SidebarGadgetState::new());
-    assert_eq!(restored.selection_order, [converted]);
+    assert_eq!(restored.selection_order(), [converted]);
     assert_eq!(
         team_walk_members(
             Some(&runtime.simulation),
@@ -276,25 +276,14 @@ fn mcv_deploy_preserves_group_and_refused_deploy_keeps_original_member() {
     // Continue the genuinely deployed yard through its stock buildup and
     // the ordinary ground-click repack, to a third stable identity.
     for _ in 0..600 {
-        if !runtime
-            .simulation
-            .entities()
-            .get(yard)
-            .unwrap()
-            .building_up()
-        {
+        let (yard_entity, yard_hot) = runtime.simulation.entities().get_with_hot(yard).unwrap();
+        if !yard_entity.building_up(yard_hot.mission()) {
             break;
         }
         frame(&mut runtime, &mut input, vec![]);
     }
-    assert!(
-        !runtime
-            .simulation
-            .entities()
-            .get(yard)
-            .unwrap()
-            .building_up()
-    );
+    let (yard_entity, yard_hot) = runtime.simulation.entities().get_with_hot(yard).unwrap();
+    assert!(!yard_entity.building_up(yard_hot.mission()));
     let unit = repack(&mut runtime, &mut input, yard);
     assert_ne!(unit, original);
     assert_recall_and_saved_view(&mut runtime, &mut input, unit, reserve);
@@ -305,7 +294,7 @@ fn repack(runtime: &mut SimRuntime, input: &mut MatchInputState, original: u64) 
     let (commands, _) = crate::app::input::context_order::building_cell_orders(
         &runtime.simulation,
         &runtime.resources.rules,
-        &input.selection_order,
+        input.selection_order(),
         owner,
         (26, 20),
         false,

@@ -57,6 +57,41 @@ and executes the saved command before it accepts the fixture.
 | `ra2-ai-4a3b3ab31.sav` | `4a3b3ab31` (RA2 Mode base defense values, derelict power and manager stores) | `skirmish` |
 | `main-4ffbf189b5.sav` | `4ffbf189b5` (Phobos airstrike marker owner, PR #5688) | `skirmish` |
 | `main-a91ae1cbb3.sav` | `a91ae1cbb3` (Phobos AlternateFLH weapon offsets, PR #5731) | `skirmish` |
+| `main-9b32d6cbd2.sav` | `9b32d6cbd2` (Phobos custom radiation types, PR #5764) | `skirmish` |
+| `main-f5624a8ba.sav` | `f5624a8bac` (Phobos AutoDeath and PassengerDeletion, PR #5835) | `skirmish` |
+| `main-2fa56e65b.sav` | `2fa56e65b` (Phobos Mission.Move team scripts, PR #5813) | `skirmish` |
+| `main-ccccbcf1d.sav` | `ccccbcf1d3` (Upgrade Crate Limit, PR #5876) | `skirmish` |
+| `main-26715e34e.sav` | `26715e34ea` (Extra Upgrade Crates, PR #5884) | `skirmish` |
+| `main-5c39b4800.sav` | `5c39b4800` (Phobos AttachEffect runtime switch) | `skirmish` |
+| `bot-seats-05756bb86.sav` | `05756bb86` (Wasm bot seats, RFC 0001 6j) | `skirmish` |
+| `phobos-shields-c6e403ccd.sav` | `c6e403ccd` (Phobos shields, PR #5984) | `skirmish` |
+| `phobos-ore-spawners-0e5acfe8e.sav` | `0e5acfe8e` (Phobos ore spawners, PR #6010) | `skirmish` |
+| `phobos-pip-scale-b6e9c163d.sav` | `b6e9c163db` (Phobos PipScale and Weeder pips, PR #6023) | `skirmish` |
+| `main-2eb13ccd5f.sav` | `2eb13ccd5f` (Phobos custom insignia on the PipScale writer, PR #6022) | `skirmish` |
+| `phobos-jumpjet-climb.sav` | `04032b47a2` (Phobos Jumpjet climb, OmniFire, PipScale and insignia) | `skirmish` |
+| `per-factory-5b310138a.sav` | `5b310138a` (experimental per-factory production queues) | `skirmish` |
+| `phobos-falling-damage-868d0ea91.sav` | `868d0ea91` (Phobos custom falling damage, PR #6031) | `skirmish` |
+| `phobos-ore-gathering-b60ed8ef4.sav` | `b60ed8ef4` (Phobos custom harvester gather animations, PR #6054) | `skirmish` |
+| `phobos-alternate-flh-ports-5cf991de3.sav` | `5cf991de3` (Phobos AlternateFLHs list, PR #6074) | `skirmish` |
+| `phobos-crate-improvements-b4bac9ef9.sav` | `b4bac9ef9` (Phobos crate improvements without `HealBaseNoScatter`) | `skirmish` |
+| `phobos-heal-base-no-scatter.sav` | `524eb5206f` (Phobos crate improvements with `HealBaseNoScatter`) | `skirmish` |
+| `phobos-alternate-flh-and-heal-base.sav` | merged writer (Phobos AlternateFLHs and `HealBaseNoScatter`) | `skirmish` |
+| `phobos-missing-cameo.sav` | `601c371f9b` (Phobos `MissingCameo` runtime switch) | `skirmish` |
+| `phobos-veinhole-weeds.sav` | `abb143b0ea` (Phobos veinhole monsters, weeder harvesting and weeds) | `skirmish` |
+| `phobos-team-considered-as.sav` | `68abc655db` (Phobos considered-as team members, PR #6115) | `skirmish` |
+| `phobos-timer-blink-color.sav` | `88e5cda1c8` (Phobos `TimerBlinkColorScheme` runtime switch) | `skirmish` |
+| `phobos-keep-target-on-move.sav` | `a169875fd6` (Phobos `[VehicleType] KeepTargetOnMove`) | `skirmish` |
+| `phobos-prone-speed-land-only.sav` | `cf04c93238` (Phobos prone speed and land-only secondary-fire sequences, PR #6157) | `skirmish` |
+| `phobos-destroy-anim.sav` | `8f313e2d82` (main after PR #6171; Phobos `DestroyAnim.Random` from PR #6167) | `skirmish` |
+| `phobos-prone-speed-and-keep-target.sav` | `433b2604b0` (merged prone speed, `DestroyAnim.Random` and `KeepTargetOnMove`) | `skirmish` |
+| `phobos-deploy-direction.sav` | `6a94808c22` (Phobos vehicle deploy direction and animations, PR #6162) | `skirmish` |
+| `astar-corridor.sav` | `07d5f2ed83` (vehicle approach and arrival orders) | `skirmish` |
+| `move-together.sav` | `15140f9f7f` (Move Together orders) | `skirmish` |
+| `m2-epoch3-skirmish.sav` | First Milestone 2 epoch-3 save (live `APC` and `POST`) | `skirmish` |
+| `m2-epoch3-corridor.sav` | `f50478403a` (Milestone 2 with corridor orders, before group pacing) | `skirmish` |
+| `adaptive-commander.sav` | `529628ff6f` (selectable VERA AI) | `skirmish` |
+| `ai-building-queue.sav` | `c7645db23c` (AI building queue and runtime structure queue gates) | `skirmish` |
+| `classified-cameos.sav` | `c6f9726e24` (sidebar and factory orders retain their production class) | `skirmish` |
 
 The Kratos writer revision is in PR #5080. In a fresh clone, fetch it with
 `git fetch origin pull/5080/head` before checking out `bc55c35e7`. The Wasm
@@ -121,7 +156,156 @@ envelope manager stores, layout `0xAF527369`. Both are in PR #5673: fetch
 `0xFA6F5E61`; it is the first writer after `4a3b3ab31` that changes the current
 snapshot layout. The Phobos AlternateFLH writer `a91ae1cbb3` adds the sixth
 `AlternateFLH5` port, UnitType extra-turret fields and `AlternateFLH` ART gates
-to `WeaponOffsets` (PR #5731), layout `0x9F613D16`.
+to `WeaponOffsets` (PR #5731), layout `0x9F613D16`. The Phobos custom radiation
+writer `9b32d6cbd2` keys active radiation sites by identity and records each
+site's cells (`RadiationStateWire` and `RadSite.id`), and stores Phobos'
+fallback Houses in every build (`Projectile.phobos_firer_house` and
+`ProjectilePayload.source_house`), PR #5764, layout `0x914E4CE9`. The Phobos
+DigitalDisplay and AutoDeath writer `f5624a8bac` stores each Techno's shield,
+AutoDeath and PassengerDeletion clocks, `ShouldBeDead`, exit-revert latch and
+first-placement flag (`Seldom`), the scenario's AutoDeath collection, each
+House's limbo counts, each anim's invoker and each DigitalDisplay type's shape
+history, PR #5835, layout `0x84A0D500`. Older objects convert with both clocks
+unstarted, as a new object's, and with no shield, death verdict or first
+placement. The Phobos Mission.Move writer `2fa56e65b` stores each House's
+`OnlyTargetHouseEnemy` override with its resolved flag, and each team script's
+`CloseEnough` distance and `MoveMissionEndStatus` (PR #5813), layout
+`0xE22F31C7`. The AttachEffect runtime-switch writer `5c39b4800` stores each
+Techno's AttachEffect list and no longer stores its derived stat cache, layout
+`0xE3A9F9AE`. An older object converts with an empty list; the cache defaults to
+identity and is rebuilt from the list on its next update. The bot seats writer
+`05756bb86` stores the bot seat that plays each claimed house and that bot's
+bits (`HouseClaim`), each module's bot file name (`SavedSlot::name`), and
+appends `ModuleSource::Bot`, layout `0xDFF2CD6E`. Older worlds seated no bot:
+their houses and modules convert with none. The Phobos shield writer
+`c6e403ccd` stores each object's shield recovery modifier windows, live idle
+animation and chosen `IdleAnim*` name, layout `0xDCC42271`. Older worlds
+already held the shield timer envelope from #5835; they convert with no
+modifier window, no idle animation and no chosen name. The Phobos ore-spawner
+writer `0e5acfe8e` stores each TerrainType's ore-spawner extension in every
+build, where earlier writers compiled it out
+(`TerrainTypeReadState::spawns_tiberium_ext`, PR #6010), layout `0xCD11912E`.
+Older worlds convert with the extension's constructor values: type 0, range 1,
+growth stage 3, one cell per animation and no particle.
+
+The Phobos PipScale writer `b6e9c163db` adds each House's four weed-storage
+slots (`Economy::weed_storage`), layout `0xB79B9874`. The ore-spawner world
+converts with four empty bales; older worlds also gain the ore-spawner
+constructor values.
+
+The per-factory queue writer `5b310138a` stores the orders waiting for a
+factory (`ProductionState::demand`) and appends `FactoryHolder::PlayerBuilding`
+and the three per-factory `Command` orders, layout `0xD0D3C2A0`. Older worlds
+played without `[General] PerFactoryQueues=`: they convert with no waiting
+order.
+
+The Phobos falling-damage writer `868d0ea91` is in PR #6031: fetch
+`pull/6031/head` before checking it out. It stores Phobos' `OnParachuted`
+beside each object's fall state (`ObjectFallState::on_parachuted`), layout
+`0xF1018E42`. No older world could raise it, so they convert with it clear.
+
+The Phobos harvester-gathering writer `b60ed8ef4` is the merge of PR #6054 on
+`main`. Its processed rules keep each VehicleType's three `OreGathering.*`
+lists (`ProcessedType::ore_gathering`) in every build, layout `0x9991E97E`.
+Earlier writers compiled the field out, so their worlds convert with the lists
+empty: the stock gather animation they played.
+
+The Phobos alternate FLH ports writer `5cf991de3` is in PR #6074: fetch
+`pull/6074/head` before checking it out. Each type's weapon offsets keep
+Phobos' own `AlternateFLHs` (`WeaponOffsets::phobos_alternate_flhs`), layout
+`0xCFD71875`. No older writer kept the list, so their worlds convert with it
+empty and, under Phobos, answer their ports as they played.
+
+The Phobos crate-improvements writer `b4bac9ef9` is in PR #6066: fetch
+`pull/6066/head` before checking it out. It stores `CrateRules`'
+`free_mcv_present`, `CrateOnlyOnLand`, `UnitCrateVehicleCap` and
+`FreeMCV.CreditsThreshold` (each VehicleType's `CrateGoodie.RerollChance`
+is rules, not saved object state), layout `0xA0BBA6FD`. Older worlds convert
+with the Phobos constructor values: `FreeMCV` absent, land-only off, cap 50 and
+threshold 1500.
+
+The `HealBaseNoScatter` writer adds the fifth value, layout `0xE73C0D54`, and
+converts the older crate layout with an absent `HealBaseNoScatter` that plays
+true. The merged writer stores both branches' fields, layout `0x84E58A65`, so a
+save from either writer converts by filling only the field that branch lacked.
+The `phobos-alternate-flh-and-heal-base` fixture was saved again from the
+`HealBaseNoScatter` world through that merged writer; no single branch commit
+contains both fields.
+
+The airburst/splits writer stores each projectile's `Gravity=` policy and the
+firer's captured FirepowerMult in every build, layout `0xFD8BB179`. Earlier
+writers compiled both fields out, so their worlds convert with no type gravity
+(the live Rules value) and an unscaled payload. The `phobos-airburst-splits`
+fixture was converted from the merged world through this writer.
+
+The `phobos-missing-cameo` writer adds Phobos' retained
+`[AudioVisual] MissingCameo=` name, layout `0xF238D1CA`. Saves from the
+airburst writer and every older writer fill the field with `XXICON.SHP`; an
+empty string would clear the name instead of restoring the stock placeholder.
+
+The `phobos-veinhole-weeds` writer adds the veinhole monster runtime, the cell and
+centre indexes it owns, the per-animation `IsAnimAttached` source flag and the
+attached-vein cell set, layout `0xEF6AD7E4`. Every older world fills no monster,
+empty indexes, `false` and an empty set, which is the state a map without veinholes
+played.
+
+The `phobos-team-considered-as` writer adds each team definition's recruit map
+(`TeamScriptVm::member_considered_as`), layout `0xE8034946`. Every older world
+converts with no considered types, which is how those matches recruited.
+
+The `phobos-timer-blink-color` writer stores Phobos'
+`[AudioVisual] TimerBlinkColorScheme=` in the processed rules in every build,
+layout `0xC63F75CC`. Every earlier world converts with the constructor value 5,
+the third `[Colors]` entry the stock game blinks in.
+
+The `phobos-keep-target-on-move` writer adds each unit's
+`keep_target_on_move` latch, layout `0xEE93CC71`. Every older world converts
+with `false`, which is how a stock Move command cleared the target. It predates
+the prone-speed writer.
+
+The `phobos-prone-speed-land-only` writer stores each processed type's Phobos
+`ProneSpeed` multiplier and `SecondaryFireSequenceLandOnly` answer, layout
+`0xEF9A0D92`. Every earlier world converts with both absent and the keep latch
+false: the type answers from `[General]`, which is how those matches played.
+It predates the destroy-anim writer.
+
+The `phobos-destroy-anim` writer stores each processed type's Phobos
+`DestroyAnim.Random` answer, layout `0xA0241FB6`. Every earlier world converts
+with it absent as `None`, so the `[General]` answer keeps deciding. It predates
+the merged writer.
+
+The `phobos-prone-speed-and-keep-target` writer stores main's destroy-anim
+reference, main's prone-speed fields and this branch's keep-target latch,
+layout `0xA77BE06C` with the dev-overlay fields the frozen save check compiles
+in. The `phobos-prone-speed-and-keep-target` fixture was saved through it. A
+save from either branch writer converts by filling only the fields that branch
+lacked.
+
+The `phobos-deploy-direction` writer adds the eight Phobos `[VehicleType]`
+deployment keys on each processed type to that merged layout, layout
+`0x834E7BFD`. Every earlier world converts with the constructor values: no
+directional animation list, the base animation visible and coloured by the
+unit, reverse-on-undeploy and the unit drawer on, no deploy direction, no
+pathfinding check and no land restriction.
+
+The `astar-corridor` writer stores pending formation arrivals and
+approach orders in `PathBatch`, layout `0xCC11C32D`. Older saves resume with
+both maps empty and keep their queued searches and turn order.
+
+The `move-together` writer stores active group pacing in `PathBatch`, layout
+`0xBDCF5E7F`. Existing saves resume with no synchronized orders. Any formation
+arrivals and vehicle files already in a save stay in effect.
+
+The `adaptive-commander` writer stores the VERA AI profile and its current
+strategy, layout `0xA4AA8C96`. Earlier commanders keep their existing
+profile and resume with the default strategy. The migration tests cover
+both an active search and an empty search in the binary format.
+
+The `classified-cameos` writer stores the production class with a sidebar
+object and a factory-specific order, layout `0xDAF7AA05`. Both are appended
+tags. Existing saves keep their original orders, sidebar entries and AI
+building queues. The migration tests also check that the earlier reader
+rejects both new tags.
 
 The `a17a144ca` fixture represents a unit after Chronosphere arrival with a live
 erase head and a clear warp-out flag. The shooter still holds its Attack order.
@@ -159,3 +343,4 @@ its unpaid balance survive loading. The production test also exercises a
 script taking over the same queue during construction.
 Two runs can store the processed INI keys in a different order. The checksum
 identifies the committed save.
+

@@ -123,7 +123,7 @@ fn scripted_rally_preference_and_clear_match_original_targets_and_rng() {
             .set_preferred_super_weapon_target(wide(cell(&input["initial_other_preferred"])));
         sim.session
             .set_binary_frame_for_test(int(&control["frame"]) as u32);
-        *sim.map.resolved_terrain = Some(test_grid(64, 64, test_terrain_cell));
+        sim.map.resolved_terrain = Some(test_grid(64, 64, test_terrain_cell));
         // These are the five admitted MapClass predicate inputs in the
         // generator, not a terrain-height fit to a captured target.
         sim.set_playfield_bounds_for_test(Some(PlayfieldBounds {
@@ -146,10 +146,10 @@ fn scripted_rally_preference_and_clear_match_original_targets_and_rng() {
             )
             .unwrap();
         }
-        *sim.main_rng = SimRng::from_native_state_hex_for_test(seeds["main"].as_str().unwrap());
-        *sim.scenario_rng =
+        sim.main_rng = SimRng::from_native_state_hex_for_test(seeds["main"].as_str().unwrap());
+        sim.scenario_rng =
             SimRng::from_native_state_hex_for_test(seeds["scenario"].as_str().unwrap());
-        *sim.mapgen_rng = SimRng::from_native_state_hex_for_test(seeds["mapgen"].as_str().unwrap());
+        sim.mapgen_rng = SimRng::from_native_state_hex_for_test(seeds["mapgen"].as_str().unwrap());
         assert_eq!(rng_hashes(&sim), control["rng_before"]);
         for row in control["rows"].as_array().unwrap() {
             let stage = row["stage"].as_str().unwrap();
@@ -187,7 +187,7 @@ fn scripted_rally_preference_and_clear_match_original_targets_and_rng() {
                             &sim.fog,
                             &sim.house_alliances,
                             &sim.active_wave_links,
-                            &sim.team_script_vm,
+                            &*sim.team_script_vm,
                             &sim.houses,
                             sim.map.zone_grid.as_ref(),
                             sim.map.path_grid.as_deref(),
@@ -223,7 +223,7 @@ fn scripted_rally_preference_and_clear_match_original_targets_and_rng() {
                         &sim.fog,
                         &sim.house_alliances,
                         &sim.active_wave_links,
-                        &sim.team_script_vm,
+                        &*sim.team_script_vm,
                         &sim.houses,
                         sim.map.zone_grid.as_ref(),
                         sim.map.path_grid.as_deref(),
@@ -468,7 +468,7 @@ fn the_genetic_mutator_target_matches_native() {
             .entry(COMPUTER.to_ascii_uppercase())
             .or_default()
             .insert(ALLY.to_ascii_uppercase());
-        *sim.map.resolved_terrain = Some(test_grid(64, 64, test_terrain_cell));
+        sim.map.resolved_terrain = Some(test_grid(64, 64, test_terrain_cell));
         sim.set_playfield_bounds_for_test(Some(playfield(&oracle)));
         crate::sim::arena_fixture::supply_native_map_keyed(&mut sim, "ai fire flat 64");
         // Each listed object and its cell, in arrival order; the cells that
@@ -504,9 +504,9 @@ fn the_genetic_mutator_target_matches_native() {
             let id = sim
                 .spawn_object_at_height(kind, owner, x, y, 0, if high { 4 } else { 0 }, &rules)
                 .unwrap_or_else(|| panic!("{object} stands"));
-            let entity = sim.substrate.entities.get(id).unwrap();
+            let (entity, status) = sim.substrate.entities.get_with_status(id).unwrap();
             assert_eq!(
-                air_movement_high(entity, &sim, &rules),
+                air_movement_high(entity, status, &sim, &rules),
                 high,
                 "{object} high-flying"
             );
@@ -514,9 +514,9 @@ fn the_genetic_mutator_target_matches_native() {
                 assert!(sim.foot_mark_remove_for_test(id, &rules, None));
                 sim.substrate
                     .entities
-                    .get_mut(id)
+                    .status_mut_for_test(id)
                     .unwrap()
-                    .set_on_bridge(true);
+                    .set_on_bridge_for_test(true);
                 assert!(foot_mark_put(
                     sim.playfield_bounds(),
                     sim.object_placement_scope_depth(),
@@ -643,11 +643,13 @@ fn the_genetic_mutator_target_matches_native() {
 
 fn air_movement_high(
     entity: &crate::sim::game_entity::GameEntity,
+    status: crate::sim::entity_store::HotStatus,
     sim: &Simulation,
     rules: &RuleSet,
 ) -> bool {
     crate::sim::movement::air_movement::is_high_flying(
         entity,
+        status,
         sim.map.resolved_terrain.as_ref(),
         Some((rules, &sim.interner)),
     )
@@ -787,7 +789,7 @@ fn best_rally_pick(ra2: bool, objects: &[(&str, (u16, u16))]) -> (i16, i16) {
         sim.houses
             .register(HouseState::new(id, 0, None, false, 0, 10));
     }
-    *sim.map.resolved_terrain = Some(test_grid(64, 64, test_terrain_cell));
+    sim.map.resolved_terrain = Some(test_grid(64, 64, test_terrain_cell));
     sim.set_playfield_bounds_for_test(Some(playfield(&oracle)));
     crate::sim::arena_fixture::supply_native_map_keyed(&mut sim, "ai fire flat 64");
     // Each stands on the playfield, then moves to its cell.
@@ -869,7 +871,7 @@ fn ra2_try_fire_has_no_arm_past_amer_para_drop() {
             .get_mut(&computer)
             .unwrap()
             .set_enemy_house_for_test(Some(enemy));
-        *sim.map.resolved_terrain = Some(test_grid(64, 64, test_terrain_cell));
+        sim.map.resolved_terrain = Some(test_grid(64, 64, test_terrain_cell));
         sim.set_playfield_bounds_for_test(Some(playfield(&oracle)));
         crate::sim::arena_fixture::supply_native_map_keyed(&mut sim, "ai fire flat 64");
         for index in 0..kinds.len() {

@@ -1,12 +1,26 @@
+---
+layout: default
+title: "Optional Phobos power plant enhancers"
+lang: en
+support:
+  - extension: Phobos
+    state: implemented
+    optional: true
+---
+
 # Optional Phobos power plant enhancers
 
-This Phobos feature is not ported yet, so no build has it. Once ported, it will
-let buildings raise the output of nearby power plants, scale a plant's damage
-loss, and show the enhancers' ranges while placing a plant.
+This Phobos feature is in every build, the release build too, and plays in a
+game whose rules hold one of its keys; such a key turns Phobos on for that game
+([the switch](phobos.md#the-phobos-switch)). Retail data holds none, so a retail
+game plays as the original. It lets buildings raise the output of nearby power
+plants, scale a plant's damage loss, and show the enhancers' ranges while
+placing a plant.
 
 ```ini
 [SOMEBUILDING]                     ; rulesmd.ini BuildingType
-PowerPlantEnhancer.PowerPlants=    ; BuildingTypes this building enhances
+PowerPlantEnhancer.AffectTypes=    ; TechnoTypes this building enhances
+PowerPlantEnhancer.PowerPlants=    ; deprecated alias; AffectTypes replaces it when present
 PowerPlantEnhancer.Range=0         ; cells, 0 for any distance
 PowerPlantEnhancer.Amount=0        ; added to each enhanced plant
 PowerPlantEnhancer.Factor=1.0      ; multiplies each enhanced plant
@@ -33,6 +47,16 @@ A building is an enhancer when its list is non-empty and `Amount` is not 0 or
 - the factored output is rounded, scaled by health through `DamageFactor`, and
   the amounts are added after the health scaling.
 
+The same `AffectTypes` list also enhances present Infantry, Unit and Aircraft
+types when `[General] UnitPowerDrain=yes`: each live instance's positive supply
+is replaced through `BuildingTypeExt::GetUnitPower`, while its drain is kept.
+See [unit power](phobos-unit-power.md#power-plant-enhancers-on-units).
+
+`PowerPlant.DamageFactor` is read only from `[BuildingType]`; a same-named key
+on a unit or aircraft type is ignored and does not turn Phobos on. At half
+health a 300-output plant with factor 0.5 outputs 225: the 150 lost output is
+scaled by 0.5 before it is subtracted. Factor 0.0 keeps the full 300.
+
 While a building is being placed, each of the current player's active
 enhancers that names the placing type and has a range draws its range ring,
 when both switches are on and the enhancer is within 1.5 ranges of the
@@ -45,9 +69,10 @@ foundation centre (`TacticalClass_DrawRadialIndicator_Building_Extras`,
   (`Valueable<Leptons>` through `ReadDouble`, `Nullable<float>` for `Factor`,
   whose `<default>` and `none` reset it to 0).
 - `rules/phobos_power_plant_enhancer.rs`: the `[AudioVisual]` switch.
-- `sim/power_system.rs`: `enhanced_power` and `scaled_power_plant_output` in
-  the House power assessment; `util/native_x87.rs`'s `object_planar_distance`
-  is the shared `0x5F6440` arithmetic.
+- `sim/power_system.rs`: `enhanced_power`, `enhanced_unit_power` and
+  `scaled_power_plant_output` in the House power assessment;
+  `util/native_x87.rs`'s `object_planar_distance` is the shared `0x5F6440`
+  arithmetic.
 - `app/presentation/radial_indicators.rs`: the placement rings;
   `app/persistence/phobos_settings.rs` reads the client switch.
 

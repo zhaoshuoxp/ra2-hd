@@ -19,7 +19,7 @@ pub(super) fn merge(tag: &str, strings: &mut std::collections::HashMap<String, S
     }
 }
 
-#[cfg(all(test, tests_root))]
+#[cfg(all(test, tests_i18n))]
 mod tests {
     use super::*;
 

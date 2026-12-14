@@ -23,7 +23,7 @@ use crate::sim::occupancy::OccupancyGrid;
 use crate::sim::occupancy::RawCellOccupationGrid;
 use crate::sim::overlay_grid::OverlayGrid;
 use crate::sim::scenario_session::ScenarioSession;
-use crate::sim::team_script_vm::TeamScriptVm;
+use crate::sim::teams::TeamRoster;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::vision::FogState;
 use crate::sim::world::foot_can_enter;
@@ -145,13 +145,14 @@ pub(super) fn foot_scatter_neighbor(
     occupancy: &OccupancyGrid,
     raw_occupation: &RawCellOccupationGrid,
     entities: &EntityStore,
+    slave_managers: &crate::sim::slave_manager::SlaveManagerStore,
     interner: &StringInterner,
     terrain_objects: &TerrainObjectStore,
     session: &ScenarioSession,
     debug_tools: &DebugTools,
     fog: &FogState,
     alliances: &HouseAlliances,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     resolved_terrain: Option<&ResolvedTerrainGrid>,
     overlays: Option<&OverlayGrid>,
@@ -160,7 +161,7 @@ pub(super) fn foot_scatter_neighbor(
     start: i32,
     rules: &RuleSet,
 ) -> Result<Option<(u16, u16)>, String> {
-    let Some(foot) = entities.get(id) else {
+    let Some((foot, status)) = entities.get_with_status(id) else {
         return Ok(None);
     };
     let current = super::foot_coordinate::current_coordinate(foot);
@@ -172,7 +173,7 @@ pub(super) fn foot_scatter_neighbor(
     };
     let navigation = super::foot_coordinate::navigation_coordinate(foot, Some(terrain))?;
     let seed = ((navigation.x / 256) as i16, (navigation.y / 256) as i16);
-    let on_bridge = foot.on_bridge();
+    let on_bridge = status.on_bridge();
     let destination = select_neighbor(seed, start, |candidate, direction| {
         let cells = NativeCellQuery::canonical(terrain);
         // Preserve the retained Cell identity across the height-aware
@@ -197,7 +198,7 @@ pub(super) fn foot_scatter_neighbor(
             object_placement_scope_depth,
             occupancy,
             raw_occupation,
-            entities,
+            entities, slave_managers,
             interner,
             terrain_objects,
             session,

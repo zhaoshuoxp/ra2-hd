@@ -124,6 +124,8 @@ impl SoundState {
         let row = |row: Option<usize>| Value::Int(row.map_or(-1, |row| row as i32));
         let controls = SoundControl::ALL.map(|control| {
             let node = match control {
+                SoundControl::Button(SoundButton::Play) => NodeSpec::new(NodeKind::Button)
+                    .with(Prop::Enabled, Value::Bool(selected.is_some())),
                 SoundControl::Button(_) => NodeSpec::new(NodeKind::Button),
                 SoundControl::Slider(slider) => trackbar(slider, positions, true),
                 // The proc toggles the box on the press of its icon.
@@ -218,13 +220,13 @@ fn slider_label(index: usize) -> NodeSpec {
 }
 
 /// The horizontal volume row for online options.
-pub(crate) fn launcher_volume_rects(slider: SoundSlider) -> (RectPx, RectPx) {
+pub fn launcher_volume_rects(slider: SoundSlider) -> (RectPx, RectPx) {
     let x = 124 + slider as i32 * 154;
     (RectPx::new(x, 482, 129, 17), RectPx::new(x, 503, 129, 22))
 }
 
 /// Slider `slider` at `positions`, range 0..10 with its value plaque.
-pub(crate) fn trackbar(slider: SoundSlider, positions: [u8; 3], enabled: bool) -> NodeSpec {
+pub fn trackbar(slider: SoundSlider, positions: [u8; 3], enabled: bool) -> NodeSpec {
     let index = slider as usize;
     NodeSpec::new(NodeKind::Trackbar)
         .id(SHELL_SOUND_SLIDERS[index].into())
@@ -260,7 +262,7 @@ pub const SHELL_SOUND_LABEL_KEYS: [&str; 3] =
 pub const SHELL_SOUND_SLIDERS: [u16; 3] = [0x052F, 0x0532, 0x0536];
 /// The captions are statics with no control id (`0xFFFF`); these stand for
 /// them in the page's tree.
-pub(crate) const SHELL_SOUND_LABELS: [u16; 3] = [0x7E50, 0x7E51, 0x7E52];
+pub const SHELL_SOUND_LABELS: [u16; 3] = [0x7E50, 0x7E51, 0x7E52];
 
 /// The open `0xD6`'s widgets: Back, then each slider (range 0..10, the plaque
 /// on) at `positions` under its right-aligned caption. `0x6B6300`'s init
@@ -527,6 +529,17 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn play_is_disabled_when_there_are_no_available_themes() {
+        let state = SoundState::new([5; 3], Vec::new(), -1);
+        assert_eq!(state.selected_theme(), None);
+        let play = SoundControl::Button(SoundButton::Play).id();
+        assert_eq!(
+            super::super::page::get(state.ui.gui(), state.root().unwrap(), play, Prop::Enabled),
+            Some(&Value::Bool(false))
+        );
+    }
+
     #[test]
     fn song_selection_keeps_catalog_identity_and_changed_slider_notification() {
         let rows = vec![

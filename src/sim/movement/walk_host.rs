@@ -26,7 +26,7 @@ use crate::sim::pathfinding::zone_map::ZoneGrid;
 use crate::sim::power_system::PowerStates;
 use crate::sim::rng::SimRng;
 use crate::sim::scenario_session::ScenarioSession;
-use crate::sim::team_script_vm::TeamScriptVm;
+use crate::sim::teams::TeamRoster;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::trigger_runtime::TriggerRuntime;
 use crate::sim::vision::FogState;
@@ -69,7 +69,7 @@ impl Simulation {
             &self.house_alliances,
             &mut self.lifecycle_test_events,
             &mut self.sound_events,
-            &self.team_script_vm,
+            &*self.team_script_vm,
             &self.houses,
             self.map.zone_grid.as_ref(),
             &self.map.path_grid,
@@ -102,7 +102,7 @@ pub(crate) fn finish_walk_navigation(
     alliances: &HouseAlliances,
     lifecycle_test_events: &mut LifecycleTestEvents,
     sounds: &mut FrameChannel<SimSoundEvent>,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     zone_grid: Option<&ZoneGrid>,
     path_grid_slot: &Option<std::sync::Arc<PathGrid>>,
@@ -115,10 +115,10 @@ pub(crate) fn finish_walk_navigation(
     id: u64,
     rules: &RuleSet,
 ) -> Result<(), String> {
-    let Some(actor) = substrate.entities.get(id) else {
+    let Some((actor, status)) = substrate.entities.get_with_status(id) else {
         return Ok(());
     };
-    if !actor.lifecycle.object_alive() || actor.lifecycle.in_limbo() || actor.is_falling_down() {
+    if !status.is_object_alive() || status.in_limbo() || actor.is_falling_down() {
         return Ok(());
     }
     let Some(loco) = actor.locomotor.as_ref().filter(|l| {
@@ -262,7 +262,7 @@ pub(crate) fn run_walk_boundary(
     );
     //75C12E: SetLocation (vt+0x1B4).
     ground_pose::foot_set_location(&mut substrate.entities, id, coord, rules, interner);
-    let Some(e) = substrate.entities.get_mut(id) else {
+    let Some((e, status)) = substrate.entities.get_mut_with_status(id) else {
         return;
     };
     let cell = (e.position.rx(), e.position.ry());
@@ -274,10 +274,14 @@ pub(crate) fn run_walk_boundary(
         resolved_terrain.as_ref(),
         old_cell,
         cell,
-        e.on_bridge.get(),
+        status.on_bridge(),
     );
-    super::movement_bridge::apply_bridge_layer_state(&mut e.locomotor, &mut e.on_bridge, update);
-    let on_bridge = e.on_bridge();
+    super::movement_bridge::apply_bridge_layer_state(
+        &mut e.locomotor,
+        status.on_bridge_mut(),
+        update,
+    );
+    let on_bridge = status.on_bridge();
     e.position.set_height(
         on_bridge,
         0,
@@ -367,7 +371,7 @@ impl Simulation {
             rules,
             &self.interner,
         );
-        let Some(e) = self.substrate.entities.get_mut(id) else {
+        let Some((e, status)) = self.substrate.entities.get_mut_with_status(id) else {
             return Ok(false);
         };
         e.navigation
@@ -375,7 +379,7 @@ impl Simulation {
             .rebase((e.position.rx() as i16, e.position.ry() as i16));
         //Infantry+1CC=5F5FA0; marked is already false, so the SetHeight0
         //receiver samples current ground+OnBridge without nested Mark calls.
-        let on_bridge = e.on_bridge();
+        let on_bridge = status.on_bridge();
         e.position.set_height(
             on_bridge,
             0,
@@ -429,9 +433,7 @@ impl Simulation {
         // Mech 5B12A1..5B136C enables Unit raw occupation and settles
         // navigation before Per_Cell_Process. Walk settles after the callback.
         if mech {
-            if let Some(actor) = self.substrate.entities.get_mut(id) {
-                actor.foot_occupation_enabled.resume();
-            }
+            self.substrate.entities.resume_foot_occupation(id);
             let finished = finish_walk_navigation(
                 self.playfield_bounds(),
                 self.playfield_size_height(),
@@ -446,7 +448,7 @@ impl Simulation {
                 &self.house_alliances,
                 &mut self.lifecycle_test_events,
                 &mut self.sound_events,
-                &self.team_script_vm,
+                &*self.team_script_vm,
                 &self.houses,
                 self.map.zone_grid.as_ref(),
                 &self.map.path_grid,
@@ -503,7 +505,7 @@ impl Simulation {
                 &self.house_alliances,
                 &mut self.lifecycle_test_events,
                 &mut self.sound_events,
-                &self.team_script_vm,
+                &*self.team_script_vm,
                 &self.houses,
                 self.map.zone_grid.as_ref(),
                 &self.map.path_grid,

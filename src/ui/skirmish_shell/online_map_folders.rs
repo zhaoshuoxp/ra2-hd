@@ -7,24 +7,38 @@ use std::sync::Arc;
 use crate::map::skirmish_scenarios::{SkirmishScenarioRecord, SkirmishScenarioSource};
 
 #[derive(Debug, Default, Clone)]
-pub(crate) struct OnlineMapFolders {
+pub struct OnlineMapFolders {
+    dimensions: Arc<HashMap<String, [u16; 2]>>,
     memberships: Arc<HashMap<String, Vec<String>>>,
     /// Actual scenario filename to the library SHA matched on disk.
     installed: Arc<HashMap<String, String>>,
 }
 
 impl OnlineMapFolders {
-    pub(crate) fn has_categories(&self) -> bool {
+    pub fn has_categories(&self) -> bool {
         !self.memberships.is_empty()
     }
 
-    pub(crate) fn includes(&self, record: &SkirmishScenarioRecord, category: Option<&str>) -> bool {
-        let sha = match &record.source {
-            SkirmishScenarioSource::Online(sha) => sha,
-            _ => match self.installed.get(&record.file_name) {
-                Some(sha) => sha,
-                None => return false,
-            },
+    pub fn digest<'a>(&'a self, record: &'a SkirmishScenarioRecord) -> Option<&'a str> {
+        match &record.source {
+            SkirmishScenarioSource::Online(sha) => Some(sha),
+            _ => self.installed.get(&record.file_name).map(String::as_str),
+        }
+    }
+
+    pub fn dimensions(&self, record: &SkirmishScenarioRecord) -> Option<[u16; 2]> {
+        record
+            .dimensions
+            .or_else(|| self.dimensions.get(self.digest(record)?).copied())
+    }
+
+    pub fn set_dimensions(&mut self, dimensions: HashMap<String, [u16; 2]>) {
+        self.dimensions = Arc::new(dimensions);
+    }
+
+    pub fn includes(&self, record: &SkirmishScenarioRecord, category: Option<&str>) -> bool {
+        let Some(sha) = self.digest(record) else {
+            return false;
         };
         category.is_none_or(|id| {
             self.memberships
@@ -33,20 +47,20 @@ impl OnlineMapFolders {
         })
     }
 
-    pub(crate) fn set_memberships(&mut self, memberships: HashMap<String, Vec<String>>) {
+    pub fn set_memberships(&mut self, memberships: HashMap<String, Vec<String>>) {
         self.memberships = Arc::new(memberships);
     }
 
-    pub(crate) fn reset_installed(&mut self) {
+    pub fn reset_installed(&mut self) {
         self.installed = Arc::default();
     }
 
-    pub(crate) fn record_installed(&mut self, file_name: &str, digest: &str) {
+    pub fn record_installed(&mut self, file_name: &str, digest: &str) {
         Arc::make_mut(&mut self.installed).insert(file_name.to_owned(), digest.to_owned());
     }
 
     #[cfg(test)]
-    pub(crate) fn from_memberships(memberships: HashMap<String, Vec<String>>) -> Self {
+    pub fn from_memberships(memberships: HashMap<String, Vec<String>>) -> Self {
         Self {
             memberships: Arc::new(memberships),
             ..Self::default()

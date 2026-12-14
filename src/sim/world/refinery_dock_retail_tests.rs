@@ -124,29 +124,12 @@ fn retail_riparius_and_vinifera_pay_on_separate_unload_gates() {
                 &rules,
                 Some(&overlays),
                 miner,
+                &crate::sim::world::gated::DebugTools::default(),
             ));
         }
     }
-    assert_eq!(
-        sim.substrate
-            .entities
-            .get(miner)
-            .unwrap()
-            .miner()
-            .unwrap()
-            .cargo()
-            .len(),
-        10
-    );
-    let source_cargo = sim
-        .substrate
-        .entities
-        .get(miner)
-        .unwrap()
-        .miner()
-        .unwrap()
-        .cargo()
-        .to_vec();
+    assert_eq!(sim.miner(miner).unwrap().cargo().len(), 10);
+    let source_cargo = sim.miner(miner).unwrap().cargo().to_vec();
     let saved = crate::sim::snapshot::GameSnapshot::save(&sim, 0, 0, "mixed native cargo", 0);
     let mut restored = crate::sim::snapshot::GameSnapshot::load(&saved)
         .unwrap()
@@ -180,13 +163,7 @@ fn retail_riparius_and_vinifera_pay_on_separate_unload_gates() {
         .unwrap();
     sim = restored;
     assert_eq!(
-        sim.substrate
-            .entities
-            .get(miner)
-            .unwrap()
-            .miner()
-            .unwrap()
-            .cargo(),
+        sim.miner(miner).unwrap().cargo(),
         source_cargo,
         "mixed hold survives save/load"
     );
@@ -195,12 +172,15 @@ fn retail_riparius_and_vinifera_pay_on_separate_unload_gates() {
     sim.substrate
         .mission_assign_exact(miner, MissionId::from_known(MissionType::Unload), now)
         .unwrap();
-    let entity = sim.substrate.entities.get_mut(miner).unwrap();
+    *sim.substrate
+        .entities
+        .body_facing_mut_for_test(miner)
+        .unwrap() = crate::sim::movement::FacingClass::new(0x4000, 5);
+    let (entity, mission) = sim.substrate.entities.get_mut_with_mission(miner).unwrap();
     entity.position.set_rx_for_test(9);
     entity.position.set_ry_for_test(10);
-    entity.body_facing = crate::sim::movement::FacingClass::new(0x4000, 5);
     entity.seldom.radio_contacts.set_slot(0, refinery);
-    entity.mission.set_handler_state(3);
+    mission.set_handler_state(3);
     sim.substrate
         .update_miner(miner, |record| record.set_unload_active_for_test(true));
     sim.substrate
@@ -211,17 +191,16 @@ fn retail_riparius_and_vinifera_pay_on_separate_unload_gates() {
         .radio_contacts
         .set_slot(0, miner);
     for (credits, remaining, score) in [(125, 5, 25), (250, 0, 50)] {
-        sim.substrate
-            .entities
-            .get_mut(miner)
-            .unwrap()
-            .install_native_stage_fixture(crate::sim::stage::StageClass::from_native_fixture(
+        sim.substrate.entities.install_native_stage_fixture(
+            miner,
+            crate::sim::stage::StageClass::from_native_fixture(
                 i32::from(rules.general.harvester_dump_frames),
                 0,
                 crate::sim::timer::CdTimer::from_raw(-1, 0),
                 1,
                 1,
-            ));
+            ),
+        );
         crate::sim::miner::mission_unload(
             &mut sim,
             &rules,
@@ -237,23 +216,9 @@ fn retail_riparius_and_vinifera_pay_on_separate_unload_gates() {
         if !rules.ares() {
             assert_eq!(sim.houses[&owner].economy().score(), score);
         }
-        assert_eq!(
-            sim.substrate
-                .entities
-                .get(miner)
-                .unwrap()
-                .miner()
-                .unwrap()
-                .cargo()
-                .len(),
-            remaining
-        );
+        assert_eq!(sim.miner(miner).unwrap().cargo().len(), remaining);
         assert!(
-            sim.substrate
-                .entities
-                .get(miner)
-                .unwrap()
-                .miner()
+            sim.miner(miner)
                 .unwrap()
                 .cargo()
                 .iter()

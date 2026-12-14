@@ -5,7 +5,7 @@
 use super::HotkeyCommand;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct CommandMetadata {
+pub struct CommandMetadata {
     pub command: HotkeyCommand,
     pub ini_name: &'static str,
     pub name_key: &'static str,
@@ -28,7 +28,7 @@ macro_rules! command {
     };
 }
 
-pub(crate) fn registered_commands() -> &'static [CommandMetadata] {
+pub fn registered_commands() -> &'static [CommandMetadata] {
     use std::sync::OnceLock;
     static ALL: OnceLock<Vec<CommandMetadata>> = OnceLock::new();
     ALL.get_or_init(|| {
@@ -45,7 +45,6 @@ pub(crate) fn registered_commands() -> &'static [CommandMetadata] {
         all.extend_from_slice(&VERA_COMMANDS);
         // RA2 HD fork: the offline trainer's commands (topic 29).
         all.extend(super::ra2hd_trainer::commands());
-        #[cfg(feature = "phobos")]
         all.extend_from_slice(&PHOBOS_COMMANDS);
         all
     })
@@ -53,8 +52,8 @@ pub(crate) fn registered_commands() -> &'static [CommandMetadata] {
 
 /// Original gamemd registration only; the keyboard-page fixture compares it
 /// row for row, so VeraX's own commands stay outside it.
-#[cfg(test)]
-pub(crate) fn retail_commands() -> &'static [CommandMetadata] {
+#[cfg(any(test, feature = "test-support"))]
+pub fn retail_commands() -> &'static [CommandMetadata] {
     &RETAIL_COMMANDS
 }
 
@@ -67,7 +66,7 @@ pub(crate) fn retail_commands() -> &'static [CommandMetadata] {
 /// commands. Its name, like the camera commands' names and descriptions, is a
 /// `VERA:` label: the page reads it from VERA's language files, not the CSF
 /// (`app::input::keyboard::open`).
-pub(crate) const VERA_CATEGORY_KEY: &str = "VERA:HotkeyCategory";
+pub const VERA_CATEGORY_KEY: &str = "VERA:HotkeyCategory";
 
 /// Optional bindings: ordinary arrow fallback and retail W/A/S/D bindings
 /// remain unchanged until the player assigns a camera command in Keyboard.
@@ -111,7 +110,7 @@ const CAMERA_COMMANDS: [CommandMetadata; 4] = [
 /// (`hotkeys::VERA_DEFAULT_KEYS`). Each name is the Options page's label for
 /// the same setting, but Thread Stats', Ferry's, Relation Colours' and the two
 /// Formation commands', which have none; each category literal is [`VERA_CATEGORY_KEY`].
-const SHORTCUT_COMMANDS: [CommandMetadata; 16] = [
+const SHORTCUT_COMMANDS: [CommandMetadata; 20] = [
     command!(
         HotkeyCommand::PerformanceStats,
         "PerformanceStats",
@@ -185,6 +184,14 @@ const SHORTCUT_COMMANDS: [CommandMetadata; 16] = [
         None
     ),
     command!(
+        HotkeyCommand::MoveTogether,
+        "MoveTogether",
+        "VERA:MoveTogether",
+        "VERA:HotkeyCategory",
+        "VERA:MoveTogetherDesc",
+        None
+    ),
+    command!(
         HotkeyCommand::Ferry,
         "Ferry",
         "VERA:Ferry",
@@ -209,6 +216,22 @@ const SHORTCUT_COMMANDS: [CommandMetadata; 16] = [
         None
     ),
     command!(
+        HotkeyCommand::AircraftTab,
+        "AircraftTab",
+        "VERA:AircraftTab",
+        "VERA:HotkeyCategory",
+        "VERA:AircraftTabDesc",
+        None
+    ),
+    command!(
+        HotkeyCommand::NavalTab,
+        "NavalTab",
+        "VERA:NavalTab",
+        "VERA:HotkeyCategory",
+        "VERA:NavalTabDesc",
+        None
+    ),
+    command!(
         HotkeyCommand::RelationColors,
         "RelationColors",
         "VERA:RelationColors",
@@ -230,6 +253,14 @@ const SHORTCUT_COMMANDS: [CommandMetadata; 16] = [
         "VERA:ConvenienceHelp",
         "VERA:HotkeyCategory",
         "VERA:ConvenienceHelpHelp",
+        None
+    ),
+    command!(
+        HotkeyCommand::CheatPanel,
+        "CheatPanel",
+        "VERA:CheatPanel",
+        "VERA:HotkeyCategory",
+        "VERA:CheatPanelDesc",
         None
     ),
     command!(
@@ -970,13 +1001,12 @@ const ARES_COMMANDS: [CommandMetadata; 2] = [
 ];
 
 /// Whether `command` is one of Ares' (`ARES_COMMANDS`).
-pub(crate) fn is_ares_command(command: HotkeyCommand) -> bool {
+pub fn is_ares_command(command: HotkeyCommand) -> bool {
     ARES_COMMANDS.iter().any(|row| row.command == command)
 }
 
 /// Phobos `FireTacticalSW1..10` and `Toggle Super Weapon Sidebar`.
 /// `FireTacticalSW.ini` reads the CSF keys `TXT_FIRE_TACTICAL_SW_XX[_DESC]`.
-#[cfg(feature = "phobos")]
 const PHOBOS_COMMANDS: [CommandMetadata; 11] = [
     command!(
         HotkeyCommand::FireTacticalSw(0),

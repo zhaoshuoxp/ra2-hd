@@ -38,12 +38,12 @@ use win as platform;
 static ENABLED: AtomicBool = AtomicBool::new(true);
 
 /// `[VERA] RA2HDMovies=`, as the movies that start next read it.
-pub(crate) fn set_enabled(on: bool) {
+pub fn set_enabled(on: bool) {
     ENABLED.store(on, Ordering::Relaxed);
 }
 
 /// The folder name next to the game program.
-pub(crate) const PACK_FOLDER: &str = "RA2HD-Movies";
+pub const PACK_FOLDER: &str = "RA2HD-Movies";
 
 /// One pack entry, as far as playback needs it.
 #[derive(Debug, Clone, PartialEq)]
@@ -156,11 +156,11 @@ struct Picture {
 
 /// A movie's HD picture: the decoder thread's pictures and the texture the
 /// one due is uploaded to.
-pub(crate) struct HdMovie {
+pub struct HdMovie {
     pictures: std::sync::mpsc::Receiver<Picture>,
     /// Drawn over the Bink frame's place (a radar clip) rather than in its
     /// texture's place.
-    pub(crate) overlay: bool,
+    pub overlay: bool,
     /// The next picture, received but not yet due.
     next: Option<Picture>,
     fps: f64,
@@ -193,7 +193,7 @@ impl HdMovie {
         not(any(target_os = "macos", target_os = "windows")),
         allow(unused_variables)
     )]
-    pub(crate) fn open(
+    pub fn open(
         gpu: &GpuContext,
         batch: &BatchRenderer,
         stem: &str,
@@ -310,14 +310,14 @@ impl HdMovie {
         })
     }
 
-    pub(crate) fn batch_texture(&self) -> &BatchTexture {
+    pub fn batch_texture(&self) -> &BatchTexture {
         &self.batch_texture
     }
 
     /// Upload the last picture due at `seconds` on the original's clock.
     /// A decoder that has not caught up leaves the picture it showed,
     /// unless `wait` (a shell capture pinning a frame) waits for it.
-    pub(crate) fn show(&mut self, gpu: &GpuContext, seconds: f64, wait: bool) {
+    pub fn show(&mut self, gpu: &GpuContext, seconds: f64, wait: bool) {
         // A quarter picture early still counts as due: presentation times
         // and the Bink clock round differently.
         let due = seconds + 0.25 / self.fps;
@@ -387,13 +387,13 @@ impl HdMovie {
 /// The time on the original's clock a Bink surface is at: the clock's
 /// running time, kept inside the shown Bink frame's period so the HD
 /// picture never runs ahead of or behind the retail frame.
-pub(crate) fn clock_seconds(shown_frame: usize, running: f64, fps: f64) -> f64 {
+pub fn clock_seconds(shown_frame: usize, running: f64, fps: f64) -> f64 {
     let start = shown_frame as f64 / fps;
     let end = (shown_frame + 1) as f64 / fps - 1e-6;
     running.clamp(start, end.max(start))
 }
 
-#[cfg(test)]
+#[cfg(all(test, tests_render_a_r))]
 mod tests {
     use super::*;
 

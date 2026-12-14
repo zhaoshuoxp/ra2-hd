@@ -12,7 +12,6 @@ use super::Simulation;
 use crate::sim::game_entity::GameEntity;
 use crate::sim::overlay_grid::OverlayCell;
 use crate::sim::parallel;
-use crate::sim::state_hasher::digests;
 use crate::util::state_hasher::{self, StateHasher};
 
 /// [`Simulation::state_hash_owners`]: each part's name and digest.
@@ -52,7 +51,7 @@ use crate::sim::superweapon::SuperWeapons;
 use crate::sim::superweapon::lightning_storm::LightningStorm;
 use crate::sim::superweapon::psychic_dominator::PsychicDominatorState;
 use crate::sim::superweapon::unit_delivery::UnitDeliveryState;
-use crate::sim::team_script_vm::TeamScriptVm;
+use crate::sim::teams::TeamRoster;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::vision::FogState;
 use crate::sim::voxel_anim::VoxelAnimStore;
@@ -134,14 +133,16 @@ impl Simulation {
             (
                 "entities",
                 digest(|h| {
-                    let entities: Vec<_> = self.substrate.entities.values().collect();
                     Self::hash_entities(
                         &entity_digests(
                             &self.substrate.entities,
+                            &self.substrate.slave_managers,
+                            &self.substrate.miners,
                             &self.bombs,
                             &self.session,
-                            &entities,
-                        ),
+                            None,
+                        )
+                        .0,
                         h,
                     )
                 }),
@@ -166,7 +167,7 @@ impl Simulation {
             (
                 "navigation_history",
                 digest(|h| {
-                    if let Some(zones) = &*self.map.zone_grid {
+                    if let Some(zones) = &self.map.zone_grid {
                         zones.fold_navigation_history(h);
                     }
                 }),
@@ -231,7 +232,7 @@ impl Simulation {
                     hash_playfield_authority(
                         self.playfield_bounds(),
                         self.playfield_size_height(),
-                        *self.playfield_revision,
+                        self.playfield_revision,
                         h,
                     )
                 }),
@@ -266,7 +267,7 @@ impl Simulation {
             (
                 "burrowing",
                 digest(|h| {
-                    if let Some(terrain) = &*self.map.resolved_terrain {
+                    if let Some(terrain) = &self.map.resolved_terrain {
                         terrain.hash_burrowing_permissions(h);
                     }
                 }),
@@ -310,12 +311,14 @@ impl Simulation {
             (
                 "shared_cell_dummy",
                 digest(|h| {
-                    let entities: Vec<_> = self.substrate.entities.values().collect();
                     let retained = cells_anchor_dummy(self.map.resolved_terrain.as_ref())
-                        || entities_target_dummy(self.map.resolved_terrain.as_ref(), &entities);
+                        || entities_target_dummy(
+                            self.map.resolved_terrain.as_ref(),
+                            &self.substrate.entities,
+                        );
                     hash_shared_cell_dummy(
                         &self.projectiles,
-                        &self.team_script_vm,
+                        &*self.team_script_vm,
                         self.map.resolved_terrain.as_ref(),
                         &self.map.shared_cell_dummy,
                         retained,
@@ -335,7 +338,7 @@ impl Simulation {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn hash_owner_diagnostics_for_test(&self) -> [(&'static str, u64); 17] {
+    pub fn hash_owner_diagnostics_for_test(&self) -> [(&'static str, u64); 17] {
         // Preserve the existing snapshot tests' owner selection, houses
         // through projectiles; the new production prefix additionally
         // includes clocks and Scenario RNG.
@@ -362,28 +365,57 @@ impl Simulation {
     /// folds the parts that come first. The fold order, and so the hash, does
     /// not change.
     fn fold_state(&self, hasher: &mut impl Hasher) {
-        let mut fog_digests = Vec::new();
-        parallel::alongside(
-            || fog_digests = self.fog_digests(),
-            || self.fold_before_fog(hasher),
-        );
-        let entities: Vec<_> = self.substrate.entities.values().collect();
+        // Start the large independent column walk before the serial prefix.
+        // The two folds below still feed the same hasher in the same order.
         let mut entity_digests = Vec::new();
         let mut cells_or_entities_retain_dummy = false;
         parallel::alongside(
             || {
-                entity_digests =
-                    self::entity_digests(
-                        &self.substrate.entities,
-                        &self.bombs,
-                        &self.session,
-                        &entities,
-                    );
-                cells_or_entities_retain_dummy =
-                    cells_anchor_dummy(self.map.resolved_terrain.as_ref())
-                        || entities_target_dummy(self.map.resolved_terrain.as_ref(), &entities);
+                #[cfg(feature = "unit-ai-split")]
+                let _g = crate::sim::world::hash_profile::Guard::new(
+                    crate::sim::world::hash_profile::ENTITY_DIGESTS,
+                );
+                let terrain = self.map.resolved_terrain.as_ref();
+                let anchored = cells_anchor_dummy(terrain);
+                let (digests, targeted) = self::entity_digests(
+                    &self.substrate.entities,
+                    &self.substrate.slave_managers,
+                    &self.substrate.miners,
+                    &self.bombs,
+                    &self.session,
+                    terrain.filter(|_| !anchored),
+                );
+                entity_digests = digests;
+                cells_or_entities_retain_dummy = anchored || targeted;
             },
             || {
+                let mut fog_digests = Vec::new();
+                parallel::alongside(
+                    || {
+                        #[cfg(feature = "unit-ai-split")]
+                        let _g = crate::sim::world::hash_profile::Guard::new(
+                            crate::sim::world::hash_profile::FOG_DIGESTS,
+                        );
+                        // Repairs can make the navigation history the longest
+                        // independent read. Publish the digest early and keep
+                        // its position in the world hash after the fog planes.
+                        if let Some(zones) = &self.map.zone_grid {
+                            zones.warm_navigation_history();
+                        }
+                        fog_digests = self.fog_digests();
+                    },
+                    || {
+                        #[cfg(feature = "unit-ai-split")]
+                        let _g = crate::sim::world::hash_profile::Guard::new(
+                            crate::sim::world::hash_profile::BEFORE_FOG,
+                        );
+                        self.fold_before_fog(hasher)
+                    },
+                );
+                #[cfg(feature = "unit-ai-split")]
+                let _g = crate::sim::world::hash_profile::Guard::new(
+                    crate::sim::world::hash_profile::FOG_THROUGH_PROJECTILES,
+                );
                 fold_fog_through_projectiles(
                     &self.interner,
                     &self.fog,
@@ -409,7 +441,7 @@ impl Simulation {
         );
         hash_shared_cell_dummy(
             &self.projectiles,
-            &self.team_script_vm,
+            &*self.team_script_vm,
             self.map.resolved_terrain.as_ref(),
             &self.map.shared_cell_dummy,
             cells_or_entities_retain_dummy,
@@ -457,7 +489,8 @@ impl Simulation {
         self.session.binary_frame().hash(hasher);
         self.planning.hash_state(hasher);
         hash_ion_blasts(&self.ion_blasts, hasher);
-        #[cfg(feature = "phobos")]
+        // The per-warhead creation-interval counters decide later detonations
+        // in every build; an untouched runtime contributes no bytes.
         self.warhead_anim_runtime.hash_state(hasher);
         // ScenarioClass's RNG; Main is a process global.
         self.scenario_rng.hash_state(hasher);
@@ -500,10 +533,14 @@ impl Simulation {
         }
         self.team_script_vm
             .hash_state(self.session.binary_frame() as i32, hasher);
+        if !self.auto_death_objects.is_empty() {
+            b"phobos-auto-death-objects-v1".hash(hasher);
+            self.auto_death_objects.ids().hash(hasher);
+        }
         hash_playfield_authority(
             self.playfield_bounds(),
             self.playfield_size_height(),
-            *self.playfield_revision,
+            self.playfield_revision,
             hasher,
         );
 
@@ -525,7 +562,7 @@ impl Simulation {
         }
         self.load_objects.hash_state(hasher);
         // Path searches waiting for the next frame's batch.
-        if let Some(batch) = &*self.path_batch {
+        if let Some(batch) = &self.path_batch {
             b"path-batch-v2".hash(hasher);
             batch.hash(hasher);
         }
@@ -536,7 +573,7 @@ impl Simulation {
             b"scan-batch-v1".hash(hasher);
         }
         // Whether turns draw from their own streams (`turn_streams`).
-        if *self.turn_streams {
+        if self.turn_streams {
             b"turn-streams-v1".hash(hasher);
         }
 
@@ -619,13 +656,12 @@ fn fold_fog_through_projectiles(
 pub(super) fn shared_cell_dummy_retained(
     entity_store: &EntityStore,
     projectiles: &ProjectileStore,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     terrain: Option<&ResolvedTerrainGrid>,
     shared_cell_dummy: &crate::map::resolved_terrain::SharedCellDummy,
 ) -> bool {
-    let entities: Vec<_> = entity_store.values().collect();
     cells_anchor_dummy(terrain)
-        || entities_target_dummy(terrain, &entities)
+        || entities_target_dummy(terrain, entity_store)
         || dummy_retained_beyond_cells_and_entities(
             projectiles,
             teams,
@@ -638,7 +674,7 @@ pub(super) fn shared_cell_dummy_retained(
 /// retains it.
 fn dummy_retained_beyond_cells_and_entities(
     projectiles: &ProjectileStore,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     resolved_terrain_grid: Option<&ResolvedTerrainGrid>,
     dummy: &crate::map::resolved_terrain::SharedCellDummy,
 ) -> bool {
@@ -654,7 +690,7 @@ fn dummy_retained_beyond_cells_and_entities(
 /// (`cells_or_entities_retain_dummy`), or a projectile retains it.
 fn hash_shared_cell_dummy(
     projectiles: &ProjectileStore,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     terrain: Option<&ResolvedTerrainGrid>,
     shared_cell_dummy: &crate::map::resolved_terrain::SharedCellDummy,
     cells_or_entities_retain_dummy: bool,
@@ -734,42 +770,54 @@ fn cells_anchor_dummy(resolved_terrain: Option<&ResolvedTerrainGrid>) -> bool {
 /// a cell the shared dummy stands for.
 fn entities_target_dummy(
     resolved_terrain: Option<&ResolvedTerrainGrid>,
-    entities: &[&GameEntity],
+    entity_store: &EntityStore,
 ) -> bool {
     resolved_terrain.is_some_and(|terrain| {
-        use crate::map::cell_index::NativeCellIdentity;
-        use crate::sim::combat::TargetKind;
-        use crate::sim::components::NavTargetRef;
-        let keeps_dummy =
-            |target: TargetKind| target.cell_identity(terrain) == Some(NativeCellIdentity::Dummy);
-        parallel::any_index(entities.len(), |index| {
-            let entity = entities[index];
-            if entity.seldom.patrol_post.cell() == Some(NativeCellIdentity::Dummy) {
-                return true;
-            }
-            [
-                entity.attack_target.target(),
-                entity.seldom.suspended_attack_target.target(),
-                entity.archive_target(),
-            ]
-            .into_iter()
-            .flatten()
-            .any(keeps_dummy)
-                || [
-                    entity.navigation.nav_com(),
-                    entity.navigation.nav_com_aux(),
-                    entity.navigation.suspended_nav_com(),
-                ]
-                .into_iter()
-                .flatten()
-                .chain(entity.navigation.nav_queue().iter().copied())
-                .chain(entity.navigation.nav_list().iter().copied())
-                .any(|target| match target {
-                    NavTargetRef::Cell { rx, ry } => keeps_dummy(TargetKind::Cell(rx, ry)),
-                    _ => false,
-                })
+        parallel::any_index(entity_store.slot_count(), |index| {
+            let Some(slot) = entity_store.live_slot(index) else {
+                return false;
+            };
+            slot.entity().is_some_and(|entity| {
+                entity_targets_dummy(terrain, entity, slot.attack_target().target())
+            })
         })
     })
+}
+
+fn entity_targets_dummy(
+    terrain: &ResolvedTerrainGrid,
+    entity: &GameEntity,
+    attack: Option<crate::sim::combat::TargetKind>,
+) -> bool {
+    use crate::map::cell_index::NativeCellIdentity;
+    use crate::sim::combat::TargetKind;
+    use crate::sim::components::NavTargetRef;
+    let keeps_dummy =
+        |target: TargetKind| target.cell_identity(terrain) == Some(NativeCellIdentity::Dummy);
+    if entity.seldom.patrol_post.cell() == Some(NativeCellIdentity::Dummy) {
+        return true;
+    }
+    [
+        attack,
+        entity.seldom.suspended_attack_target.target(),
+        entity.archive_target(),
+    ]
+    .into_iter()
+    .flatten()
+    .any(keeps_dummy)
+        || [
+            entity.navigation.nav_com(),
+            entity.navigation.nav_com_aux(),
+            entity.navigation.suspended_nav_com(),
+        ]
+        .into_iter()
+        .flatten()
+        .chain(entity.navigation.nav_queue().iter().copied())
+        .chain(entity.navigation.nav_list().iter().copied())
+        .any(|target| match target {
+            NavTargetRef::Cell { rx, ry } => keeps_dummy(TargetKind::Cell(rx, ry)),
+            _ => false,
+        })
 }
 
 /// Fold mutable MapClass LocalSize authority and its immutable Size-height
@@ -901,9 +949,16 @@ fn hash_projectiles(
             b"bullet-firer-scheme-v1".hash(hasher);
             house.index().hash(hasher);
         }
-        #[cfg(feature = "phobos")]
         if let Some(house) = projectile.phobos_firer_house() {
             b"phobos-bullet-firer-house-v1".hash(hasher);
+            house.index().hash(hasher);
+        }
+        // A simulated detonation's retained source house still decides a
+        // radiation site's `RadHasOwner` attribution after the source entity
+        // is gone, so it is future-relevant state even when no live projectile
+        // carries it.
+        if let Some(house) = projectile.payload().source_house() {
+            b"phobos-bullet-source-house-v1".hash(hasher);
             house.index().hash(hasher);
         }
         if let Some(sw_type) = projectile.ares_nuke_sw() {
@@ -1064,15 +1119,17 @@ fn hash_houses(session: &ScenarioSession, houses: &Houses, hasher: &mut impl Has
         (house.difficulty() as i32).hash(hasher);
         // VERA AI (docs/en/vera-ai.md): tagged only off Original AI, so a world
         // without it hashes as before.
-        if house.ai_profile() != crate::rules::vera_ai::AiProfile::Original {
-            b"house-vera-ai-v1".hash(hasher);
+        match house.ai_profile() {
+            crate::rules::vera_ai::AiProfile::Original => {}
+            crate::rules::vera_ai::AiProfile::Vera => b"house-vera-ai-v1".hash(hasher),
+            crate::rules::vera_ai::AiProfile::Adaptive => b"house-vera-adaptive-v1".hash(hasher),
         }
-        // Include the controller from launch, so a pre-commander replay
-        // with Brutal VERA seats is caught by the startup hash check.
+        // Include the controller from launch, so a pre-commander or pre-virtual-purifier
+        // replay with Brutal VERA seats is caught by the startup hash check.
         if let Some(commander) = house.vera_commander() {
             b"house-vera-commander-v1".hash(hasher);
             if house.commander_uses_player_rules(session.rule_policy()) {
-                b"vera-commander-player-rules-v1".hash(hasher);
+                b"vera-commander-player-rules-v2".hash(hasher);
             }
             commander.hash(hasher);
         }
@@ -1124,6 +1181,11 @@ fn hash_houses(session: &ScenarioSession, houses: &Houses, hasher: &mut impl Has
             score.hash(hasher);
         }
         house.enemy_house().hash(hasher);
+        if let Some(mode) = house.force_only_target_house_enemy_mode() {
+            b"house-phobos-force-only-target-enemy-v1".hash(hasher);
+            mode.hash(hasher);
+            house.force_only_target_house_enemy().hash(hasher);
+        }
         house.hash_scouted_houses(hasher);
 
         if let Some((rx, ry)) = house.base_center() {
@@ -1254,15 +1316,9 @@ fn hash_production(
     // `remaining_base_frames` no longer exists (it was a `BuildQueueItem` field);
     // the sidebar ETA derives it from `progress` at view time and it is
     // intentionally NOT hashed (the 18->19 shape change).
-    production.hash_primary_factories(hasher);
-    production.next_enqueue_order().hash(hasher);
-    hash_factory_registry(production, hasher); // P5b: the authoritative factory registry
-    // A Wasm module's in-match production rules (RFC 0001 0.3.0); none in
-    // stock play, which keeps its hash.
-    if !production.live_rules().is_empty() {
-        b"live-production-rules-v1".hash(hasher);
-        production.live_rules().hash(hasher);
-    }
+    // Authoritative production state: primary flags, enqueue stamp, factories
+    // in construction order, live production rules, and per-factory demands.
+    production.hash_state(hasher);
 
     // Live ore/gem identity and quantity are folded by `hash_overlay_grid`.
     ore_growth_config.hash_enabled(hasher);
@@ -1274,23 +1330,6 @@ fn hash_production(
         // The fallback ore overlay id: `None` unless terrain spawners were
         // seeded from a registry, which the pinned fixtures never did.
         None::<u8>.hash(hasher);
-    }
-}
-
-/// Hash the authoritative factory registry in the deterministic temporal sweep
-/// order (`iter_insertion_ordered`, by `insertion_seq` = front `enqueue_order`) —
-/// the SAME order `step_all` charges in, so the fold order is part of the hash
-/// contract. Explicit-field folding (NOT `#[derive(Hash)]`) so the Option
-/// presence tags fold distinctly, consistent with the rest of this file.
-fn hash_factory_registry(production: &ProductionState, hasher: &mut impl Hasher) {
-    for (holder, f) in production.factories().holders_insertion_ordered() {
-        // The building that holds a computer's factory (`BuildingClass+0x524`);
-        // a House's factory folds as earlier schemas did.
-        if let crate::sim::production::FactoryHolder::Building(building) = holder {
-            b"building-factory-v1".hash(hasher);
-            building.hash(hasher);
-        }
-        f.hash_state(hasher);
     }
 }
 
@@ -1418,6 +1457,10 @@ fn hash_radiation(radiation: &RadiationState, hasher: &mut impl Hasher) {
         ry.hash(hasher);
         level.to_bits().hash(hasher);
     }
+    // `iter_cells` is the rendered/damage total; the site attribution and the
+    // allocator's retired-ID position are separate future state.
+    radiation.hash_site_cells(hasher);
+    radiation.next_site_id().hash(hasher);
     for site in radiation.sites_in_update_order() {
         site.hash_into(hasher);
     }
@@ -1492,39 +1535,53 @@ fn hash_super_weapons(
     }
 }
 
-/// One digest per entity of `entities`, the stored entities in stable-ID
-/// order (the store iterates in that order, so no sort is needed),
-/// spread over threads in large worlds.
+/// Hash live rows directly in stable ID order. A hole contributes no word.
+/// The optional target check reads the same row while it is hot. No copy of
+/// the entity store or its hot columns crosses the worker boundary.
 fn entity_digests(
-    entity_store: &EntityStore,
+    store: &EntityStore,
+    slave_managers: &crate::sim::slave_manager::SlaveManagerStore,
+    miners: &crate::sim::miner::MinerStore,
     bombs: &crate::sim::bomb::BombList,
     session: &ScenarioSession,
-    entities: &[&GameEntity],
-) -> Vec<u64> {
+    check_dummy: Option<&ResolvedTerrainGrid>,
+) -> (Vec<u64>, bool) {
+    use std::sync::atomic::{AtomicBool, Ordering};
     let frame = session.binary_frame();
     let network = session.execution_topology().is_lockstep();
-    // The visits each sleeper is owed, beside the entities: the callers
-    // pass the whole store in its own order. A partial list looks each
-    // one up instead.
-    let store = entity_store;
-    let mut owed = store.owed_in_value_order();
-    if owed.len() != entities.len() {
-        owed = entities
-            .iter()
-            .map(|entity| store.owed_visits(entity.stable_id()))
-            .collect();
-    }
-    let entities: Vec<(&GameEntity, u32)> = entities.iter().copied().zip(owed).collect();
-    digests(
-        &entities,
-        entities.len() >= 4096,
-        |&(entity, owed), hasher| {
-            hash_entity_owed(entity, bombs, frame, owed, hasher);
-            if network {
-                entity.seldom.discovery.hash_network(hasher);
-            }
-        },
-    )
+    let retained = AtomicBool::new(false);
+    let digest = |index| {
+        let slot = store.live_slot(index)?;
+        let entity = slot.entity()?;
+        let hot = slot.hot();
+        let mut hasher = StateHasher::new();
+        hash_entity_owed(
+            entity,
+            hot,
+            slave_managers,
+            miners,
+            bombs,
+            frame,
+            slot.owed_visits(),
+            &mut hasher,
+        );
+        if network {
+            entity.seldom.discovery.hash_network(&mut hasher);
+        }
+        if let Some(terrain) = check_dummy
+            && !retained.load(Ordering::Relaxed)
+            && entity_targets_dummy(terrain, entity, slot.attack_target().target())
+        {
+            retained.store(true, Ordering::Relaxed);
+        }
+        Some(hasher.finish())
+    };
+    let hashes = if store.len() >= 4096 {
+        parallel::filter_map_indices(store.slot_count(), digest)
+    } else {
+        (0..store.slot_count()).filter_map(digest).collect()
+    };
+    (hashes, retained.into_inner())
 }
 
 impl Simulation {

@@ -45,8 +45,8 @@
 //! The delivered `Fire` has `projectile` 0; `AttackedBy` is raised once per
 //! launched bullet whose target is an object.
 
-use vera20k_wasm_ext::decide::ProjectileSpec;
-use vera20k_wasm_ext::triggers::EVENT_FIRE;
+use vera20k_wasm_ext_abi::decide::ProjectileSpec;
+use vera20k_wasm_ext_abi::triggers::EVENT_FIRE;
 
 use super::projectile_delivery::classify_projectile_type;
 use super::{FiredBullet, TargetKind};
@@ -319,7 +319,7 @@ fn planned_bullet(
         Some(LaunchSpeedProjectile {
             rot: kind.rot,
             floater: kind.floater,
-            gravity: kind.gravity(),
+            gravity: kind.gravity(rules.phobos()),
         }),
         rules.general.gravity,
         fireat_launch_distance(origin, aim, session.map_exceeds_original_size()),

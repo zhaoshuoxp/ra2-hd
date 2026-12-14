@@ -95,7 +95,7 @@ fn queued_retail_mtnk_ground_attack_reaches_exploding_rock() {
         &sim.local_commands,
         &sim.dispatch_reserved_slots,
         &mut sim.frame_command_admissions,
-        *sim.replaying_recorded_commands,
+        sim.replaying_recorded_commands,
         CommandEnvelope::new(
             owner,
             1,
@@ -157,9 +157,9 @@ fn queued_retail_mtnk_ground_attack_reaches_exploding_rock() {
             TargetKind::Cell(12, 12),
             true,
         ),
-        sim.entities().get(tank).unwrap().attack_target.target(),
+        sim.entities().attack_target(tank).unwrap().target(),
         sim.entities().get(tank).unwrap().barrel_facing,
-        sim.entities().get(tank).unwrap().turret_rotation_latch,
+        sim.entities().turret_rotation_latch(tank).unwrap(),
     );
     assert!(
         bullet,
@@ -207,8 +207,10 @@ fn retail_exploding_overlay_clears_only_identity_and_recurses_with_the_original_
     // Stock Super has CellSpread=0. Infantry placement481180 chooses a
     // subcell: AreaDamage4898A7/489A91 requires its exact Location, not the
     // nominal cell center, to admit this ordinary receiver.
+    let (target_entity, target_status) = sim.entities().get_with_status(target).unwrap();
     let location = crate::sim::movement::ground_pose::object_location(
-        sim.entities().get(target).unwrap(),
+        target_entity,
+        target_status.on_bridge(),
         sim.map.resolved_terrain.as_ref(),
     );
     let impact = ProjectileCoord::new(location.x, location.y, location.z);
@@ -247,7 +249,7 @@ fn retail_exploding_overlay_clears_only_identity_and_recurses_with_the_original_
     );
     assert_eq!(overlay.overlay_data, 7, "48A2F0 preserves the data byte");
     assert_eq!(
-        sim.entities().get(target).unwrap().health.current(),
+        sim.entities().health(target).unwrap().current(),
         0,
         "the recursive C4 actually kills the ordinary receiver"
     );
@@ -380,10 +382,10 @@ fn a_tire_bouncing_onto_an_ammo_crate_hits_without_a_warhead() {
             rules.overlay_registry(),
         )
         .unwrap();
-    let health = sim.entities().get(neighbour).unwrap().health.current();
+    let health = sim.entities().health(neighbour).unwrap().current();
     let tire = rules.voxel_anim_type_id_by_name("TIRE").unwrap();
     assert!(rules.voxel_anim_type(tire).warhead.is_none());
-    *sim.scenario_rng = crate::sim::rng::SimRng::new(2906);
+    sim.scenario_rng = crate::sim::rng::SimRng::new(2906);
     // Native constructor 7494EE..749824 launches at (6, 0, 32).
     // On visit 45 its 74A8A9 contact reaches the neighbouring crate's exact XY.
     emit_debris_voxel(
@@ -412,19 +414,19 @@ fn a_tire_bouncing_onto_an_ammo_crate_hits_without_a_warhead() {
         sim.visit_voxel_anim(piece, &rules, &mut FrameEffects::default())
             .unwrap();
     }
-    assert_eq!(sim.entities().get(ammo).unwrap().health.current(), 1);
+    assert_eq!(sim.entities().health(ammo).unwrap().current(), 1);
     sim.visit_voxel_anim(piece, &rules, &mut FrameEffects::default())
         .unwrap();
     // Ares' 74A884 hook skips a zero-damage contact altogether.
     let remaining = sim
         .entities()
-        .get(ammo)
-        .map_or(0, |object| object.health.current());
+        .health(ammo)
+        .map_or(0, |health| health.current());
     assert_eq!(remaining, i32::from(rules.ares()));
     let after_blast = sim
         .entities()
-        .get(neighbour)
-        .map_or(0, |object| object.health.current());
+        .health(neighbour)
+        .map_or(0, |health| health.current());
     assert_eq!(
         after_blast < health,
         !rules.ares(),
@@ -470,12 +472,13 @@ fn retail_voxel_contact_cap_survives_snapshot_and_piece_retirement() {
         .unwrap();
     sim.substrate
         .entities
-        .get_mut(victim)
+        .health_mut_for_test(victim)
         .unwrap()
-        .health
         .set(3);
+    let (victim_entity, victim_status) = sim.entities().get_with_status(victim).unwrap();
     let coord = crate::sim::movement::ground_pose::object_location(
-        sim.entities().get(victim).unwrap(),
+        victim_entity,
+        victim_status.on_bridge(),
         sim.resolved_terrain(),
     );
     let position = glam::IVec3::new(coord.x, coord.y, coord.z);
@@ -512,7 +515,7 @@ fn retail_voxel_contact_cap_survives_snapshot_and_piece_retirement() {
         &rules,
         &mut FrameEffects::default(),
     );
-    assert_eq!(sim.entities().get(victim).unwrap().health.current(), 0);
+    assert_eq!(sim.entities().health(victim).unwrap().current(), 0);
     assert_eq!(
         voxel_type_damage(&sim.voxel_type_damage, type_id, &rules),
         3
@@ -527,11 +530,11 @@ fn retail_voxel_contact_cap_survives_snapshot_and_piece_retirement() {
     assert!(sim.voxel_anims().is_empty());
     // Isolated snapshot continuation: the native full-load RNG reset remains
     // separate; restore the supplied pre-save cursor for this equality check.
-    let rng = (*sim.scenario_rng).clone();
+    let rng = sim.scenario_rng.clone();
     let expected_hash = sim.state_hash();
     let bytes = GameSnapshot::save(&sim, 0, 0, "shared Voxel damage", 0);
     let mut restored = GameSnapshot::load(&bytes).unwrap().sim;
-    *restored.scenario_rng = rng;
+    restored.scenario_rng = rng;
     restored.restore_after_snapshot_load().unwrap();
     rebuild_caches_after_load(
         &mut restored.interner,
@@ -542,7 +545,7 @@ fn retail_voxel_contact_cap_survives_snapshot_and_piece_retirement() {
         &mut restored.metallic_debris,
         &mut restored.terrain_speed_config,
         sim.resolved_terrain().unwrap().clone(),
-        (*sim.terrain_speed_config).clone(),
+        sim.terrain_speed_config.clone(),
         &rules,
     );
     resolve_type_handles(&mut restored.interner, &mut restored.rule_handles, &rules);

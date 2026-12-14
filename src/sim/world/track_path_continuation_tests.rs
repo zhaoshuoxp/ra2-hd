@@ -127,7 +127,7 @@ fn words(queue: &FootPathQueue) -> Vec<i32> {
 }
 
 fn compare(sim: &Simulation, id: u64, row: &Value, outcome: Option<FootPathOutcome>) {
-    let e = sim.substrate.entities.get(id).unwrap();
+    let (e, e_hot) = sim.substrate.entities.get_with_hot(id).unwrap();
     let state = &row["state"];
     let (destination, head, selector) = if row["input"]["family"] == "drive" {
         let d = e
@@ -173,8 +173,8 @@ fn compare(sim: &Simulation, id: u64, row: &Value, outcome: Option<FootPathOutco
                 p.blocked_timer().duration()
             ]),
         ),
-        ("mission", json!(e.mission.current().raw())),
-        ("queued", json!(e.mission.queued().raw())),
+        ("mission", json!(e_hot.mission().current().raw())),
+        ("queued", json!(e_hot.mission().queued().raw())),
     ];
     // A returned visit ends before head selection; a resumed one ran it, so
     // the head, selector and live path word are no longer the oracle's stop.
@@ -214,7 +214,7 @@ fn near_native_rows_stop_through_the_continuation_null_setter() {
         // 0x4D4044 Unit +0x500 = 0x4D55C0 (locomotor Stop), then the
         // 0x4D404A tail, which returns for a Chebyshev-1 target.
         sim.foot_stop_driver(id, &rules).unwrap();
-        sim.finish_find_path_failure(
+        sim.finish_find_path_failure_for_test(
             id,
             DriveCoord::cell(11, 10, 0),
             &rules,
@@ -293,14 +293,14 @@ fn teleporter_bound_for_its_refinery(
         &mut crate::sim::world::FrameEffects::default(),
     )
     .unwrap();
-    let e = sim.substrate.entities.get_mut(miner).unwrap();
+    let (e, body_facing) = sim.substrate.entities.get_mut_with_body_facing(miner).unwrap();
     assert_eq!(
         e.locomotor.as_ref().map(|loco| loco.active_kind()),
         Some(LocomotorKind::Drive)
     );
     e.seldom.radio_contacts.set_slot(0, refinery);
     // Facing the route's east words, so a clear step is taken in the call.
-    e.body_facing = FacingClass::with_rate_of(2 << 13, &e.body_facing);
+    *body_facing = FacingClass::with_rate_of(2 << 13, body_facing);
     sim.session.set_binary_frame_for_test(100);
     (sim, rules, registry, miner)
 }
@@ -355,14 +355,14 @@ fn process_drive(sim: &mut Simulation, miner: u64, rules: &RuleSet) -> Result<bo
 /// Drive destination.
 fn assert_stopped_for_enter(sim: &Simulation, miner: u64) {
     use crate::sim::movement::track_process::TrackFamily;
-    let e = sim.substrate.entities.get(miner).unwrap();
+    let (e, e_hot) = sim.substrate.entities.get_with_hot(miner).unwrap();
     assert_eq!(
-        e.mission.current(),
+        e_hot.mission().current(),
         MissionId::NONE,
         "the Teleporter arm ran"
     );
     assert_eq!(
-        e.mission.queued(),
+        e_hot.mission().queued(),
         MissionId::from_known(MissionType::Enter)
     );
     let loco = e.locomotor.as_ref().unwrap();
@@ -539,7 +539,11 @@ fn forced_track_end_requests_its_own_cell_in_the_same_process() {
     let e = sim.substrate.entities.get_mut(id).unwrap();
     e.navigation
         .set_path_replay_for_test(FootPathQueue::default());
-    e.mover_facts.set_drive_accelerates_for_test(false);
+    sim.substrate
+        .entities
+        .mover_facts_mut_for_test(id)
+        .unwrap()
+        .set_drive_accelerates_for_test(false);
     let head = DriveCoord {
         x: 10 * 256,
         y: 11 * 256,
@@ -659,8 +663,22 @@ fn after_active_rows_gate_the_same_call_continuation() {
             }
             (NavTargetRef::Object { id: target }, coord)
         });
-        let e = sim.substrate.entities.get_mut(id).unwrap();
-        e.lifecycle
+        if int(input, "unit_6d1", 0) != 0 {
+            let mut miner = crate::sim::miner::Miner::new(
+                crate::sim::miner::MinerKind::War,
+                &crate::sim::miner::MinerConfig::default(),
+                0,
+            );
+            miner.set_unload_active_for_test(true);
+            sim.substrate.install_miner_record(id, miner);
+        }
+        let (e, status) = sim
+            .substrate
+            .entities
+            .get_mut_with_status_for_test(id)
+            .unwrap();
+        status
+            .lifecycle_mut_for_test()
             .set_object_alive_for_test(int(input, "active_alive", 1) != 0);
         let selector = if input["active_retires"] == false {
             0
@@ -725,21 +743,13 @@ fn after_active_rows_gate_the_same_call_continuation() {
                 0,
                 None,
             ));
-        if int(input, "unit_6d1", 0) != 0 {
-            let mut miner = crate::sim::miner::Miner::new(
-                crate::sim::miner::MinerKind::War,
-                &crate::sim::miner::MinerConfig::default(),
-                0,
-            );
-            miner.set_unload_active_for_test(true);
-            e.install_miner(Box::new(miner));
-        }
         e.navigation
             .set_nav_com_for_test(navcom.map(|(target, _)| target));
         let aborted = int(input, "active_return", 0) & 0xFF != 0;
         let continued = !aborted
             && begin_track_end_continuation(
                 &mut sim.substrate.entities,
+            &sim.substrate.miners,
                 &mut sim.substrate.call_follow_ups,
                 &sim.substrate.voxel_anims,
                 &sim.interner,
@@ -798,9 +808,8 @@ fn drive_to_first_head(
     use crate::sim::movement::track_head::committed_track_head;
     sim.substrate
         .entities
-        .get_mut(id)
+        .body_facing_mut_for_test(id)
         .unwrap()
-        .body_facing
         .snap(0x4000, 0);
     order(sim, rules, id, (20, 10));
     for frame in 101..200 {
@@ -865,9 +874,8 @@ fn restore_mid_track_heads_for_the_restored_order_at_the_track_end() {
     order(&mut sim, &rules, id, (10, 16));
     sim.substrate
         .entities
-        .get_mut(id)
+        .attack_target_mut_for_test(id)
         .unwrap()
-        .attack_target
         .set_for_test(None);
     assert!(
         sim.mission_restore_represented(
@@ -925,9 +933,8 @@ fn queued_waypoint_arrival_returns_before_the_continuation() {
     let (mut sim, rules, registry, id) = unit(&json!({"family": "drive", "mission": 2}));
     sim.substrate
         .entities
-        .get_mut(id)
+        .body_facing_mut_for_test(id)
         .unwrap()
-        .body_facing
         .snap(0x4000, 0);
     order(&mut sim, &rules, id, (12, 10));
     sim.substrate

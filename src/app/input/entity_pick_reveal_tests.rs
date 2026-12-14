@@ -59,7 +59,7 @@ fn native_click_shroud_controls_match_cursor_and_both_object_pickers() {
                 .collect();
             sim.fog_mut_for_test()
                 .reveal_cells_for_owner(player, mapped);
-            let mut entity = GameEntity::new_at_frame_zero_for_test(
+            let (entity, mut hot) = GameEntity::new_at_frame_zero_for_test(
                 1,
                 20,
                 20,
@@ -73,19 +73,24 @@ fn native_click_shroud_controls_match_cursor_and_both_object_pickers() {
                 5,
                 false,
             );
-            entity.set_on_bridge(on_bridge);
-            entity.lifecycle.set_object_alive_for_test(true);
-            entity.lifecycle.set_in_limbo_for_test(false);
             assert!(!entity.seldom.discovery.discovered_by_current_house());
             let (sx, sy) =
                 crate::render::locomotor_visual::ground_screen_position(&entity.position);
-            sim.entities_mut_for_test().insert(entity);
+            let status = hot.status_mut_for_test();
+            status.set_on_bridge_for_test(on_bridge);
+            status
+                .lifecycle_mut_for_test()
+                .set_object_alive_for_test(true);
+            status.lifecycle_mut_for_test().set_in_limbo_for_test(false);
+            sim.entities_mut_for_test().insert_pair((entity, hot));
             sim.resubmit_entity_display_for_test(1);
             // Use the same retained Display owner as the production Click arm.
             // The bounded ScreenSelection list wrongly removes projected-only
             // foreign mobiles before the actual pointer picker can see them.
             let encounter_order =
-                crate::app::presentation::instances::tactical_entity_encounter_order(&sim, None);
+                crate::app::match_runtime::tactical_queries::tactical_entity_encounter_order(
+                    &sim, None,
+                );
             assert_eq!(encounter_order, [1]);
             let terrain = sim.resolved_terrain().unwrap();
 
@@ -114,16 +119,17 @@ fn native_click_shroud_controls_match_cursor_and_both_object_pickers() {
                 expected_cell
             );
             let expected = row["picked_target"].as_bool().unwrap().then_some(1);
-            let visible = crate::app::presentation::instances::cell_visibility_for_local_owner(
-                Some(player),
-                Some(sim.fog()),
-                20,
-                20,
-                false,
-                Some(terrain),
-            );
+            let visible =
+                crate::app::match_runtime::tactical_queries::cell_visibility_for_local_owner(
+                    Some(player),
+                    Some(sim.fog()),
+                    20,
+                    20,
+                    false,
+                    Some(terrain),
+                );
             assert_eq!(
-                visible == crate::app::presentation::instances::CellVisibilityState::Visible,
+                visible == crate::app::match_runtime::tactical_queries::CellVisibilityState::Visible,
                 !row["shrouded"].as_bool().unwrap(),
                 "{}",
                 row["name"]

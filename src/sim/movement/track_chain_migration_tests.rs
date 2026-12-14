@@ -57,9 +57,6 @@ fn chain_fixture(passive: bool) -> (Simulation, RuleSet, TrackInvocation) {
     let mut mover = GameEntity::test_default(MOVER, "MTNK", "Americans", 10, 10);
     mover.set_category_for_test(EntityCategory::Unit);
     mover.locomotor = Some(LocomotorState::for_test_kind(LocomotorKind::Drive));
-    mover.lifecycle.set_object_alive_for_test(true);
-    mover.lifecycle.set_in_limbo_for_test(false);
-    mover.lifecycle.set_cell_marked_for_test(true);
     assert!(
         mover
             .locomotor
@@ -88,9 +85,15 @@ fn chain_fixture(passive: bool) -> (Simulation, RuleSet, TrackInvocation) {
         .position
         .set_sub_y_for_test(SimFixed::from_num(xy[1] % 256));
     sim.substrate.entities.insert(mover);
-    *sim.interner = test_interner();
-    *sim.substrate.occupancy = OccupancyGrid::rebuild(&sim.substrate.entities);
-    *sim.map.path_grid = Some(std::sync::Arc::new(PathGrid::test_all_passable(24, 24)));
+    let status = sim.substrate.entities.status_mut_for_test(MOVER).unwrap();
+    status.lifecycle_mut_for_test().set_object_alive_for_test(true);
+    status.lifecycle_mut_for_test().set_in_limbo_for_test(false);
+    status
+        .lifecycle_mut_for_test()
+        .set_cell_marked_for_test(true);
+    sim.interner = test_interner();
+    sim.substrate.occupancy = OccupancyGrid::rebuild(&sim.substrate.entities);
+    sim.map.path_grid = Some(std::sync::Arc::new(PathGrid::test_all_passable(24, 24)));
     (
         sim,
         rules,
@@ -107,9 +110,6 @@ fn add_blocker(sim: &mut Simulation, moving: bool) {
     let mut blocker = GameEntity::test_default(2, "MTNK", "Americans", CANDIDATE.0, CANDIDATE.1);
     blocker.set_category_for_test(EntityCategory::Unit);
     blocker.locomotor = Some(LocomotorState::for_test_kind(LocomotorKind::Drive));
-    blocker.lifecycle.set_object_alive_for_test(true);
-    blocker.lifecycle.set_in_limbo_for_test(false);
-    blocker.lifecycle.set_cell_marked_for_test(true);
     if moving {
         // Unit Can_Enter_Cell's code2 body arm (0x73F86B) sees a NavCom and
         // retains Foot+6B6 while moving.
@@ -126,11 +126,16 @@ fn add_blocker(sim: &mut Simulation, moving: bool) {
                         .with_destination_for_test(Some(DriveCoord::cell(20, 9, 0)))
                 ))
         );
-        blocker.set_foot_occupation_enabled(true);
     }
     sim.substrate.entities.insert(blocker);
-    *sim.interner = test_interner();
-    *sim.substrate.occupancy = OccupancyGrid::rebuild(&sim.substrate.entities);
+    let status = sim.substrate.entities.status_mut_for_test(2).unwrap();
+    status.lifecycle_mut_for_test().set_object_alive_for_test(true);
+    status.lifecycle_mut_for_test().set_in_limbo_for_test(false);
+    status
+        .lifecycle_mut_for_test()
+        .set_cell_marked_for_test(true);
+    sim.interner = test_interner();
+    sim.substrate.occupancy = OccupancyGrid::rebuild(&sim.substrate.entities);
 }
 
 fn assert_old_chain_continues(sim: &Simulation) {
@@ -164,20 +169,23 @@ fn production_chain_code3_opens_gate_without_consuming_the_queue() {
         EntityCategory::Structure,
     );
     gate.building.building_gate = Some(BuildingGateRuntime::default());
-    gate.lifecycle.set_object_alive_for_test(true);
-    gate.lifecycle.set_in_limbo_for_test(false);
-    gate.lifecycle.set_cell_marked_for_test(true);
     sim.substrate.entities.insert(gate);
-    *sim.interner = test_interner();
-    *sim.substrate.occupancy = OccupancyGrid::rebuild(&sim.substrate.entities);
+    let status = sim.substrate.entities.status_mut_for_test(100).unwrap();
+    status.lifecycle_mut_for_test().set_object_alive_for_test(true);
+    status.lifecycle_mut_for_test().set_in_limbo_for_test(false);
+    status
+        .lifecycle_mut_for_test()
+        .set_cell_marked_for_test(true);
+    sim.interner = test_interner();
+    sim.substrate.occupancy = OccupancyGrid::rebuild(&sim.substrate.entities);
     let rng_before = sim.scenario_rng.logical_state();
     let mut per_cell = 0;
     sim.run_track_points_observed(invocation, 8, Some(&rules), None, &mut |_, _, event| {
         per_cell += usize::from(event == TrackWorldEvent::PerCell);
     });
-    let gate = sim.substrate.entities.get(100).unwrap();
-    assert_eq!(gate.mission.current().known(), Some(MissionType::Open));
-    assert_eq!(gate.mission.handler_state(), 0);
+    let gate_mission = sim.substrate.entities.mission(100).unwrap();
+    assert_eq!(gate_mission.current().known(), Some(MissionType::Open));
+    assert_eq!(gate_mission.handler_state(), 0);
     assert_old_chain_continues(&sim);
     assert_eq!(per_cell, 0);
     assert_eq!(sim.scenario_rng.logical_state(), rng_before);
@@ -193,12 +201,15 @@ fn production_chain_code6_scatters_the_head_cell_without_adopting_the_candidate(
     let mut on_head = GameEntity::test_default(3, "MTNK", "Americans", 10, 9);
     on_head.set_category_for_test(EntityCategory::Unit);
     on_head.locomotor = Some(LocomotorState::for_test_kind(LocomotorKind::Drive));
-    on_head.lifecycle.set_object_alive_for_test(true);
-    on_head.lifecycle.set_in_limbo_for_test(false);
-    on_head.lifecycle.set_cell_marked_for_test(true);
     sim.substrate.entities.insert(on_head);
-    *sim.interner = test_interner();
-    *sim.substrate.occupancy = OccupancyGrid::rebuild(&sim.substrate.entities);
+    let status = sim.substrate.entities.status_mut_for_test(3).unwrap();
+    status.lifecycle_mut_for_test().set_object_alive_for_test(true);
+    status.lifecycle_mut_for_test().set_in_limbo_for_test(false);
+    status
+        .lifecycle_mut_for_test()
+        .set_cell_marked_for_test(true);
+    sim.interner = test_interner();
+    sim.substrate.occupancy = OccupancyGrid::rebuild(&sim.substrate.entities);
     // The Unit receiver's Find_Nearby_Passable_Cell bounds its search by the
     // map Size.
     sim.set_playfield_bounds_for_test(Some(crate::sim::arena_fixture::OPEN_PLAYFIELD));
@@ -255,14 +266,14 @@ fn production_chain_clear_and_code2_share_admission_and_never_scatter_or_repath(
                 sim.object_placement_scope_depth(),
                 &sim.substrate.occupancy,
                 &sim.substrate.raw_cell_occupation,
-                &sim.substrate.entities,
+                &sim.substrate.entities, &sim.substrate.slave_managers,
                 &sim.interner,
                 &sim.terrain_objects,
                 &sim.session,
                 &sim.debug_tools,
                 &sim.fog,
                 &sim.house_alliances,
-                &sim.team_script_vm,
+                &*sim.team_script_vm,
                 &sim.houses,
                 sim.map.resolved_terrain.as_ref(),
                 sim.map.overlay_grid.as_ref(),
@@ -351,9 +362,8 @@ fn accepted_chain_per_cell_crush_finishes_lifecycle_in_list_order_before_continu
     let position = sim.substrate.entities.get(MOVER).unwrap().position;
     sim.substrate
         .entities
-        .get_mut(MOVER)
+        .mover_facts_mut_for_test(MOVER)
         .unwrap()
-        .mover_facts
         .set_regular_crusher_for_test(true);
     // Two victims prove the saved list successor survives removal of the first.
     for id in [20, 10] {
@@ -364,16 +374,24 @@ fn accepted_chain_per_cell_crush_finishes_lifecycle_in_list_order_before_continu
             EntityCategory::Infantry,
         );
         victim.set_is_voxel_for_test(false);
-        victim.set_sub_cell(Some(0));
+        victim.set_sub_cell_for_test(Some(0));
         victim.position = position;
         victim.seldom.crushable_facts.set_crushable_for_test(true);
-        victim.lifecycle.set_object_alive_for_test(true);
-        victim.lifecycle.set_in_limbo_for_test(false);
-        victim.lifecycle.set_cell_marked_for_test(true);
+        let victim_id = victim.stable_id();
         sim.substrate.entities.insert(victim);
+        let status = sim
+            .substrate
+            .entities
+            .status_mut_for_test(victim_id)
+            .unwrap();
+        status.lifecycle_mut_for_test().set_object_alive_for_test(true);
+        status.lifecycle_mut_for_test().set_in_limbo_for_test(false);
+        status
+            .lifecycle_mut_for_test()
+            .set_cell_marked_for_test(true);
     }
-    *sim.interner = test_interner();
-    *sim.substrate.occupancy = OccupancyGrid::rebuild(&sim.substrate.entities);
+    sim.interner = test_interner();
+    sim.substrate.occupancy = OccupancyGrid::rebuild(&sim.substrate.entities);
     let expected = sim
         .substrate
         .occupancy
@@ -389,14 +407,14 @@ fn accepted_chain_per_cell_crush_finishes_lifecycle_in_list_order_before_continu
         if event == TrackWorldEvent::PerCell {
             observed = true;
             for id in [20, 10] {
-                let victim = sim
+                let status = sim
                     .substrate
                     .entities
-                    .get(id)
+                    .status(id)
                     .expect("UnInit retains identity until drain");
-                assert!(!victim.lifecycle.object_alive());
-                assert!(!victim.lifecycle.cell_marked());
-                assert!(victim.lifecycle.in_limbo());
+                assert!(!status.is_object_alive());
+                assert!(!status.cell_marked());
+                assert!(status.in_limbo());
                 assert!(
                     !sim.substrate
                         .occupancy

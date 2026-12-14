@@ -74,8 +74,8 @@ fn test_rules_with_spread() -> RuleSet {
 fn test_weapon_fire_destroys_ore_in_spread() {
     let rules = test_rules_with_spread();
     let mut store = EntityStore::new();
-    store.insert(make_entity(1, "MTNK", 5, 5, 300));
-    store.insert(make_entity(2, "MTNK", 8, 5, 300));
+    insert_live(&mut store, make_entity(1, "MTNK", 5, 5, 300));
+    insert_live(&mut store, make_entity(2, "MTNK", 8, 5, 300));
     let mut interner = test_interner();
     install_entity_attack_target_for_test(&mut store, 1, 2);
 
@@ -154,8 +154,8 @@ fn build_minimal_sim_with_gawall(rx: u16, ry: u16) -> (Simulation, RuleSet, Over
     let mut grid = OverlayGrid::new(10, 10);
     // Place GAWALL (overlay_id=2). Initial frame = 0 (isolated, stage 0).
     grid.place_overlay(rx, ry, 2, 0);
-    *sim.map.overlay_grid = Some(grid);
-    *sim.map.resolved_terrain = Some(crate::sim::tiberium::test_support::flat_terrain(10, 10));
+    sim.map.overlay_grid = Some(grid);
+    sim.map.resolved_terrain = Some(crate::sim::tiberium::test_support::flat_terrain(10, 10));
 
     (sim, rules, registry)
 }
@@ -167,20 +167,24 @@ fn vehicle_on_overlay(rules: &RuleSet, veh_type: &str, overlay_id: u8) -> Simula
     let mut sim = Simulation::new();
     let mut grid = OverlayGrid::new(10, 10);
     grid.place_overlay(5, 5, overlay_id, 0);
-    *sim.map.overlay_grid = Some(grid);
-    *sim.map.resolved_terrain = Some(crate::sim::tiberium::test_support::flat_terrain(10, 10));
+    sim.map.overlay_grid = Some(grid);
+    sim.map.resolved_terrain = Some(crate::sim::tiberium::test_support::flat_terrain(10, 10));
     let owner_id = sim.interner.intern("Test");
     let obj = rules.object(veh_type).expect("veh object");
     let veh_type_id = sim.interner.intern(veh_type);
     let mut veh = GameEntity::test_default(2, veh_type, "Test", 5, 5);
     // PerCell belongs to an on-map live owner. The old global sweep also
     // inspected ctor-limbo fixtures; the canonical callback must not do so.
-    veh.lifecycle.set_in_limbo_for_test(false);
     veh.set_owner_for_test(owner_id);
     veh.set_type_ref_for_test(veh_type_id);
-    veh.mover_facts.set_regular_crusher_for_test(obj.crusher);
     veh.locomotor = Some(crate::sim::movement::locomotor::LocomotorState::from_object_type(obj, 0));
-    sim.substrate.entities.insert(veh);
+    let veh_id = veh.stable_id();
+    insert_live(&mut sim.substrate.entities, veh);
+    sim.substrate
+        .entities
+        .mover_facts_mut_for_test(veh_id)
+        .unwrap()
+        .set_regular_crusher_for_test(obj.crusher);
     sim.substrate.entities.rebuild_class_registries();
     sim
 }
@@ -299,9 +303,12 @@ fn crusher_driveover_destroys_wall_but_noncrusher_does_not() {
     let build = |veh_type: &str| -> Simulation {
         let mut sim = vehicle_on_overlay(&rules, veh_type, 2);
         let obj = rules.object(veh_type).expect("veh object");
-        let veh = sim.substrate.entities.get_mut(2).unwrap();
-        veh.mover_facts.set_omni_crusher_for_test(obj.omni_crusher);
-        veh.health = Health::new(300);
+        *sim.substrate.entities.health_mut_for_test(2).unwrap() = Health::new(300);
+        sim.substrate
+            .entities
+            .mover_facts_mut_for_test(2)
+            .unwrap()
+            .set_omni_crusher_for_test(obj.omni_crusher);
         sim
     };
 
@@ -341,8 +348,8 @@ fn crusher_driveover_destroys_wall_but_noncrusher_does_not() {
     assert!(
         sim.substrate
             .entities
-            .get(2)
-            .is_some_and(|e| e.health.current() == 300),
+            .health(2)
+            .is_some_and(|h| h.current() == 300),
         "crusher takes no damage from crushing the wall"
     );
     let walls_left = sim
@@ -501,6 +508,7 @@ fn crushable_fence_falls_to_any_crusher_and_plays_its_crush_sound() {
             .get(2)
             .unwrap()
             .rocking
+            .as_ref()
             .unwrap()
             .native_bits()[3],
         u32::from_str_radix(expected["output"]["velocity_bits"].as_str().unwrap(), 16).unwrap()
@@ -659,7 +667,10 @@ fn collapse_isolated_fences_rule_controls_tank_crush_and_aoe_destruction() {
             &mut crate::sim::world::FrameEffects::default(),
         )
         .unwrap();
-        assert_eq!(sim.map.overlay_grid.as_ref().unwrap().cell(5, 5).overlay_id, None);
+        assert_eq!(
+            sim.map.overlay_grid.as_ref().unwrap().cell(5, 5).overlay_id,
+            None
+        );
         assert_eq!(
             sim.map.overlay_grid.as_ref().unwrap().cell(6, 5).overlay_id,
             Some(cafncp),
@@ -681,10 +692,17 @@ fn collapse_isolated_fences_rule_controls_tank_crush_and_aoe_destruction() {
         .unwrap();
         let remaining = sim.map.overlay_grid.as_ref().unwrap().cell(7, 5);
         if collapse {
-            assert_eq!(remaining.overlay_id, None, "lone fence post should collapse by default");
+            assert_eq!(
+                remaining.overlay_id, None,
+                "lone fence post should collapse by default"
+            );
             assert_eq!(remaining.overlay_data, 0);
         } else {
-            assert_eq!(remaining.overlay_id, Some(cafncp), "CollapseIsolatedFences=no leaves lone fence post");
+            assert_eq!(
+                remaining.overlay_id,
+                Some(cafncp),
+                "CollapseIsolatedFences=no leaves lone fence post"
+            );
             assert_eq!(remaining.overlay_data, 0x00);
         }
 
@@ -716,7 +734,11 @@ fn collapse_isolated_fences_rule_controls_tank_crush_and_aoe_destruction() {
         );
         assert_eq!(grid.cell(5, 5).overlay_id, None);
         if collapse {
-            assert_eq!(grid.cell(6, 5).overlay_id, None, "AoE should collapse lone neighbor by default");
+            assert_eq!(
+                grid.cell(6, 5).overlay_id,
+                None,
+                "AoE should collapse lone neighbor by default"
+            );
         } else {
             assert_eq!(grid.cell(6, 5).overlay_id, Some(cafncp));
             assert_eq!(grid.cell(6, 5).overlay_data, 0x00);

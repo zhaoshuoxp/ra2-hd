@@ -29,11 +29,7 @@ fn fixture() -> (Simulation, RuleSet) {
     sim.session.set_binary_frame_for_test(10);
     let mut entity = GameEntity::test_default(1, "MTNK", "Americans", 10, 10);
     entity.set_category_for_test(EntityCategory::Unit);
-    entity.lifecycle.set_object_alive_for_test(true);
-    entity.lifecycle.set_in_limbo_for_test(false);
-    entity.lifecycle.set_cell_marked_for_test(true);
     entity.set_is_voxel_for_test(false);
-    entity.mover_facts.set_drive_accelerates_for_test(false);
     entity.locomotor = Some(LocomotorState::for_test_kind(LocomotorKind::Drive));
     assert!(
         entity
@@ -50,7 +46,7 @@ fn fixture() -> (Simulation, RuleSet) {
     );
     // The accepted head (10,9) was the route's last cell, so Foot+5E0 holds
     // no word beyond it: the committed head alone models the route.
-    *sim.interner = crate::sim::intern::test_interner();
+    sim.interner = crate::sim::intern::test_interner();
     // Drive ProcessMovement4B3673..368D stores the frame anchor and
     // duration. Active TrackProcess4B0F20 does not mutate that timer.
     entity
@@ -58,7 +54,16 @@ fn fixture() -> (Simulation, RuleSet) {
         .path_runtime_mut()
         .set_blocked_timer_for_test(crate::sim::timer::CdTimer::started(10, 9));
     sim.substrate.entities.insert(entity);
-    *sim.substrate.occupancy =
+    let status = sim.substrate.entities.status_mut_for_test(1).unwrap();
+    status.lifecycle_mut_for_test().set_object_alive_for_test(true);
+    status.lifecycle_mut_for_test().set_in_limbo_for_test(false);
+    status.lifecycle_mut_for_test().set_cell_marked_for_test(true);
+    sim.substrate
+        .entities
+        .mover_facts_mut_for_test(1)
+        .unwrap()
+        .set_drive_accelerates_for_test(false);
+    sim.substrate.occupancy =
         crate::sim::occupancy::OccupancyGrid::rebuild(&sim.substrate.entities);
     crate::sim::arena_fixture::supply_native_map(&mut sim);
     spatial_threat_after_unlimbo(
@@ -107,9 +112,15 @@ fn object_turn_resets_foot_idle_latch_only_on_native_live_continuation() {
             })
             .expect("original unchanged-liveness reset control");
         let (mut sim, _) = fixture();
-        let actor = sim.substrate.entities.get_mut(1).unwrap();
+        let (actor, status) = sim
+            .substrate
+            .entities
+            .get_mut_with_status_for_test(1)
+            .unwrap();
         actor.locomotor = None;
-        actor.lifecycle.set_object_alive_for_test(alive);
+        status
+            .lifecycle_mut_for_test()
+            .set_object_alive_for_test(alive);
         actor.mission_leaf.set_foot_idle_entry_latch(1);
         let rng = rng_state(&sim.scenario_rng, &sim.main_rng, &sim.mapgen_rng);
         sim.advance_live_object_turn(
@@ -179,7 +190,11 @@ fn terminal_sensor_receiver_finishes_before_shp_and_is_not_deferred_to_cell_chan
             progress
         ));
     };
-    entity.body_frame_counter.set_for_test(5);
+    sim.substrate
+        .entities
+        .body_frame_counter_mut_for_test(1)
+        .unwrap()
+        .set_for_test(5);
     sim.advance_live_object_turn(1, &rules, &mut techno_ai::ObjectAiCtx::default())
         .expect("fixture object turn must complete");
     let entity = sim.substrate.entities.get(1).unwrap();
@@ -188,11 +203,11 @@ fn terminal_sensor_receiver_finishes_before_shp_and_is_not_deferred_to_cell_chan
     assert!(entity.navigation.nav_com().is_none());
     assert!(crate::sim::movement::motion_query::is_moving(&entity) != Some(true));
     assert_eq!(
-        entity.body_frame_counter.get(),
+        sim.substrate.entities.body_frame_counter(1).unwrap().get(),
         5,
         "terminal retired movement before IdleRate=0 SHP admission"
     );
-    assert!(entity.foot_occupation_enabled());
+    assert!(sim.substrate.entities.foot_occupation_enabled(1));
     assert_eq!(
         sim.substrate.raw_cell_occupation.ground_bits(10, 10),
         0,
@@ -220,10 +235,10 @@ fn accepted_chain_runs_sensor_callback_and_consumes_more_paid_points_in_same_obj
             })
             .collect(),
     );
-    *sim.map.path_grid = Some(std::sync::Arc::new(
+    sim.map.path_grid = Some(std::sync::Arc::new(
         crate::sim::pathfinding::PathGrid::from_resolved_terrain(&terrain),
     ));
-    *sim.map.resolved_terrain = Some(terrain);
+    sim.map.resolved_terrain = Some(terrain);
     // The fixture inserts its unit already placed, so no Unlimbo stamped it.
     add_unit_sensors_at_current(
         &sim.substrate.occupancy,
@@ -240,8 +255,8 @@ fn accepted_chain_runs_sensor_callback_and_consumes_more_paid_points_in_same_obj
     );
     let selection = drive_track::select_drive_track(32, 64, false).unwrap();
     assert!(selection.entry_index > 0);
-    let entity = sim.substrate.entities.get_mut(1).unwrap();
-    entity.body_facing.snap(0x2000, 0);
+    let (entity, body_facing) = sim.substrate.entities.get_mut_with_body_facing(1).unwrap();
+    body_facing.snap(0x2000, 0);
     entity
         .navigation
         .set_path_replay_for_test(FootPathQueue::for_test(vec![2, 3], 0, Some((10, 10))));
@@ -463,8 +478,11 @@ fn terminal_arrival_resets_owner_speed_before_next_accelerating_move() {
         true,
         &mut crate::sim::world::FrameEffects::default(),
     ));
-    let entity = sim.substrate.entities.get_mut(1).unwrap();
-    entity.mover_facts.set_drive_accelerates_for_test(true);
+    sim.substrate
+        .entities
+        .mover_facts_mut_for_test(1)
+        .unwrap()
+        .set_drive_accelerates_for_test(true);
     // The first Process after the order requests the route from the grid.
     install_fixture_path_grid(&mut sim.map.path_grid, Some(&grid));
     sim.advance_live_object_turn(1, &rules, &mut techno_ai::ObjectAiCtx::default())
@@ -517,13 +535,7 @@ fn ship_fresh_claim_survives_next_object_visit_and_snapshot() {
         .head_to()
         .unwrap();
     let mark = ((head.x / 256) as u16, (head.y / 256) as u16);
-    assert!(
-        !sim.substrate
-            .entities
-            .get(1)
-            .unwrap()
-            .foot_occupation_enabled()
-    );
+    assert!(!sim.substrate.entities.foot_occupation_enabled(1));
     sim.advance_live_object_turn(1, &rules, &mut ctx())
         .expect("fixture object turn must complete");
     let bytes = GameSnapshot::save(&sim, 0, 0, "ship_head", 0);

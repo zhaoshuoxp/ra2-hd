@@ -21,29 +21,40 @@ use crate::sim::intern::InternedId;
 use crate::sim::production::{BuildQueueState, ProductionCategory, QueueItemView};
 use crate::ui::sidebar::cameo_order::CameoRequestState;
 
-pub(crate) const EVA_BUILDING: &str = "EVA_Building";
-pub(crate) const EVA_TRAINING: &str = "EVA_Training";
-pub(crate) const EVA_ON_HOLD: &str = "EVA_OnHold";
-pub(crate) const EVA_CANCELED: &str = "EVA_Canceled";
-pub(crate) const EVA_UNABLE_TO_COMPLY: &str = "EVA_UnableToComply";
+pub const EVA_BUILDING: &str = "EVA_Building";
+pub const EVA_TRAINING: &str = "EVA_Training";
+pub const EVA_ON_HOLD: &str = "EVA_OnHold";
+pub const EVA_CANCELED: &str = "EVA_Canceled";
+pub const EVA_UNABLE_TO_COMPLY: &str = "EVA_UnableToComply";
 /// gamemd's literal at `0x006AAF9D`; when the Rules were read the Ares way
 /// (`RuleSet::ares_form`), Ares plays the type's `EVA.SelectTarget` instead,
 /// whose constructor default is this name.
-pub(crate) const EVA_SELECT_TARGET: &str = "EVA_SelectTarget";
-pub(crate) const EVA_NEW_CONSTRUCTION_OPTIONS: &str = "EVA_NewConstructionOptions";
-pub(crate) const EVA_CANNOT_DEPLOY_HERE: &str = "EVA_CannotDeployHere";
+pub const EVA_SELECT_TARGET: &str = "EVA_SelectTarget";
+pub const EVA_NEW_CONSTRUCTION_OPTIONS: &str = "EVA_NewConstructionOptions";
+pub const EVA_CANNOT_DEPLOY_HERE: &str = "EVA_CannotDeployHere";
 
 /// A press on a build cameo: the left button, or the right one with Shift's
 /// state (modifier bit 0, read at `0x006AAD66`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CameoPress {
+pub enum CameoPress {
     Left,
     Right { shift: bool },
 }
 
+/// A mouse-wheel notch over a mobile unit build cameo (VERA convenience, not
+/// native gamemd behavior).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CameoWheel {
+    /// Scroll up: queue one more copy (or resume a held build).
+    Increment,
+    /// Scroll down: remove one queued copy, or cancel the active build when
+    /// none are waiting (all copies with Shift).
+    Decrement { shift: bool },
+}
+
 /// The event a cameo click queues.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CameoOrder {
+pub enum CameoOrder {
     /// PRODUCE (event 14): start, queue or resume a build of this type.
     Produce,
     /// SUSPEND (event 15): hold the category's running build.
@@ -58,7 +69,7 @@ pub(crate) enum CameoOrder {
 
 /// What one cameo click does on the clicking machine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) struct CameoClick {
+pub struct CameoClick {
     /// Select6AADC9..6AADF8 drops any active building placement before sound
     /// or event handling when this right-clicked cameo owns a factory.
     pub clear_building_placement: bool,
@@ -111,8 +122,8 @@ pub(crate) struct CameoClick {
 /// drop a placement with a non-NULL product (`0x006AADC9..0x006AADF8`),
 /// including another category's building. The queued-copy arm has no prefix. Source:
 /// tools/sidebar_oracle/cameo_order.md, ready-building histories.
-#[cfg(test)]
-pub(crate) fn cameo_click(
+#[cfg(any(test, feature = "test-support"))]
+pub fn cameo_click(
     queue: &[QueueItemView],
     category: ProductionCategory,
     type_id: Option<InternedId>,
@@ -136,7 +147,7 @@ pub(crate) fn cameo_click(
 /// [`cameo_click`] with VERA's `Building Production Queue` player option. When
 /// enabled, a busy structure strip accepts a left press instead of refusing it
 /// with `EVA_UnableToComply`; the sim owner appends the queued building.
-pub(crate) fn cameo_click_with_queue(
+pub fn cameo_click_with_queue(
     queue: &[QueueItemView],
     category: ProductionCategory,
     type_id: Option<InternedId>,
@@ -207,7 +218,7 @@ pub(crate) fn cameo_click_with_queue(
 ///
 /// Not native. The caller applies it only while the player's
 /// `[VERA] ShiftQueue=` option is on, so the default stays the ported click.
-pub(crate) fn shift_right_cancels_running(click: CameoClick, press: CameoPress) -> CameoClick {
+pub fn shift_right_cancels_running(click: CameoClick, press: CameoPress) -> CameoClick {
     if press == (CameoPress::Right { shift: true }) && click.order == Some(CameoOrder::Suspend) {
         CameoClick {
             eva: Some(EVA_CANCELED),
@@ -217,6 +228,71 @@ pub(crate) fn shift_right_cancels_running(click: CameoClick, press: CameoPress) 
         }
     } else {
         click
+    }
+}
+
+/// VERA's own mouse-wheel increment/decrement on a mobile unit cameo.
+///
+/// * Scroll up (`Increment`): resumes a paused build of this type, does nothing
+///   when finished or at build limit, and otherwise emits `PRODUCE` (speaking
+///   the start line only when the category is idle and no start request is
+///   already pending).
+/// * Scroll down (`Decrement`): removes one waiting copy of this type without
+///   holding or disturbing the active build; when no waiting copy remains and
+///   this type is the active build (or has a pending start request), abandons
+///   it directly (`EVA_Canceled`); when zero copies exist, does nothing.
+///   Holding Shift passes `all: true` to clear every queued copy (and the
+///   active build if owned by this cameo).
+///
+/// Not native: gamemd routes every wheel notch straight to `SidebarUp` /
+/// `SidebarDown`. Only mobile unit categories reach this decision; structure
+/// and superweapon cameos keep strip scrolling.
+pub fn cameo_wheel(
+    queue: &[QueueItemView],
+    category: ProductionCategory,
+    type_id: Option<InternedId>,
+    own: Option<BuildQueueState>,
+    request: Option<CameoRequestState>,
+    wheel: CameoWheel,
+    at_build_limit: bool,
+) -> CameoClick {
+    let in_category = || queue.iter().filter(|item| item.queue_category == category);
+    let order = |eva: Option<&'static str>, order: CameoOrder| CameoClick {
+        clear_building_placement: false,
+        sound: true,
+        eva,
+        order: Some(order),
+        then_abandon: None,
+    };
+    match wheel {
+        CameoWheel::Increment => match own {
+            Some(BuildQueueState::Done) => CameoClick::default(),
+            Some(BuildQueueState::Paused) => {
+                order(Some(start_line_for(category)), CameoOrder::Produce)
+            }
+            _ if at_build_limit => CameoClick::default(),
+            _ => {
+                let busy =
+                    in_category().next().is_some() || request == Some(CameoRequestState::Started);
+                order(
+                    (!busy).then(|| start_line_for(category)),
+                    CameoOrder::Produce,
+                )
+            }
+        },
+        CameoWheel::Decrement { shift } => {
+            let queued = in_category()
+                .any(|item| item.state == BuildQueueState::Queued && Some(item.type_id) == type_id);
+            if queued {
+                let eva = (shift && (own.is_some() || request == Some(CameoRequestState::Started)))
+                    .then_some(EVA_CANCELED);
+                order(eva, CameoOrder::Abandon { all: shift })
+            } else if own.is_some() || request == Some(CameoRequestState::Started) {
+                order(Some(EVA_CANCELED), CameoOrder::Abandon { all: shift })
+            } else {
+                CameoClick::default()
+            }
+        }
     }
 }
 
@@ -235,7 +311,7 @@ pub(crate) fn shift_right_cancels_running(click: CameoClick, press: CameoPress) 
 ///
 /// Not native: `SelectClass::Action @ 0x006AAD00` ignores modifiers on a left
 /// press. The caller applies it only while `[VERA] ShiftQueue=` is on.
-pub(crate) fn front_of_queue(
+pub fn front_of_queue(
     queue: &[QueueItemView],
     category: ProductionCategory,
     type_id: InternedId,
@@ -258,7 +334,7 @@ pub(crate) fn front_of_queue(
 }
 
 /// RTTI 7 (BuildingType): the structure and defense strips.
-pub(crate) fn is_structure_strip(category: ProductionCategory) -> bool {
+pub fn is_structure_strip(category: ProductionCategory) -> bool {
     matches!(
         category,
         ProductionCategory::Building | ProductionCategory::Defense
@@ -270,7 +346,7 @@ pub(crate) fn is_structure_strip(category: ProductionCategory) -> bool {
 /// (Shift + right, and VERA's Shift cancel on the Suspend arm) removes an
 /// unknown set of queue entries of that category; naming the clicked type
 /// would describe only part of what the voice announced.
-pub(crate) fn cancel_names_clicked_type(order: Option<CameoOrder>) -> bool {
+pub fn cancel_names_clicked_type(order: Option<CameoOrder>) -> bool {
     matches!(order, Some(CameoOrder::Abandon { all: false }))
 }
 
@@ -296,8 +372,8 @@ pub(crate) fn cancel_names_clicked_type(order: Option<CameoOrder>) -> bool {
 /// ordinary PRODUCE event, so `FactoryClass::StartProduction`'s own
 /// `[General] MaximumQueuedObjects=` check still refuses the extras, exactly as
 /// repeated fast clicks would.
-#[cfg(test)]
-pub(crate) fn shift_queue_repeat(
+#[cfg(any(test, feature = "test-support"))]
+pub fn shift_queue_repeat(
     category: ProductionCategory,
     own: Option<BuildQueueState>,
     shift: bool,
@@ -309,7 +385,7 @@ pub(crate) fn shift_queue_repeat(
 /// [`shift_queue_repeat`] with the Phobos building queue switch. A structure
 /// strip appends copies only when the queue is enabled; otherwise it keeps
 /// the native single PRODUCE.
-pub(crate) fn shift_queue_repeat_with_queue(
+pub fn shift_queue_repeat_with_queue(
     category: ProductionCategory,
     own: Option<BuildQueueState>,
     shift: bool,
@@ -327,7 +403,7 @@ pub(crate) fn shift_queue_repeat_with_queue(
 
 /// Copies of the PRODUCE event Ares 3.0 queues for a Shift press:
 /// `((modifier & 1) << 2) | 1`.
-pub(crate) const ARES_SHIFT_PRODUCE_COPIES: u32 = 5;
+pub const ARES_SHIFT_PRODUCE_COPIES: u32 = 5;
 
 /// How many PRODUCE events a left press on a build cameo queues, from the
 /// press's Shift state and the player's `[VERA] ShiftQueue=` options.
@@ -343,7 +419,7 @@ pub(crate) const ARES_SHIFT_PRODUCE_COPIES: u32 = 5;
 /// set. The resume of a held build (0x006AB4E8) and the placement arms are other
 /// events and keep their single copy, as in [`shift_queue_repeat_with_queue`].
 /// The player's own count, when the option is on, replaces Ares' five.
-pub(crate) fn produce_copies(
+pub fn produce_copies(
     category: ProductionCategory,
     own: Option<BuildQueueState>,
     shift: bool,
@@ -375,7 +451,7 @@ pub(crate) fn produce_copies(
 
 /// `0x006AB484..0x006AB498` / `0x006AB6A1..0x006AB6C9`: infantry trains,
 /// everything else builds.
-pub(crate) fn start_line_for(category: ProductionCategory) -> &'static str {
+pub fn start_line_for(category: ProductionCategory) -> &'static str {
     if category == ProductionCategory::Infantry {
         EVA_TRAINING
     } else {
@@ -383,7 +459,7 @@ pub(crate) fn start_line_for(category: ProductionCategory) -> &'static str {
     }
 }
 
-#[cfg(all(test, tests_app_input_d_z))]
+#[cfg(all(test, tests_app_leaf))]
 mod tests {
     use super::*;
     use crate::sim::intern::StringInterner;
@@ -432,6 +508,7 @@ mod tests {
         // Shift.
         let dog = interner.intern("DOG");
         let item = |type_id, state| QueueItemView {
+            source: crate::sim::production::QueueItemSource::House,
             type_id,
             display_name: String::new(),
             queue_category: ProductionCategory::Infantry,
@@ -571,6 +648,7 @@ mod tests {
         let running = interner.intern("GAPOWR");
         let clicked = interner.intern("GAPILL");
         let queue = [QueueItemView {
+            source: crate::sim::production::QueueItemSource::House,
             type_id: running,
             display_name: "GAPOWR".to_owned(),
             queue_category: ProductionCategory::Building,
@@ -645,6 +723,7 @@ mod tests {
             interner.intern("ENGINEER"),
         );
         let item = |type_id, state| QueueItemView {
+            source: crate::sim::production::QueueItemSource::House,
             type_id,
             display_name: String::new(),
             queue_category: ProductionCategory::Infantry,
@@ -677,6 +756,249 @@ mod tests {
             front_of_queue(&queue[..2], infantry, gi, 1, 5),
             None,
             "nothing to jump"
+        );
+    }
+
+    #[test]
+    fn cameo_wheel_increments_and_resumes_unit_production() {
+        let mut interner = StringInterner::new();
+        let gi = interner.intern("E1");
+        let tank = interner.intern("HTNK");
+        let item = |type_id, queue_category, state| QueueItemView {
+            source: crate::sim::production::QueueItemSource::House,
+            type_id,
+            display_name: String::new(),
+            queue_category,
+            state,
+            progress: 0,
+        };
+
+        // Idle infantry starts with EVA_Training; idle vehicle starts with EVA_Building.
+        let start_inf = cameo_wheel(
+            &[],
+            ProductionCategory::Infantry,
+            Some(gi),
+            None,
+            None,
+            CameoWheel::Increment,
+            false,
+        );
+        assert_eq!(start_inf.order, Some(CameoOrder::Produce));
+        assert_eq!(start_inf.eva, Some(EVA_TRAINING));
+        assert!(start_inf.sound);
+
+        let start_veh = cameo_wheel(
+            &[],
+            ProductionCategory::Vehicle,
+            Some(tank),
+            None,
+            None,
+            CameoWheel::Increment,
+            false,
+        );
+        assert_eq!(start_veh.order, Some(CameoOrder::Produce));
+        assert_eq!(start_veh.eva, Some(EVA_BUILDING));
+        assert!(start_veh.sound);
+
+        // Rapid second notch while start request is still pending suppresses EVA spam.
+        let pending = cameo_wheel(
+            &[],
+            ProductionCategory::Infantry,
+            Some(gi),
+            None,
+            Some(CameoRequestState::Started),
+            CameoWheel::Increment,
+            false,
+        );
+        assert_eq!(pending.order, Some(CameoOrder::Produce));
+        assert_eq!(pending.eva, None);
+        assert!(pending.sound);
+
+        // Busy category appends a copy without repeating EVA.
+        let busy_queue = [item(
+            gi,
+            ProductionCategory::Infantry,
+            BuildQueueState::Building,
+        )];
+        let append = cameo_wheel(
+            &busy_queue,
+            ProductionCategory::Infantry,
+            Some(gi),
+            Some(BuildQueueState::Building),
+            None,
+            CameoWheel::Increment,
+            false,
+        );
+        assert_eq!(append.order, Some(CameoOrder::Produce));
+        assert_eq!(append.eva, None);
+        assert!(append.sound);
+
+        // Paused build resumes even if at build limit, speaking its start line.
+        let resume = cameo_wheel(
+            &[item(
+                gi,
+                ProductionCategory::Infantry,
+                BuildQueueState::Paused,
+            )],
+            ProductionCategory::Infantry,
+            Some(gi),
+            Some(BuildQueueState::Paused),
+            None,
+            CameoWheel::Increment,
+            true,
+        );
+        assert_eq!(resume.order, Some(CameoOrder::Produce));
+        assert_eq!(resume.eva, Some(EVA_TRAINING));
+        assert!(resume.sound);
+
+        // At build limit or already Done is a silent no-op.
+        assert_eq!(
+            cameo_wheel(
+                &[],
+                ProductionCategory::Infantry,
+                Some(gi),
+                None,
+                None,
+                CameoWheel::Increment,
+                true,
+            ),
+            CameoClick::default()
+        );
+        assert_eq!(
+            cameo_wheel(
+                &[item(
+                    gi,
+                    ProductionCategory::Infantry,
+                    BuildQueueState::Done,
+                )],
+                ProductionCategory::Infantry,
+                Some(gi),
+                Some(BuildQueueState::Done),
+                None,
+                CameoWheel::Increment,
+                false,
+            ),
+            CameoClick::default()
+        );
+    }
+
+    #[test]
+    fn cameo_wheel_decrements_queued_copies_then_cancels_active_directly() {
+        let mut interner = StringInterner::new();
+        let gi = interner.intern("E1");
+        let dog = interner.intern("ADOG");
+        let item = |type_id, state| QueueItemView {
+            source: crate::sim::production::QueueItemSource::House,
+            type_id,
+            display_name: String::new(),
+            queue_category: ProductionCategory::Infantry,
+            state,
+            progress: 0,
+        };
+
+        // Active + queued copies: decrement removes one queued copy without EVA_Canceled or Hold.
+        let active_and_queued = [
+            item(gi, BuildQueueState::Building),
+            item(gi, BuildQueueState::Queued),
+        ];
+        let dec_queued = cameo_wheel(
+            &active_and_queued,
+            ProductionCategory::Infantry,
+            Some(gi),
+            Some(BuildQueueState::Building),
+            None,
+            CameoWheel::Decrement { shift: false },
+            false,
+        );
+        assert_eq!(dec_queued.order, Some(CameoOrder::Abandon { all: false }));
+        assert_eq!(dec_queued.eva, None);
+        assert!(dec_queued.sound);
+
+        // Shift + decrement when active + queued clears all copies and speaks EVA_Canceled.
+        let dec_all_active = cameo_wheel(
+            &active_and_queued,
+            ProductionCategory::Infantry,
+            Some(gi),
+            Some(BuildQueueState::Building),
+            None,
+            CameoWheel::Decrement { shift: true },
+            false,
+        );
+        assert_eq!(
+            dec_all_active.order,
+            Some(CameoOrder::Abandon { all: true })
+        );
+        assert_eq!(dec_all_active.eva, Some(EVA_CANCELED));
+        assert!(dec_all_active.sound);
+
+        // Queued behind another active type: plain or Shift decrement cancels queued copy(ies)
+        // silently without disturbing the active build of the other type.
+        let behind_dog = [
+            item(dog, BuildQueueState::Building),
+            item(gi, BuildQueueState::Queued),
+        ];
+        for shift in [false, true] {
+            let dec_behind = cameo_wheel(
+                &behind_dog,
+                ProductionCategory::Infantry,
+                Some(gi),
+                None,
+                None,
+                CameoWheel::Decrement { shift },
+                false,
+            );
+            assert_eq!(dec_behind.order, Some(CameoOrder::Abandon { all: shift }));
+            assert_eq!(dec_behind.eva, None);
+            assert!(dec_behind.sound);
+        }
+
+        // Only active build remaining (count 1 -> 0): abandons directly instead of Hold.
+        let active_only = [item(gi, BuildQueueState::Building)];
+        let cancel_active = cameo_wheel(
+            &active_only,
+            ProductionCategory::Infantry,
+            Some(gi),
+            Some(BuildQueueState::Building),
+            None,
+            CameoWheel::Decrement { shift: false },
+            false,
+        );
+        assert_eq!(
+            cancel_active.order,
+            Some(CameoOrder::Abandon { all: false })
+        );
+        assert_eq!(cancel_active.eva, Some(EVA_CANCELED));
+        assert!(cancel_active.sound);
+
+        // Pending start request (before factory link arrives): abandons directly.
+        let cancel_pending = cameo_wheel(
+            &[],
+            ProductionCategory::Infantry,
+            Some(gi),
+            None,
+            Some(CameoRequestState::Started),
+            CameoWheel::Decrement { shift: false },
+            false,
+        );
+        assert_eq!(
+            cancel_pending.order,
+            Some(CameoOrder::Abandon { all: false })
+        );
+        assert_eq!(cancel_pending.eva, Some(EVA_CANCELED));
+        assert!(cancel_pending.sound);
+
+        // Count 0: silent no-op.
+        assert_eq!(
+            cameo_wheel(
+                &[],
+                ProductionCategory::Infantry,
+                Some(gi),
+                None,
+                None,
+                CameoWheel::Decrement { shift: false },
+                false,
+            ),
+            CameoClick::default()
         );
     }
 }

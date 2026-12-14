@@ -20,7 +20,7 @@ use crate::sim::occupancy::OccupancyGrid;
 use crate::sim::pathfinding::zone_map::ZoneGrid;
 use crate::sim::pathfinding::zone_map::ZoneQueryCell;
 use crate::sim::scenario_session::ScenarioSession;
-use crate::sim::team_script_vm::TeamScriptVm;
+use crate::sim::teams::TeamRoster;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::voxel_anim::VoxelAnimStore;
 use crate::sim::world::map_size_diamond;
@@ -33,11 +33,12 @@ pub(super) fn prepare_jumpjet_infantry_destination(
     playfield_size_height: Option<i32>,
     occupancy: &OccupancyGrid,
     entities: &mut EntityStore,
+    miners: &crate::sim::miner::MinerStore,
     voxel_anims: &VoxelAnimStore,
     interner: &StringInterner,
     terrain_objects: &TerrainObjectStore,
     session: &ScenarioSession,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     zone_grid: Option<&ZoneGrid>,
     resolved_terrain: Option<&ResolvedTerrainGrid>,
@@ -101,6 +102,7 @@ pub(super) fn prepare_jumpjet_infantry_destination(
         try_end_piggyback(
             occupancy,
             entities,
+            miners,
             interner,
             houses,
             resolved_terrain,
@@ -116,6 +118,7 @@ pub(super) fn prepare_jumpjet_infantry_destination(
         try_end_piggyback(
             occupancy,
             entities,
+            miners,
             interner,
             houses,
             resolved_terrain,
@@ -137,7 +140,7 @@ fn infantry_should_use_jumpjet(
     interner: &StringInterner,
     terrain_objects: &TerrainObjectStore,
     session: &ScenarioSession,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     zone_grid: Option<&ZoneGrid>,
     resolved_terrain: Option<&ResolvedTerrainGrid>,
@@ -145,7 +148,9 @@ fn infantry_should_use_jumpjet(
     requested: NavTargetRef,
     rules: &RuleSet,
 ) -> Result<bool, String> {
-    let actor = entities.get(id).ok_or("missing JumpJet infantry")?;
+    let (actor, status) = entities
+        .get_with_status(id)
+        .ok_or("missing JumpJet infantry")?;
     let terrain = resolved_terrain.ok_or("JumpJet walk decision needs map cells")?;
     let cells = NativeCellQuery::canonical(terrain);
     let to = ground_pose::target_get_coords(
@@ -158,7 +163,7 @@ fn infantry_should_use_jumpjet(
     .ok_or("JumpJet infantry destination has no coordinates")?;
     let from = coord_cell(foot_navigation_coordinate(entities, resolved_terrain, id)?);
     let to = coord_cell(to);
-    if air_movement::current_fly_height(actor, Some(terrain)) > 0 {
+    if air_movement::current_fly_height(actor, status.on_bridge(), Some(terrain)) > 0 {
         return Ok(true);
     }
     if owner_is_human(session, houses, actor.owner())
@@ -177,7 +182,7 @@ fn infantry_should_use_jumpjet(
             ZoneQueryCell::Copied(from),
             ZoneQueryCell::Copied(to),
             MovementZone::Infantry,
-            actor.on_bridge(),
+            status.on_bridge(),
             goal_deck,
             false,
             bounds,
@@ -213,7 +218,7 @@ fn infantry_should_use_jumpjet(
         id,
         ZoneQueryCell::Copied(from),
         ZoneQueryCell::Copied(to),
-        actor.on_bridge(),
+        status.on_bridge(),
         goal_deck,
         rules,
         Some(MovementZone::Infantry),

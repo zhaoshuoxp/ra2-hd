@@ -129,9 +129,11 @@ impl LiveCornerCells<'_> {
         self.occupancy.get(x, y).is_some_and(|cell| {
             cell.iter_layer(MovementLayer::Bridge).next().is_some()
                 || cell.iter_layer(MovementLayer::Ground).any(|occupant| {
-                    self.entities.get(occupant.entity_id).is_none_or(|entity| {
-                        !is_foot(entity) && (entity.is_alive() || !self.crater)
-                    })
+                    self.entities
+                        .get_with_core(occupant.entity_id)
+                        .is_none_or(|(entity, core)| {
+                            !is_foot(entity) && (core.is_alive() || !self.crater)
+                        })
                 })
         }) || self.terrain_objects.members_at((x, y)).any(|id| {
             self.terrain_objects
@@ -556,7 +558,7 @@ pub(crate) fn dent_terrain(
     ) {
         return false;
     }
-    *map.terrain_dent = Some(PendingTerrainDent {
+    map.terrain_dent = Some(PendingTerrainDent {
         cell,
         mask: (mask ^ 0xF) as u8,
         frame: session.binary_frame().wrapping_add(SECOND_STEP_FRAMES),
@@ -942,6 +944,9 @@ fn stamp_terrain_dent(
         return;
     };
     let changed = terrain.stamp_deformation(finals);
+    if !changed.is_empty() {
+        substrate.entities.wake_all();
+    }
     publish_cell_lighting_levels(
         &mut *lighting_sources,
         resolved_terrain.as_ref(),
@@ -998,11 +1003,14 @@ fn stamp_terrain_dent(
             rules,
             effects,
         );
-        let level = substrate.entities.get(id).and_then(|entity| {
-            let terrain = resolved_terrain.as_ref()?;
-            let cell = terrain.cell(entity.position.rx(), entity.position.ry())?;
-            Some((cell.level, entity.on_bridge()))
-        });
+        let level = substrate
+            .entities
+            .get_with_status(id)
+            .and_then(|(entity, status)| {
+                let terrain = resolved_terrain.as_ref()?;
+                let cell = terrain.cell(entity.position.rx(), entity.position.ry())?;
+                Some((cell.level, status.on_bridge()))
+            });
         if let (Some((level, on_bridge)), Some(entity)) = (level, substrate.entities.get_mut(id)) {
             entity.position.store_cell_level(level, on_bridge);
         }
@@ -1060,10 +1068,10 @@ mod tests {
         let mut sim = Simulation::new();
         let mut terrain = test_grid(size, size, cell);
         terrain.test_install_deformation_catalog(0, RAMP_BASE);
-        *sim.map.resolved_terrain = Some(terrain);
+        sim.map.resolved_terrain = Some(terrain);
         let mut overlays = OverlayGrid::new(size, size);
         overlays.place_overlay(overlay.0, overlay.1, 0, 0);
-        *sim.map.overlay_grid = Some(overlays);
+        sim.map.overlay_grid = Some(overlays);
         sim
     }
 
@@ -1172,7 +1180,7 @@ mod tests {
             (3, 9 + corner as u8)
         );
         assert_eq!(
-            *sim.map.terrain_dent,
+            sim.map.terrain_dent,
             Some(PendingTerrainDent {
                 cell: (5, 5),
                 mask: 0xF ^ (1 << corner),
@@ -1243,7 +1251,7 @@ mod tests {
         );
         assert_eq!(level_slope(sim.map.resolved_terrain.as_ref(), 5, 5), (3, 0));
         assert_eq!(level_slope(sim.map.resolved_terrain.as_ref(), 5, 4), (3, 4));
-        assert_eq!(*sim.map.terrain_dent, None);
+        assert_eq!(sim.map.terrain_dent, None);
         assert_eq!(sim.scenario_rng.logical_state(), expected.logical_state());
     }
 
@@ -1507,7 +1515,7 @@ mod tests {
             &rules,
             effects,
         );
-        assert_eq!(*sim.map.terrain_dent, None);
+        assert_eq!(sim.map.terrain_dent, None);
         assert_eq!(
             level_slope(sim.map.resolved_terrain.as_ref(), 5, 5),
             (-1, 9 + corner as u8)
@@ -1526,8 +1534,8 @@ mod tests {
         let building = place(&mut sim.substrate, (5, 5), EntityCategory::Structure);
         let tank = place(&mut sim.substrate, (8, 5), EntityCategory::Unit);
         for id in [building, tank] {
-            let entity = sim.substrate.entities.get_mut(id).unwrap();
-            entity.health.set_for_test(0);
+            let (entity, health) = sim.substrate.entities.get_mut_with_health(id).unwrap();
+            health.set_for_test(0);
             entity.position.set_exact_z_leptons_for_test(Some(GROUND_Z));
         }
         place(&mut sim.substrate, (2, 5), EntityCategory::Structure);
@@ -1632,10 +1640,10 @@ mod tests {
         let mut sim = flat_sim((0, 0));
         // The map's own terrain, as a load rebuilds from it: switched off, as
         // every new grid starts.
-        let mut pristine = (*sim.map.resolved_terrain).clone().expect("terrain");
+        let mut pristine = sim.map.resolved_terrain.clone().expect("terrain");
         pristine.set_terrain_deformation(false);
         // Scenario start's capture, which a load checks against the grid.
-        *sim.map.real_cell_bridge_flags_0x1180 = pristine.capture_real_cell_bridge_flags_0x1180();
+        sim.map.real_cell_bridge_flags_0x1180 = pristine.capture_real_cell_bridge_flags_0x1180();
         assert!(dent_terrain(
             sim.playfield_bounds(),
             sim.playfield_size_height(),
@@ -1684,11 +1692,11 @@ mod tests {
             level_slope(sim.map.resolved_terrain.as_ref(), 5, 5)
         );
         assert_eq!(
-            *restored.map.dynamic_terrain_cells,
-            *sim.map.dynamic_terrain_cells
+            restored.map.dynamic_terrain_cells,
+            sim.map.dynamic_terrain_cells
         );
         assert!(restored.map.terrain_dent.is_some());
-        assert_eq!(*restored.map.terrain_dent, *sim.map.terrain_dent);
+        assert_eq!(restored.map.terrain_dent, sim.map.terrain_dent);
         assert!(
             restored
                 .map

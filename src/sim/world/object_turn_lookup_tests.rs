@@ -25,9 +25,9 @@ fn scene() -> (Simulation, RuleSet, u64, u64) {
 
 /// The store's lookups by id during `turn`, and those its id index answered.
 fn lookups_during(sim: &mut Simulation, turn: impl FnOnce(&mut Simulation)) -> (u64, u64) {
-    let before = sim.substrate.entities.lookups();
+    let before = sim.substrate.entities.lookups_for_test();
     turn(sim);
-    let after = sim.substrate.entities.lookups();
+    let after = sim.substrate.entities.lookups_for_test();
     (after.0 - before.0, after.1 - before.1)
 }
 
@@ -43,7 +43,8 @@ fn a_turn_finds_its_own_object_without_the_id_index() {
     // An idle tank's turn took 126 lookups when this ceiling was set: the
     // ground-unit tail asks its category once and skips the aircraft-only
     // helpers, each of which looked the object up to learn it was no
-    // aircraft. A turn may take fewer.
+    // aircraft. Phobos's shield, passenger and death steps likewise share one
+    // read that says the tank has none of them. A turn may take fewer.
     assert!(
         lookups <= 126,
         "an idle tank's turn took {lookups} lookups, more than its ceiling of 126"
@@ -68,12 +69,12 @@ fn walk_and_mech_skip_the_drive_ship_slope_lookup() {
         let mut entity = GameEntity::test_default(1, "WALK", "Americans", 0, 0);
         entity.locomotor = Some(LocomotorState::for_test_kind(kind));
         sim.substrate.entities.insert(entity);
-        *sim.map.resolved_terrain = Some(test_grid(1, 1, |rx, ry| {
+        sim.map.resolved_terrain = Some(test_grid(1, 1, |rx, ry| {
             ResolvedTerrainCell::clear_for_test(rx, ry)
         }));
         sim.substrate.entities.focus(1);
 
-        let before = sim.substrate.entities.lookups();
+        let before = sim.substrate.entities.lookups_for_test();
         sample_ground_locomotor_slope(
             &mut sim.substrate.entities,
             sim.map.resolved_terrain.as_ref(),
@@ -81,7 +82,7 @@ fn walk_and_mech_skip_the_drive_ship_slope_lookup() {
             1,
         );
         assert_eq!(
-            sim.substrate.entities.lookups().0 - before.0,
+            sim.substrate.entities.lookups_for_test().0 - before.0,
             1,
             "{kind:?} took the Drive/Ship slope sampler"
         );
@@ -111,6 +112,8 @@ fn a_tanks_turn_and_a_load_store_no_building_state() {
         assert!(!tank.building.is_stored());
         assert!(!tank.building_art.is_stored());
         assert!(!tank.damage_fires.is_stored());
+        assert!(!tank.seldom.crate_multipliers.is_stored());
+        assert!(!tank.phobos_attach_effects_is_stored());
     }
     let (plant, loaded_plant) = reloaded(plant);
     assert!(plant.building.is_stored());
@@ -129,6 +132,16 @@ fn a_tanks_turn_and_a_load_store_no_building_state() {
 /// (`FootSpeedState::limpeted`) says when to. Tiberian Sun's web timer sits
 /// there too, and a byte in `InfantryRuntime`'s padding says when to read it.
 /// The Wasm module modifier cache is another 8 in the seldom part.
+/// Phobos's object state joined every build with #5835: its shield is one
+/// such pointer, another 8, and its AutoDeath and PassengerDeletion clocks,
+/// pending death, exit-revert latch and placement history are 24 more.
+/// Moving those behind one pointer would change the save layout.
+/// Phobos AttachEffect joined every build with #5880: its instance list and
+/// derived stat cache share one sparse pointer, another 8 bytes.
+/// With #5941, boxing `low_bridge_tube_state` and `rocking` and moving the
+/// 16-byte `door` (`DoorClass`) into the seldom part shrunk `GameEntity` by
+/// 40 bytes to 688 (lowering its ceiling from 744, after #5911 also dropped
+/// the 8-byte `slave_manager` cache) and raised `Seldom` from 712 to 728 bytes.
 #[cfg(all(
     target_pointer_width = "64",
     not(any(feature = "phobos", feature = "debug-tools"))
@@ -136,13 +149,15 @@ fn a_tanks_turn_and_a_load_store_no_building_state() {
 #[test]
 fn the_object_record_stays_under_its_ceiling() {
     use crate::sim::game_entity::{GameEntity, Seldom};
-    let (main, seldom) = (
+    use crate::sim::movement::locomotor::LocomotorState;
+    let (main, seldom, loco) = (
         std::mem::size_of::<GameEntity>(),
         std::mem::size_of::<Seldom>(),
+        std::mem::size_of::<LocomotorState>(),
     );
     assert!(
-        main <= 1176 && seldom <= 680,
-        "GameEntity is {main} bytes and Seldom {seldom}"
+        main <= 688 && seldom <= 728 && loco <= 96,
+        "GameEntity is {main} bytes, Seldom {seldom}, LocomotorState {loco}"
     );
 }
 
@@ -190,7 +205,7 @@ fn a_buildings_turn_keeps_its_deliveries_and_takes_no_foot_tail() {
         let (mut sim, rules, _, plant) = scene();
         let mut smudges = crate::sim::smudge_grid::SmudgeGrid::new(32, 32);
         smudges.test_force_set(3, 4, Default::default());
-        *sim.map.smudge_grid = Some(smudges);
+        sim.map.smudge_grid = Some(smudges);
         sim.dirty_cells.clear_tactical_for_test();
         (sim, rules, plant)
     };
@@ -261,7 +276,7 @@ fn a_fire_visit_without_a_target_keeps_its_deliveries() {
     ] {
         let mut smudges = crate::sim::smudge_grid::SmudgeGrid::new(32, 32);
         smudges.test_force_set(cell.0, cell.1, Default::default());
-        *sim.map.smudge_grid = Some(smudges);
+        sim.map.smudge_grid = Some(smudges);
         sim.dirty_cells.clear_tactical_for_test();
         let receipt = sim.commit_fire_visit(
             visit,

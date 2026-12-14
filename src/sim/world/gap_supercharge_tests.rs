@@ -33,7 +33,7 @@ fn arena(rules: &RuleSet) -> (Simulation, PathGrid, InternedId) {
     let owner = sim.interner.get("Americans").unwrap();
     // Bind the actual human viewer and map before Unlimbo.
     sim.session.set_current_house_for_test(Some(owner));
-    *sim.fog = vision::FogState::new(32, 32);
+    sim.fog = vision::FogState::new(32, 32);
     (sim, grid, owner)
 }
 
@@ -449,7 +449,7 @@ fn an_allied_current_house_without_the_gap_keeps_the_charge_through_the_outage()
         &mut sim.house_alliances,
         &mut sim.sound_events,
         &sim.projectiles,
-        &sim.team_script_vm,
+        &*sim.team_script_vm,
         &mut sim.houses,
         &mut sim.reveal_viewers,
         &sim.map,

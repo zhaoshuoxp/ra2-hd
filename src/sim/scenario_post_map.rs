@@ -28,7 +28,7 @@ use crate::sim::intern::StringInterner;
 use crate::sim::power_system::PowerStates;
 use crate::sim::projectile::ProjectileStore;
 use crate::sim::scenario_session::ScenarioSession;
-use crate::sim::team_script_vm::TeamScriptVm;
+use crate::sim::teams::TeamRoster;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::trigger_runtime::TriggerRuntime;
 use crate::sim::vision::FogState;
@@ -40,7 +40,6 @@ use crate::sim::world::WorldMap;
 use crate::sim::world::has_world_follow_ups;
 use crate::sim::world::house_by_country_index;
 use crate::sim::world::initialize_scenario_sight;
-use crate::sim::world::install_bridge_runtime;
 use crate::sim::world::lifecycle::ObjectPlacementScope;
 use crate::sim::world::opening_view_on_player_technos;
 use crate::sim::world::{FrameEffects, Simulation};
@@ -87,7 +86,7 @@ pub(crate) enum ScenarioPostMapStep {
     SpecialAllies,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     /// A test's one read of the simulation before the Special-House pass
     /// ([`observe_before_special_allies`]).
@@ -99,8 +98,8 @@ thread_local! {
 /// first Special-House pass inside it
 /// ([`ally_special_house_with_every_house`]), which walks every
 /// starting unit's sight again. `None` when `load` reaches no such pass.
-#[cfg(test)]
-pub(crate) fn observe_before_special_allies<R: 'static, T>(
+#[cfg(any(test, feature = "test-support"))]
+pub fn observe_before_special_allies<R: 'static, T>(
     observe: impl FnOnce(&Simulation) -> R + 'static,
     load: impl FnOnce() -> T,
 ) -> (T, Option<R>) {
@@ -273,7 +272,7 @@ impl Simulation {
             {
                 skirmish_order[3] = Some(ScenarioPostMapStep::SpecialAllies);
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             {
                 let observe = BEFORE_SPECIAL_ALLIES.with_borrow_mut(Option::take);
                 if let Some(observe) = observe {
@@ -292,7 +291,7 @@ impl Simulation {
                 &mut self.house_alliances,
                 &mut self.sound_events,
                 &self.projectiles,
-                &self.team_script_vm,
+                &*self.team_script_vm,
                 &mut self.houses,
                 &mut self.reveal_viewers,
                 &self.map,
@@ -443,7 +442,7 @@ impl Simulation {
             &mut self.house_alliances,
             &mut self.sound_events,
             &self.projectiles,
-            &self.team_script_vm,
+            &*self.team_script_vm,
             &mut self.houses,
             &mut self.reveal_viewers,
             &self.map,
@@ -597,7 +596,7 @@ fn ally_special_house_with_every_house(
     alliances: &mut HouseAlliances,
     sounds: &mut FrameChannel<SimSoundEvent>,
     projectiles: &ProjectileStore,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &mut Houses,
     reveal_viewers: &mut RevealViewers,
     map: &WorldMap,
@@ -677,38 +676,7 @@ fn ally_special_house_with_every_house(
     object_placement_scope.close(bracket);
 }
 
-/// Rebuild the derived bridge record vector after a crate `OverlayClass::Mark`
-/// batch. Native Mark mutates live CellClass state synchronously; Rust builds
-/// `BridgeRuntimeState` earlier in the load funnel, so both the startup batch
-/// and the per-tick regeneration rung refresh it from the now-final CellClass
-/// state.
-pub(crate) fn refresh_bridge_runtime_after_crate_mark(
-    playfield_bounds: Option<PlayfieldBounds>,
-    playfield_size_height: Option<i32>,
-    resolved_terrain: Option<&crate::map::resolved_terrain::ResolvedTerrainGrid>,
-    bridge_state_slot: &mut Option<crate::sim::bridge_state::BridgeRuntimeState>,
-) -> bool {
-    let Some((destroyable, bridge_strength)) = bridge_state_slot
-        .as_ref()
-        .map(|state| (state.is_destroyable(), state.bridge_strength()))
-    else {
-        return false;
-    };
-    let Some(terrain) = resolved_terrain else {
-        return false;
-    };
-    let (Some(bounds), Some(size_height)) = (playfield_bounds, playfield_size_height) else {
-        return false;
-    };
-    let bridges = crate::sim::bridge_state::BridgeRuntimeState::from_resolved_terrain_with_map_size(
-        terrain,
-        destroyable,
-        bridge_strength,
-        (bounds.base, size_height),
-    );
-    install_bridge_runtime(bridge_state_slot, bridges);
-    true
-}
+pub use crate::sim::world::bridge_orchestrator::refresh_bridge_runtime_after_crate_mark;
 
 #[cfg(all(test, tests_sim_p_s))]
 mod tests {
@@ -1081,7 +1049,7 @@ mod tests {
         let mut sim = Simulation::with_seed(seed);
         sim.session.set_map_width_for_test(MAP_SIZE);
         sim.session.set_map_height_for_test(MAP_SIZE);
-        *sim.map.resolved_terrain = Some(flat_terrain());
+        sim.map.resolved_terrain = Some(flat_terrain());
         let mut overlay_grid = OverlayGrid::new(MAP_SIZE, MAP_SIZE);
         // The (8,8) fixed-grid diamond admits only x+y > 8 here; the cells are
         // deliberately listed out of native order.
@@ -1091,8 +1059,8 @@ mod tests {
         }
         // Outside the native diamond: never visited, never rolled.
         overlay_grid.place_overlay(1, 1, 0, 3);
-        *sim.map.overlay_grid = Some(overlay_grid);
-        *sim.native_unique_ids =
+        sim.map.overlay_grid = Some(overlay_grid);
+        sim.native_unique_ids =
             Some(build_noncampaign_fresh_id_prefix(0, 0, 0, 0, 0, 0, 1, 1).into_cursor());
         let native_before = sim
             .native_unique_ids
@@ -1362,7 +1330,7 @@ mod tests {
         sim.session.game_options_mut_for_test().fog_of_war = true;
         sim.fog.set_width_for_test(32);
         sim.fog.set_height_for_test(32);
-        *sim.map.overlay_grid = Some(OverlayGrid::new(32, 32));
+        sim.map.overlay_grid = Some(OverlayGrid::new(32, 32));
 
         // E1 Sight=5; four cells apart, so Fill_In_Data's first walk sees him.
         // Spawn with zero sight: otherwise Unlimbo would discover the enemy
@@ -1388,9 +1356,9 @@ mod tests {
         for id in [enemy, scout] {
             sim.substrate
                 .entities
-                .get_mut(id)
+                .status_mut_for_test(id)
                 .unwrap()
-                .set_in_playfield(true);
+                .set_in_playfield_for_test(true);
         }
         crate::sim::arena_fixture::discover(&mut sim, scout);
 
@@ -1581,7 +1549,7 @@ mod tests {
 
         // Both launch seats share Team 0, so the launch alliance map turns
         // the tagged French enemy into an ally while its sight walk runs.
-        let mut session = crate::headless_scenario::battle_session("launch-tag.map", &[]);
+        let mut session = crate::skirmish_launch::battle_session("launch-tag.map", &[]);
         session.humans[0].name = "Americans".to_string();
         session.humans[0].slot.team = crate::skirmish_launch::LaunchTeam::Team(0);
         let mut french = session.humans[0].clone();

@@ -40,7 +40,7 @@ pub struct BridgeAtlas {
 impl BridgeAtlas {
     /// RA2 HD fork, phase 1: whether the bridge body and shadow draws read
     /// the page's HD twin this frame, as `OverlayAtlas::bind_hd_twin`.
-    pub(crate) fn bind_hd_twin(
+    pub fn bind_hd_twin(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -64,7 +64,7 @@ impl BridgeAtlas {
 
     /// RA2 HD fork, phase 1: a number that changes whenever the HD twin's
     /// art changes under the page's binding (`RgbaTwin::generation`).
-    pub(crate) fn hd_generation(&self) -> u64 {
+    pub fn hd_generation(&self) -> u64 {
         self.hd
             .as_ref()
             .map_or(0, crate::render::hd_terrain::RgbaTwin::generation)

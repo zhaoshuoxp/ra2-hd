@@ -189,7 +189,7 @@ fn creation_collision_and_missing_overwrite_leave_previous_save() {
     let collision = repository
         .write_player_slot(None, Some("ridge"), 42, 7, &replacement)
         .unwrap_err();
-    assert_eq!(collision.source.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(collision.io_error().kind(), std::io::ErrorKind::AlreadyExists);
     let missing = repository.directory().join("removed-row.bin");
     assert!(
         repository
@@ -273,11 +273,13 @@ fn initial_campaign_attempt_admission_matches_original_main_tick() {
     let native = crate::test_fixture::json("tools/input_oracle/campaign_mission_titles.json");
     for row in native["initial_save_rows"].as_array().unwrap() {
         let mut state = PersistenceState::new(false);
-        state.initial_campaign_save_attempted = row["incoming_latch"].as_u64().unwrap() != 0;
+        state.set_initial_campaign_save_attempted_for_test(
+            row["incoming_latch"].as_u64().unwrap() != 0,
+        );
         let admitted = state.take_initial_campaign_save(row["game_mode"].as_u64().unwrap() == 0);
         assert_eq!(admitted, row["filename"].is_string(), "{}", row["name"]);
         assert_eq!(
-            u64::from(state.initial_campaign_save_attempted),
+            u64::from(state.initial_campaign_save_attempted_for_test()),
             row["outgoing_latch"].as_u64().unwrap(),
             "{}",
             row["name"]

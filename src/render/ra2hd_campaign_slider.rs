@@ -41,7 +41,7 @@ static PICTURES: Mutex<Option<HashMap<u64, (u32, u32, Vec<u8>)>>> = Mutex::new(N
 /// The grip piece (labelled as TRAKGRIP's, so the page finds it as its
 /// thumb) and the track piece (on the bevel's canvas, labelled as it), for a
 /// slider of `slider` pixels. Registers their dense copies.
-pub(crate) fn pieces(slider: (u32, u32)) -> [ChromePiece; 2] {
+pub fn pieces(slider: (u32, u32)) -> [ChromePiece; 2] {
     let grip = |scale| grip_rgba(scale);
     let track = |scale| track_rgba(slider, scale);
     [
@@ -55,7 +55,7 @@ pub(crate) fn pieces(slider: (u32, u32)) -> [ChromePiece; 2] {
 }
 
 /// The dense picture registered for a generated piece, if `hash` is one.
-pub(crate) fn hd_picture(hash: u64) -> Option<(u32, u32, Vec<u8>)> {
+pub fn hd_picture(hash: u64) -> Option<(u32, u32, Vec<u8>)> {
     PICTURES.lock().ok()?.as_ref()?.get(&hash).cloned()
 }
 
@@ -155,7 +155,7 @@ fn track_rgba(slider: (u32, u32), scale: u32) -> Vec<u8> {
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, tests_render_a_r))]
 mod tests {
     use super::*;
 

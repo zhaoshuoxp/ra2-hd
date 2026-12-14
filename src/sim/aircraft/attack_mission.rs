@@ -59,7 +59,7 @@ pub(crate) struct Visit {
 }
 
 impl Visit {
-    fn to(state: u8, delay: i32) -> Self {
+    pub(crate) fn to(state: u8, delay: i32) -> Self {
         Self {
             state,
             delay,
@@ -83,7 +83,9 @@ pub(crate) struct StrikeFacts {
     pub strafe: bool,
     /// IFlyControl `+0x1C` (`0x0041B840`): `Fighter=` (AircraftType `+0xE0E`).
     pub fighter: bool,
-    /// `[General] CurleyShuffle=` (Rules `+0x17E1`).
+    /// `AircraftTypeExt::CurleyShuffle.Get(RulesClass::Instance->CurleyShuffle)`
+    /// (the global is Rules `+0x17E1`; Phobos hooks `0x4183C3`, `0x418671`,
+    /// `0x418733`, `0x418782` read the type's nullable value first).
     pub curley_shuffle: bool,
     /// Weapon 0's `ROF=` (`+0xB0`) and `Range=` (`+0xB4`, leptons), read
     /// through GetWeapon(0) whatever slot fired.
@@ -91,6 +93,10 @@ pub(crate) struct StrikeFacts {
     pub weapon0_range: i32,
     /// TechnoType `+0x678`, the lepton-per-frame speed from `Speed=`.
     pub speed: i32,
+    /// VERA: Fix Original Gameplay Bugs
+    /// (`RuleSet::charges_follow_up_aircraft_shot`): state 5's shot charges
+    /// its round as state 4's release does. Natively it is free.
+    pub charge_follow_up: bool,
 }
 
 /// What a strike visit asks and does, each where the original does it.
@@ -104,6 +110,10 @@ pub(crate) trait StrikeHost {
     /// State 4's release (`0x00418403..0x004184BD`): `+0x6C8` pending, the
     /// burst loop re-reading SelectWeapon's Burst, then the Scatter.
     fn release(&mut self);
+    /// VERA (Fix Original Gameplay Bugs): state 5's charge, the `+0x6C8`
+    /// pending round state 4 sets (`0x0041840E`). Returns whether one was
+    /// already pending, which the release before it charged.
+    fn mark_release(&mut self) -> bool;
     /// `vt+0x3CC FireAt(Target, SelectWeapon(Target))`, once.
     fn fire_at(&mut self);
     /// `CellClass::Scatter_Objects(&Location, 1, 0, 0)` on the target's cell.
@@ -150,6 +160,9 @@ pub(crate) fn strike_leaves(state: u8, target: bool, ammo: i32) -> bool {
 /// the rest.
 pub(crate) fn strike_visit(facts: &StrikeFacts, host: &mut impl StrikeHost) -> Visit {
     use FireError::{Cloaked, Facing, Ok, Range, Rearm};
+    if !facts.target {
+        return Visit::to(10, 1);
+    }
     if strike_leaves(facts.state, facts.target, facts.ammo) {
         return Visit::to(10, 1);
     }
@@ -216,11 +229,28 @@ pub(crate) fn strike_visit(facts: &StrikeFacts, host: &mut impl StrikeHost) -> V
             host.face_target();
             let shuffle = if facts.curley_shuffle { 1 } else { 4 };
             match host.fire_error() {
-                // `0x004186B6`: no pending ammo, so the shot is free.
+                // `0x004186B6`: no pending ammo, so the shot is free. After
+                // state 4 refused (`0x00418544`), an aircraft whose target
+                // came into range in the frame between fires here and again
+                // on its next pass, two shots on `Ammo=1`. Fixed, a shot
+                // with rounds left charges one unless state 4's release
+                // already did, and state 1's entry spends it, as after a
+                // Fighter's own state-4 shot (`0x004184C2`). An unlimited or
+                // empty count (0 or less) has none to charge and plays as
+                // the original. A passenger aircraft's Fire_At drops its
+                // cargo instead (Drop_Payload spends Ammo itself); its round
+                // is charged too, as state 4's release charges it.
                 Ok => {
+                    let settle = facts.charge_follow_up && facts.ammo > 0 && !host.mark_release();
                     host.fire_at();
                     host.scatter();
-                    let state = if host.ammo() == 0 { 10 } else { shuffle };
+                    let state = if host.ammo() == 0 {
+                        10
+                    } else if settle {
+                        1
+                    } else {
+                        shuffle
+                    };
                     Visit::to(state, host.epilogue())
                 }
                 // `0x00418634`.
@@ -302,6 +332,16 @@ pub(crate) struct ExitFacts {
     pub human: bool,
     /// `+0x294`, a borrowed AirstrikeClass link (Boris' MiGs).
     pub airstrike: bool,
+    /// Phobos `AircraftTypeExt::ExtendedAircraftMissions`.
+    pub extended: bool,
+    /// Team `+0x5D4`: only the archive branch of `0x418CD1` skips team
+    /// aircraft; the attack-move branch does not. VERA's stock exit otherwise
+    /// also applies after both branches decline.
+    pub team: bool,
+    /// `+0x3D4` `IsALoaner`: spawned or borrowed aircraft keep the stock exit.
+    pub loaner: bool,
+    /// Phobos `MegaMissionIsAttackMove() && MegaDestination`.
+    pub attack_move_destination: bool,
 }
 
 /// What state 10 does beyond its own writes.
@@ -315,13 +355,44 @@ pub(crate) trait ExitHost {
     fn retreat(&mut self);
     /// `vt+0x484 Enter_Idle_Mode(0, 1)` (`0x004176F0`).
     fn enter_idle_mode(&mut self);
+    /// Phobos `TechnoClass::TryNextPlanningTokenNode` (`0x006385C0`) before
+    /// state 10's idle call. True when a node was started.
+    fn try_next_planning_node(&mut self) -> bool {
+        false
+    }
+    /// Phobos `0x418CD1` attack-move branch: clear the archive, then
+    /// `Queue_Mission(Move, 0)` and aim at `MegaDestination`.
+    fn resume_attack_move(&mut self) -> bool {
+        false
+    }
+    /// Phobos `0x418CD1` archive branch: aim at `ArchiveTarget` and
+    /// `Queue_Mission(Area_Guard, 0)`.
+    fn return_to_archive_guard(&mut self) -> bool {
+        false
+    }
 }
 
 /// State 10 (`0x00418BEC`), after the prefix.
 pub(crate) fn exit_visit(facts: &ExitFacts, host: &mut impl ExitHost) -> Visit {
-    // `0x00418C15`: ammo left and a target: search again.
+    // `0x418CD1`: only after the Ammo decrement leaves a round and the
+    // target is still held does state 10 write Mission+0xBC = 1 and return.
+    // With no round left the original takes the 0x418C15 path instead, even
+    // with a stale target.
     if facts.ammo != 0 && facts.target {
         return Visit::to(1, 1);
+    }
+    // Phobos `AircraftClass_Mission_Attack_Exit` (`0x418CD1`): a remaining
+    // round resumes the attack-move destination, or a non-team archive turns
+    // into Area Guard. The attack-move branch is not gated on `!Team`; only
+    // the archive branch is.
+    if facts.ammo != 0 && facts.extended && !facts.airstrike && !facts.loaner {
+        if facts.attack_move_destination {
+            if host.resume_attack_move() {
+                return Visit::to(10, 1);
+            }
+        } else if !facts.team && host.return_to_archive_guard() {
+            return Visit::to(10, 1);
+        }
     }
     // `0x00418C21`: only an empty aircraft of a human house (or one that
     // leaves the map) lets go of its target.
@@ -333,6 +404,13 @@ pub(crate) fn exit_visit(facts: &ExitFacts, host: &mut impl ExitHost) -> Visit {
     if facts.airstrike && facts.ammo > 0 {
         host.retreat();
     } else {
+        // Phobos `0x418CF3` PlanningFix: with rounds left, a planning node
+        // replaces Enter_Idle_Mode. This has to run before the idle call:
+        // state 10 clears Aircraft+0x6D5, so Enter_Idle_Mode itself starts no
+        // node here.
+        if facts.ammo > 0 && host.try_next_planning_node() {
+            return Visit::to(10, 1);
+        }
         host.enter_idle_mode();
     }
     Visit {

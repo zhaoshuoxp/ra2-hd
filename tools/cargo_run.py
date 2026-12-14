@@ -1,4 +1,4 @@
-"""Serialize Cargo across worktrees and preserve identified build artifacts.
+"""Coordinate Cargo across worktrees and preserve identified build artifacts.
 
 See tools/README.md. Standard library only; Python >= 3.11.
 """
@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 from contextlib import ExitStack, contextmanager
+import errno
 import hashlib
 import json
 import os
@@ -16,6 +17,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 
@@ -46,7 +48,7 @@ def git(root: Path, *args: str) -> str:
     return subprocess.check_output(['git', '-C', str(root), *args], text=True).strip()
 
 
-def build_processes() -> list[str]:
+def build_processes(peer: int | None = None) -> list[str]:
     """Observe unwrapped builds too; inspection failure must not mean idle."""
     if os.name == 'nt':
         result = subprocess.run([
@@ -55,15 +57,30 @@ def build_processes() -> list[str]:
             "ForEach-Object { '{0} {1}' -f $_.Id,$_.ProcessName }; exit 0",
         ], check=True, capture_output=True, text=True)
         return result.stdout.splitlines()
-    result = subprocess.run(['ps', '-A', '-o', 'pid=,comm='],
+    result = subprocess.run(['ps', '-A', '-o', 'pid=,ppid=,comm='],
                             check=True, capture_output=True, text=True)
-    return [line.strip() for line in result.stdout.splitlines()
-            if len(parts := line.strip().split(None, 1)) == 2
-            and Path(parts[1]).name in {'cargo', 'rustc'}]
+    processes = {}
+    for line in result.stdout.splitlines():
+        pid, parent, command = line.strip().split(None, 2)
+        processes[int(pid)] = int(parent), command
+
+    def managed(pid: int) -> bool:
+        # Only the other live lock owner's descendants can overlap. An
+        # orphaned compiler is an ordinary unwrapped build again.
+        seen = set()
+        while peer is not None and pid in processes and pid not in seen:
+            seen.add(pid)
+            pid = processes[pid][0]
+            if pid == peer:
+                return True
+        return False
+
+    return [f'{pid} {command}' for pid, (_, command) in processes.items()
+            if Path(command).name in {'cargo', 'rustc'} and not managed(pid)]
 
 
 @contextmanager
-def file_lock(path: Path, deadline: float):
+def file_lock(path: Path, deadline: float, *, shared: bool = False):
     """Kernel lock releases on exit/crash; never unlink an active lock inode."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open('a+b') as handle:
@@ -72,6 +89,7 @@ def file_lock(path: Path, deadline: float):
             handle.write(b'\0')
             handle.flush()
         report_at = 0.0
+        delay = 0.02  # Registry updates are short. Back off for a long compile.
         while True:
             try:
                 handle.seek(0)
@@ -80,7 +98,8 @@ def file_lock(path: Path, deadline: float):
                     msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
                 else:
                     import fcntl
-                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
+                    fcntl.flock(handle, mode | fcntl.LOCK_NB)
                 break
             except (BlockingIOError, PermissionError):
                 if time.monotonic() >= deadline:
@@ -88,9 +107,10 @@ def file_lock(path: Path, deadline: float):
                 if time.monotonic() >= report_at:
                     print('Waiting for another cargo_run owner...', file=sys.stderr, flush=True)
                     report_at = time.monotonic() + 30
-                time.sleep(0.25)
+                time.sleep(min(delay, max(0, deadline - time.monotonic())))
+                delay = min(0.25, 2 * delay)
         try:
-            yield
+            yield handle
         finally:
             handle.seek(0)
             if os.name == 'nt':
@@ -101,11 +121,36 @@ def file_lock(path: Path, deadline: float):
                 fcntl.flock(handle, fcntl.LOCK_UN)
 
 
+def recorded_test_lock(store: Path, namespace: str):
+    """Mark a checkout's tests before releasing cargo.lock.
+
+    The checkout lock already excludes other tests of this namespace. A
+    separate file per checkout keeps this handoff nonblocking even where
+    shared locks are unavailable.
+    """
+    return file_lock(store / 'tests' / f'{namespace}.lock', time.monotonic())
+
+
+def drain_recorded_tests(store: Path, deadline: float) -> None:
+    """Called under exclusive cargo.lock, so no new test run can start."""
+    directory = store / 'tests'
+    directory.mkdir(exist_ok=True)
+    for path in directory.iterdir():
+        if path.suffix == '.lock':
+            # No need to hold every historical checkout's file open at once.
+            with file_lock(path, deadline):
+                pass
+
+
 @contextmanager
 def build_lock(path: Path, timeout: float):
     """Hold the shared lock once no other Cargo or rustc runs on this host."""
+    from tools._cargo_queue import turn
+
     deadline = time.monotonic() + timeout
-    with file_lock(path, deadline):
+    # Take the queue lock before waiting for readers to drain. Further
+    # admissions cannot slip in ahead of an exclusive benchmark or trim.
+    with turn(path.with_suffix('.queue'), deadline), file_lock(path, deadline):
         report_at = 0.0
         while active := build_processes():
             if time.monotonic() >= deadline:
@@ -122,38 +167,50 @@ def build_lock(path: Path, timeout: float):
 RACY_NS = 2_000_000_000
 
 
-def source_identity(root: Path, hashes: dict | None = None) -> dict:
+def source_identity(root: Path, hashes: dict | None = None, seen: set | None = None) -> dict:
     """Fingerprint tracked and nonignored untracked files, including local edits.
 
-    `hashes` carries each file's digest to a later call in the same run. That call
-    reads again only files whose size, timestamps or file ID changed, or whose
-    timestamp was too close to the earlier call to prove there was no later write.
-    A same-size write that leaves all of those unchanged (a memory-mapped write on
-    Windows, a tool that restores timestamps) is therefore not seen; labelled
-    builds pass no table and compare contents.
+    `hashes` carries each file's digest to a later call, in the same run or (see
+    load_source_hashes) the checkout's next unlabelled run. That call reads again
+    only files whose size, timestamps or file ID changed, or whose timestamp was
+    too close to the earlier call to prove there was no later write. A same-size
+    write that leaves all of those unchanged (a memory-mapped write on Windows, a
+    tool that restores timestamps) is therefore not seen; labelled builds pass no
+    table and compare contents. `seen` collects the names listed.
     """
     started = time.time_ns()
     names = subprocess.check_output([
         'git', '-C', str(root), 'ls-files', '--cached', '--others', '--exclude-standard', '-z',
     ]).split(b'\0')
     digest = hashlib.sha256()
+    base = os.fspath(root)
     for raw in sorted(set(names) - {b''}):
-        path = root / os.fsdecode(raw)
+        full = os.path.join(base, os.fsdecode(raw))
         digest.update(raw + b'\0')
-        if path.is_file():
-            info = path.stat()
+        if seen is not None:
+            seen.add(raw)
+        # One stat per entry: the listing is tens of thousands of files.
+        try:
+            info = os.stat(full)
+        except OSError as error:
+            if not missing(error):
+                raise
+            info = None
+        except ValueError:
+            info = None
+        if info is not None and stat.S_ISREG(info.st_mode):
             stamp = (info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_dev, info.st_ino)
             known = hashes.get(raw) if hashes is not None else None
             if known is None or known[0] != stamp or info.st_mtime_ns > known[2] - RACY_NS:
                 # Stamp before reading: a write during the read then shows as a change.
-                known = (stamp, hashlib.sha256(path.read_bytes()).digest(), started)
+                known = (stamp, hashlib.sha256(Path(full).read_bytes()).digest(), started)
                 if hashes is not None:
                     hashes[raw] = known
             digest.update(b'file\0' + known[1])
-        elif path.is_symlink():
-            digest.update(b'link\0' + os.fsencode(os.readlink(path)))
-        elif path.exists():
-            raise ValueError(f'Unsupported source entry (submodule/directory): {path}')
+        elif os.path.islink(full):
+            digest.update(b'link\0' + os.fsencode(os.readlink(full)))
+        elif info is not None:
+            raise ValueError(f'Unsupported source entry (submodule/directory): {full}')
         else:
             digest.update(b'deleted\0')
     return {'head': git(root, 'rev-parse', 'HEAD'),
@@ -202,12 +259,33 @@ def _selection(options: list[str]) -> tuple[list[str], list[str]]:
     return packages, feature_options
 
 
+# Of these, the ones another crate split from the engine or the client
+# declares: the crates above it enable them on it in `cargo test --workspace`,
+# so its own test run builds it alike.
+WORKSPACE_SPLIT_FEATURES = ('dev-overlays', 'test-support')
+
+
+def _split_crate_features(package: str) -> tuple[str, ...]:
+    """WORKSPACE_SPLIT_FEATURES that PACKAGE, a split crate of this checkout, declares."""
+    from tools.group_tests import manifests
+    try:
+        crates = manifests(Path(__file__).resolve().parents[1])
+    except (OSError, ValueError, KeyError):
+        return ()
+    if package not in crates or package in {'vera20k', 'vera20k-core'}:
+        return ()
+    declared = crates[package][2].get('features', {})
+    return tuple(name for name in WORKSPACE_SPLIT_FEATURES if name in declared)
+
+
 def test_features(command: str, options: list[str], focus: tuple[str, list[str]] | None) -> list[str]:
     packages, feature_options = _selection(options)
     names = []
     if command == 'test' and packages == ['vera20k-core'] and not feature_options:
         names += WORKSPACE_CORE_FEATURES
-    if focus:
+    elif command == 'test' and len(packages) == 1 and not feature_options:
+        names += _split_crate_features(packages[0])
+    if focus and focus[1]:
         from tools.group_tests import FOCUS_FEATURE, feature
         names += [FOCUS_FEATURE, *map(feature, focus[1])]
     return ['--features', ','.join(names)] if names else []
@@ -241,14 +319,15 @@ def test_filters(args: list[str]) -> list[str]:
 FOCUS_GROUPS = 2
 
 
-def focused_groups(root: Path, args: list[str]) -> tuple[str, list[str]] | None:
+def focused_groups(root: Path, args: list[str], *, infer: bool = True) -> tuple[str, list[str]] | None:
     """The (package, test groups) a filtered test run compiles; None compiles every test.
 
-    A test run of one workspace crate whose filters all start inside one or two
-    test groups builds with `test-focus` and those groups' features, so only
+    A single unique test name or explicit module paths within one or two
+    groups of one workspace crate build with `test-focus` and those groups' features, so only
     their tests (and the shared test code) compile: tools/group_tests.py. Any
     other run, and one that chooses `test-focus` or `--all-features` itself,
-    stays as the caller wrote it.
+    stays as the caller wrote it. An empty group list marks a recognized
+    filter covering the whole crate. Use its normal test build in that case.
     """
     if not args or args[0] != 'test':
         return None
@@ -258,7 +337,7 @@ def focused_groups(root: Path, args: list[str]) -> tuple[str, list[str]] | None:
     if (len(packages) != 1 or not filters or {'--workspace', '--all', '--all-features'} & set(options)
             or any('test-focus' in names for names in feature_options)):
         return None
-    from tools.group_tests import load
+    from tools.group_tests import load, unique_test_group
     try:
         crate = load(root).get(packages[0])
     except (OSError, ValueError):
@@ -266,12 +345,118 @@ def focused_groups(root: Path, args: list[str]) -> tuple[str, list[str]] | None:
     if crate is None:
         return None
     found = [crate.groups_for_filter(text) for text in filters]
+    # Never infer part of a union: an omitted match can be hidden by
+    # another passing test. Keep explicit feature choices and discovery
+    # commands on their normal build. Libtest gets the original filter.
+    if (infer and found == [[]] and '--lib' in options and not feature_options
+            and not {'--no-run', '--tests', '--bins', '--all-targets', '--examples', '--benches',
+                     '--list', '--exact'} & set(args)
+            and not any(arg.partition('=')[0] in {'--format', '--color'} for arg in args)
+            and not any(k.startswith('CARGO_TARGET_') and k.endswith('_RUNNER') for k in os.environ)
+            and not any(arg.partition('=')[0] in {'--test', '--bin', '--example', '--bench'} for arg in options)):
+        if group := unique_test_group(crate, filters[0]):
+            found = [[group]]
     groups = sorted(set().union(*found))
-    return (packages[0], groups) if all(found) and len(groups) <= FOCUS_GROUPS else None
+    if not all(found):
+        return None
+    needed = crate.required_groups(set(groups))
+    if len(needed) > FOCUS_GROUPS:
+        return None
+    # A redundant test-focus feature set makes Cargo compile and retain a
+    # second test executable and incremental graph for the exact same tests.
+    return packages[0], [] if groups == crate.groups else needed
 
 
 def common_git_dir(root: Path) -> Path:
     return Path(git(root, 'rev-parse', '--path-format=absolute', '--git-common-dir'))
+
+
+def checkout_git_dir(root: Path) -> Path:
+    """The checkout's own Git directory, which Git removes with a worktree."""
+    return Path(git(root, 'rev-parse', '--path-format=absolute', '--git-dir'))
+
+
+# The digest table's layout; a table of another version is not read.
+SOURCE_TABLE_VERSION = 1
+
+
+def missing(error: OSError) -> bool:
+    """Whether a stat error means the entry is not there, as `Path.is_file()` reads it."""
+    return (error.errno in {errno.ENOENT, errno.ENOTDIR, errno.EBADF, errno.ELOOP}
+            or getattr(error, 'winerror', None) in {21, 123, 1921})
+
+
+def load_source_hashes(path: Path) -> dict:
+    """The digest table the checkout's last unlabelled run left (save_source_hashes).
+
+    Its digests are trusted under the same rule as within a run (source_identity):
+    a file whose size, timestamps and file ID are unchanged, written well before
+    the digest was taken, is not read again. A missing, damaged or older table
+    gives an empty one, so every file is read.
+    """
+    try:
+        saved = json.loads(path.read_text(encoding='utf-8'))
+        if saved['version'] != SOURCE_TABLE_VERSION:
+            return {}
+        table = {}
+        for name, entry in saved['files'].items():
+            numbers = [*entry[:5], entry[6]]
+            if (len(entry) != 7 or any(type(number) is not int for number in numbers)
+                    or not re.fullmatch(r'[0-9a-f]{64}', entry[5])):
+                return {}
+            table[os.fsencode(name)] = (tuple(entry[:5]), bytes.fromhex(entry[5]), entry[6])
+        return table
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError):
+        return {}
+
+
+def save_source_hashes(path: Path, hashes: dict, seen: set) -> None:
+    """Keep the digests of the files `seen` listed for the checkout's next run."""
+    files = {os.fsdecode(name): [*known[0], known[1].hex(), known[2]]
+             for name, known in hashes.items() if name in seen}
+    pending = path.with_name(path.name + '.pending')
+    try:
+        pending.write_text(json.dumps({'version': SOURCE_TABLE_VERSION, 'files': files}),
+                           encoding='utf-8')
+        os.replace(pending, path)
+    except OSError as error:
+        print(f'Source table not saved ({error}); the next run keeps the old one',
+              file=sys.stderr, flush=True)
+
+
+def report_stale_groups(wait) -> None:
+    """Print what the advisory group check found; a check that fails only advises too."""
+    if wait is None:
+        return
+    try:
+        stale = wait()
+    except Exception as error:
+        print(f'Test groups: not checked ({error})', file=sys.stderr, flush=True)
+        return
+    if stale:
+        print(f'Test groups: {len(stale)} out of step (python -m tools.group_tests check), first: {stale[0]}',
+              file=sys.stderr, flush=True)
+
+
+def in_background(function, *args):
+    """Start `function(*args)` on a daemon thread; the returned call waits for it."""
+    outcome = {}
+
+    def work():
+        try:
+            outcome['value'] = function(*args)
+        except BaseException as error:  # Raised again by the waiting call.
+            outcome['error'] = error
+
+    thread = threading.Thread(target=work, daemon=True)
+    thread.start()
+
+    def wait():
+        thread.join()
+        if 'error' in outcome:
+            raise outcome['error']
+        return outcome['value']
+    return wait
 
 
 def build_store(root: Path) -> tuple[Path, str]:
@@ -472,7 +657,7 @@ def publish_binaries(store: Path, namespace: str, target: Path, artifacts: set[P
                 'path': str(path), 'sha256': hashlib.sha256(path.read_bytes()).hexdigest(),
             }
     record.parent.mkdir(parents=True, exist_ok=True)
-    # Held build lock serializes writers; atomic replace protects concurrent readers.
+    # The checkout lock serializes writers to this record. Readers see an atomic replace.
     pending = record.with_suffix('.pending')
     pending.write_text(json.dumps(records, indent=2) + '\n')
     pending.replace(record)
@@ -495,7 +680,7 @@ def reap_recorded_test(child: subprocess.Popen) -> None:
             child.kill()
 
 
-def run_recorded_tests(record: Path) -> int:
+def run_recorded_tests(record: Path, *, inferred: bool = False) -> int | object:
     """Start the recorded test executables together; report them in Cargo's order.
 
     Each gets the arguments, environment and working directory Cargo gave the
@@ -510,6 +695,10 @@ def run_recorded_tests(record: Path) -> int:
     """
     calls = [json.loads(line) for line in record.read_text(encoding='utf-8').splitlines()] if record.exists() else []
     record.unlink(missing_ok=True)  # It holds the environment; keep it no longer than needed.
+    return run_test_calls(calls, inferred=inferred)
+
+
+def run_test_calls(calls: list[dict], *, inferred: bool = False) -> int | object:
     failed = 0
     counts = []  # One libtest summary per executable that printed one.
     with ExitStack() as outputs:
@@ -541,7 +730,15 @@ def run_recorded_tests(record: Path) -> int:
                 print(f'error: test failed: {executable} exited with status {status}', file=sys.stderr, flush=True)
                 failed = 101
     counts = [tuple(map(int, summary.groups())) for summary in counts if summary]
+    # A configured runner can bypass our recorder. Without a summary we
+    # cannot prove a match or safely repeat a test that might have run.
+    if inferred and not counts and not failed:
+        print('error: cannot verify the inferred group without a libtest summary. '
+              'Use --all-tests before -- to disable inference.', file=sys.stderr, flush=True)
+        return 101
     if counts and not any(map(sum, counts)):
+        if inferred and not failed:
+            return FOCUS_MISSED
         print('error: no test matched: the filter names no test, or none in the test group '
               'that was compiled (tools/README.md, "Test groups")', file=sys.stderr, flush=True)
         failed = 101
@@ -584,7 +781,11 @@ def run(root: Path, args: list[str], label: str | None, timeout: float, *, polic
     times = RunTimes()
     try:
         status = _run(root, args, label, timeout, policy, times, all_tests)
-        if status is FOCUS_OUTGROWN:
+        if status is FOCUS_MISSED:
+            print('Test groups: could not confirm the inferred group. Retrying with every test compiled.',
+                  file=sys.stderr, flush=True)
+            status = _run(root, args, label, timeout, policy, times, True)
+        elif status is FOCUS_OUTGROWN:
             print('Test groups: the group uses test code that only another group compiles (the errors '
                   'above); compiling every test instead. To repair the group: python -m tools.group_tests '
                   'lend <test module> <group> (tools/README.md, "Test groups")', file=sys.stderr, flush=True)
@@ -597,22 +798,26 @@ def run(root: Path, args: list[str], label: str | None, timeout: float, *, polic
 # What _run returns when a focused test build failed on an item rustc reports as
 # configured out: a test of the group now uses another group's test code.
 FOCUS_OUTGROWN = object()
+# A short name changed while waiting or its inferred group had no match.
+FOCUS_MISSED = object()
 
 
 def _run(root: Path, args: list[str], label: str | None, timeout: float, policy, times: RunTimes,
          all_tests: bool = False):
+    from tools import _cargo_guards
     from tools._cargo_cache import CachePolicy, register_locked, automatic_locked, retention_due
-    from tools._cargo_seed import profile_directory, seed
+    from tools._cargo_schedule import admission
+    from tools._cargo_seed import profile_directory, seed, warm_profile
     policy = policy if policy is not None else CachePolicy.from_env()
-    focus = None if all_tests else focused_groups(root, args)
+    original = args
+    selection = None if all_tests else focused_groups(root, args, infer=not label)
+    inferred = bool(selection and selection[1] and any('::' not in f for f in test_filters(args)))
+    focus = selection if selection and selection[1] else None
+    stale_groups = None
     args = cargo_args(args, label, focus)
     if focus:
-        print(f'Test groups: {", ".join(focus[1])} of {focus[0]}; no other tests compile '
-              '(tools/README.md, "Test groups")', file=sys.stderr, flush=True)
-        from tools.group_tests import problems
-        if stale := problems(root):
-            print(f'Test groups: {len(stale)} out of step (python -m tools.group_tests check), first: {stale[0]}',
-                  file=sys.stderr, flush=True)
+        origin = 'inferred from the test name' if inferred else 'selected by module path'
+        print(f'Test groups: {", ".join(focus[1])} of {focus[0]} ({origin})', file=sys.stderr, flush=True)
     if label:
         validate_label(label)
     store, namespace = build_store(root)
@@ -627,16 +832,43 @@ def _run(root: Path, args: list[str], label: str | None, timeout: float, policy,
     with ExitStack() as checkout, ExitStack() as shared:
         with times.timing('waiting for the build lock'):
             checkout.enter_context(file_lock(store / 'checkouts' / f'{namespace}.lock', deadline))
+        scan_key = _cargo_guards.scanner_key(root, options) if not label else None
+        if scan_key:
+            scanner_record = checkout_git_dir(root) / 'cargo-arch-guards.json'
+            scanner = _cargo_guards.lookup(scanner_record, target, scan_key)
+            if scanner:
+                # This is already a test executable. Register before letting an
+                # exclusive benchmark enter, without claiming a compiler slot.
+                with times.timing('waiting for the build lock'):
+                    with file_lock(store / 'cargo.queue', deadline), \
+                            file_lock(store / 'cargo.lock', deadline, shared=True):
+                        checkout.enter_context(recorded_test_lock(store, namespace))
+                print('Architecture guards: verified scanner, rescanning this checkout.',
+                      file=sys.stderr, flush=True)
+                hashes = load_source_hashes(checkout_git_dir(root) / 'cargo-run-sources.json')
+                before = source_identity(root, hashes)
+                call = {'command': [str(scanner), *args[len(options) + 1:]],
+                        'cwd': root / 'src/architecture_guards', 'env': None}
+                with times.timing('tests'):
+                    result = run_test_calls([call], inferred=inferred)
+                if source_identity(root, hashes) != before or _cargo_guards.scanner_key(root, options) != scan_key:
+                    raise ValueError('Source changed during the tests; result is not a validation')
+                return result
         record = None
         if args[0] == 'test' and '--no-run' not in options:
             record = Path(checkout.enter_context(tempfile.TemporaryDirectory(prefix='cargo-tests-'))) / 'tests.jsonl'
             args = [args[0], '--config', test_runner_config(record), *args[1:]]
+        profile = profile_directory(options)
         with times.timing('waiting for the build lock'):
-            shared.enter_context(build_lock(store / 'cargo.lock', deadline - time.monotonic()))
+            session = shared.enter_context(admission(
+                store, target, policy, deadline, options,
+                profile=profile, labelled=output is not None, focused=selection is not None,
+                guards=scan_key is not None))
+        if session.joining:
+            args = [args[0], '--jobs', str(session.jobs), *args[1:]]
         if output and output.exists():
             raise ValueError(f'Label already exists; choose a new label: {output}')
         # Retention ranks each profile of a cache by its runs; see _cargo_cache.
-        profile = profile_directory(options)
         if others := register_locked(root, store, target, profile=profile):
             print('Note: this checkout also has caches at ' + ', '.join(map(str, others))
                   + '; one cache per checkout is intended (CARGO_TARGET_DIR differs between '
@@ -653,7 +885,7 @@ def _run(root: Path, args: list[str], label: str | None, timeout: float, policy,
         # A retention pass inventories every registered cache, which takes seconds
         # and grows with each worktree. Before Cargo it can matter only by
         # restoring the reserve, and the reserve is cheap to measure.
-        if below_reserve():
+        if not session.joining and below_reserve():
             with times.timing('cache retention'):
                 automatic_locked(root, store, policy, volumes)
         # Admission uses a fresh measurement after cleanup, not projected file
@@ -668,7 +900,7 @@ def _run(root: Path, args: list[str], label: str | None, timeout: float, policy,
                 'before retrying; protected files were preserved.')
         # A profile's first build in this cache starts from another cache's
         # dependency outputs; see tools/_cargo_seed.py.
-        if profile and not (target / profile).exists():
+        if not scan_key and not session.joining and profile and not warm_profile(target / profile):
             try:
                 if summary := seed(root, store, target, profile):
                     print(summary, file=sys.stderr, flush=True)
@@ -678,8 +910,27 @@ def _run(root: Path, args: list[str], label: str | None, timeout: float, policy,
         artifacts = set()
         configured_out = False
         try:
-            hashes = {}
-            before = source_identity(root, hashes)
+            # All work through publication is private to this checkout.
+            session.start_cargo()
+            # An unlabelled run starts from the table the checkout's last one
+            # left, so it reads only files that changed since; see source_identity.
+            # The table lives in the checkout's own Git directory, so it goes
+            # when the worktree does.
+            table = None if label else checkout_git_dir(root) / 'cargo-run-sources.json'
+            hashes = load_source_hashes(table) if table else {}
+            seen = set()
+            before = source_identity(root, hashes, seen)
+            # Another edit while queued may have added a second match.
+            if inferred and focused_groups(root, original) != selection:
+                return FOCUS_MISSED
+            if table:
+                save_source_hashes(table, hashes, seen)
+            if selection:
+                # The group check reads every test module (about a second) and
+                # only advises: it runs while Cargo builds, which leaves this
+                # thread waiting, and reports once the build lock is free.
+                from tools.group_tests import problems
+                stale_groups = in_background(problems, root)
             env = dict(os.environ, CARGO_TARGET_DIR=str(target))
             command = ['cargo', *args]
             print(f'Checkout: {root}\nTarget: {target}\nCommand: {command}', file=sys.stderr, flush=True)
@@ -705,12 +956,15 @@ def _run(root: Path, args: list[str], label: str | None, timeout: float, policy,
                         print(line, end='', flush=True)
                 result = child.wait()
             if result:
+                report_stale_groups(stale_groups)
                 return FOCUS_OUTGROWN if focus and configured_out else result
             # A label's manifest records this identity: compare contents exactly
             # there. Elsewhere the stat table is enough; see source_identity.
             after = source_identity(root, None if label else hashes)
             if before != after:
                 raise ValueError('Source changed during Cargo; result is not a labeled validation')
+            if scan_key and record and record.is_file() and _cargo_guards.scanner_key(root, options) == scan_key:
+                _cargo_guards.remember(scanner_record, target, scan_key, artifacts)
             publish_binaries(store, namespace, target, artifacts)
             if output:
                 if not artifacts:
@@ -727,7 +981,7 @@ def _run(root: Path, args: list[str], label: str | None, timeout: float, policy,
                         destination.parent.mkdir()
                         shutil.copy2(path, destination)
                         # Preserved games/tools can outlive their source checkout.
-                        terrain = root / 'Terrain'
+                        terrain = root / 'data' / 'Terrain'
                         if terrain.is_dir():
                             loose = destination.parent / terrain.name
                             loose.mkdir()
@@ -749,14 +1003,20 @@ def _run(root: Path, args: list[str], label: str | None, timeout: float, policy,
                     staging.rename(output)
                 print(f'Preserved build: {output}', flush=True)
         finally:
+            alone = session.finish_cargo()
             register_locked(root, store, target, artifacts, profile=profile)
-            if retention_due(root, store, policy, volumes):
+            if session.peer_volume is not None:
+                volumes.append(session.peer_volume)
+            if alone and retention_due(root, store, policy, volumes):
                 with times.timing('cache retention'):
                     automatic_locked(root, store, policy, volumes)
+        if record:
+            checkout.enter_context(recorded_test_lock(store, namespace))
         shared.close()
+        report_stale_groups(stale_groups)
         if record:
             with times.timing('tests'):
-                failed = run_recorded_tests(record)
+                failed = run_recorded_tests(record, inferred=inferred)
             if failed:
                 return failed
             if source_identity(root, hashes) != before:
@@ -777,6 +1037,8 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument('--retire-export-plan', metavar='PLAN',
                       help='Retire reviewed exact legacy Rust libtest exports from a pinned JSON plan')
     parser.add_argument('--dry-run', action='store_true', help='Preview cache or saved/exported build retirement')
+    parser.add_argument('--if-low-space', action='store_true',
+                        help='With --trim-cache --dry-run, queue a full preview only below the free-space reserve')
     parser.add_argument('--cache-gib', help='Total compiler cache budget (default/env: 32 GiB)')
     parser.add_argument('--incremental-gib', help='Incremental cache budget (default/env: 4 GiB)')
     parser.add_argument('--min-free-gib', help='Minimum volume free-space target (default/env: 12 GiB)')
@@ -795,6 +1057,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error('--profile and --from-label are only valid with --resolve')
     if options.dry_run and not (options.trim_cache or options.retire_label or options.retire_export_plan):
         parser.error('--dry-run requires --trim-cache, --retire-label or --retire-export-plan')
+    if options.if_low_space and not (options.trim_cache and options.dry_run):
+        parser.error('--if-low-space requires --trim-cache --dry-run')
     if (options.retire_label or options.retire_export_plan) and (options.cargo or cache_options):
         parser.error('Retirement accepts no Cargo arguments or cache budgets')
     if options.trim_cache and options.cargo:
@@ -831,7 +1095,7 @@ def main(argv: list[str] | None = None) -> int:
         if options.trim_cache or cache_options:
             policy = CachePolicy.from_env(options.cache_gib, options.incremental_gib, options.min_free_gib)
             if options.trim_cache:
-                receipt = trim(root, policy, wait_seconds, dry_run=options.dry_run)
+                receipt = trim(root, policy, wait_seconds, dry_run=options.dry_run, if_low_space=options.if_low_space)
                 print(json.dumps(receipt, indent=2))
                 return 2 if receipt['errors'] else 0
             return run(root, args, options.label, wait_seconds, policy=policy, **focus)

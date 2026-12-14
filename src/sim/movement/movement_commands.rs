@@ -23,8 +23,8 @@ use crate::sim::game_entity::GameEntity;
 /// every pointer to the object and limboes it at once, so no caller can
 /// reach it to order it. VERA keeps a dying object in the store until the
 /// drain, where callers that walk the store can still reach it.
-pub(crate) fn can_accept_destination(entity: &GameEntity) -> bool {
-    !entity.death.is_dying()
+pub(crate) fn can_accept_destination(status: crate::sim::entity_store::HotStatus) -> bool {
+    !status.is_dying()
 }
 
 /// Read the movement goal for diagnostics without retaining another copy,
@@ -61,37 +61,16 @@ pub fn movement_goal_cell(entity: &GameEntity) -> Option<(u16, u16)> {
     }
 }
 
-/// The caller's native frame and configured Foot blocked timer duration.
-/// Passing this context keeps accepted destination timers anchored even when
-/// Scatter and the ordinary object turn both process one actor in a frame.
-#[derive(Debug, Clone, Copy)]
-pub struct DestinationTiming {
-    pub binary_frame: u32,
-    pub blockage_path_delay_ticks: i32,
-}
+pub use vera20k_sim_world::sim::movement::state::DestinationTiming;
 
-impl DestinationTiming {
-    pub const fn new(binary_frame: u32, blockage_path_delay_ticks: i32) -> Self {
-        Self {
-            binary_frame,
-            blockage_path_delay_ticks,
-        }
-    }
-
-    pub fn from_rules(binary_frame: u32, rules: &crate::rules::ruleset::RuleSet) -> Self {
-        Self::new(binary_frame, rules.general.blockage_path_delay_ticks)
-    }
-
-    /// Set_Destination_Internal 0x004D94B0 tail 0x4D96C2..0x4D9707: +6B7 = 0,
-    /// +668 = (frame, Rules+1768), +640 = (frame, 0) for every accepted
-    /// setter. The setter never writes +64C; the no-head Process FindPath
-    /// success continuation 0x75B2E2 owns that reset.
-    pub(crate) fn accept(self, entity: &mut crate::sim::game_entity::GameEntity) {
-        entity
-            .navigation
-            .path_runtime_mut()
-            .accept_destination(self.binary_frame, self.blockage_path_delay_ticks);
-    }
+pub(crate) fn accept_destination_timing(
+    timing: DestinationTiming,
+    entity: &mut crate::sim::game_entity::GameEntity,
+) {
+    entity
+        .navigation
+        .path_runtime_mut()
+        .accept_destination(timing.binary_frame, timing.blockage_path_delay_ticks);
 }
 
 /// Accepted destination -> Walk75ACB0, without searching or advancing
@@ -110,7 +89,8 @@ pub(crate) fn prepare_walk_destination(
     resolved_terrain: Option<&ResolvedTerrainGrid>,
     timing: crate::sim::movement::DestinationTiming,
 ) -> bool {
-    let Some(entity) = entities.get_mut(entity_id) else {
+    let unit_death_counter = entities.unit_death_counter(entity_id).unwrap_or_default();
+    let Some((entity, status)) = entities.get_mut_with_status(entity_id) else {
         return false;
     };
     if !entity
@@ -123,12 +103,14 @@ pub(crate) fn prepare_walk_destination(
     let (reference, coord) = destination;
     super::navcom::set_destination_internal_coord(
         entity,
+        *status,
+        unit_death_counter,
         reference,
         coord,
         resolved_terrain,
         timing.binary_frame,
     );
-    timing.accept(entity);
+    accept_destination_timing(timing, entity);
     true
 }
 
@@ -136,8 +118,11 @@ pub(crate) fn prepare_walk_destination(
 /// (`0x0065AE30`): the class setters run their Enter radio arm instead of
 /// clearing the path head (Infantry `0x0051AC25..0x0051AC4B`, Unit
 /// `0x00741C4F..0x00741C78`).
-pub(crate) fn enter_without_contact(entity: &GameEntity) -> bool {
-    (entity.mission.effective().raw() == 7 || entity.mission.queued().raw() == 7)
+pub(crate) fn enter_without_contact(
+    entity: &GameEntity,
+    mission: crate::sim::mission::MissionCom,
+) -> bool {
+    (mission.effective().raw() == 7 || mission.queued().raw() == 7)
         && entity.seldom.radio_contacts.is_empty()
 }
 
@@ -145,8 +130,11 @@ pub(crate) fn enter_without_contact(entity: &GameEntity) -> bool {
 /// without a radio contact skips: Infantry 51AC25..51AD17, Unit
 /// 741C4F..741C78 -> 741E88 (both the NULL and the non-NULL destination).
 /// NavQueue, suffix and reference survive.
-pub(crate) fn clear_destination_path_head(entity: &mut GameEntity) {
-    if !enter_without_contact(entity) {
+pub(crate) fn clear_destination_path_head(
+    entity: &mut GameEntity,
+    mission: crate::sim::mission::MissionCom,
+) {
+    if !enter_without_contact(entity, mission) {
         entity.navigation.path_replay_mut().clear_live_head();
     }
 }

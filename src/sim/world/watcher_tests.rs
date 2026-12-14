@@ -50,7 +50,7 @@ fn watched_world(
 ) -> (Simulation, InternedId, InternedId, InternedId) {
     let (mut sim, ann, bob, computer) = players(mode, watcher);
     let type_ref = sim.interner.intern("MTNK");
-    let mut tank = GameEntity::new_at_frame_zero_for_test(
+    let (mut tank, hot) = GameEntity::new_at_frame_zero_for_test(
         1,
         5,
         5,
@@ -66,7 +66,7 @@ fn watched_world(
     );
     // Bob is the second human: bit 1.
     tank.seldom.discovery.network_human_discovery = 0b10;
-    sim.substrate.entities.insert(tank);
+    sim.substrate.entities.insert_pair((tank, hot));
     (sim, ann, bob, computer)
 }
 
@@ -254,7 +254,7 @@ fn the_followed_players_own_records_are_another_games() {
             .lifecycle_outputs
             .contains(&LifecycleOutput::OptionsRequested)
     );
-    assert!(!*sim.quit_requested, "the watch goes on");
+    assert!(!sim.quit_requested, "the watch goes on");
     let house = sim.houses.get(&ann).unwrap();
     assert!(
         house.is_to_die() || house.has_lost(),

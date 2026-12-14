@@ -6,13 +6,13 @@
 //! would. Skirmish has no closed seats: a row set to None is an open seat.
 
 use crate::map::scenario_menu::MapMenuEntry;
-use crate::skirmish_launch::{AiDifficulty, LaunchStartPosition, LaunchTeam, NATIVE_TEAMS};
+use crate::skirmish_launch::{AiDifficulty, LaunchStartPosition, LaunchTeam};
 use crate::ui::team_tools::{
     PRESETS, SeatAction, SeatCounts, TeamPreset, TeamTool, ToolRefusal, balance_teams,
     preset_teams, seat_actions,
 };
 
-use super::combos::apply_combo_selection;
+use super::combos::{apply_combo_selection, skirmish_team_count};
 use super::launch::shell_team;
 use super::{
     SkirmishAiRowType, SkirmishComboId, SkirmishComboItem, SkirmishShellState, selected_player_rows,
@@ -32,18 +32,19 @@ fn strength(seat: Option<AiDifficulty>) -> u32 {
     match seat {
         Some(AiDifficulty::Easy) => 1,
         Some(AiDifficulty::Normal) => 2,
-        Some(AiDifficulty::Hard) | None => 3,
+        Some(AiDifficulty::Hard | AiDifficulty::Vera) | None => 3,
     }
 }
 
-/// The rows that play, in row order: the player's (0), then each computer
-/// row the map admits with an AI in it, with its difficulty.
+/// The rows that play, in row order: the player's (0) unless they observe,
+/// then each computer row the map admits with an AI in it, with its
+/// difficulty.
 fn playing_rows(
     state: &SkirmishShellState,
     maps: &[MapMenuEntry],
 ) -> Vec<(usize, Option<AiDifficulty>, LaunchTeam)> {
     let rows = selected_player_rows(state, maps);
-    let player = (0, None, shell_team(state.player_team));
+    let player = (!state.player_observer).then(|| (0, None, shell_team(state.player_team)));
     let ais = state
         .opponents
         .iter()
@@ -57,7 +58,7 @@ fn playing_rows(
                 shell_team(opponent.team),
             )
         });
-    std::iter::once(player).chain(ais).collect()
+    player.into_iter().chain(ais).collect()
 }
 
 /// The teams the playing rows are on, in letter order.
@@ -94,12 +95,13 @@ pub(super) fn team_menu_items(
     let item = |tool, refusal| SkirmishComboItem::TeamTool { tool, refusal };
     let colors = (teams_in_use(&rows).len() < 2).then_some(ToolRefusal::TwoTeamsNeeded);
     let balance = (rows.len() < 2).then_some(ToolRefusal::NoAi);
+    let teams = skirmish_team_count(state, maps);
     let presets = PRESETS.into_iter().map(|preset| {
         let refusal = preset_teams(
             preset,
             &seats(&rows),
             state.selected_mode_must_ally,
-            NATIVE_TEAMS,
+            teams,
         )
         .err();
         item(TeamTool::Preset(preset), refusal)
@@ -156,7 +158,7 @@ pub fn apply_team_preset(
         preset,
         &seats(&rows),
         state.selected_mode_must_ally,
-        NATIVE_TEAMS,
+        skirmish_team_count(state, maps),
     ) else {
         return false;
     };
@@ -279,6 +281,7 @@ pub fn apply_seat_action(
                 AiDifficulty::Easy => SkirmishAiRowType::Easy,
                 AiDifficulty::Normal => SkirmishAiRowType::Normal,
                 AiDifficulty::Hard => SkirmishAiRowType::Hard,
+                AiDifficulty::Vera => SkirmishAiRowType::Vera,
             },
             SeatAction::RemoveAi if active => SkirmishAiRowType::None,
             SeatAction::RemoveAi | SeatAction::CloseAll | SeatAction::OpenClosed => continue,

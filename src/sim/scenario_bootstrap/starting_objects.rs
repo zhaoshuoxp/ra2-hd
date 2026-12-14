@@ -309,6 +309,7 @@ pub(super) fn ares_settle_starting_construction_yards(
     buildup_bypass: bool,
     occupancy: &OccupancyGrid,
     entities: &mut EntityStore,
+    miners: &crate::sim::miner::MinerStore,
     interner: &StringInterner,
     object_placement_scope: &mut ObjectPlacementScope,
     houses: &mut Houses,
@@ -330,6 +331,7 @@ pub(super) fn ares_settle_starting_construction_yards(
         let _ = mission_queue_exact(
             occupancy,
             &mut *entities,
+            miners,
             interner,
             &*houses,
             map.resolved_terrain.as_ref(),
@@ -344,6 +346,7 @@ pub(super) fn ares_settle_starting_construction_yards(
         building_enter_idle_mode(
             occupancy,
             &mut *entities,
+            miners,
             interner,
             object_placement_scope.depth(),
             buildup_bypass,
@@ -361,9 +364,7 @@ pub(super) fn ares_settle_starting_construction_yards(
         // Construction. BuildingClass::Begin_Mode (`0x00447780`) applies a new
         // mode at once inside this scope (`0x004477A2..0x004477B0`), so the
         // Idle body is current here, not only queued.
-        if let Some(entity) = entities.get_mut(id) {
-            entity.initialize_building_idle_body(binary_frame as i32);
-        }
+        entities.initialize_building_idle_body(id, binary_frame as i32);
     }
     let house = houses
         .get_mut(&owner_id)
@@ -1042,12 +1043,10 @@ fn starting_object_cell_placeable(
     if let Some(occupancy) = occupancy_grid.get(rx, ry) {
         let compatible_infantry = category == crate::rules::object_type::ObjectCategory::Infantry
             && occupancy
-                .occupants
                 .first()
                 .and_then(|occupant| entities.get(occupant.entity_id))
                 .is_some_and(|entity| entity.category() == EntityCategory::Infantry)
             && occupancy
-                .occupants
                 .iter()
                 .filter(|occupant| occupant.sub_cell.is_some())
                 .count()

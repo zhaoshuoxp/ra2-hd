@@ -10,56 +10,15 @@ use crate::sim::world::retain_process_state_for_load;
 use crate::sim::world::rng_state;
 use crate::sim::{intern::InternedId, rng::SimRng, world::Simulation};
 
-pub(super) fn manager_rules() -> RuleSet {
-    RuleSet::from_ini(&manager_ini()).expect("factory manager fixture")
-}
+pub(super) use super::lifecycle_fixture::{
+    held_id, manager_ini, manager_rules, prerequisite_loss_cancellation_fixture, world, world_with,
+};
 
-fn manager_ini() -> IniFile {
-    IniFile::from_str(
-        "[Countries]\n0=Americans\n1=Russians\n[InfantryTypes]\n0=E1\n1=SLAV\n\
-         [VehicleTypes]\n0=MTNK\n1=SMIN\n\
-         [AircraftTypes]\n0=HORN\n1=ORCA\n\
-         [BuildingTypes]\n0=GAPILE\n1=GAWEAP\n2=GACNST\n3=YAREFN\n4=GATECH\n5=GAAIRC\n6=GAPOWR\n\
-         [E1]\nName=GI\nCost=200\nStrength=100\nArmor=flak\nSpeed=4\nSight=5\nTechLevel=1\nOwner=Americans\nLocomotor={4A582744-9839-11d1-B709-00A024DDAFD1}\n\
-         [SLAV]\nStrength=125\nSpeed=4\nStorage=4\nLocomotor={4A582744-9839-11d1-B709-00A024DDAFD1}\n\
-         [MTNK]\nName=Tank\nCost=700\nStrength=300\nArmor=heavy\nSpeed=6\nSight=6\nTechLevel=1\nOwner=Americans\nSpawns=HORN\nSpawnsNumber=3\nSpawnRegenRate=600\nSpawnReloadRate=25\nLocomotor={4A582741-9839-11d1-B709-00A024DDAFD1}\n\
-         [SMIN]\nCost=900\nStrength=2000\nSpeed=3\nTechLevel=1\nOwner=Americans\nPrerequisite=GATECH\nEnslaves=SLAV\nSlavesNumber=2\nSlaveRegenRate=500\nSlaveReloadRate=25\nLocomotor={4A582741-9839-11d1-B709-00A024DDAFD1}\n\
-         [HORN]\nStrength=75\nSpeed=14\nAmmo=1\n\
-         [ORCA]\nCost=1000\nStrength=200\nSpeed=8\nTechLevel=1\nOwner=Americans\n\
-         [GAPILE]\nOwner=Americans\nFactory=InfantryType\n\
-         [GAWEAP]\nOwner=Americans\nFactory=UnitType\n\
-         [GACNST]\nOwner=Americans\nFactory=BuildingType\nConstructionYard=yes\n\
-         [YAREFN]\nCost=1000\nStrength=2000\nFoundation=1x1\nTechLevel=1\nOwner=Americans\nEnslaves=SLAV\nSlavesNumber=2\nSlaveRegenRate=500\nSlaveReloadRate=25\n\
-         [GAPOWR]\nCost=800\nStrength=500\nFoundation=1x1\nTechLevel=1\nOwner=Americans\n\
-         [GATECH]\nStrength=500\n\
-         [GAAIRC]\nOwner=Americans\nFactory=AircraftType\nHelipad=yes\n",
-    )
-}
-
-fn world(seed: u64) -> (Simulation, RuleSet, InternedId) {
-    world_with(manager_rules(), seed)
-}
-
-fn world_with(rules: RuleSet, seed: u64) -> (Simulation, RuleSet, InternedId) {
-    let mut sim = Simulation::with_seed(seed);
-    intern_rule_type_ids(&mut sim.interner, &rules);
-    sim.resolve_type_handles(&rules);
-    let owner = sim.interner.intern("Americans");
-    sim.houses
-        .register(crate::sim::house_state::HouseState::new(
-            owner, 0, None, true, 50_000, 10,
-        ));
-    spawn_structure(&mut sim, &rules, 1, "Americans", "GAWEAP", 10, 10);
-    spawn_structure(&mut sim, &rules, 2, "Americans", "GAPILE", 14, 10);
-    spawn_structure(&mut sim, &rules, 3, "Americans", "GACNST", 18, 10);
-    spawn_structure(&mut sim, &rules, 4, "Americans", "GATECH", 22, 10);
-    (sim, rules, owner)
-}
-
-fn capture_offline_barracks(
+fn capture_offline_structure(
     mode: crate::sim::scenario_session::ScenarioGameMode,
     passive: bool,
     derelict: bool,
+    structure: &str,
 ) -> Option<(crate::sim::runtime::SimRuntime, InternedId, u64, u64)> {
     use crate::map::entities::parse_map_entities;
     use crate::sim::command::Command;
@@ -74,7 +33,7 @@ fn capture_offline_barracks(
     let mut house = HouseState::new(neutral, 1, Some(neutral), false, 0, 10);
     house.set_multiplay_passive_for_test(passive);
     sim.houses.register(house);
-    let mut map_ini = String::from("[Structures]\n0=Neutral,NAHAND,60,24,23,0,None,0,0,0\n");
+    let mut map_ini = format!("[Structures]\n0=Neutral,{structure},60,24,23,0,None,0,0,0\n");
     if derelict {
         map_ini.push_str("[VeraDerelicts]\n0=yes");
     }
@@ -121,7 +80,8 @@ fn offline_authored_enemy_and_campaign_barracks_keep_their_power_state() {
         (Skirmish, false, true),
         (Campaign, true, true),
     ] {
-        let Some((runtime, _, _, captured)) = capture_offline_barracks(mode, passive, derelict)
+        let Some((runtime, _, _, captured)) =
+            capture_offline_structure(mode, passive, derelict, "NAHAND")
         else {
             return;
         };
@@ -146,7 +106,7 @@ fn captured_derelict_primary_barracks_delivers_infantry() {
     use crate::sim::world::{FrameEffects, TickLane};
 
     let Some((mut runtime, owner, original, captured)) =
-        capture_offline_barracks(Skirmish, true, true)
+        capture_offline_structure(Skirmish, true, true, "NAHAND")
     else {
         return;
     };
@@ -190,7 +150,7 @@ fn captured_derelict_primary_barracks_delivers_infantry() {
         .unwrap();
     for _ in 0..1500 {
         let sim = &mut runtime.simulation;
-        if !sim.entities().get(product).unwrap().lifecycle.in_limbo() {
+        if !sim.entities().in_limbo(product) {
             break;
         }
         let visits = sim.production.factories().strip_visits_for_test(owner);
@@ -204,13 +164,134 @@ fn captured_derelict_primary_barracks_delivers_infantry() {
             .unwrap();
     }
     let sim = &runtime.simulation;
-    let conscript = sim.entities().get(product).unwrap();
-    assert!(!conscript.lifecycle.in_limbo());
+    let (conscript, conscript_status) = sim.entities().get_with_status(product).unwrap();
+    assert!(!conscript_status.in_limbo());
     assert!(sim.houses[&owner].economy().spent_credits() > 0);
     let exit = (conscript.position.rx(), conscript.position.ry());
     assert!(
         exit == (25, 24),
         "Conscript exited at {exit:?}; captured barracks is at (24,23), original at (14,10)"
+    );
+}
+
+/// #5619: a war factory taken from the passive house must come online and run
+/// the vehicle queue, exactly as the barracks does for infantry.
+#[test]
+fn captured_derelict_primary_factory_builds_vehicles() {
+    use crate::sim::command::Command;
+    use crate::sim::scenario_session::ScenarioGameMode::Skirmish;
+    use crate::sim::world::{FrameEffects, TickLane};
+
+    let Some((mut runtime, owner, _, captured)) =
+        capture_offline_structure(Skirmish, true, true, "NAWEAP")
+    else {
+        return;
+    };
+    let resources = runtime.resources.clone();
+    let rules = &resources.rules;
+    let sim = &mut runtime.simulation;
+    assert!(
+        sim.entities().get(captured).unwrap().building_online(),
+        "a captured derelict war factory comes online"
+    );
+    if !sim.production.is_primary_factory(captured) {
+        assert!(sim.apply_command(
+            "Russians",
+            &Command::TogglePrimaryFactory {
+                entity_id: captured
+            },
+            Some(rules)
+        ));
+    }
+    assert!(sim.production.is_primary_factory(captured));
+    assert!(sim.apply_command(
+        "Russians",
+        &Command::QueueProduction {
+            type_id: sim.interner.get("MTNK").unwrap()
+        },
+        Some(rules)
+    ));
+    let category = ProductionCategory::Vehicle;
+    for _ in 0..600 {
+        let progress = runtime
+            .simulation
+            .production
+            .factories()
+            .view(owner, category)
+            .map_or(0, |view| view.progress);
+        if progress > 0 {
+            break;
+        }
+        runtime
+            .advance_frame(&[], 67, TickLane::Ordinary, &mut FrameEffects::default())
+            .unwrap();
+    }
+    let sim = &runtime.simulation;
+    let view = sim
+        .production
+        .factories()
+        .view(owner, category)
+        .expect("the captured war factory holds the vehicle queue");
+    assert!(
+        view.progress > 0,
+        "the captured war factory must run the vehicle queue"
+    );
+}
+
+/// #5619: a derelict Battle Lab has no factory of its own, so a capture rule
+/// written around factory types leaves it dark — and paying no power for the
+/// tech it still grants. Any derelict must come back online.
+#[test]
+fn captured_derelict_battle_lab_comes_online() {
+    use crate::sim::scenario_session::ScenarioGameMode::Skirmish;
+
+    let Some((runtime, _, _, captured)) = capture_offline_structure(Skirmish, true, true, "NATECH")
+    else {
+        return;
+    };
+    assert!(
+        runtime
+            .simulation
+            .entities()
+            .get(captured)
+            .unwrap()
+            .building_online(),
+        "a captured derelict Battle Lab comes online"
+    );
+}
+
+/// #5619: GoOffline452360 admits only positive drain or `Powered=` types, so
+/// a map `derelict` Construction Yard cannot be darkened at all. It stands
+/// online from the start and needs no capture restore — unlike the barracks,
+/// war factory and Battle Lab, which all drain power.
+#[test]
+fn a_derelict_construction_yard_stands_online() {
+    use crate::map::entities::parse_map_entities;
+    use crate::sim::house_state::HouseState;
+    use crate::sim::scenario_session::ScenarioGameMode::Skirmish;
+
+    let Some((mut runtime, _, _)) = retail_barracks_sale_runtime(false, false, 50_000) else {
+        return;
+    };
+    let resources = runtime.resources.clone();
+    let rules = &resources.rules;
+    let sim = &mut runtime.simulation;
+    let neutral = sim.intern("Neutral");
+    let mut house = HouseState::new(neutral, 1, Some(neutral), false, 0, 10);
+    house.set_multiplay_passive_for_test(true);
+    sim.houses.register(house);
+    let structures = parse_map_entities(
+        &IniFile::from_str(
+            "[Structures]\n0=Neutral,NACNST,60,24,23,0,None,0,0,0\n[VeraDerelicts]\n0=yes",
+        ),
+        4,
+    );
+    let captured = sim.next_stable_object_id();
+    assert_eq!(sim.spawn_from_map(&structures, Some(rules)), 1);
+    sim.session.set_game_mode(Skirmish);
+    assert!(
+        sim.entities().get(captured).unwrap().building_online(),
+        "the map's offline column cannot darken a zero-drain Construction Yard"
     );
 }
 
@@ -320,11 +401,10 @@ fn record_last_built_matches_native_class_slots_score_gate_and_rng() {
                 built_total(&row["before"])
             );
             let before = &row["observation"]["rng_before"];
-            *sim.scenario_rng =
+            sim.scenario_rng =
                 SimRng::from_native_state_hex_for_test(before["scenario"].as_str().unwrap());
-            *sim.main_rng =
-                SimRng::from_native_state_hex_for_test(before["main"].as_str().unwrap());
-            *sim.mapgen_rng =
+            sim.main_rng = SimRng::from_native_state_hex_for_test(before["main"].as_str().unwrap());
+            sim.mapgen_rng =
                 SimRng::from_native_state_hex_for_test(before["mapgen"].as_str().unwrap());
 
             super::factory_lifecycle::record_last_built(
@@ -402,9 +482,8 @@ pub(super) fn retail_barracks_sale_runtime(
         spawn_structure(&mut sim, &rules, id, "Russians", name, x, y);
         sim.substrate
             .entities
-            .get_mut(id)
+            .health_mut_for_test(id)
             .unwrap()
-            .health
             .set_for_test(rules.object(name).unwrap().strength);
         sim.remove_entity_occupancy(id);
         super::tests::stamp_type_foundation(&mut sim, &rules, id);
@@ -535,7 +614,7 @@ fn offline_backup_recovery_distinguishes_saved_system_and_user_holds() {
 
         // Match Scenario load's native reseed while retaining process RNG and
         // exercising the production save/restore owner, not raw native SAV.
-        *sim.scenario_rng = SimRng::new(0);
+        sim.scenario_rng = SimRng::new(0);
         hold_hashes.push(sim.state_hash());
         let bytes = GameSnapshot::save(sim, 0, rules.simulation_config_hash(), "offline-backup", 0);
         let mut restored = GameSnapshot::load(&bytes).unwrap().sim;
@@ -682,6 +761,7 @@ fn restore_accepts_a_queued_tail_left_by_a_refused_start_next() {
     assert_eq!(factory.queue.len(), 1);
     super::validate_restored_factory_state(
         &sim.substrate.entities,
+        &sim.substrate.slave_managers,
         &sim.interner,
         &sim.production,
         rules,
@@ -945,9 +1025,8 @@ fn retail_prerequisite_loss_refunds_after_the_factory_charge_sweep() {
             );
             sim.substrate
                 .entities
-                .get_mut(id)
+                .health_mut_for_test(id)
                 .unwrap()
-                .health
                 .set_for_test(rules.object(name).unwrap().strength);
             sim.remove_entity_occupancy(id);
             super::tests::stamp_type_foundation(&mut sim, rules, id);
@@ -1181,7 +1260,7 @@ fn prerequisite_loss_events_preserve_player_copies_cleanup_and_snapshot_replay_b
     // Full native Scenario load reseeds its saved stream to zero. Isolate the
     // recheck roundtrip from that intentional transition, and retain the live
     // process cursors through the same in-scenario load seam as the app.
-    *sim.scenario_rng = SimRng::new(0);
+    sim.scenario_rng = SimRng::new(0);
     let bytes = GameSnapshot::save(&sim, 0, rules.simulation_config_hash(), "factory-loss", 0);
     let mut restored = GameSnapshot::load(&bytes).expect("current snapshot").sim;
     retain_process_state_for_load(
@@ -1299,199 +1378,13 @@ fn prerequisite_loss_events_preserve_player_copies_cleanup_and_snapshot_replay_b
     );
 }
 
-pub(super) fn held_id(sim: &Simulation, owner: InternedId, category: ProductionCategory) -> u64 {
-    sim.production
-        .factories()
-        .view(owner, category)
-        .unwrap()
-        .object
-        .unwrap()
-        .entity_id
-        .unwrap()
-}
-
-pub(super) fn children(sim: &Simulation, parent: u64) -> Vec<u64> {
-    let ids: Vec<_> =
-        if let Some(manager) = sim.substrate.entities.get(parent).unwrap().spawn_manager() {
-            manager
-                .slots()
-                .iter()
-                .map(|slot| slot.spawn().unwrap())
-                .collect()
-        } else {
-            sim.substrate
-                .entities
-                .get(parent)
-                .unwrap()
-                .slave_manager()
-                .map(|manager| manager.slaves().collect())
-                .unwrap_or_default()
-        };
-    for &id in &ids {
-        let child = sim
-            .substrate
-            .entities
-            .get(id)
-            .expect("held manager child remains represented");
-        assert!(child.lifecycle.in_limbo() && !child.lifecycle.cell_marked());
-        assert!(
-            child.seldom.spawn_owner_id.owner() == Some(parent)
-                || child.seldom.slave.owner() == Some(parent)
-        );
-    }
-    ids
-}
+use super::lifecycle_fixture::children;
 
 fn assert_gone(sim: &Simulation, parent: u64, child_ids: &[u64]) {
     assert!(!sim.substrate.entities.contains(parent));
     for &child in child_ids {
         assert!(!sim.substrate.entities.contains(child));
     }
-}
-
-pub(super) fn assert_constructor_words(sim: &Simulation, parent: u64, expected: &mut SimRng) {
-    for id in std::iter::once(parent).chain(children(sim, parent)) {
-        let word = (expected.next_u32() & 0xffff) as u16;
-        assert_eq!(
-            sim.substrate
-                .entities
-                .get(id)
-                .unwrap()
-                .techno_ctor_random_word(),
-            word
-        );
-    }
-    assert_eq!(sim.scenario_rng.logical_state(), expected.logical_state());
-}
-
-/// House4F9265 permits only PlayerPtr's Sidebar6A7D20 publication. The same
-/// raw ABANDON10/ABANDON_ALL2E stream then executes on every network receiver.
-pub(crate) fn prerequisite_loss_cancellation_fixture(
-    transfer: impl FnOnce(&mut Simulation, &mut Simulation, &[crate::sim::command::CommandRecord]),
-) {
-    use crate::sim::command::{ProductionEvent, ProductionRecord};
-    use crate::sim::command_queue::FrameChecksumState;
-    use crate::sim::house_state::HouseState;
-    use crate::sim::scenario_session::ScenarioGameMode;
-    use crate::sim::world::FrameEffects;
-
-    let (mut sender, rules, owner) = world(0x6aa6_0021);
-    let (mut receiver, _, _) = world(0x6aa6_0021);
-    for sim in [&mut sender, &mut receiver] {
-        let other = sim.interner.intern("Russians");
-        sim.houses
-            .register(HouseState::new(other, 1, None, true, 50_000, 10));
-        sim.session.set_current_house_for_test(Some(owner));
-        sim.session.set_game_mode(ScenarioGameMode::Lan);
-        // An admitted build and its valid successor precede the prerequisite
-        // loss. All publication/receiver decisions below use ordinary owners.
-        for name in ["SMIN", "MTNK"] {
-            assert!(
-                enqueue_by_type(
-                    sim,
-                    &rules,
-                    "Americans",
-                    name,
-                    &mut FrameEffects::default(),
-                    false
-                )
-                .is_ok()
-            );
-        }
-        sim.uninit_with_rules(4, &rules);
-        assert!(sim.houses[&owner].tech_recheck_pending());
-    }
-    let other = receiver.interner.get("Russians").unwrap();
-    receiver.session.set_current_house_for_test(Some(other));
-    let held = held_id(&sender, owner, ProductionCategory::Vehicle);
-    let rng = rng_state(&sender.scenario_rng, &sender.main_rng, &sender.mapgen_rng);
-    let events = sender.recheck_house_tech_tree(owner, &rules, &mut Default::default());
-    assert!(
-        receiver
-            .recheck_house_tech_tree(owner, &rules, &mut Default::default())
-            .is_empty(),
-        "a remote human clears its recheck without publishing another strip"
-    );
-    assert!(!sender.houses[&owner].tech_recheck_pending());
-    assert!(!receiver.houses[&owner].tech_recheck_pending());
-    assert_eq!(
-        rng_state(&sender.scenario_rng, &sender.main_rng, &sender.mapgen_rng),
-        rng
-    );
-    assert_eq!(
-        held_id(&sender, owner, ProductionCategory::Vehicle),
-        held,
-        "publication cannot cancel the product before the shared record executes"
-    );
-    assert!(sender.issue_local_commands(events));
-    let records = sender
-        .network_command_queues()
-        .local_records()
-        .expect("generated cancellation must be publishable by the native codec")
-        .into_iter()
-        .cloned()
-        .collect::<Vec<_>>();
-    let typed = records
-        .iter()
-        .map(|record| ProductionRecord::decode(record).unwrap())
-        .collect::<Vec<_>>();
-    assert_eq!(
-        typed.iter().map(|event| event.event).collect::<Vec<_>>(),
-        [ProductionEvent::Abandon, ProductionEvent::AbandonAll]
-    );
-    for event in typed {
-        // SMIN is VehicleTypes index1 in the existing fixture. The record's
-        // actual House/frame/type selector, rather than outer metadata, travels.
-        assert_eq!(
-            (event.house_id, event.frame, event.type_index, event.naval),
-            (0, 0, 1, 0)
-        );
-    }
-    assert!(
-        receiver
-            .network_command_queues()
-            .local_records()
-            .unwrap()
-            .is_empty()
-    );
-    transfer(&mut sender, &mut receiver, &records);
-    for sim in [&mut sender, &mut receiver] {
-        let tick = sim.session.tick() + 1;
-        // The received packet's FRAMEINFO uses the ordinary borrowed checksum
-        // owner too; it is not removed to isolate the two gameplay records.
-        let mut checksums = FrameChecksumState::new();
-        assert_eq!(
-            sim.apply_due_commands(
-                &[],
-                &rules,
-                tick,
-                &mut FrameEffects::default().with_network_commands(&mut checksums),
-            )
-            .0,
-            2
-        );
-        assert_eq!(sim.synchronized_network_command_count(), 0);
-        assert!(
-            sim.entities().get(held).is_none(),
-            "the rejected held product is disposed"
-        );
-        let active = held_id(sim, owner, ProductionCategory::Vehicle);
-        assert_eq!(
-            sim.interner
-                .resolve(sim.entities().get(active).unwrap().type_ref()),
-            "MTNK",
-            "ABANDON_ALL must not remove the valid promoted successor"
-        );
-    }
-    assert_eq!(
-        rng_state(&sender.scenario_rng, &sender.main_rng, &sender.mapgen_rng),
-        rng_state(
-            &receiver.scenario_rng,
-            &receiver.main_rng,
-            &receiver.mapgen_rng
-        )
-    );
-    assert_eq!(sender.state_hash(), receiver.state_hash());
 }
 
 /// A 900-credit tank buildable from a war factory, and an Industrial Plant type
@@ -1847,5 +1740,65 @@ fn secret_lab_fallback_capture_paid_queue_snapshot_and_loss_share_the_existing_o
             .base_projection()
             .secret_labs()
             .is_empty()
+    );
+}
+
+/// The structure rewrite is in the shared `House::Abandon_Production` body.
+/// A single cancel with the held type's index and a nonzero BuildCat — the
+/// shape a factory building's detach passes — removes one queued copy and
+/// leaves the held product. Without the queue option the same selector keeps
+/// vanilla's queue and abandons the held build.
+#[test]
+fn a_single_structure_cancel_removes_a_queued_copy_before_the_held_product() {
+    let mut ini = manager_ini();
+    ini.merge(&IniFile::from_str(
+        "[General]\nBuildingProductionQueue=yes\n",
+    ));
+    let rules = RuleSet::from_ini(&ini).expect("building queue fixture");
+    let (mut sim, rules, owner) = world_with(rules, 71);
+    let mut effects = crate::sim::world::FrameEffects::default();
+    for _ in 0..2 {
+        assert!(
+            enqueue_by_type(&mut sim, &rules, "Americans", "GAPOWR", &mut effects, false).is_ok()
+        );
+    }
+    assert_eq!(
+        sim.production
+            .factories()
+            .view(owner, ProductionCategory::Building)
+            .unwrap()
+            .queue
+            .len(),
+        1,
+        "the second structure waits behind the held one"
+    );
+    assert!(cancel_production_for_owner(
+        &mut sim,
+        &rules,
+        "Americans",
+        crate::sim::production::ProductionCancellation::Type {
+            type_id: "GAPOWR".into(),
+            naval: false
+        },
+        false,
+        &mut effects,
+    ));
+    assert!(
+        sim.production
+            .factories()
+            .view(owner, ProductionCategory::Building)
+            .unwrap()
+            .queue
+            .is_empty(),
+        "the queued copy goes"
+    );
+    assert!(
+        sim.production
+            .factories()
+            .view(owner, ProductionCategory::Building)
+            .unwrap()
+            .object
+            .is_some(),
+        "the held product stays"
     );
 }

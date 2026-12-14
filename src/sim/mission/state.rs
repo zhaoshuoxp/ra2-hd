@@ -69,7 +69,7 @@ impl MissionId {
 /// Field order mirrors the deterministic snapshot/hash contract.  The fields
 /// stay private so all gameplay writes pass through a named compatibility or
 /// exact-authority transition.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MissionCom {
     current: MissionId,
     suspended: MissionId,
@@ -84,9 +84,16 @@ pub struct MissionCom {
     dispatch_timer: MissionDispatchTimer,
 }
 
+impl Default for MissionCom {
+    #[inline]
+    fn default() -> Self {
+        Self::at_frame(0)
+    }
+}
+
 impl MissionCom {
     /// Construct native Mission state at the entity's construction frame.
-    pub(crate) const fn at_frame(frame: u32) -> Self {
+    pub const fn at_frame(frame: u32) -> Self {
         Self {
             current: MissionId::NONE,
             suspended: MissionId::NONE,
@@ -140,7 +147,41 @@ impl MissionCom {
         }
     }
 
-    pub(super) fn assign_transition(&mut self, requested: MissionId, now: u32) {
+    /// Committed known mission, mapping `MissionId::NONE` and unknown selectors
+    /// to `MissionType::None`.
+    #[inline]
+    pub fn known_current(&self) -> MissionType {
+        self.current.known().unwrap_or(MissionType::None)
+    }
+
+    /// Whether the effective mission is building construction.
+    #[inline]
+    pub fn is_construction(&self) -> bool {
+        self.effective().known() == Some(MissionType::Construction)
+    }
+
+    /// Whether the effective mission is building sale.
+    #[inline]
+    pub fn is_selling(&self) -> bool {
+        self.effective().known() == Some(MissionType::Selling)
+    }
+
+    /// Whether the effective mission is building construction or sale.
+    #[inline]
+    pub fn is_constructing_or_selling(&self) -> bool {
+        matches!(
+            self.effective().known(),
+            Some(MissionType::Construction | MissionType::Selling)
+        )
+    }
+
+    /// Whether the effective mission is gate `Open`.
+    #[inline]
+    pub fn is_open(&self) -> bool {
+        self.effective().known() == Some(MissionType::Open)
+    }
+
+    pub fn assign_transition(&mut self, requested: MissionId, now: u32) {
         self.current = requested;
         self.queued = MissionId::NONE;
         self.movement_bypass_latch = 0;
@@ -150,12 +191,12 @@ impl MissionCom {
         self.dispatch_timer = MissionDispatchTimer::at_frame(now);
     }
 
-    pub(super) fn write_queue_and_clear_b8(&mut self, requested: MissionId) {
+    pub fn write_queue_and_clear_b8(&mut self, requested: MissionId) {
         self.queued = requested;
         self.movement_bypass_latch = 0;
     }
 
-    pub(super) fn promote_queue(&mut self, now: u32) {
+    pub fn promote_queue(&mut self, now: u32) {
         self.current = self.queued;
         self.queued = MissionId::NONE;
         self.movement_bypass_latch = 0;
@@ -165,7 +206,7 @@ impl MissionCom {
         self.dispatch_timer = MissionDispatchTimer::at_frame(now);
     }
 
-    pub(super) fn override_transition(&mut self, requested: MissionId) {
+    pub fn override_transition(&mut self, requested: MissionId) {
         self.suspended = if self.queued == MissionId::NONE {
             self.current
         } else {
@@ -177,24 +218,25 @@ impl MissionCom {
 
     /// `+0xB0 = -1` outside a Restore: an object leaving its team drops its
     /// suspended mission (`TeamClass::Remove_Member @ 0x006EA9A3`).
-    pub(crate) fn clear_suspended(&mut self) {
+    pub fn clear_suspended(&mut self) {
         self.suspended = MissionId::NONE;
     }
 
-    pub(super) fn restore_transition(&mut self) {
+    pub fn restore_transition(&mut self) {
         self.current = self.suspended;
         self.suspended = MissionId::NONE;
         self.movement_bypass_latch = 0;
     }
 
     /// `+0xC4 += 1`, wrapping, for one AI visit (`0x006FA646..0x006FA64F`).
-    pub(crate) fn count_ai_visit(&mut self) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn count_ai_visit(&mut self) {
         self.ai_counter = self.ai_counter.wrapping_add(1);
     }
 
     /// The `visits` increments a sleeping object was owed
     /// (`GameEntity::settle_sleep`).
-    pub(crate) fn add_owed_ai_visits(&mut self, visits: u32) {
+    pub fn add_owed_ai_visits(&mut self, visits: u32) {
         self.ai_counter = self.ai_counter.wrapping_add(visits);
     }
 
@@ -204,31 +246,41 @@ impl MissionCom {
     /// and Mission_Guard zero it after their Gattling calls and on
     /// Mission_Attack's drop, CLOAKED and aim-only arms
     /// (`world::techno_ai::building_missions`).
-    pub(crate) fn clear_ai_counter(&mut self) {
+    pub fn clear_ai_counter(&mut self) {
         self.ai_counter = 0;
     }
 
-    pub(crate) fn write_dispatch_epilogue(&mut self, start_frame: i32, delay: i32) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn write_dispatch_epilogue_for_test(&mut self, start_frame: i32, delay: i32) {
+        self.write_dispatch_epilogue(start_frame, delay)
+    }
+
+    pub fn write_dispatch_epilogue(&mut self, start_frame: i32, delay: i32) {
         self.dispatch_timer = MissionDispatchTimer::from_raw(start_frame, delay);
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_handler_state_for_test(&mut self, value: u32) {
+        self.set_handler_state(value)
     }
 
     /// Handler-owned FSM cursor write at the dispatch commit. Native mission
     /// handlers write the handler-state dword directly while executing; this is
     /// that write, performed by the host when it commits a handler step.
-    pub(crate) fn set_handler_state(&mut self, value: u32) {
+    pub fn set_handler_state(&mut self, value: u32) {
         self.handler_state = value;
     }
 
     /// Handler-owned `+0xB8 = 1` write. `UnitClass::Mission_Unload` state 4
     /// (`0x0073DCC7`) sets it immediately after its `Queue_Mission(Guard)`
     /// cleared it, so the queued Guard promotes past the moving-defer gate.
-    pub(crate) fn set_movement_bypass_latch(&mut self) {
+    pub fn set_movement_bypass_latch(&mut self) {
         self.movement_bypass_latch = 1;
     }
 
     /// `+0xB8 = 1` after an exact `Queue_Mission` its caller verified
     /// (`JumpjetLocomotionClass::Move_To`'s lift tail, `0x0054B496`).
-    pub(super) fn set_movement_bypass_after_verified_queue(&mut self) {
+    pub fn set_movement_bypass_after_verified_queue(&mut self) {
         self.set_movement_bypass_latch();
     }
 }
@@ -250,12 +302,12 @@ pub struct MissionTestFixture {
 impl MissionCom {
     /// A handler mid-mission: `current` holding Mission+0xBC `handler_state`,
     /// the other fields kept.
-    pub(crate) fn set_current_for_test(&mut self, current: MissionId, handler_state: u32) {
+    pub fn set_current_for_test(&mut self, current: MissionId, handler_state: u32) {
         self.current = current;
         self.handler_state = handler_state;
     }
 
-    pub(crate) fn apply_test_fixture(&mut self, fixture: MissionTestFixture) {
+    pub fn apply_test_fixture(&mut self, fixture: MissionTestFixture) {
         self.current = fixture.current;
         self.suspended = fixture.suspended;
         self.queued = fixture.queued;
@@ -267,7 +319,7 @@ impl MissionCom {
     }
 }
 
-#[cfg(all(test, tests_sim_h_o))]
+#[cfg(all(test, tests_sim_world))]
 mod tests {
     use super::*;
 

@@ -43,6 +43,9 @@ fn previous_layout_reads_the_marker_as_none_and_keeps_the_manager() {
     }));
     let previous = crate::util::save_codec::PreviousLayout {
         absent_fields: &[("AirstrikeState", &["marker_owner"])],
+        common_absent_fields: &[],
+        always_absent_fields: &[],
+        absent_fills: &[],
         removed_fields: &[],
         absent_variants: &[],
     };
@@ -86,8 +89,11 @@ impl Fixture {
     }
     fn hit(&mut self, firer: u64, target: u64) {
         let weapon = self.rules.weapon("Flare").unwrap();
+        let (target_entity, target_status) =
+            self.sim.substrate.entities.get_with_status(target).unwrap();
         let c = crate::sim::movement::ground_pose::object_get_coords(
-            self.sim.substrate.entities.get(target).unwrap(),
+            target_entity,
+            target_status.on_bridge(),
             self.sim.map.resolved_terrain.as_ref(),
         );
         let payload = ProjectilePayload::new(
@@ -207,9 +213,8 @@ fn retail_boris_building_attack_enters_designation_pose_and_starts_sortie() {
         .sim
         .substrate
         .entities
-        .get(f.target)
+        .health(f.target)
         .unwrap()
-        .health
         .current();
     assert!(
         (f.sim.apply_command_with_overlays(
@@ -230,7 +235,10 @@ fn retail_boris_building_attack_enters_designation_pose_and_starts_sortie() {
     // Original Infantry52083E..5208FE requests SecondaryFire on the first
     // designation; the existing Doing40/41 alone admits the Stage-only restart.
     assert_eq!(boris.mission_leaf.as_infantry().unwrap().doing(), 40);
-    assert_eq!(boris.infantry_sprite_pose(), Some((40, 0)));
+    assert_eq!(
+        f.sim.substrate.entities.infantry_sprite_pose(f.boris),
+        Some((40, 0))
+    );
     for _ in 0..120 {
         if f.sim.substrate.airstrike_manager(f.boris).unwrap().active {
             break;
@@ -258,9 +266,8 @@ fn retail_boris_building_attack_enters_designation_pose_and_starts_sortie() {
         f.sim
             .substrate
             .entities
-            .get(f.target)
+            .health(f.target)
             .unwrap()
-            .health
             .current(),
         health
     );
@@ -346,9 +353,8 @@ fn retail_flare_starts_two_aircraft_and_preserves_special_damage_suppression() {
         .sim
         .substrate
         .entities
-        .get(f.target)
+        .health(f.target)
         .unwrap()
-        .health
         .current();
     f.hit(f.boris, f.target);
     let m = f.sim.substrate.airstrike_manager(f.boris).unwrap();
@@ -361,7 +367,7 @@ fn retail_flare_starts_two_aircraft_and_preserves_special_damage_suppression() {
         assert_eq!(f.sim.interner.resolve(e.type_ref()), "BPLN");
         assert_eq!(e.airstrike_link(), Some(f.boris));
         assert!(matches!(
-            e.attack_target.target(),
+            f.sim.substrate.entities.attack_target_of(plane),
             Some(TargetKind::Cell(_, _))
         ));
         assert_eq!(e.veterancy.rank_kind(), VeterancyRank::Rookie);
@@ -379,9 +385,8 @@ fn retail_flare_starts_two_aircraft_and_preserves_special_damage_suppression() {
         f.sim
             .substrate
             .entities
-            .get(f.target)
+            .health(f.target)
             .unwrap()
-            .health
             .current(),
         health
     );
@@ -458,7 +463,7 @@ fn unequal_ammo_retarget_cancels_and_empties_entire_sortie() {
     for id in aircraft {
         let e = f.sim.substrate.entities.get(id).unwrap();
         assert_eq!(e.ammo().unwrap().current(), 0);
-        assert_eq!(e.attack_target.target(), None);
+        assert_eq!(f.sim.substrate.entities.attack_target_of(id), None);
     }
     assert_eq!(
         f.sim
@@ -640,7 +645,7 @@ fn a_dead_non_building_target_cancels_the_sortie() {
         "the marker is not a Techno+294 aircraft/designator link"
     );
     assert_ne!(
-        f.sim.substrate.entities.get(unit).unwrap().airstrike_tint,
+        f.sim.substrate.entities.airstrike_tint(unit).unwrap(),
         Default::default(),
         "Phobos StartAirstrikeTimer runs on the non-building target"
     );
@@ -653,9 +658,8 @@ fn a_dead_non_building_target_cancels_the_sortie() {
     f.sim
         .substrate
         .entities
-        .get_mut(unit)
+        .health_mut_for_test(unit)
         .unwrap()
-        .health
         .set(0);
     airstrike_pointer_expired(
         &mut f.sim.substrate,
@@ -702,16 +706,7 @@ fn a_dead_non_building_target_cancels_the_sortie() {
         "a target death plays the abort voice"
     );
     for &plane in &m.aircraft {
-        assert_eq!(
-            f.sim
-                .substrate
-                .entities
-                .get(plane)
-                .unwrap()
-                .attack_target
-                .target(),
-            None
-        );
+        assert_eq!(f.sim.substrate.entities.attack_target_of(plane), None);
     }
 }
 
@@ -744,9 +739,8 @@ fn live_target_expiry_preserves_strike_dead_target_expiry_cancels_it() {
     f.sim
         .substrate
         .entities
-        .get_mut(f.target)
+        .health_mut_for_test(f.target)
         .unwrap()
-        .health
         .set(0);
     airstrike_pointer_expired(
         &mut f.sim.substrate,
@@ -824,13 +818,7 @@ fn equal_ammo_retarget_transfers_marker_and_gives_planes_object_targets() {
     );
     for plane in original {
         assert_eq!(
-            f.sim
-                .substrate
-                .entities
-                .get(plane)
-                .unwrap()
-                .attack_target
-                .target(),
+            f.sim.substrate.entities.attack_target_of(plane),
             Some(TargetKind::Entity(next))
         );
     }
@@ -1012,13 +1000,7 @@ fn live_detach_keeps_designator_and_aircraft_aimed_at_the_strike_target() {
     f.sim
         .stop_all_targeting_on_detach(f.target, &f.rules, &mut FrameEffects::default());
     assert_eq!(
-        f.sim
-            .substrate
-            .entities
-            .get(f.boris)
-            .unwrap()
-            .attack_target
-            .target(),
+        f.sim.substrate.entities.attack_target_of(f.boris),
         Some(TargetKind::Entity(f.target))
     );
     assert!(f.sim.substrate.airstrike_manager(f.boris).unwrap().active);

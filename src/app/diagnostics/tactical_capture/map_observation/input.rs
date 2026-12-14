@@ -110,7 +110,7 @@ impl MapBuildingPlacementObservation {
         interner: &crate::sim::intern::StringInterner,
     ) -> Self {
         let view = input.building_placement_view();
-        let target = |target: &crate::app::input::state::BuildingPlacementTarget| {
+        let target = |target: &crate::app::types::BuildingPlacementTarget| {
             MapBuildingPlacementTargetObservation {
                 type_id: target.type_id().to_owned(),
                 product_id: target.product_id(),
@@ -120,7 +120,7 @@ impl MapBuildingPlacementObservation {
         Self {
             current: view.current.map(target),
             saved_retry: view.saved_retry.map(target),
-            current_preview: input.building_placement_preview.as_ref().map(|preview| {
+            current_preview: input.building_placement_preview().map(|preview| {
                 MapPlacementPreviewObservation {
                     origin: [preview.rx, preview.ry],
                     foundation: [preview.width, preview.height],
@@ -212,21 +212,21 @@ pub(super) struct MapLocalInputObservation {
 
 impl MapLocalInputObservation {
     pub(super) fn capture(
-        match_state: &MatchState,
+        match_state: &TacticalMatchView<'_>,
         rules: Option<&crate::rules::ruleset::RuleSet>,
         sim: &crate::sim::world::Simulation,
     ) -> Self {
         use crate::app::types::TargetingMode;
         let input = &match_state.input;
-        let gadgets = &match_state.match_presentation.sidebar_gadget_state;
+        let gadgets = match_state.match_presentation.sidebar().gadgets();
         let main_rng = sim.rng_views().main;
         Self {
-            camera_top_left: [input.camera_x, input.camera_y],
-            camera_zoom: input.zoom_level,
-            follow_target: input.follow_target,
+            camera_top_left: [input.camera_x(), input.camera_y()],
+            camera_zoom: input.zoom_level(),
+            follow_target: input.follow_target(),
             repair_mode: gadgets.repair_mode_on,
             sell_mode: gadgets.sell_mode_on,
-            targeting: input.targeting_mode.as_ref().map(|mode| {
+            targeting: input.targeting_mode().map(|mode| {
                 let (kind, type_id) = match mode {
                     TargetingMode::BuildingPlacement(target) => {
                         ("building_placement", target.type_id())
@@ -243,10 +243,10 @@ impl MapLocalInputObservation {
                 sim.interner(),
             )),
             main_rng_cursor: [main_rng.index_a, main_rng.index_b],
-            selection_voice_enabled: input.selection_voice_enabled,
+            selection_voice_enabled: input.selection_voice_enabled(),
             selection_voice_requests: match_state
                 .match_audio
-                .sound_events
+                .sound_events()
                 .iter()
                 .filter_map(|event| match event {
                     crate::audio::events::GameSoundEvent::UnitSelected { speaker_id, .. } => {
@@ -261,12 +261,12 @@ impl MapLocalInputObservation {
                 })
                 .collect(),
             selection_scope: MapSelectionScopeObservation::capture(
-                &input.type_select,
-                &input.category_navigation,
+                input.type_select(),
+                input.category_navigation(),
             ),
             hud_messages: match_state
-                .match_presentation
-                .message_list
+                .messages
+                .list()
                 .messages()
                 .iter()
                 .map(|message| message.text.clone())
@@ -277,7 +277,7 @@ impl MapLocalInputObservation {
 
 impl MapInputObservation {
     pub(super) fn capture(
-        match_state: &MatchState,
+        match_state: &TacticalMatchView<'_>,
         rules: Option<&crate::rules::ruleset::RuleSet>,
         local_input: bool,
     ) -> Result<Self> {
@@ -286,18 +286,18 @@ impl MapInputObservation {
             .runtime()
             .context("gesture observation requires a simulation")?
             .simulation;
-        let lines = &match_state.match_presentation.target_lines;
+        let lines = match_state.match_presentation.effects().target_lines();
         Ok(Self {
             selected_ids: crate::app::input::dispatch::selected_stable_ids_in_order(
                 Some(sim),
                 rules,
-                &match_state.input.selection_order,
-                match_state.input.selection_order_pending,
+                match_state.input.selection_order(),
+                match_state.input.selection_order_pending(),
             ),
-            selection_pending: match_state.input.selection_order_pending,
+            selection_pending: match_state.input.selection_order_pending(),
             target_line_remaining: lines.remaining_frames(sim.session().binary_frame()),
             target_line_active: lines.is_selected_action_active(sim.session().binary_frame()),
-            planning_active: match_state.input.planning.active(),
+            planning_active: match_state.input.planning().active(),
             planning_paths: sim
                 .session()
                 .current_house()
@@ -593,9 +593,12 @@ pub(super) struct MapCommandBarThumbState {
 }
 
 impl MapCommandBarThumbState {
-    pub(super) fn capture(match_state: &MatchState, handle: vera20k_gui::NodeId) -> Result<Self> {
+    pub(super) fn capture(
+        match_state: &TacticalMatchView<'_>,
+        handle: vera20k_gui::NodeId,
+    ) -> Result<Self> {
         let presentation = &match_state.match_presentation;
-        let (gui, nodes) = crate::app::input::chrome_input::chrome(&match_state.match_presentation)
+        let (gui, nodes) = crate::app::input::chrome_input::chrome(match_state.match_presentation)
             .context("thumb control disappeared")?;
         let control = ChromeControl::read(gui, handle).context("thumb control disappeared")?;
         let sim = &match_state
@@ -606,10 +609,10 @@ impl MapCommandBarThumbState {
         let owner = sim.session().current_house();
         let house = owner.and_then(|owner| sim.houses().get(&owner));
         Ok(Self {
-            closed: presentation.sidebar_gadget_state.command_bar_closed,
+            closed: presentation.sidebar().gadgets().command_bar_closed,
             pressed: gui.shows_pressed_in(nodes.layer, handle),
             sticky: gui.pressed_in(nodes.layer) == Some(handle),
-            left_held: match_state.input.tactical_mouse.left_held(),
+            left_held: match_state.input.tactical_mouse().left_held(),
             gadget_id: control.id,
             rect: [
                 control.rect.x,
@@ -669,12 +672,15 @@ pub(super) struct MapCommandBarThumbEdge {
 }
 
 impl MapCommandBarThumbEdge {
-    pub(super) fn capture(match_state: &MatchState, handle: vera20k_gui::NodeId) -> Result<Self> {
+    pub(super) fn capture(
+        match_state: &TacticalMatchView<'_>,
+        handle: vera20k_gui::NodeId,
+    ) -> Result<Self> {
         let snapshot = MapCommandBarThumbState::capture(match_state, handle)?;
         // Both ordinary input ingress and the chrome return before routing
         // while Scenario input is locked. Do not mistake the record of an
         // earlier edge for a dispatch of this blocked edge.
-        let chrome = &match_state.match_presentation.in_game_chrome;
+        let chrome = match_state.match_presentation.sidebar().in_game_chrome();
         let dispatch = (!snapshot.input_locked && chrome.last_route == Some(handle)).then(|| {
             let fired = chrome.last_fired.filter(|(node, _)| *node == handle);
             MapCommandBarDispatchObservation {
@@ -721,8 +727,8 @@ impl MapCommandBarGestureReceipt {
     pub(super) fn capture(
         platform: &PlatformState,
         renderer: &RendererState,
-        frontend: &FrontendState,
-        match_state: &MatchState,
+        frontend: &TacticalFrontendView<'_>,
+        match_state: &TacticalMatchView<'_>,
         rules: Option<&crate::rules::ruleset::RuleSet>,
         settings: &RetailOptionsProfile,
         command: &str,
@@ -731,13 +737,13 @@ impl MapCommandBarGestureReceipt {
             crate::app::presentation::sidebar_build::command_bar::layout_and_slots(
                 platform,
                 renderer,
-                frontend,
-                match_state,
+                frontend.chrome.screen(),
+                match_state.presentation_view(),
                 rules,
                 settings,
             )
             .context("command-bar layout is absent")?;
-        let (gui, nodes) = crate::app::input::chrome_input::chrome(&match_state.match_presentation)
+        let (gui, nodes) = crate::app::input::chrome_input::chrome(match_state.match_presentation)
             .context("command-bar controls are absent")?;
         let (mut receipt, handle) = Self::resolve(
             command,
@@ -745,15 +751,15 @@ impl MapCommandBarGestureReceipt {
             &slots,
             (gui, nodes.command_bar),
             [
-                renderer.render_width(&frontend.screen),
-                renderer.render_height(&frontend.screen),
+                renderer.render_width(frontend.chrome.screen()),
+                renderer.render_height(frontend.chrome.screen()),
             ],
         )?;
         if command == "Thumb" {
             ensure!(
-                frontend.screen == crate::ui::game_screen::GameScreen::InGame
+                *frontend.chrome.screen() == crate::ui::game_screen::GameScreen::InGame
                     && !match_state.paused()
-                    && frontend.keyboard_dialog.is_none(),
+                    && frontend.main_menu.keyboard_dialog().is_none(),
                 "thumb gesture requires ordinary unpaused in-game input"
             );
             receipt.thumb = Some(MapCommandBarThumbReceipt {
@@ -848,105 +854,105 @@ pub(super) struct MapKeyboardGestureReceipt {
 
 impl MapKeyboardGestureReceipt {
     pub(super) fn dispatch(
-        state: &mut AppState,
+        host: &mut impl TacticalCaptureHost,
         key: &str,
         modifiers: &[String],
         key_edge: Option<MapKeyEdge>,
     ) -> Result<Self> {
         use crate::app::input::hotkeys::{self, HotkeyResolution};
-        use crate::app::input::keyboard::{InGameKeyEdge, in_game_key_edge};
         use winit::event::ElementState;
         use winit::keyboard::KeyLocation;
-        ensure!(
-            state.frontend.screen == crate::ui::game_screen::GameScreen::InGame
-                && !state.match_state.paused()
-                && state.frontend.keyboard_dialog.is_none(),
-            "key gesture requires ordinary unpaused in-game input"
-        );
         let (physical, logical) = literal_key(key)?;
-        let planning_before = state.match_state.input.planning.active();
-        let modifier_keys = literal_modifiers(modifiers)?;
-        literal_modifier_edges(
-            &mut state.platform,
-            &mut state.match_state.input,
-            &modifier_keys,
-            true,
-        );
         let location = KeyLocation::Standard;
         let encoded_key = hotkeys::logical_virtual_key(&logical, location)
             .context("literal key has no production virtual-key identity")?;
-        let resolution = state.match_state.input.hotkey_bindings.resolve_event(
-            &logical,
-            location,
-            state.match_state.input.hotkey_modifiers,
-        );
-        if key_edge.is_some() {
+        let modifier_keys = literal_modifiers(modifiers)?;
+        let (planning_before, binding_command) = {
+            let state = host.owners_mut();
             ensure!(
-                resolution == HotkeyResolution::Command(hotkeys::HotkeyCommand::PlanningMode)
-                    || state.match_state.input.planning.owns_key(physical),
-                "separate key edges require the production planning binding or its owned release"
+                *state.chrome.screen() == crate::ui::game_screen::GameScreen::InGame
+                    && !state.match_state.paused()
+                    && state.main_menu.keyboard_dialog().is_none(),
+                "key gesture requires ordinary unpaused in-game input"
             );
-        }
-        let binding_command = match resolution {
-            HotkeyResolution::Command(command) => hotkeys::catalog::registered_commands()
-                .iter()
-                .find(|metadata| metadata.command == command)
-                .map(|metadata| metadata.ini_name),
-            _ => None,
-        };
-        let edge = |state: &mut AppState, pressed, repeat| {
-            in_game_key_edge(
-                state,
-                InGameKeyEdge {
-                    physical,
-                    logical: &logical,
-                    unmodified: &logical,
-                    location,
-                    state: pressed,
-                    repeat,
-                    text: None,
-                },
-                false,
-            )
+            let planning_before = state.match_state.input.planning().active();
+            literal_modifier_edges(
+                state.platform,
+                state.match_state.input,
+                &modifier_keys,
+                true,
+            );
+            let resolution = state.match_state.input.hotkey_bindings().resolve_event(
+                &logical,
+                location,
+                state.match_state.input.hotkey_modifiers(),
+            );
+            if key_edge.is_some() {
+                ensure!(
+                    resolution == HotkeyResolution::Command(hotkeys::HotkeyCommand::PlanningMode)
+                        || state.match_state.input.planning().owns_key(physical),
+                    "separate key edges require the production planning binding or its owned release"
+                );
+            }
+            let binding_command = match resolution {
+                HotkeyResolution::Command(command) => hotkeys::catalog::registered_commands()
+                    .iter()
+                    .find(|metadata| metadata.command == command)
+                    .map(|metadata| metadata.ini_name),
+                _ => None,
+            };
+            (planning_before, binding_command)
         };
         if key_edge != Some(MapKeyEdge::Released) {
-            edge(
-                state,
-                ElementState::Pressed,
-                key_edge == Some(MapKeyEdge::Repeat),
-            );
+            host.dispatch(TacticalCaptureCommand::InGameKeyEdge {
+                physical,
+                logical: logical.clone(),
+                location,
+                state: ElementState::Pressed,
+                repeat: key_edge == Some(MapKeyEdge::Repeat),
+            })?;
         }
-        let press_held = state.match_state.input.keys_held.contains(&physical);
+        let press_held = host.owners().match_state.input.is_key_held(physical);
         if key_edge.is_none() || key_edge == Some(MapKeyEdge::Released) {
-            edge(state, ElementState::Released, false);
+            host.dispatch(TacticalCaptureCommand::InGameKeyEdge {
+                physical,
+                logical: logical.clone(),
+                location,
+                state: ElementState::Released,
+                repeat: false,
+            })?;
         }
-        let release_cleared = !state.match_state.input.keys_held.contains(&physical);
-        literal_modifier_edges(
-            &mut state.platform,
-            &mut state.match_state.input,
-            &modifier_keys,
-            false,
-        );
-        ensure!(
-            (key_edge == Some(MapKeyEdge::Released) || press_held)
-                && (matches!(key_edge, Some(MapKeyEdge::Pressed | MapKeyEdge::Repeat))
-                    || release_cleared)
-                && state.match_state.input.hotkey_modifiers.is_empty(),
-            "key gesture did not traverse ordinary held-key edges"
-        );
-        ensure!(
-            state.frontend.screen == crate::ui::game_screen::GameScreen::InGame
-                && !state.match_state.paused()
-                && state.frontend.keyboard_dialog.is_none(),
-            "key gesture left ordinary unpaused in-game input"
-        );
+        let (release_cleared, planning_after) = {
+            let state = host.owners_mut();
+            let release_cleared = !state.match_state.input.is_key_held(physical);
+            literal_modifier_edges(
+                state.platform,
+                state.match_state.input,
+                &modifier_keys,
+                false,
+            );
+            ensure!(
+                (key_edge == Some(MapKeyEdge::Released) || press_held)
+                    && (matches!(key_edge, Some(MapKeyEdge::Pressed | MapKeyEdge::Repeat))
+                        || release_cleared)
+                    && state.match_state.input.hotkey_modifiers().is_empty(),
+                "key gesture did not traverse ordinary held-key edges"
+            );
+            ensure!(
+                *state.chrome.screen() == crate::ui::game_screen::GameScreen::InGame
+                    && !state.match_state.paused()
+                    && state.main_menu.keyboard_dialog().is_none(),
+                "key gesture left ordinary unpaused in-game input"
+            );
+            (release_cleared, state.match_state.input.planning().active())
+        };
         Ok(Self {
             encoded_key,
             binding_command,
             press_held,
             release_cleared,
             planning_before,
-            planning_after: state.match_state.input.planning.active(),
+            planning_after,
         })
     }
 }

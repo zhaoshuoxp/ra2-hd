@@ -9,41 +9,56 @@ use super::{
 use crate::rules::aircraft_trailer::AircraftTrailer;
 use crate::rules::ares_armor::ArmorCatalog;
 use crate::rules::ares_prerequisites::GenericPrerequisites;
-#[cfg(feature = "phobos")]
 use crate::rules::attach_effect::AttachEffectTypeCatalog;
 use crate::rules::compatibility::RulesCompatibility;
-#[cfg(feature = "phobos")]
 use crate::rules::digital_display::DigitalDisplayTypeCatalog;
 use crate::rules::error::RulesError;
 use crate::rules::ini_parser::IniFile;
 use crate::rules::ini_parser::IniSection;
 use crate::rules::ini_parser::is_native_none_type_name;
-#[cfg(feature = "phobos")]
 use crate::rules::insignia_type::InsigniaTypeCatalog;
 use crate::rules::object_image::ImageTheater;
 use crate::rules::object_image::ObjectImageKind;
 use crate::rules::object_image::ObjectImageState;
 use crate::rules::object_type::ObjectCategory;
-#[cfg(feature = "phobos")]
 use crate::rules::phobos_radiation::RadiationTypeCatalog;
-#[cfg(feature = "phobos")]
 use crate::rules::phobos_shields::ShieldTypeCatalog;
 use std::collections::HashSet;
 
 impl ProcessedRulesLayers {
+    /// Resolve the agreed movement rule after the map and mode. Keep the
+    /// saved INI and the simulation's pathfinder hash on the same choice.
+    pub(crate) fn apply_match_pathfinder(&mut self, retail: bool) {
+        let current = self
+            .ini
+            .section_or_empty("General")
+            .read_bool("AStarCorridor", true);
+        let requested = !retail;
+        if current == requested {
+            return;
+        }
+        let setting = if retail {
+            "[General]\nAStarCorridor=no\n"
+        } else {
+            "[General]\nAStarCorridor=yes\n"
+        };
+        self.ini
+            .merge_source_sections(&IniFile::from_str(setting), true);
+    }
+
     pub(crate) fn ares_inputs(&self) -> &crate::rules::ares_switch::AresInputs {
         &self.ares_inputs
     }
 
-    pub(crate) fn kratos_inputs(&self) -> &crate::rules::kratos_switch::KratosInputs {
+    pub fn kratos_inputs(&self) -> &crate::rules::kratos_switch::KratosInputs {
         &self.kratos_inputs
     }
 
-    pub(crate) fn npatch_inputs(&self) -> &crate::rules::npatch_switch::NPatchInputs {
+    pub fn npatch_inputs(&self) -> &crate::rules::npatch_switch::NPatchInputs {
         &self.npatch_inputs
     }
 
-    pub(crate) fn phobos_inputs(&self) -> &crate::rules::phobos_switch::PhobosInputs {
+    pub fn phobos_inputs(&self) -> &crate::rules::phobos_switch::PhobosInputs {
         &self.phobos_inputs
     }
 
@@ -62,14 +77,14 @@ impl ProcessedRulesLayers {
     }
 
     /// Ares definitions have the same retained process lifetime as Types.
-    pub(crate) fn ares_prerequisites(&self) -> Option<&GenericPrerequisites> {
+    pub fn ares_prerequisites(&self) -> Option<&GenericPrerequisites> {
         self.native_type_construction_trace
             .registry_state
             .ares_prerequisites
             .as_ref()
     }
 
-    pub(crate) fn ares_armors(&self) -> Option<&ArmorCatalog> {
+    pub fn ares_armors(&self) -> Option<&ArmorCatalog> {
         self.native_type_construction_trace
             .registry_state
             .ares_armors
@@ -77,7 +92,7 @@ impl ProcessedRulesLayers {
     }
 
     /// The Ares `[MouseCursors]` list after the last pass.
-    pub(crate) fn ares_mouse_cursors(&self) -> &crate::rules::ares_mouse_cursor::MouseCursors {
+    pub fn ares_mouse_cursors(&self) -> &crate::rules::ares_mouse_cursor::MouseCursors {
         &self
             .native_type_construction_trace
             .registry_state
@@ -116,8 +131,7 @@ impl ProcessedRulesLayers {
 
     /// Phobos `[RadiationTypes]` catalog with the same retained process
     /// lifetime as Types.
-    #[cfg(feature = "phobos")]
-    pub(crate) fn radiation_types(&self) -> Option<&RadiationTypeCatalog> {
+    pub fn radiation_types(&self) -> Option<&RadiationTypeCatalog> {
         self.native_type_construction_trace
             .registry_state
             .phobos_radiation_types
@@ -126,8 +140,7 @@ impl ProcessedRulesLayers {
 
     /// Phobos `[InsigniaTypes]` catalog with the same retained process
     /// lifetime as Types.
-    #[cfg(feature = "phobos")]
-    pub(crate) fn insignia_types(&self) -> Option<&InsigniaTypeCatalog> {
+    pub fn insignia_types(&self) -> Option<&InsigniaTypeCatalog> {
         self.native_type_construction_trace
             .registry_state
             .phobos_insignia_types
@@ -136,7 +149,6 @@ impl ProcessedRulesLayers {
 
     /// Phobos `[ShieldTypes]` catalog with the same retained process lifetime
     /// as Types.
-    #[cfg(feature = "phobos")]
     pub(crate) fn shield_types(&self) -> Option<&ShieldTypeCatalog> {
         self.native_type_construction_trace
             .registry_state
@@ -146,8 +158,7 @@ impl ProcessedRulesLayers {
 
     /// Phobos `[DigitalDisplayTypes]` catalog with the same retained process
     /// lifetime as Types.
-    #[cfg(feature = "phobos")]
-    pub(crate) fn digital_display_types(&self) -> Option<&DigitalDisplayTypeCatalog> {
+    pub fn digital_display_types(&self) -> Option<&DigitalDisplayTypeCatalog> {
         self.native_type_construction_trace
             .registry_state
             .phobos_digital_display_types
@@ -156,8 +167,7 @@ impl ProcessedRulesLayers {
 
     /// Phobos `[AttachEffectTypes]` catalog with the same retained process
     /// lifetime as Types.
-    #[cfg(feature = "phobos")]
-    pub(crate) fn attach_effect_types(&self) -> Option<&AttachEffectTypeCatalog> {
+    pub fn attach_effect_types(&self) -> Option<&AttachEffectTypeCatalog> {
         self.native_type_construction_trace
             .registry_state
             .phobos_attach_effect_types
@@ -165,7 +175,7 @@ impl ProcessedRulesLayers {
     }
 
     /// Read-only projection of the retained registry's build capability.
-    pub(crate) fn compatibility(&self) -> RulesCompatibility {
+    pub fn compatibility(&self) -> RulesCompatibility {
         self.native_type_construction_trace
             .registry_state
             .compatibility
@@ -178,10 +188,7 @@ impl ProcessedRulesLayers {
     /// Restore the inherited image calls of Terrain, Bullet and TechnoTypes
     /// from their retained fields. RulesLoad675210 never replays ReadINI.
     /// Call once on the incoming owned payload, after its saved digest passes.
-    pub(crate) fn restore_object_image_loads(
-        &mut self,
-        theater_name: &str,
-    ) -> Result<(), RulesError> {
+    pub fn restore_object_image_loads(&mut self, theater_name: &str) -> Result<(), RulesError> {
         self.validate_saved_state()?;
         let _ares_way =
             crate::rules::ares_switch::read_ares_way(self.native_registry_state().reads_ares_way());
@@ -319,9 +326,62 @@ impl ProcessedRulesLayers {
         self.member_states(RulesTypeFamily::Terrain, |member| &member.body)
     }
 
+    /// Campaign houses can introduce a country after the last rules pass.
+    /// Retain the constructor defaults, even if a map section has the same
+    /// name. Its ID is spent immediately before the first referring house.
+    pub(crate) fn register_campaign_countries(
+        &mut self,
+        map: &IniFile,
+    ) -> std::collections::BTreeMap<String, crate::rules::ruleset::CountryIdx> {
+        let state = &mut self.native_type_construction_trace.registry_state;
+        let _ares = crate::rules::ares_switch::read_ares_way(state.reads_ares_way());
+        let mut constructors = std::collections::BTreeMap::new();
+        let mut seen = std::collections::BTreeSet::new();
+        for (_, house, country) in super::scenario_house_rows(map) {
+            if !seen.insert(house.to_ascii_uppercase()) {
+                continue;
+            }
+            let family = RulesTypeFamily::Country;
+            let Some(name) = country else {
+                // A missing key requires a first country at this point in
+                // the roster. A later row cannot supply it retroactively.
+                if state.families.get(&family).is_none_or(Vec::is_empty) {
+                    break;
+                }
+                continue;
+            };
+            let members = state
+                .country_projection()
+                .map(|(id, body, ..)| (id, body.read_name("Name", 49)));
+            if super::house_type_player_at(name).is_some()
+                || super::house_type_index_of_name(name, members) != -1
+            {
+                continue;
+            }
+            if state.families.get(&family).map_or(0, Vec::len)
+                >= super::pass_processor::COUNTRY_LIMIT
+            {
+                break;
+            }
+            let mut events = Vec::new();
+            let index = find_or_construct_type(
+                &mut state.families,
+                &mut state.techno_type_order,
+                &mut events,
+                family,
+                name,
+            );
+            if !events.is_empty() {
+                let slot = u16::try_from(index).expect("country limit fits in u16");
+                constructors.insert(house.to_owned(), crate::rules::ruleset::CountryIdx(slot));
+            }
+        }
+        constructors
+    }
+
     /// TerrainReadMap71CAD2 calls FindOrAllocate71E2A0 immediately before
     /// this row's instance constructor. No Rules/ART pass is replayed here.
-    pub(crate) fn find_or_allocate_map_terrain_type(
+    pub fn find_or_allocate_map_terrain_type(
         &mut self,
         incoming: &str,
     ) -> Option<(
@@ -394,7 +454,7 @@ impl ProcessedRulesLayers {
 
     /// Transfer constructor chronology once, retaining the same processed
     /// Rules/type authority for save and later process transitions.
-    pub(crate) fn take_constructor_events(&mut self) -> (Vec<NativeTypeConstructionEvent>, usize) {
+    pub fn take_constructor_events(&mut self) -> (Vec<NativeTypeConstructionEvent>, usize) {
         (
             std::mem::take(&mut self.native_type_construction_trace.events),
             self.native_type_construction_trace
@@ -406,7 +466,7 @@ impl ProcessedRulesLayers {
     /// executing fresh Full_Init/Process. VERA persists this existing processed
     /// state and rebuilds its RuleSet projection; no constructors or IDs replay.
     /// Reject indexes before any projection can dereference a saved type slot.
-    pub(crate) fn validate_saved_state(&self) -> Result<(), RulesError> {
+    pub fn validate_saved_state(&self) -> Result<(), RulesError> {
         let registry = &self.native_type_construction_trace.registry_state;
         if !registry.compatibility.matches_build() {
             return Err(RulesError::InvalidSavedState(
@@ -625,10 +685,6 @@ impl ProcessedRulesLayers {
         registry.validate_prerequisites()?;
         registry.validate_radiation_types()?;
         registry.validate_shield_types()?;
-        #[cfg(feature = "phobos")]
-        registry.validate_digital_display_types()?;
-        #[cfg(feature = "phobos")]
-        registry.validate_attach_effect_types()?;
         let families = &registry.families;
         let projectile_count = families
             .get(&RulesTypeFamily::Projectile)

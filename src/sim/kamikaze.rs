@@ -84,7 +84,7 @@ const CLEAR_RESTART_FRAMES: i32 = 1;
 
 /// The tracker at `0x00ABC5F8`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct KamikazeTracker {
+pub struct KamikazeTracker {
     /// `+0x00..+0x08`. Not saved: a load restarts it ([`Self::restart_after_load`]).
     #[serde(skip)]
     timer: CdTimer,
@@ -267,8 +267,7 @@ impl KamikazeHost for WorldHost<'_> {
         self.sim
             .substrate
             .entities
-            .get(child)
-            .map(|entity| entity.body_facing_current(self.sim.session.binary_frame()))
+            .body_facing_current(child, self.sim.session.binary_frame())
             .unwrap_or_default()
     }
 
@@ -306,6 +305,7 @@ impl KamikazeHost for WorldHost<'_> {
         let _ = mission_queue_exact(
             &self.sim.substrate.occupancy,
             &mut self.sim.substrate.entities,
+            &mut self.sim.substrate.miners,
             &self.sim.interner,
             &self.sim.houses,
             self.sim.map.resolved_terrain.as_ref(),

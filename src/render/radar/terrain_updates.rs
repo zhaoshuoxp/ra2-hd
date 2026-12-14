@@ -12,7 +12,7 @@ use super::helpers::{MINIMAP_WIDTH, OverlayPixel, TerrainPixels, set_pixel};
 use super::projection::aperture_pixel;
 use super::terrain::{NativeRadarCellColors, NativeRadarCellUpdate, NativeRadarTerrainSurface};
 
-pub(crate) struct RadarTerrainUpdateLayers<'a> {
+pub struct RadarTerrainUpdateLayers<'a> {
     /// The mapless fallback's terrain; a generated surface keeps its own.
     pub base_rgba: &'a mut Vec<u8>,
     pub terrain_pixels: &'a TerrainPixels,
@@ -29,7 +29,7 @@ pub(crate) struct RadarTerrainUpdateLayers<'a> {
 /// generation is deliberately committed only by [`Self::finish_with_upload`],
 /// so the next presentation visit re-runs the idempotent CellClass projection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct StagedRadarTerrainUpdate {
+pub struct StagedRadarTerrainUpdate {
     pub(super) repaint_rect: Option<[i32; 4]>,
     observed_generation: u64,
     acknowledge_generation: Option<u64>,
@@ -38,7 +38,7 @@ pub(crate) struct StagedRadarTerrainUpdate {
 impl StagedRadarTerrainUpdate {
     /// Run the presentation-owned upload and commit its retained generation
     /// only after that boundary reports success.
-    pub(crate) fn finish_with_upload<E>(
+    pub fn finish_with_upload<E>(
         self,
         last_generation: &mut u64,
         upload: impl FnOnce() -> Result<(), E>,
@@ -48,7 +48,7 @@ impl StagedRadarTerrainUpdate {
         Ok(self.acknowledge_generation)
     }
 
-    pub(crate) fn finish_infallible(
+    pub fn finish_infallible(
         self,
         last_generation: &mut u64,
         upload: impl FnOnce(),
@@ -128,7 +128,7 @@ impl AsMut<RadarTerrainBacklog> for RadarTerrainBacklog {
 /// Stage one newly published simulation batch through the retained radar
 /// terrain layers. Final upload and acknowledgement are separate ordered
 /// commits; see [`StagedRadarTerrainUpdate::finish_with_upload`].
-pub(crate) fn stage_radar_terrain_dirty_generation(
+pub fn stage_radar_terrain_dirty_generation(
     layers: RadarTerrainUpdateLayers<'_>,
     authority: CurrentRadarCellAuthority<'_>,
     structural_bridge_color: [u8; 3],
@@ -192,12 +192,18 @@ pub(super) fn apply_radar_terrain_dirty_cells(
     // such as a raised Cell in the top rows, keeps its colour until the
     // radar is rebuilt.
     let playfield = layers.playfield;
+    // The batch may read the live world: a raised Cell that projects off the
+    // map stamps this query's Dummy, never the simulation's.
+    let query = authority
+        .resolved_terrain()
+        .map(crate::map::resolved_terrain::NativeCellQuery::isolated);
     let in_playfield = |&&(rx, ry): &&(u16, u16)| {
         playfield.is_none_or(|bounds| {
-            crate::sim::cell_rect::cell_is_in_playfield_height_aware(
+            crate::sim::cell_rect::cell_is_in_playfield_height_aware_in_query(
                 (i32::from(rx), i32::from(ry)),
                 Some(bounds),
                 authority.resolved_terrain(),
+                query.as_ref(),
             )
         })
     };

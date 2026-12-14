@@ -20,6 +20,7 @@
 //! | `Relation` | `HouseAlliances::is_allied` of the viewpoint house, `multiplay_passive` for Neutral |
 //! | `Destination` | NavCom (`Foot+0x5A4`, `NavigationState::nav_com`): a cell or object reference, 0 for none (always for buildings) |
 //! | `WeaponReady` | the rearm timer (`RearmTimer`) has run out; while it runs GetFireError answers Rearm (`0x006FC94F`) |
+//! | `OnMap` | IsAlive (`Object+0x90`) and not InLimbo (`Object+0x81`): an object in its factory, a transport or a garrison is in limbo. An object on its death sequence, or an infantry corpse, keeps IsAlive until it is removed |
 //! | `Deployed` | the native deployed state (`GameEntity::is_fully_deployed`: Unit `+0x6E0`, infantry Doing 28..30) |
 //! | `UnderConstruction` | a building whose BState (`Building+0x534`) is 0, the build-up animation |
 //! | `Parasite` | ParasiteEatingMe (`Foot+0x694`): the object whose parasite holds it, 0 for none |
@@ -95,6 +96,7 @@ use crate::rules::ruleset::RuleSet;
 use crate::sim::combat::TargetKind;
 use crate::sim::combat::fire_error::FireError;
 use crate::sim::components::NavTargetRef;
+use crate::sim::entity_store::HotStatus;
 use crate::sim::ext_modules::held::ext_module_image;
 use crate::sim::game_entity::GameEntity;
 use crate::sim::intern::InternedId;
@@ -115,16 +117,16 @@ const RELATION_NEUTRAL: i64 = 3;
 /// one in a direct `get` (the property then answers `Unsupported`).
 /// A client module's viewpoint is always its own house (RFC 10).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct View {
+pub struct View {
     /// The viewpoint house's array index: the query's house, or its
     /// viewpoint object's owner.
-    pub(crate) house: Option<usize>,
+    pub house: Option<usize>,
     /// The query's viewpoint object, which object viewpoint properties
     /// (`Engage`) read for.
-    pub(crate) object: Option<u64>,
+    pub object: Option<u64>,
     /// The query's TechnoType ID, which `Placeable` places (cells queries
     /// only).
-    pub(crate) placing: Option<u32>,
+    pub placing: Option<u32>,
 }
 
 impl View {
@@ -205,7 +207,12 @@ impl Reader<'_> {
     }
 
     /// The appendix 7.1 properties `object_property` leaves to this module.
-    pub(super) fn more_object_property(&self, entity: &GameEntity, name: &str) -> (i64, Status) {
+    pub(super) fn more_object_property(
+        &self,
+        entity: &GameEntity,
+        status: HotStatus,
+        name: &str,
+    ) -> (i64, Status) {
         let object = || entity_object_type(self.interner, entity, self.rules);
         let frame = self.session.binary_frame();
         let id = entity.stable_id();
@@ -213,7 +220,7 @@ impl Reader<'_> {
             "Layer" => match entity_display_layer(
                 self.entities,
                 self.interner,
-                self.map.resolved_terrain.as_ref(),
+                self.resolved_terrain,
                 id,
                 self.rules,
             ) {
@@ -228,7 +235,7 @@ impl Reader<'_> {
                     View::default(),
                 );
             }
-            "Target" => match entity.attack_target.target() {
+            "Target" => match self.entities.attack_target_of(id) {
                 None => 0,
                 Some(TargetKind::Entity(target)) => target as i64,
                 Some(TargetKind::Cell(x, y)) => cell_ref(x, y),
@@ -237,7 +244,7 @@ impl Reader<'_> {
                 let raw = f32::from_bits(entity.veterancy.raw().bits());
                 (f64::from(raw) * 100.0) as i64
             }
-            "Storage" => match entity.miner() {
+            "Storage" => match self.miners.get(entity.stable_id()) {
                 Some(miner) => miner.cargo().len() as i64,
                 None => entity.seldom.slave.cargo().len() as i64,
             },
@@ -298,13 +305,21 @@ impl Reader<'_> {
             "Moving" => {
                 i64::from(crate::sim::movement::motion_query::is_moving(entity) == Some(true))
             }
-            "Facing" => i64::from(entity.body_facing_byte(frame)),
+            "Facing" => i64::from(
+                self.entities
+                    .body_facing_byte(id, frame)
+                    .unwrap_or_default(),
+            ),
             "TurretFacing" => {
                 if !object().is_some_and(|o| o.has_turret) {
                     return (0, Status::Unsupported);
                 }
                 match (&entity.barrel_facing, entity.category()) {
-                    (_, EntityCategory::Structure) => i64::from(entity.body_facing_byte(frame)),
+                    (_, EntityCategory::Structure) => i64::from(
+                        self.entities
+                            .body_facing_byte(id, frame)
+                            .unwrap_or_default(),
+                    ),
                     (Some(turret), _) => i64::from(turret.current(frame) >> 8),
                     (None, _) => return (0, Status::Unsupported),
                 }
@@ -318,15 +333,25 @@ impl Reader<'_> {
                 Some(NavTargetRef::Cell { rx, ry }) => cell_ref(rx, ry),
                 Some(NavTargetRef::Object { id }) => id as i64,
             },
-            "WeaponReady" => i64::from(entity.seldom.rearm_timer.remaining(frame as i32) == 0),
+            "WeaponReady" => i64::from(
+                self.entities
+                    .rearm_timer(id)
+                    .unwrap_or_default()
+                    .remaining(frame as i32)
+                    == 0,
+            ),
             "Deployed" => i64::from(entity.is_fully_deployed()),
+            // Alive and out of limbo: not in its factory, a transport, a
+            // building it garrisons, or anything else that holds it off
+            // the map.
+            "OnMap" => i64::from(status.is_object_alive() && !status.in_limbo()),
             "UnderConstruction" => i64::from(
                 entity.category() == EntityCategory::Structure && entity.in_construction_bstate(),
             ),
             "Parasite" => entity.parasite.eater().map_or(0, |eater| eater as i64),
             "Cloaked" => i64::from(entity.cloak().is_some_and(|cloak| cloak.is_fully_cloaked())),
-            "NearbyEnemyCount" => self.nearby_enemy_count(entity, |other| Some(other.owner())),
-            "TargetInRange" | "CanFireAtTarget" => match entity.attack_target.target() {
+            "NearbyEnemyCount" => self.nearby_enemy_count(entity, |other, _| Some(other.owner())),
+            "TargetInRange" | "CanFireAtTarget" => match self.entities.attack_target_of(id) {
                 None => 0,
                 Some(target) => {
                     let (in_range, can_fire) = target_check(
@@ -341,8 +366,8 @@ impl Reader<'_> {
                         self.alliances,
                         self.active_wave_links,
                         self.houses,
-                        self.map.resolved_terrain.as_ref(),
-                        self.map.overlay_grid.as_ref(),
+                        self.resolved_terrain,
+                        self.overlay_grid,
                         self.power_states,
                         self.rules,
                         id,
@@ -392,7 +417,7 @@ impl Reader<'_> {
     pub(super) fn nearby_enemy_count(
         &self,
         entity: &GameEntity,
-        owner_of: impl Fn(&GameEntity) -> Option<InternedId>,
+        owner_of: impl Fn(&GameEntity, HotStatus) -> Option<InternedId>,
     ) -> i64 {
         use crate::sim::movement::ground_pose::position_world_xy;
         let Some(owner) = self.houses.index_of(entity.owner()) else {
@@ -402,17 +427,17 @@ impl Reader<'_> {
             house: Some(owner),
             ..View::default()
         };
-        let reach = i64::from(entity.seldom.sight.range().max(0)) * 256;
+        let reach = i64::from(entity.sight_range().max(0)) * 256;
         let [x, y] = position_world_xy(&entity.position);
         self.entities
-            .values()
-            .filter(|other| other.lifecycle.object_alive() && !other.lifecycle.in_limbo())
-            .filter(|other| {
+            .values_with_status()
+            .filter(|(_, other_status)| other_status.is_object_alive() && !other_status.in_limbo())
+            .filter(|(other, _)| {
                 let [ox, oy] = position_world_xy(&other.position);
                 let (dx, dy) = (i64::from(ox) - i64::from(x), i64::from(oy) - i64::from(y));
                 dx * dx + dy * dy <= reach * reach
             })
-            .filter_map(owner_of)
+            .filter_map(|(other, other_status)| owner_of(other, other_status))
             .filter(|&owner| self.relation(owner, view) == (RELATION_ENEMY, Status::Ok))
             .count() as i64
     }
@@ -551,17 +576,24 @@ impl Reader<'_> {
 
     /// `Visible`: the viewpoint house sees the object now, as its screen
     /// shows it (`Simulation::object_seen_by`).
-    pub(super) fn visible(&self, entity: &GameEntity, view: View) -> (i64, Status) {
+    pub(super) fn visible(
+        &self,
+        entity: &GameEntity,
+        status: HotStatus,
+        view: View,
+    ) -> (i64, Status) {
         match self.viewpoint(view) {
             Ok(viewer) => (
                 i64::from(object_seen_by(
                     self.interner,
                     self.session,
+                    self.houses,
                     self.fog,
                     self.alliances,
-                    self.map.resolved_terrain.as_ref(),
+                    self.resolved_terrain,
                     self.rules,
                     entity,
+                    status,
                     viewer,
                 )),
                 Status::Ok,
@@ -596,8 +628,8 @@ impl Reader<'_> {
             self.alliances,
             self.active_wave_links,
             self.houses,
-            self.map.resolved_terrain.as_ref(),
-            self.map.overlay_grid.as_ref(),
+            self.resolved_terrain,
+            self.overlay_grid,
             self.power_states,
             self.rules,
             shooter,
@@ -685,7 +717,7 @@ pub(super) fn type_name(rules: &RuleSet, kind: i32, id: u32) -> Result<Option<&s
 
 /// A type's property (appendix 7.7). A wildcard or unknown ID is invalid;
 /// a name kind without properties answers `Unsupported`.
-pub(super) fn type_property(
+pub fn type_property(
     rules: &RuleSet,
     kind: i32,
     id: u32,

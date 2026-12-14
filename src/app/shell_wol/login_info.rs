@@ -6,21 +6,16 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 
 use anyhow::Result;
 
-use crate::app::frontend::state::FrontendState;
+use super::WolVisit;
 use crate::util::time::{Duration, Instant};
 
 const REFRESH_INTERVAL: Duration = Duration::from_secs(60);
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
-/// The lobby's `/v1/stats` counts the page uses.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
-pub(crate) struct LobbyStats {
-    pub(crate) online: u32,
-    pub(crate) games_24h: u32,
-}
+pub use crate::app::services_protocol::{LobbyStats, MAX_STATS_BYTES, STATS_PATH};
 
 #[derive(Default)]
-pub(crate) struct LoginInfo {
+pub struct LoginInfo {
     /// The page opened: the next poll reads the counts again.
     wanted: bool,
     refresh_at: Option<Instant>,
@@ -30,14 +25,14 @@ pub(crate) struct LoginInfo {
 }
 
 impl LoginInfo {
-    pub(crate) fn players_online(&self) -> Option<u32> {
+    pub fn players_online(&self) -> Option<u32> {
         self.stats.map(|stats| stats.online)
     }
 
     /// The page's count rows, top first: the players online, then the last
     /// day's games, each by its text key. A count of none is left out, as
     /// vera20k.org's front page leaves it.
-    pub(crate) fn counts(&self) -> impl Iterator<Item = (&'static str, u32)> {
+    pub fn counts(&self) -> impl Iterator<Item = (&'static str, u32)> {
         let stats = self.stats;
         [
             ("VERA:PlayersOnline", self.players_online()),
@@ -48,7 +43,7 @@ impl LoginInfo {
     }
 
     /// The counts as they arrive. Captures read nothing: they set them here.
-    pub(crate) fn set(&mut self, stats: Option<LobbyStats>) {
+    pub fn set(&mut self, stats: Option<LobbyStats>) {
         self.stats = stats;
     }
 }
@@ -60,13 +55,10 @@ pub(super) fn refresh(login_info: &mut LoginInfo) {
 }
 
 /// Starts the read the page asked for and takes its answer.
-pub(crate) fn poll(frontend: &mut FrontendState) -> Option<Instant> {
-    let online_login = frontend
-        .wol
-        .as_ref()
+pub fn poll(wol: Option<&WolVisit>, info: &mut LoginInfo) -> Option<Instant> {
+    let online_login = wol
         .and_then(|visit| visit.login())
         .is_some_and(|login| login.policy == crate::ui::wol_login::LoginPolicy::Account);
-    let info = &mut frontend.login_info;
     let now = Instant::now();
     let due = online_login && info.refresh_at.is_some_and(|deadline| now >= deadline);
     if (std::mem::take(&mut info.wanted) || due) && info.read.is_none() {
@@ -88,10 +80,6 @@ pub(crate) fn poll(frontend: &mut FrontendState) -> Option<Instant> {
         .ok();
     next
 }
-
-pub(super) const STATS_PATH: &str = "/v1/stats";
-/// The answer is well under a kilobyte.
-pub(super) const MAX_STATS_BYTES: u32 = 64 * 1024;
 
 #[cfg(all(feature = "wasm-net", target_arch = "wasm32", target_os = "unknown"))]
 fn start_read() -> Option<Receiver<Result<LobbyStats>>> {
@@ -124,7 +112,7 @@ fn start_read() -> Option<Receiver<Result<LobbyStats>>> {
     })
 }
 
-#[cfg(all(test, tests_app))]
+#[cfg(all(test, tests_app_online_wol))]
 mod tests {
     use super::*;
 

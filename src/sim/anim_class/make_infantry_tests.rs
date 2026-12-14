@@ -245,8 +245,8 @@ fn make_infantry_occupation_reads_constructor_side_flags_without_sprite_state() 
             crate::sim::overlay_grid::OverlayGrid::new(terrain.width(), terrain.height());
         overlays.cell_mut_for_test(x, y).overlay_data = native["state"].as_u64().unwrap() as u8;
         let mut sim = Simulation::new();
-        *sim.map.resolved_terrain = Some(terrain);
-        *sim.map.overlay_grid = Some(overlays);
+        sim.map.resolved_terrain = Some(terrain);
+        sim.map.overlay_grid = Some(overlays);
         assert!(sim.map.bridge_state.is_none());
         let world = AnimWorldCoord {
             x: i32::from(x) * 256 + 128,
@@ -295,7 +295,7 @@ fn make_infantry_occupation_reads_constructor_side_flags_without_sprite_state() 
 fn a_make_infantry_anim_left_of_the_map_edge_occupies_cell_zero() {
     const SIZE: u16 = 8;
     let mut sim = Simulation::new();
-    *sim.map.resolved_terrain = Some(
+    sim.map.resolved_terrain = Some(
         crate::map::resolved_terrain::ResolvedTerrainGrid::from_cells(
             SIZE,
             SIZE,
@@ -345,7 +345,7 @@ fn a_make_infantry_anim_left_of_the_map_edge_occupies_cell_zero() {
 fn a_make_infantry_anim_writes_owner_minus_one_on_a_real_or_dummy_cell() {
     const SIZE: u16 = 8;
     let mut sim = Simulation::new();
-    *sim.map.resolved_terrain = Some(
+    sim.map.resolved_terrain = Some(
         crate::map::resolved_terrain::ResolvedTerrainGrid::from_cells(
             SIZE,
             SIZE,
@@ -362,7 +362,7 @@ fn a_make_infantry_anim_writes_owner_minus_one_on_a_real_or_dummy_cell() {
     // the anim at the centre marks slot 0.
     sim.substrate
         .raw_cell_occupation
-        .mark_ground_infantry(3, 3, 1 << 2, house);
+        .mark_ground_infantry_for_test(3, 3, 1 << 2, house);
     let on_map = AnimWorldCoord {
         x: 3 * 256 + 128,
         y: 3 * 256 + 128,

@@ -28,7 +28,7 @@ fn retail_blocking_wall_restores_the_move_in_the_detonation_frame() {
     set_input_delay_ticks(&mut sim.input_delay_ticks, 0);
     intern_rule_type_ids(&mut sim.interner, rules);
     resolve_type_handles(&mut sim.interner, &mut sim.rule_handles, rules);
-    *sim.map.overlay_grid = Some(crate::sim::overlay_grid::OverlayGrid::new(32, 32));
+    sim.map.overlay_grid = Some(crate::sim::overlay_grid::OverlayGrid::new(32, 32));
     let wall = registry.id_for_name("GAWALL").unwrap();
     assert!(!registry.flags(wall).unwrap().crushable);
     // A complete enemy wall line makes shooting the wall the admitted route;
@@ -60,11 +60,11 @@ fn retail_blocking_wall_restores_the_move_in_the_detonation_frame() {
         let commands = take_due_commands(&sim.session, &mut sim.pending_commands);
         let grid = path_grid_snapshot(&sim.map.path_grid).unwrap();
         sim.advance_tick(&commands, Some(rules), Some(&grid), Some(&registry), 33);
-        let actor = sim.substrate.entities.get(tank).unwrap();
+        let (actor, actor_hot) = sim.substrate.entities.get_with_hot(tank).unwrap();
         if blocker.is_none()
-            && actor.mission.current().known() == Some(MissionType::Attack)
-            && actor.mission.suspended().known() == Some(MissionType::Move)
-            && let Some(TargetKind::Cell(x, y)) = actor.attack_target.target()
+            && actor_hot.mission().current().known() == Some(MissionType::Attack)
+            && actor_hot.mission().suspended().known() == Some(MissionType::Move)
+            && let Some(TargetKind::Cell(x, y)) = actor_hot.attack_target().target()
         {
             assert_eq!(x, 16);
             assert_eq!(actor.navigation.suspended_nav_com(), Some(goal));
@@ -84,7 +84,10 @@ fn retail_blocking_wall_restores_the_move_in_the_detonation_frame() {
                 .overlay_id
                 .is_none()
         {
-            assert_eq!(actor.mission.current().known(), Some(MissionType::Move));
+            assert_eq!(
+                actor_hot.mission().current().known(),
+                Some(MissionType::Move)
+            );
             assert_eq!(actor.navigation.nav_com(), Some(goal));
             assert!(
                 !actor.navigation.pending_destination_setter(),
@@ -93,13 +96,13 @@ fn retail_blocking_wall_restores_the_move_in_the_detonation_frame() {
             return;
         }
     }
-    let actor = sim.substrate.entities.get(tank).unwrap();
+    let (actor, actor_hot) = sim.substrate.entities.get_with_hot(tank).unwrap();
     panic!(
         "ordinary Move must breach the real concrete wall: blocker={blocker:?}, position={:?}, mission={:?}, nav={:?}, target={:?}",
         actor.position,
-        actor.mission.current(),
+        actor_hot.mission().current(),
         actor.navigation.nav_com(),
-        actor.attack_target.target()
+        actor_hot.attack_target().target()
     );
 }
 
@@ -125,7 +128,7 @@ fn ore_removal_runs_the_outer_sweep_but_an_empty_cell_does_not() {
     let mut sim = crate::sim::arena_fixture::rival_arena(rules, 43);
     intern_rule_type_ids(&mut sim.interner, rules);
     resolve_type_handles(&mut sim.interner, &mut sim.rule_handles, rules);
-    *sim.map.overlay_grid = Some(crate::sim::overlay_grid::OverlayGrid::new(32, 32));
+    sim.map.overlay_grid = Some(crate::sim::overlay_grid::OverlayGrid::new(32, 32));
     let ore = registry.id_for_name("TIB01").unwrap();
     let flags = registry.flags(ore).unwrap();
     assert!(flags.tiberium && flags.chain_reaction && !flags.wall);
@@ -168,15 +171,7 @@ fn ore_removal_runs_the_outer_sweep_but_an_empty_cell_does_not() {
     );
     assert_eq!(removed.cell_target_detaches.len(), 1);
     assert_eq!(removed.cell_target_detaches[0].listener_id, tank);
-    assert_eq!(
-        sim.substrate
-            .entities
-            .get(tank)
-            .unwrap()
-            .attack_target
-            .target(),
-        None
-    );
+    assert_eq!(sim.substrate.entities.attack_target_of(tank), None);
 
     sim.assign_target_represented(tank, target, rules, &mut effects)
         .unwrap();
@@ -194,13 +189,5 @@ fn ore_removal_runs_the_outer_sweep_but_an_empty_cell_does_not() {
         &mut effects,
     );
     assert!(empty.cell_target_detaches.is_empty());
-    assert_eq!(
-        sim.substrate
-            .entities
-            .get(tank)
-            .unwrap()
-            .attack_target
-            .target(),
-        target
-    );
+    assert_eq!(sim.substrate.entities.attack_target_of(tank), target);
 }

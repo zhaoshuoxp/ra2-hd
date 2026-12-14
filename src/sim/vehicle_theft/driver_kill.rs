@@ -19,7 +19,6 @@ use crate::sim::passenger::remove_cargo_passenger;
 use crate::sim::passenger::{DepartureRoute, depart_cargo_head};
 use crate::sim::rng::SimRng;
 use crate::sim::scenario_session::ScenarioSession;
-use crate::sim::team_script_vm::leave_team;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::voxel_anim::VoxelAnimStore;
 use crate::sim::world::CallFollowUps;
@@ -49,11 +48,11 @@ pub(crate) fn update_ares_driver_killed_mission(
     rules: &RuleSet,
 ) {
     use crate::sim::mission::MissionType;
-    let Some(actor) = entities.get(target) else {
+    let Some((actor, actor_hot)) = entities.get_with_hot(target) else {
         return;
     };
     if !actor.driver_killed()
-        || actor.mission.current().known() == Some(MissionType::Harmless)
+        || actor_hot.mission().current().known() == Some(MissionType::Harmless)
         || (actor.category().is_foot() && actor.lift.swap_active())
     {
         return;
@@ -368,8 +367,8 @@ impl AftermathTail {
         if self.flash > 0
             && substrate
                 .entities
-                .get(target)
-                .is_some_and(|entity| self.flash > entity.flashing.frames())
+                .flashing(target)
+                .is_some_and(|flashing| self.flash > flashing.frames())
         {
             Simulation::flash_object(
                 interner,
@@ -396,9 +395,10 @@ pub(crate) fn ares_can_kill_driver(
     threshold: NativeF64Bits,
     rules: &RuleSet,
 ) -> bool {
-    let Some(actor) = entities.get(id) else {
+    let Some((actor, core)) = entities.get_with_core(id) else {
         return false;
     };
+    let status = core.status();
     let Some(kind) = entity_object_type(interner, actor, rules) else {
         return false;
     };
@@ -410,7 +410,7 @@ pub(crate) fn ares_can_kill_driver(
         EntityCategory::Unit | EntityCategory::Aircraft
     ) || actor.category() == EntityCategory::Aircraft
         && (kind.airport_bound || !kind.dock.is_empty())
-        || actor.is_warped_out()
+        || status.is_warped_out()
         || crate::sim::superweapon::invulnerability::is_invulnerable(
             actor.invulnerability.as_ref(),
             binary_frame,
@@ -425,7 +425,7 @@ pub(crate) fn ares_can_kill_driver(
             let cells = crate::map::resolved_terrain::NativeCellQuery::canonical(terrain);
             let cell = ground_pose::query_object_cell(
                 &cells,
-                ground_pose::object_location(actor, Some(terrain)),
+                ground_pose::object_location(actor, status.on_bridge(), Some(terrain)),
             );
             let (rx, ry) = cells.coord(cell);
             u16::try_from(rx)
@@ -467,7 +467,7 @@ pub(crate) fn ares_can_kill_driver(
         protected
     };
     //10044C60 is the existing Object5F5C60 ratio, including masked NaN.
-    X::compare(actor.health.ratio(kind.strength), X::load_f64(limit)) != Ordering::Greater
+    X::compare(core.health().ratio(kind.strength), X::load_f64(limit)) != Ordering::Greater
 }
 
 impl Simulation {
@@ -665,12 +665,13 @@ impl Simulation {
             actor.seldom.mind_control.clear_house_controller();
         }
         self.free_all_captures(target, rules, registry, context.effects());
-        leave_team(
-            self.object_placement_scope_depth(),
+        let placement_scope_depth = self.object_placement_scope_depth();
+        crate::sim::teams::leave_team(
+            placement_scope_depth,
             &mut self.substrate.entities,
             &mut self.substrate.call_follow_ups,
             &self.session,
-            &mut self.team_script_vm,
+            &mut *self.team_script_vm,
             &self.houses,
             &mut self.trigger_runtime,
             target,
@@ -703,12 +704,7 @@ impl Simulation {
         // ReplaceDriver10045995 passes mode 0; the later AI enforcement uses 1.
         let _ = self.assign_destination_keeping_queue(target, None, rules, context.effects());
         self.dispatch_object_tag_event(target, 68, Some(target), invoker, context.reborrow());
-        if self
-            .substrate
-            .entities
-            .get(target)
-            .is_some_and(|actor| actor.lifecycle.object_alive())
-        {
+        if self.substrate.entities.is_object_alive(target) {
             self.dispatch_object_tag_event(target, 67, Some(target), None, context);
         }
         true

@@ -263,9 +263,7 @@ fn simulation_fixture_for_type(
         .seldom
         .selection
         .set_selected_for_test(input["selected"].as_bool().unwrap_or(true));
-    entity
-        .lifecycle
-        .set_object_alive_for_test(input["alive"].as_bool().unwrap_or(true));
+    let alive = input["alive"].as_bool().unwrap_or(true);
     entity
         .seldom
         .type_facts
@@ -292,9 +290,10 @@ fn simulation_fixture_for_type(
     );
     for (index, [x, y, z]) in sources.into_iter().enumerate() {
         let mut factory = entity.clone();
-        factory.set_stable_id_for_test(first_id + index as u64);
+        let factory_id = first_id + index as u64;
+        factory.set_stable_id_for_test(factory_id);
         factory.position.put_location(DriveCoord { x, y, z });
-        let coords = crate::sim::movement::ground_pose::object_get_coords(&factory, None);
+        let coords = crate::sim::movement::ground_pose::object_get_coords(&factory, false, None);
         let expected = if input.get("sources").is_some() {
             &row["source_coords"][index]
         } else {
@@ -302,6 +301,11 @@ fn simulation_fixture_for_type(
         };
         assert_eq!([coords.x, coords.y, coords.z], point::<3>(expected));
         sim.entities_mut_for_test().insert(factory);
+        sim.entities_mut_for_test()
+            .status_mut_for_test(factory_id)
+            .unwrap()
+            .lifecycle_mut_for_test()
+            .set_object_alive_for_test(alive);
     }
     let width = u16::try_from(tx + 1).unwrap().max(32);
     let height = u16::try_from(ty + 1).unwrap().max(32);
@@ -444,18 +448,20 @@ fn a_selected_offscreen_factory_draws_its_line_at_the_rally_point_on_a_lent_fram
     let mut row = rally_native()["producer_cases"][0].clone();
     row["input"]["target_cell"] = serde_json::json!([100, 20]);
     let (sim, rules) = simulation_fixture(&row);
-    let mut host = SimHost::default();
+    let mut host = SimHost::without_drivers_for_test();
+    let mut cache = crate::app::presentation::frame_cache::PresentationFrameCache::default();
     host.install(Some(SimRuntime {
         simulation: sim,
         resources: SimResources::new(rules).into(),
     }));
-    assert!(host.lend(Box::new(|_| Box::new(()))));
+    let prep = cache.prepare_lend(&mut host);
+    assert!(host.lend_prepared(Box::new(|_| Box::new(())), prep));
     let runtime = host.presentation().unwrap();
-    let frame = host.frame().unwrap();
+    let frame = cache.frame(&host).unwrap();
     let draw = |camera| {
         build_factory_rally_line_strokes(
             Some(&runtime.simulation),
-            Some(frame),
+            Some(&frame),
             Some(&runtime.resources.rules),
             &[10],
             &HouseColorMap::new(),

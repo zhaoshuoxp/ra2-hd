@@ -24,7 +24,7 @@ use crate::sim::power_system::PowerStates;
 use crate::sim::production::ProductionState;
 use crate::sim::projectile::ProjectileStore;
 use crate::sim::scenario_session::ScenarioSession;
-use crate::sim::team_script_vm::TeamScriptVm;
+use crate::sim::teams::TeamRoster;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::trigger_runtime::TriggerRuntime;
 use crate::sim::vision::FogState;
@@ -55,7 +55,7 @@ struct RegisteredBuilding {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct HouseBaseState {
+pub struct HouseBaseState {
     registrations: Vec<RegisteredBuilding>,
     /// Native House+68 (DynamicVectorClass, Items `+0x6C`, Count `+0x78`):
     /// Unlimbo appends (`0x00441553..0x00441594`), pointer expiry and
@@ -260,7 +260,7 @@ impl HouseBaseState {
     }
 
     /// House+140 in vector order.
-    pub(crate) fn factory_plants(&self) -> &[u64] {
+    pub fn factory_plants(&self) -> &[u64] {
         &self.plants
     }
 
@@ -270,7 +270,7 @@ impl HouseBaseState {
     }
 
     /// House+68 in vector order.
-    pub(crate) fn buildings(&self) -> &[u64] {
+    pub fn buildings(&self) -> &[u64] {
         &self.buildings
     }
 
@@ -374,7 +374,7 @@ impl Simulation {
             &mut self.house_alliances,
             &mut self.sound_events,
             &self.projectiles,
-            &self.team_script_vm,
+            &*self.team_script_vm,
             &mut self.houses,
             &mut self.reveal_viewers,
             &self.map,
@@ -408,7 +408,7 @@ pub(crate) fn trigger_auto_base_building(
     alliances: &mut HouseAlliances,
     sounds: &mut FrameChannel<SimSoundEvent>,
     projectiles: &ProjectileStore,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &mut Houses,
     reveal_viewers: &mut RevealViewers,
     map: &WorldMap,
@@ -482,7 +482,7 @@ fn initialize_house_base_from_build_const(
     alliances: &mut HouseAlliances,
     sounds: &mut FrameChannel<SimSoundEvent>,
     projectiles: &ProjectileStore,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &mut Houses,
     reveal_viewers: &mut RevealViewers,
     map: &WorldMap,
@@ -500,9 +500,8 @@ fn initialize_house_base_from_build_const(
         .iter()
         .rev()
         .find_map(|&id| {
-            let building = substrate.entities.get(id)?;
-            (!building.lifecycle.in_limbo() && building.seldom.type_facts.build_const_eligible())
-                .then_some(id)
+            let (building, status) = substrate.entities.get_with_status(id)?;
+            (!status.in_limbo() && building.seldom.type_facts.build_const_eligible()).then_some(id)
         });
     let Some(cell) = candidate.and_then(|id| raw_building_base_cell(&substrate.entities, id))
     else {
@@ -726,7 +725,7 @@ pub(super) fn move_ground_forces_to_base(
 /// Original RA2 (`ra2`) reads its centre coordinate itself, at height 0
 /// ([`HouseState::ra2_center_coord`]; Which_Zone `0x004EAD40`,
 /// PickRandomCellInZone `0x004ECA50`).
-pub(crate) fn house_base_coordinate(
+pub fn house_base_coordinate(
     houses: &Houses,
     owner: InternedId,
     cells: Option<&crate::map::resolved_terrain::NativeCellQuery<'_>>,
@@ -1025,10 +1024,11 @@ pub(crate) fn recalculate_house_base_geometry(
     let mut buildings = Vec::with_capacity(house.base_projection().buildings.len());
     if house.tracking().buildings() > 0 {
         for &id in house.base_projection().buildings() {
-            let Some(entity) = entities.get(id) else {
+            let Some((entity, core)) = entities.get_with_core(id) else {
                 continue;
             };
-            if entity.lifecycle.in_limbo() || entity.health.current() <= 0 {
+            let status = core.status();
+            if status.in_limbo() || !core.is_alive() {
                 continue;
             }
             let Some(object) = interner.object_type(entity.type_ref(), rules) else {
@@ -1036,7 +1036,11 @@ pub(crate) fn recalculate_house_base_geometry(
             };
             buildings.push(ProjectionBuilding {
                 cost: cost_of(interner, &*houses, owner, object, rules),
-                coord: crate::sim::movement::ground_pose::object_get_coords(entity, terrain),
+                coord: crate::sim::movement::ground_pose::object_get_coords(
+                    entity,
+                    status.on_bridge(),
+                    terrain,
+                ),
             });
         }
     }
@@ -1122,10 +1126,10 @@ pub(crate) fn determine_house_edge(
         let mut other = None;
         if house.tracking().buildings() != 0 {
             for &id in house.base_projection().buildings() {
-                let Some(entity) = entities.get(id) else {
+                let Some((entity, status)) = entities.get_with_status(id) else {
                     continue;
                 };
-                if entity.lifecycle.in_limbo() {
+                if status.in_limbo() {
                     continue;
                 }
                 if interner
@@ -1584,14 +1588,14 @@ mod tests {
             &mut sim.map.ice_cracks,
             crate::map::resolved_terrain::test_flat_ground_grid(17),
         );
-        *sim.playfield_bounds = Some(crate::sim::cell_rect::PlayfieldBounds {
+        sim.playfield_bounds = Some(crate::sim::cell_rect::PlayfieldBounds {
             base: 8,
             off_fc: 0,
             off_100: 0,
             off_104: 8,
             off_108: 8,
         });
-        *sim.playfield_size_height = Some(8);
+        sim.playfield_size_height = Some(8);
         sim.session.set_map_width_for_test(17);
         sim.session.set_map_height_for_test(17);
         sim.session.set_binary_frame_for_test(100);
@@ -1762,14 +1766,14 @@ mod tests {
     fn native_home_fixture(input: &serde_json::Value) -> (Simulation, u64, InternedId) {
         let mut sim = native_map_fixture();
         if let Some(bounds) = input["bounds"].as_array() {
-            *sim.playfield_bounds = Some(crate::sim::cell_rect::PlayfieldBounds {
+            sim.playfield_bounds = Some(crate::sim::cell_rect::PlayfieldBounds {
                 base: bounds[0].as_i64().unwrap() as i32,
                 off_fc: bounds[2].as_i64().unwrap() as i32,
                 off_100: bounds[3].as_i64().unwrap() as i32,
                 off_104: bounds[4].as_i64().unwrap() as i32,
                 off_108: bounds[5].as_i64().unwrap() as i32,
             });
-            *sim.playfield_size_height = Some(bounds[1].as_i64().unwrap() as i32);
+            sim.playfield_size_height = Some(bounds[1].as_i64().unwrap() as i32);
         }
         let mut terrain = sim.map.resolved_terrain.take().unwrap();
         if let Some(cells) = input["cells"].as_array() {
@@ -1809,7 +1813,7 @@ mod tests {
             terrain,
             &[],
             map_size_diamond(sim.playfield_bounds(), sim.playfield_size_height()),
-            *sim.playfield_bounds,
+            sim.playfield_bounds,
         );
         let overrides = input["zone_overrides"].as_array();
         let base = zones.base_topology_mut_for_test();
@@ -1836,7 +1840,7 @@ mod tests {
                     zone["group"].as_u64().unwrap() as crate::sim::pathfinding::zone_map::ZoneId;
             }
         }
-        *sim.map.zone_grid = Some(zones.into());
+        sim.map.zone_grid = Some(zones.into());
         // Zone construction can stamp the same Dummy. Native replay starts
         // its ordinary-return chain AFTER that constructor, with these fields.
         terrain.stamp_dummy_cell_requested_coord(-7, 1);
@@ -1878,7 +1882,7 @@ mod tests {
         let id = 1;
         let rx = (current[0] / 256).max(0) as u16;
         let ry = (current[1] / 256).max(0) as u16;
-        let mut actor = GameEntity::new_at_frame_zero_for_test(
+        let (mut actor, mut hot) = GameEntity::new_at_frame_zero_for_test(
             id,
             rx,
             ry,
@@ -1904,9 +1908,10 @@ mod tests {
         actor
             .position
             .set_exact_z_leptons_for_test(Some(current[2]));
-        actor.set_on_bridge(input["on_bridge"].as_bool().unwrap_or(false));
-        sim.substrate.entities.insert(actor);
-        *sim.scenario_rng = crate::sim::rng::SimRng::new(input["seed"].as_u64().unwrap());
+        hot.status_mut_for_test()
+            .set_on_bridge_for_test(input["on_bridge"].as_bool().unwrap_or(false));
+        sim.substrate.entities.insert_pair((actor, hot));
+        sim.scenario_rng = crate::sim::rng::SimRng::new(input["seed"].as_u64().unwrap());
         (sim, id, owner)
     }
 
@@ -2115,7 +2120,7 @@ mod tests {
                 }
                 let id = index as u64 + 1;
                 let type_ref = sim.interner.intern(&name);
-                let mut entity = GameEntity::new_at_frame_zero_for_test(
+                let (mut entity, mut hot) = GameEntity::new_at_frame_zero_for_test(
                     id,
                     (xyz[0] / 256) as u16,
                     (xyz[1] / 256) as u16,
@@ -2129,7 +2134,6 @@ mod tests {
                     0,
                     false,
                 );
-                entity.lifecycle.set_in_limbo_for_test(limbo);
                 entity
                     .position
                     .set_sub_x_for_test(SimFixed::from_num(xyz[0] % 256));
@@ -2137,7 +2141,10 @@ mod tests {
                     .position
                     .set_sub_y_for_test(SimFixed::from_num(xyz[1] % 256));
                 entity.position.set_exact_z_leptons_for_test(Some(xyz[2]));
-                sim.substrate.entities.insert(entity);
+                hot.status_mut_for_test()
+                    .lifecycle_mut_for_test()
+                    .set_in_limbo_for_test(limbo);
+                sim.substrate.entities.insert_pair((entity, hot));
                 ids.push(id);
             }
             let cell = (
@@ -2352,9 +2359,13 @@ mod tests {
                 &rules,
             )
             .unwrap();
-            let entity = sim.substrate.entities.get_mut(id).unwrap();
             if index == 1 {
-                entity.lifecycle.set_object_alive_for_test(false);
+                sim.substrate
+                    .entities
+                    .status_mut_for_test(id)
+                    .unwrap()
+                    .lifecycle_mut_for_test()
+                    .set_object_alive_for_test(false);
             }
             let result = sim.try_reveal_entity_with_context(
                 id,
@@ -2440,14 +2451,14 @@ mod tests {
         // that owner through the production map seam, which finishes the
         // deliberately pending post-deserialization hierarchy.
         let terrain = sim.map.resolved_terrain.as_ref().unwrap().clone();
-        *sim.map.overlay_grid = Some(crate::sim::overlay_grid::OverlayGrid::new(
+        sim.map.overlay_grid = Some(crate::sim::overlay_grid::OverlayGrid::new(
             terrain.width(),
             terrain.height(),
         ));
         let overlays = crate::rules::overlay_types::OverlayTypeRegistry::empty();
         sim.restore_map_authority_after_snapshot_load(&rules, &overlays, None)
             .expect("publish fixture map authority");
-        *sim.scenario_rng = crate::sim::rng::SimRng::new(0);
+        sim.scenario_rng = crate::sim::rng::SimRng::new(0);
         // Player load clears planning tokens (6370B0 / 70BF79), including the
         // empty tokens registered by these fixture buildings.
         crate::sim::world::planning::reset_planning_after_player_load(&mut sim.planning);

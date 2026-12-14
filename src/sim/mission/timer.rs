@@ -24,18 +24,18 @@ pub struct MissionTimer {
 
 impl MissionTimer {
     /// See the field.
-    pub(crate) const fn start_frame(&self) -> u32 {
+    pub const fn start_frame(&self) -> u32 {
         self.start_frame
     }
 
     /// A fixture's value.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn set_start_frame_for_test(&mut self, start_frame: u32) {
+    pub fn set_start_frame_for_test(&mut self, start_frame: u32) {
         self.start_frame = start_frame;
     }
 
     /// See the field.
-    pub(crate) const fn duration(&self) -> u32 {
+    pub const fn duration(&self) -> u32 {
         self.duration
     }
 }
@@ -136,7 +136,7 @@ impl MissionTimer {
     }
 
     /// Disarm → always due.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     #[inline]
     pub fn clear(&mut self) {
         self.start_frame = SENTINEL;
@@ -157,7 +157,7 @@ impl MissionTimer {
     }
 }
 
-#[cfg(all(test, tests_sim_h_o))]
+#[cfg(all(test, tests_sim_world))]
 mod tests {
     use super::*;
 

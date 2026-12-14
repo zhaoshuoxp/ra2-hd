@@ -42,14 +42,14 @@ fn repair_scan(rules: &RuleSet, offset: (i32, i32), mission: MissionType) -> (Op
         .get_mut(ifv)
         .unwrap()
         .set_gunner_weapon(mode, ifv_type, rules.ares());
-    let grizzly = sim.substrate.entities.get_mut(tank).unwrap();
+    let (grizzly, grizzly_health) = sim.substrate.entities.get_mut_with_health(tank).unwrap();
     grizzly
         .position
         .set_sub_x_for_test(SimFixed::from_num(east % 256));
     grizzly
         .position
         .set_sub_y_for_test(SimFixed::from_num(south % 256));
-    grizzly.health.set_for_test(grizzly.health.current() / 2);
+    grizzly_health.set_for_test(grizzly_health.current() / 2);
     let frame = sim.session.binary_frame();
     sim.substrate
         .mission_assign_exact(ifv, MissionId::from_known(mission), frame)
@@ -67,7 +67,7 @@ fn repair_scan(rules: &RuleSet, offset: (i32, i32), mission: MissionType) -> (Op
         &sim.fog,
         &sim.house_alliances,
         &sim.active_wave_links,
-        &sim.team_script_vm,
+        &*sim.team_script_vm,
         &sim.houses,
         sim.map.zone_grid.as_ref(),
         sim.map.path_grid.as_deref(),

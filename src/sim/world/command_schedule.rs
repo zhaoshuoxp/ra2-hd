@@ -22,6 +22,7 @@ use crate::rules::locomotor_type::MovementZone;
 use crate::rules::ruleset::RuleSet;
 use crate::sim::ares_firestorm::FirestormHouses;
 use crate::sim::cell_rect::PlayfieldBounds;
+use crate::sim::command::MoveTogetherRecord;
 use crate::sim::command::{
     ABSTRACT_OBJECT_TARGET_KIND, CELL_TARGET_KIND, Command, CommandEnvelope, CommandSender,
     MEGAMISSION_ACTION_OFFSET, MEGAMISSION_DESTINATION_KIND_OFFSET,
@@ -47,7 +48,7 @@ use crate::sim::pathfinding::zone_map::ZoneGrid;
 use crate::sim::production::ProductionState;
 use crate::sim::scenario_session::ScenarioSession;
 use crate::sim::superweapon::SuperWeapons;
-use crate::sim::team_script_vm::TeamScriptVm;
+use crate::sim::teams::TeamRoster;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::vision::FogState;
 use crate::sim::world::gated::DebugTools;
@@ -88,7 +89,7 @@ impl Simulation {
             &mut self.local_commands,
             &self.dispatch_reserved_slots,
             &mut self.frame_command_admissions,
-            *self.replaying_recorded_commands,
+            self.replaying_recorded_commands,
         )
     }
 }
@@ -149,7 +150,7 @@ impl Simulation {
             &mut self.local_commands,
             &self.dispatch_reserved_slots,
             &mut self.frame_command_admissions,
-            *self.replaying_recorded_commands,
+            self.replaying_recorded_commands,
             command,
         )
     }
@@ -204,7 +205,7 @@ impl Simulation {
             &mut self.local_commands,
             &self.dispatch_reserved_slots,
             &mut self.frame_command_admissions,
-            *self.replaying_recorded_commands,
+            self.replaying_recorded_commands,
             commands,
         )
     }
@@ -676,7 +677,7 @@ impl Simulation {
             &mut self.local_commands,
             &self.dispatch_reserved_slots,
             &mut self.frame_command_admissions,
-            *self.replaying_recorded_commands,
+            self.replaying_recorded_commands,
         )
     }
 }
@@ -743,7 +744,7 @@ impl Simulation {
             &self.local_commands,
             &self.dispatch_reserved_slots,
             &mut self.frame_command_admissions,
-            *self.replaying_recorded_commands,
+            self.replaying_recorded_commands,
             command,
         )
     }
@@ -800,7 +801,7 @@ impl Simulation {
             &self.local_commands,
             &self.dispatch_reserved_slots,
             &mut self.frame_command_admissions,
-            *self.replaying_recorded_commands,
+            self.replaying_recorded_commands,
             commands,
         )
     }
@@ -930,7 +931,7 @@ fn queued_commands_with_rules<'a>(
     queued_commands(entities, session, houses, pending_commands, local_commands).map(
         move |mut command| {
             if let Command::SynchronizedRecord { record } = &command.payload
-                && let Some((owner, payload)) = superweapon_command_from_record(
+                && let Some((owner, payload, _)) = superweapon_command_from_record(
                     playfield_bounds,
                     playfield_size_height,
                     interner,
@@ -1350,7 +1351,7 @@ impl Simulation {
             &mut self.local_commands,
             &self.dispatch_reserved_slots,
             &mut self.frame_command_admissions,
-            *self.replaying_recorded_commands,
+            self.replaying_recorded_commands,
         )
     }
 }
@@ -1482,13 +1483,12 @@ pub(super) fn issue_generated_frame_commands(
 }
 
 impl Simulation {
-    pub(crate) fn take_due_replay_commands(
+    pub fn take_due_replay_commands(
         &mut self,
         commands: impl IntoIterator<Item = CommandEnvelope>,
     ) -> Vec<CommandEnvelope> {
-        #[cfg(feature = "debug-tools")]
         self.set_debug_session_context(crate::sim::cheats::DebugSessionContext::Replay);
-        *self.replaying_recorded_commands = true;
+        self.replaying_recorded_commands = true;
         self.frame_command_admissions.clear();
         let commands: Vec<_> = commands.into_iter().collect();
         for recorded in &commands {
@@ -1526,8 +1526,8 @@ impl Simulation {
             Command::Scatter { entity_id } => self
                 .substrate
                 .entities
-                .get(entity_id)
-                .map(|entity| (entity_id, entity.on_bridge())),
+                .status(entity_id)
+                .map(|status| (entity_id, status.on_bridge())),
             _ => None,
         };
         // PLACE resolves the completed Factory head before dispatch and may
@@ -1554,14 +1554,15 @@ impl Simulation {
         let placed_building_owner = placed_building_owner.filter(|_| applied);
         let synchronous_deploy = applied
             && matches!(cmd.payload, Command::DeployMcv { entity_id }
-            if self.substrate.entities.get(entity_id).is_none_or(|e| e.death.is_dying()));
+            if self.substrate.entities.status(entity_id).is_none_or(|status| status.is_dying()));
         let spawned_entity = synchronous_deploy
             || placed_building_owner.is_some()
             || applied && matches!(cmd.payload, Command::PlaceProducedMobile { .. })
             || applied
                 && matches!(&cmd.payload, Command::SynchronizedRecord { record }
                 if house_command_record(&self.session, &self.houses, record).is_some_and(|(_, record)|
-                    crate::sim::command::PlaceRecord::decode(&record).is_some()))
+                    crate::sim::command::PlaceRecord::decode(&record).is_some()
+                        || crate::sim::command::SuperBuildingPlaceRecord::decode(&record).is_some()))
             || applied
                 && matches!(
                     cmd.payload,
@@ -1572,8 +1573,8 @@ impl Simulation {
             || scatter_bridge_before.is_some_and(|(id, before)| {
                 self.substrate
                     .entities
-                    .get(id)
-                    .is_some_and(|entity| entity.on_bridge() != before)
+                    .status(id)
+                    .is_some_and(|status| status.on_bridge() != before)
             });
         self.raise_module_command_outcome(rules, frame_effects, cmd, outcome);
         (applied, spawned_entity)
@@ -1660,6 +1661,21 @@ impl Simulation {
     fn native_formation_key(
         record: &crate::sim::command::CommandRecord,
     ) -> Option<((u8, i32, u8, i32), u16, u16)> {
+        if let Some(order) = MoveTogetherRecord::decode(record) {
+            let (x, y) = order.destination;
+            let (token, _) = crate::sim::command::MegaMissionTarget::Cell {
+                x: x as i16,
+                y: y as i16,
+            }
+            .token()
+            .ok()?;
+            // Keep each synchronized click separate from ordinary spreads.
+            return Some((
+                (MoveTogetherRecord::OPCODE, order.group as i32, 0, token),
+                x,
+                y,
+            ));
+        }
         let p = record.payload();
         if record.opcode() != MEGAMISSION_OPCODE
             || p[MEGAMISSION_DESTINATION_KIND_OFFSET] != CELL_TARGET_KIND
@@ -1702,6 +1718,9 @@ impl Simulation {
                 _ => None,
             });
         if let Some(record) = raw {
+            if let Some(order) = MoveTogetherRecord::decode(record) {
+                return Some(u64::from(order.actor));
+            }
             let p = record.payload();
             if record.opcode() != MEGAMISSION_OPCODE
                 || p[MEGAMISSION_SOURCE_KIND_OFFSET] != ABSTRACT_OBJECT_TARGET_KIND
@@ -1776,13 +1795,14 @@ fn group_destination_candidate_facts(
     occupancy: &OccupancyGrid,
     raw_occupation: &RawCellOccupationGrid,
     entities: &EntityStore,
+    slave_managers: &crate::sim::slave_manager::SlaveManagerStore,
     interner: &StringInterner,
     terrain_objects: &TerrainObjectStore,
     session: &ScenarioSession,
     debug_tools: &DebugTools,
     fog: &FogState,
     alliances: &HouseAlliances,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     resolved_terrain: Option<&ResolvedTerrainGrid>,
     overlays: Option<&OverlayGrid>,
@@ -1821,6 +1841,7 @@ fn group_destination_candidate_facts(
         occupancy,
         raw_occupation,
         entities,
+        slave_managers,
         interner,
         terrain_objects,
         session,
@@ -1867,13 +1888,14 @@ pub(super) fn adjust_staged_megamission_destinations(
     occupancy: &OccupancyGrid,
     raw_occupation: &RawCellOccupationGrid,
     entities: &EntityStore,
+    slave_managers: &crate::sim::slave_manager::SlaveManagerStore,
     interner: &StringInterner,
     terrain_objects: &TerrainObjectStore,
     session: &ScenarioSession,
     debug_tools: &DebugTools,
     fog: &FogState,
     alliances: &HouseAlliances,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     zone_grid: Option<&ZoneGrid>,
     resolved_terrain: Option<&ResolvedTerrainGrid>,
@@ -1930,7 +1952,7 @@ pub(super) fn adjust_staged_megamission_destinations(
                 else {
                     continue;
                 };
-                let Some(entity) = entities.get(entity_id) else {
+                let Some((entity, status)) = entities.get_with_status(entity_id) else {
                     continue;
                 };
                 // The receiver refuses an attached slave in every game mode.
@@ -1944,7 +1966,8 @@ pub(super) fn adjust_staged_megamission_destinations(
                     let granted_source = granted_source.filter(|_| {
                         command.admitted_formation_record().is_some_and(|record| {
                             record.house_id() == source
-                                && MegaMissionRecord::decode_planned(record).is_some()
+                                && (MegaMissionRecord::decode_planned(record).is_some()
+                                    || MoveTogetherRecord::decode(record).is_some())
                         })
                     });
                     let capability = if granted_source.is_some() {
@@ -1973,8 +1996,11 @@ pub(super) fn adjust_staged_megamission_destinations(
                 {
                     continue;
                 }
-                let location =
-                    crate::sim::movement::ground_pose::object_location(entity, Some(terrain));
+                let location = crate::sim::movement::ground_pose::object_location(
+                    entity,
+                    status.on_bridge(),
+                    Some(terrain),
+                );
                 //64D27A reads the probe ray's origin through vt+0x4C. An
                 // error names a state native has no outcome for (a Tube
                 // member is filtered above, a Foot always has a
@@ -1997,9 +2023,33 @@ pub(super) fn adjust_staged_megamission_destinations(
                 continue;
             }
             let mut member_target: Option<GroupMemberTarget> = None;
-            let mut assignments = group_destination::distribute_group_destinations(
+            // Only plain vehicle moves can use spare ground slots.
+            // Keep mission targets, shared infantry cells and trains intact.
+            let plain_move = rules.general.astar_corridor
+                && matches!(key.0.0, 2 | MoveTogetherRecord::OPCODE)
+                && key.0.2 == 0;
+            let mut assignments = group_destination::distribute_on_terrain(
                 clicked_target,
                 &members,
+                Some(terrain),
+                |member| {
+                    use crate::rules::locomotor_type::{LocomotorKind, SpeedType};
+                    plain_move
+                        && entities.get(member.entity_id).is_some_and(|e| {
+                            e.category() == EntityCategory::Unit
+                                && e.unit_follower().is_none()
+                                && e.locomotor
+                                    .as_ref()
+                                    .is_some_and(|l| l.active_kind() == LocomotorKind::Drive)
+                                && interner.object_type(e.type_ref(), rules).is_some_and(|ty| {
+                                    !ty.is_train
+                                        && matches!(
+                                            ty.speed_type,
+                                            SpeedType::Track | SpeedType::Wheel
+                                        )
+                                })
+                        })
+                },
                 |member, candidate| {
                     if member_target
                         .as_ref()
@@ -2022,6 +2072,7 @@ pub(super) fn adjust_staged_megamission_destinations(
                         occupancy,
                         raw_occupation,
                         entities,
+                        slave_managers,
                         interner,
                         terrain_objects,
                         session,
@@ -2047,6 +2098,7 @@ pub(super) fn adjust_staged_megamission_destinations(
                 occupancy,
                 raw_occupation,
                 entities,
+                slave_managers,
                 interner,
                 terrain_objects,
                 session,
@@ -2085,13 +2137,14 @@ fn keep_jumpjets_off_promised_cells(
     occupancy: &OccupancyGrid,
     raw_occupation: &RawCellOccupationGrid,
     entities: &EntityStore,
+    slave_managers: &crate::sim::slave_manager::SlaveManagerStore,
     interner: &StringInterner,
     terrain_objects: &TerrainObjectStore,
     session: &ScenarioSession,
     debug_tools: &DebugTools,
     fog: &FogState,
     alliances: &HouseAlliances,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     terrain: Option<&ResolvedTerrainGrid>,
     overlays: Option<&OverlayGrid>,
@@ -2149,6 +2202,7 @@ fn keep_jumpjets_off_promised_cells(
                     occupancy,
                     raw_occupation,
                     entities,
+                    slave_managers,
                     interner,
                     terrain_objects,
                     session,
@@ -2276,7 +2330,7 @@ impl Simulation {
     /// are: each group is the player commands its house's player would send,
     /// spread as a player's group order is and executed by the same receiver.
     /// Returns whether one spawned an object.
-    pub(crate) fn apply_house_order_groups(
+    pub fn apply_house_order_groups(
         &mut self,
         groups: Vec<Vec<CommandEnvelope>>,
         rules: &RuleSet,
@@ -2290,13 +2344,14 @@ impl Simulation {
                 &self.substrate.occupancy,
                 &self.substrate.raw_cell_occupation,
                 &self.substrate.entities,
+                &self.substrate.slave_managers,
                 &self.interner,
                 &self.terrain_objects,
                 &self.session,
                 &self.debug_tools,
                 &self.fog,
                 &self.house_alliances,
-                &self.team_script_vm,
+                &*self.team_script_vm,
                 &self.houses,
                 self.map.zone_grid.as_ref(),
                 self.map.resolved_terrain.as_ref(),
@@ -2334,11 +2389,7 @@ impl Simulation {
         if self.ext_modules.is_empty() {
             return false;
         }
-        let groups = crate::sim::ext_modules::take_due_orders(
-            &self.substrate.entities,
-            &self.interner,
-            &mut self.houses,
-            &mut self.ext_modules,
+        let groups = self.take_due_ext_module_orders(
             self.session.binary_frame(),
             self.session.tick(),
             rules,
@@ -2380,8 +2431,8 @@ impl Simulation {
                 DoListInsertion::Back,
             );
         }
-        let mut list = std::mem::take(&mut *self.pending_commands);
-        *self.dispatch_reserved_slots = list.native_occupancy();
+        let mut list = std::mem::take(&mut self.pending_commands);
+        self.dispatch_reserved_slots = list.native_occupancy();
         // One scan per command sender, in sender order. A sender is its
         // House's index, as in gamemd's House scan, unless players share
         // Houses (VERA): each of them then gets its own scan of that House.
@@ -2429,10 +2480,10 @@ impl Simulation {
         let result = list.dispatch(clock, &houses, mode, &mut host);
         let spawned = host.spawned;
         let executed = host.executed;
-        *self.dispatch_reserved_slots = Default::default();
-        let mut newly_admitted = std::mem::take(&mut *self.pending_commands);
+        self.dispatch_reserved_slots = Default::default();
+        let mut newly_admitted = std::mem::take(&mut self.pending_commands);
         list.append_retained(&mut newly_admitted);
-        *self.pending_commands = list;
+        self.pending_commands = list;
         result
             .map(|summary| (summary.executed, spawned))
             .map_err(|cause| (cause, executed, spawned))
@@ -2466,6 +2517,10 @@ fn write_formation_destination(
     .token() else {
         return;
     };
+    if record.opcode() == MoveTogetherRecord::OPCODE {
+        MoveTogetherRecord::assign(record, destination);
+        return;
+    }
     record.payload_mut()[MEGAMISSION_DESTINATION_VALUE_OFFSET..MEGAMISSION_DESTINATION_KIND_OFFSET]
         .copy_from_slice(&token.to_le_bytes());
 }
@@ -2577,13 +2632,14 @@ impl DoListHost<QueuedCommand> for WorldCommandHost<'_, '_, '_> {
             &self.sim.substrate.occupancy,
             &self.sim.substrate.raw_cell_occupation,
             &self.sim.substrate.entities,
+            &self.sim.substrate.slave_managers,
             &self.sim.interner,
             &self.sim.terrain_objects,
             &self.sim.session,
             &self.sim.debug_tools,
             &self.sim.fog,
             &self.sim.house_alliances,
-            &self.sim.team_script_vm,
+            &*self.sim.team_script_vm,
             &self.sim.houses,
             self.sim.map.zone_grid.as_ref(),
             self.sim.map.resolved_terrain.as_ref(),
@@ -2620,6 +2676,33 @@ impl DoListHost<QueuedCommand> for WorldCommandHost<'_, '_, '_> {
                 .command_applied(self.sim, record, applied);
             return;
         }
+        if let Some(record) = entry.record()
+            && record.opcode() == crate::sim::command::planning_batch::OPCODE
+        {
+            // Keep a large click ahead of a same-frame commit, including the
+            // last packet of a split click. Its members use the usual live
+            // sender/actor checks. Generated missions still get the normal
+            // formation spread together when their leg starts.
+            if let Some(orders) = crate::sim::command::planning_batch::unpack(record) {
+                // Unit types cannot change between members of one Connect.
+                // Discard negative capability checks before the next record.
+                self.sim.planning.unarmed_in_batch = Some(Default::default());
+                for order in orders {
+                    self.execute_order(&QueuedCommand::Native {
+                        record: order,
+                        diagnostic_issue_tick: self.execute_tick,
+                    });
+                }
+                self.sim.planning.unarmed_in_batch = None;
+            }
+            return;
+        }
+        self.execute_order(entry);
+    }
+}
+
+impl WorldCommandHost<'_, '_, '_> {
+    fn execute_order(&mut self, entry: &QueuedCommand) {
         let command = match entry {
             QueuedCommand::Native { record, .. } => decode_native_command_record(
                 &self.sim.substrate.entities,

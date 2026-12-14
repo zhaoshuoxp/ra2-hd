@@ -36,7 +36,7 @@ fn campaign_fixture(triggers: &str) -> Option<(Simulation, RuleSet, InternedId)>
     let (mut sim, _, _) = entry_test_fixture::fixture();
     intern_rule_type_ids(&mut sim.interner, &rules);
     resolve_type_handles(&mut sim.interner, &mut sim.rule_handles, &rules);
-    *sim.fog = vision::FogState::new(33, 33);
+    sim.fog = vision::FogState::new(33, 33);
     sim.session
         .initialize_campaign_startup(1, 1, None, 0, CampaignCarryOver::CLEARED, None)
         .unwrap();
@@ -138,16 +138,19 @@ fn remote_campaign_services_wait_for_ordinary_discovery_and_retain_it_on_load() 
         "the timed trigger creates all retail providers"
     );
     for &id in &ids {
-        let building = sim.substrate.entities.get(id).unwrap();
+        let (building, status) = sim.substrate.entities.get_with_status(id).unwrap();
         assert_eq!(building.owner(), remote);
-        assert!(building.lifecycle.cell_marked() && !building.lifecycle.in_limbo());
+        assert!(status.cell_marked() && !status.in_limbo());
         assert!(!building.seldom.discovery.discovered_by_current_house());
     }
     // House508CC7,508ECD,508FAB reject +41B=false only for controlled
     // campaign Houses. Added_To_Game's immediate drain is not this scan.
     assert_eq!(sim.power_states()[&remote].total_output(), 0);
     assert_eq!(sim.power_states()[&remote].total_drain(), 0);
-    assert!(!power_system::has_active_radar(sim.power_states(), remote));
+    assert!(!power_system::has_active_radar(
+        sim.power_states().as_map(),
+        remote
+    ));
     assert!(!sim.houses[&remote].spy_sat_active());
 
     let bytes = GameSnapshot::save_validated(&sim, 0, 0, "discovery services", 0);
@@ -190,7 +193,7 @@ fn remote_campaign_services_wait_for_ordinary_discovery_and_retain_it_on_load() 
     lockstep.assess_house_derived_state(remote, &rules, &mut FrameEffects::default());
     assert_eq!(lockstep.power_states()[&remote].total_output(), 200);
     assert!(power_system::has_active_radar(
-        lockstep.power_states(),
+        lockstep.power_states().as_map(),
         remote
     ));
     assert!(lockstep.houses[&remote].spy_sat_active());
@@ -205,7 +208,7 @@ fn remote_campaign_services_wait_for_ordinary_discovery_and_retain_it_on_load() 
     hidden.assess_house_derived_state(remote, &rules, &mut FrameEffects::default());
     assert_eq!(hidden.power_states()[&remote].total_output(), 200);
     assert!(power_system::has_active_radar(
-        hidden.power_states(),
+        hidden.power_states().as_map(),
         remote
     ));
     assert!(hidden.houses[&remote].spy_sat_active());
@@ -228,7 +231,10 @@ fn remote_campaign_services_wait_for_ordinary_discovery_and_retain_it_on_load() 
     assert!(sim.houses[&remote].discovered_by_current_house());
     assert_eq!(sim.power_states()[&remote].total_output(), 200);
     assert_eq!(sim.power_states()[&remote].total_drain(), 150);
-    assert!(power_system::has_active_radar(sim.power_states(), remote));
+    assert!(power_system::has_active_radar(
+        sim.power_states().as_map(),
+        remote
+    ));
     assert!(sim.houses[&remote].spy_sat_active());
     let bytes = GameSnapshot::save_validated(&sim, 0, 0, "discovery services", 0);
     let mut discovered = GameSnapshot::load_validated(&bytes, 0, 0, sim.session.map_name())
@@ -420,7 +426,7 @@ fn a_left_grand_opening_skips_a_building_in_limbo() {
         })
         .1
     };
-    assert!(sim.entities().get(id).unwrap().in_limbo());
+    assert!(sim.entities().in_limbo(id));
     assert!(
         apply_left(&mut sim).is_empty(),
         "a building in Limbo opens no more"
@@ -493,9 +499,9 @@ fn building_destroyed_by_its_unlimbo_discovery_stays_out_of_display_and_logic() 
         &rules,
         &mut FrameEffects::default(),
     );
-    let building = sim.entities().get(id).unwrap();
+    let (building, status) = sim.entities().get_with_status(id).unwrap();
     assert!(building.seldom.discovery.discovered_by_current_house());
-    assert!(!building.is_object_alive(), "event 4 destroyed it");
+    assert!(!status.is_object_alive(), "event 4 destroyed it");
     assert!(!sim.live_object_order_snapshot().contains(&id));
     assert_eq!(sim.substrate.display.layer_of(id), None);
 }

@@ -19,7 +19,7 @@ struct Bolt {
 }
 
 #[derive(Debug, serde::Serialize)]
-pub(crate) struct ElectricBoltObservation {
+pub struct ElectricBoltObservation {
     birth_frame: i32,
     from: [i32; 3],
     to: [i32; 3],
@@ -30,7 +30,7 @@ pub(crate) struct ElectricBoltObservation {
 }
 
 #[derive(Default)]
-pub(crate) struct ElectricBolts {
+pub struct ElectricBolts {
     live: Vec<Bolt>,
     lines: Vec<SurfaceLine>,
     /// The camera `lines` are projected through.
@@ -38,7 +38,7 @@ pub(crate) struct ElectricBolts {
 }
 
 impl ElectricBolts {
-    pub(crate) fn create(&mut self, mut birth: ElectricBoltBirth) {
+    pub fn create(&mut self, mut birth: ElectricBoltBirth) {
         // SpawnElectricBoltEffect (`0x006FD5F2..0x006FD606`) links a bolt
         // only into an empty Unit `+0x6DC`; the slot holds the Unit's live
         // owned bolt until that bolt's last pass (`0x004C29A9`).
@@ -60,7 +60,7 @@ impl ElectricBolts {
 
     /// Publish the active bolts' muzzle positions before lending the world.
     /// Draws beside that tick use the same coordinates until it comes back.
-    pub(crate) fn capture_owner_sources(&mut self, host: &SimHost) {
+    pub fn capture_owner_sources(&mut self, host: &SimHost) {
         let Some(runtime) = host.home_runtime() else {
             return;
         };
@@ -116,6 +116,13 @@ impl ElectricBolts {
     ) -> &[SurfaceLine] {
         self.lines.clear();
         self.camera = viewport.camera;
+        // `viewport.camera` is the battlefield top-left corner, so bolt
+        // projection is client-relative; clip against `[0, 0, w, h]` here and
+        // let the shared line rasterizer apply the docked frame offset once.
+        let client_viewport = SurfaceLineViewport {
+            clip: [0, 0, viewport.clip[2], viewport.clip[3]],
+            ..viewport
+        };
         for bolt in self.live.iter_mut().rev() {
             if bolt.decay != 0 {
                 let draw = ElectricBoltDraw {
@@ -132,7 +139,7 @@ impl ElectricBolts {
                 // must not skip geometry's shared Main draws or either update.
                 let emit = visible(&bolt.birth);
                 draw.lines(
-                    viewport,
+                    client_viewport,
                     palette.expect("loaded tactical PALETTE.PAL"),
                     main,
                     |line| {
@@ -160,7 +167,7 @@ impl ElectricBolts {
         &self.lines
     }
 
-    pub(crate) fn observations(&self) -> impl Iterator<Item = ElectricBoltObservation> + '_ {
+    pub fn observations(&self) -> impl Iterator<Item = ElectricBoltObservation> + '_ {
         self.live.iter().map(|bolt| ElectricBoltObservation {
             birth_frame: bolt.birth.frame,
             from: [bolt.birth.from.x, bolt.birth.from.y, bolt.birth.from.z],

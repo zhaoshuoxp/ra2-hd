@@ -18,64 +18,11 @@ use crate::sim::world::command_schedule::admit_native_command_record;
 use crate::sim::world::command_schedule::admit_queued_command;
 use crate::sim::world::command_schedule::issue_local_command;
 use crate::sim::world::command_schedule::local_command_source;
-
-/// The immutable post-Logic values of the frame being exchanged. A resumed
-/// wait uses these same values without another Logic or checksum pass.
-#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
-pub struct NetworkQueueContext {
-    pub frame: u32,
-    pub checksum: u32,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NetworkQueuePass {
-    Dispatch,
-    /// Protocol2 off-cadence, and frame zero after its initial send: MainTick
-    /// commits but neither ExecuteDoList nor its retirement runs.
-    SkipDispatch,
-    /// Keep this post-Logic frame suspended while transport/UI service runs.
-    Waiting,
-}
-
-/// Fatal Wait_For_Players return paths handled by its caller before MainTick
-/// resumes the same frame tail (6480A7..648209). These are distinct from a
-/// checksum mismatch during the later ExecuteDoList call.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, thiserror::Error,
-)]
-pub enum NetworkInterruption {
-    #[error("network scenario initialization differs")]
-    ScenariosDiffer,
-    #[error("synchronized network event queue is full")]
-    QueueFull,
-    #[error("network connection stopped responding")]
-    ConnectionFailed,
-    /// VERA relay adaptation: the relay sent a record this build cannot read.
-    #[error("this online match needs a newer VERA20k")]
-    NewerClientRequired,
-    /// VERA relay adaptation: the relay refused this game's start because it
-    /// differs from the start another player's game already offered.
-    #[error("this game's match start differs from another player's")]
-    StartMismatch,
-    /// VERA relay adaptation: the relay closed the match before it started,
-    /// which a player leaving does.
-    #[error("another player left before the match started")]
-    StartCancelled,
-    #[error("the game servers lost contact with each other")]
-    FederationLost,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum NetworkQueueError {
-    #[error("local event {index} has no native record")]
-    UnencodedLocalEvent { index: usize },
-    #[error(
-        "packet consumed {count} local events, beyond the admitted mirror allowance {allowance}"
-    )]
-    MirrorCapacity { count: usize, allowance: usize },
-    #[error("packet mirror {index} does not preserve its local event payload")]
-    ChangedLocalEvent { index: usize },
-}
+// The transport's view of the queues and its vocabulary, kept in
+// `vera20k-sim-world` so the network transport does not depend on this crate.
+pub use vera20k_sim_world::sim::world::network_queue::{
+    NetworkInterruption, NetworkQueueContext, NetworkQueueError, NetworkQueuePass, NetworkQueues,
+};
 
 /// One temporary borrow of the authoritative queues. The transport can inspect
 /// a prefix and commit its encoder's result, but cannot keep or replace either
@@ -139,7 +86,9 @@ pub fn network_timing_host_house(session: &ScenarioSession, houses: &Houses) -> 
                 .and_then(|index| houses.order().get(index))
                 .and_then(|owner| houses.get(owner))
                 .is_some_and(|house| {
-                    house.is_human() && !house.left_game() && (wol || !house.is_defeated())
+                    house.is_human()
+                        && !house.left_game()
+                        && (wol || !house.is_defeated() || session.is_observer_house(house.name()))
                 })
     };
     if wol && eligible(timing.host_house()) {
@@ -164,7 +113,7 @@ impl Simulation {
             &mut self.local_commands,
             &self.dispatch_reserved_slots,
             &mut self.frame_command_admissions,
-            *self.replaying_recorded_commands,
+            self.replaying_recorded_commands,
         )
     }
 }
@@ -325,7 +274,7 @@ impl<'a> NetworkCommandQueues<'a> {
             &mut *self.pending_commands,
             &mut *self.local_commands,
             self.dispatch_reserved_slots,
-            &mut *self.frame_command_admissions,
+            &mut self.frame_command_admissions,
             self.replaying_recorded_commands,
             crate::sim::command::CommandEnvelope::synchronized(record, self.session.tick()),
         )
@@ -425,7 +374,7 @@ impl<'a> NetworkCommandQueues<'a> {
                 &mut *self.pending_commands,
                 &*self.local_commands,
                 self.dispatch_reserved_slots,
-                &mut *self.frame_command_admissions,
+                &mut self.frame_command_admissions,
                 QueuedCommand::Native {
                     record: mirror.clone(),
                     diagnostic_issue_tick,
@@ -492,9 +441,89 @@ impl<'a> NetworkCommandQueues<'a> {
             &mut *self.pending_commands,
             &*self.local_commands,
             self.dispatch_reserved_slots,
-            &mut *self.frame_command_admissions,
+            &mut self.frame_command_admissions,
             record,
         )
+    }
+}
+
+/// The transport's view of the queues (`vera20k-net` names only the trait):
+/// each step is the inherent method above.
+impl NetworkQueues for NetworkCommandQueues<'_> {
+    #[inline]
+    fn local_len(&self) -> usize {
+        NetworkCommandQueues::local_len(self)
+    }
+
+    #[inline]
+    fn max_ahead_frames(&self) -> Option<i32> {
+        NetworkCommandQueues::max_ahead_frames(self)
+    }
+
+    #[inline]
+    fn timing(&self) -> Option<&crate::sim::command_queue::NetworkCommandTiming> {
+        NetworkCommandQueues::timing(self)
+    }
+
+    #[inline]
+    fn timing_host_house(&self) -> Option<i8> {
+        NetworkCommandQueues::timing_host_house(self)
+    }
+
+    #[inline]
+    fn game_speed(&self) -> i32 {
+        NetworkCommandQueues::game_speed(self)
+    }
+
+    #[inline]
+    fn fog_of_war(&self) -> bool {
+        NetworkCommandQueues::fog_of_war(self)
+    }
+
+    #[inline]
+    fn issue_timing_record(&mut self, record: CommandRecord) -> bool {
+        NetworkCommandQueues::issue_timing_record(self, record)
+    }
+
+    #[inline]
+    fn synchronized_len(&self) -> usize {
+        NetworkCommandQueues::synchronized_len(self)
+    }
+
+    #[inline]
+    fn mirror_allowance(&self) -> usize {
+        NetworkCommandQueues::mirror_allowance(self)
+    }
+
+    #[inline]
+    fn local_records(&self) -> Result<Vec<&CommandRecord>, NetworkQueueError> {
+        NetworkCommandQueues::local_records(self)
+    }
+
+    #[inline]
+    fn local_records_after<'r>(
+        &self,
+        reserved: impl IntoIterator<Item = &'r CommandRecord>,
+    ) -> Result<Vec<&CommandRecord>, NetworkQueueError> {
+        NetworkCommandQueues::local_records_after(self, reserved)
+    }
+
+    #[inline]
+    fn commit_local_mirrors(&mut self, mirrors: &[CommandRecord]) -> Result<(), NetworkQueueError> {
+        NetworkCommandQueues::commit_local_mirrors(self, mirrors)
+    }
+
+    #[inline]
+    fn commit_local_submission(
+        &mut self,
+        records: &[CommandRecord],
+    ) -> Result<(), NetworkQueueError> {
+        NetworkCommandQueues::commit_local_submission(self, records)
+    }
+
+    #[inline]
+    fn admit_received(&mut self, record: CommandRecord) -> bool {
+        NetworkCommandQueues::admit_received(self, record)
     }
 }
 
@@ -544,7 +573,7 @@ mod tests {
             &mut sim.local_commands,
             &sim.dispatch_reserved_slots,
             &mut sim.frame_command_admissions,
-            *sim.replaying_recorded_commands,
+            sim.replaying_recorded_commands,
             CommandEnvelope::new(
                 local,
                 41,
@@ -564,7 +593,7 @@ mod tests {
                 &mut sim.local_commands,
                 &sim.dispatch_reserved_slots,
                 &mut sim.frame_command_admissions,
-                *sim.replaying_recorded_commands,
+                sim.replaying_recorded_commands,
             );
             let records = queues
                 .local_records()
@@ -590,7 +619,7 @@ mod tests {
             &mut sim.local_commands,
             &sim.dispatch_reserved_slots,
             &mut sim.frame_command_admissions,
-            *sim.replaying_recorded_commands,
+            sim.replaying_recorded_commands,
         );
         // Sim-scale deviation: native ARCHIVE appends keep a prefix of the
         // producers; VERA refuses a batch its queue cannot hold whole.
@@ -617,7 +646,7 @@ mod tests {
             &mut sim.local_commands,
             &sim.dispatch_reserved_slots,
             &mut sim.frame_command_admissions,
-            *sim.replaying_recorded_commands,
+            sim.replaying_recorded_commands,
             std::iter::repeat_n(stop, free)
         ));
         assert!(!crate::sim::world::command_schedule::issue_local_command(
@@ -628,7 +657,7 @@ mod tests {
             &mut sim.local_commands,
             &sim.dispatch_reserved_slots,
             &mut sim.frame_command_admissions,
-            *sim.replaying_recorded_commands,
+            sim.replaying_recorded_commands,
             CommandEnvelope::new(
                 local,
                 41,
@@ -676,7 +705,7 @@ mod tests {
                 &mut sim.local_commands,
                 &sim.dispatch_reserved_slots,
                 &mut sim.frame_command_admissions,
-                *sim.replaying_recorded_commands,
+                sim.replaying_recorded_commands,
                 CommandEnvelope::synchronized(record.clone(), 9)
             ));
         }
@@ -690,7 +719,7 @@ mod tests {
             &mut sim.local_commands,
             &sim.dispatch_reserved_slots,
             &mut sim.frame_command_admissions,
-            *sim.replaying_recorded_commands,
+            sim.replaying_recorded_commands,
         );
         assert_eq!(
             queues.local_records().unwrap(),
@@ -740,7 +769,7 @@ mod tests {
             &mut sim.local_commands,
             &sim.dispatch_reserved_slots,
             &mut sim.frame_command_admissions,
-            *sim.replaying_recorded_commands,
+            sim.replaying_recorded_commands,
             CommandEnvelope::synchronized(record.clone(), 9),
         );
         let bad = GameSpeedRecord {
@@ -758,7 +787,7 @@ mod tests {
             &mut sim.local_commands,
             &sim.dispatch_reserved_slots,
             &mut sim.frame_command_admissions,
-            *sim.replaying_recorded_commands,
+            sim.replaying_recorded_commands,
         );
         assert_eq!(
             queues.commit_local_mirrors(&[bad]),
@@ -786,7 +815,7 @@ mod tests {
             &mut sim.local_commands,
             &sim.dispatch_reserved_slots,
             &mut sim.frame_command_admissions,
-            *sim.replaying_recorded_commands,
+            sim.replaying_recorded_commands,
         );
         let capacity = crate::sim::command_queue::SINGLE_PLAYER_DOLIST_CAPACITY;
         for _ in 0..capacity {
@@ -818,7 +847,7 @@ mod tests {
             &mut sim.local_commands,
             &sim.dispatch_reserved_slots,
             &mut sim.frame_command_admissions,
-            *sim.replaying_recorded_commands,
+            sim.replaying_recorded_commands,
         );
         assert!(queues.admit_received(record.clone()));
         assert_eq!(queues.synchronized_len(), 0);

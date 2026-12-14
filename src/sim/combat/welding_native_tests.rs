@@ -66,7 +66,7 @@ fn scene(rules: &RuleSet, cursor: &Value) -> (Simulation, Roles) {
         64,
         crate::map::resolved_terrain::test_clear_cell,
     ));
-    *sim.map.overlay_grid = Some(crate::sim::overlay_grid::OverlayGrid::new(64, 64));
+    sim.map.overlay_grid = Some(crate::sim::overlay_grid::OverlayGrid::new(64, 64));
     let owner = sim.interner.intern("Americans");
     sim.houses
         .register(HouseState::new(owner, 0, None, true, 0, 10));
@@ -95,8 +95,12 @@ fn scene(rules: &RuleSet, cursor: &Value) -> (Simulation, Roles) {
         entity
             .position
             .set_exact_z_leptons_for_test(Some(position.z));
-        entity.health.set_for_test(100);
         sim.substrate.entities.insert(entity);
+        sim.substrate
+            .entities
+            .health_mut_for_test(id)
+            .unwrap()
+            .set_for_test(100);
         roles.insert(row["role"].as_str().unwrap().to_owned(), id);
     }
     // These actors are constructor/coordinate priors, not live Unit AI.
@@ -109,7 +113,7 @@ fn scene(rules: &RuleSet, cursor: &Value) -> (Simulation, Roles) {
         sim.map.smudge_grid.as_ref(),
         Vec::new(),
     );
-    *sim.native_unique_ids = Some(NativeUniqueIdCursor::test_at_current_value(
+    sim.native_unique_ids = Some(NativeUniqueIdCursor::test_at_current_value(
         int(cursor) as u32
     ));
     (sim, roles)
@@ -142,9 +146,9 @@ fn rng(sim: &Simulation) -> [String; 3] {
 
 #[cfg(not(feature = "phobos"))]
 fn restore_rng(sim: &mut Simulation, state: &Value) {
-    *sim.main_rng = SimRng::from_native_state_hex_for_test(state["main"].as_str().unwrap());
-    *sim.scenario_rng = SimRng::from_native_state_hex_for_test(state["scenario"].as_str().unwrap());
-    *sim.mapgen_rng = SimRng::from_native_state_hex_for_test(state["mapgen"].as_str().unwrap());
+    sim.main_rng = SimRng::from_native_state_hex_for_test(state["main"].as_str().unwrap());
+    sim.scenario_rng = SimRng::from_native_state_hex_for_test(state["scenario"].as_str().unwrap());
+    sim.mapgen_rng = SimRng::from_native_state_hex_for_test(state["mapgen"].as_str().unwrap());
 }
 
 fn word_hex(bits: u64) -> String {
@@ -288,9 +292,8 @@ fn original_particle_constructor_separates_supplied_coordinate_from_owner_target
         let input = &row["input"];
         sim.substrate
             .entities
-            .get_mut(roles["owner"])
+            .attack_target_mut_for_test(roles["owner"])
             .unwrap()
-            .attack_target
             .set_for_test(target(&roles, &input["tarcom"]));
         if input["cell_bridge"] == true {
             sim.map
@@ -346,9 +349,8 @@ fn birth(rules: &RuleSet, row: &Value) -> (Simulation, Roles, u64) {
     let owner = roles["owner"];
     sim.substrate
         .entities
-        .get_mut(owner)
+        .attack_target_mut_for_test(owner)
         .unwrap()
-        .attack_target
         .set_for_test(Some(TargetKind::Entity(roles["target"])));
     let id = spawn_particle_system(
         &mut sim.substrate,
@@ -409,15 +411,21 @@ fn original_fireat_live_spark_guard_refuses_a_direct_shot_without_launch_side_ef
     // Supply an admitted live target to reach that same guard in production.
     sim.substrate
         .entities
-        .get_mut(roles["target"])
+        .status_mut_for_test(roles["target"])
         .unwrap()
-        .lifecycle
+        .lifecycle_mut_for_test()
         .set_in_limbo_for_test(false);
-    let actor = sim.entities().get(roles["owner"]).unwrap();
+    let (actor, actor_hot) = sim.entities().get_with_hot(roles["owner"]).unwrap();
     let object = rules.object("FV").unwrap();
     let target = TargetKind::Entity(roles["target"]);
     let shot = AdmittedFire {
-        snap: build_attacker_snapshot(actor, target, None),
+        snap: build_attacker_snapshot(
+            actor,
+            actor_hot.body_facing(),
+            actor_hot.mission(),
+            target,
+            None,
+        ),
         obj: object,
         selected: combat_weapon::resolve_weapon_index(
             rules,
@@ -526,7 +534,7 @@ fn original_welding_pointer_expiry_and_target_setters_preserve_their_distinct_au
                 .unwrap();
                 let actor = sim.entities().get(roles["owner"]).unwrap();
                 assert_eq!(
-                    target_role(&roles, actor.attack_target.target()),
+                    target_role(&roles, sim.entities().attack_target_of(roles["owner"])),
                     expected["target"]
                 );
                 assert_eq!(
@@ -549,9 +557,9 @@ fn original_welding_pointer_expiry_and_target_setters_preserve_their_distinct_au
             // bounds its claim to Stop's destination/target setter fragment.
             sim.substrate
                 .entities
-                .get_mut(roles["owner"])
+                .status_mut_for_test(roles["owner"])
                 .unwrap()
-                .lifecycle
+                .lifecycle_mut_for_test()
                 .set_in_limbo_for_test(false);
             assert!(sim.apply_command(
                 "Americans",
@@ -562,7 +570,7 @@ fn original_welding_pointer_expiry_and_target_setters_preserve_their_distinct_au
             ));
             let actor = sim.entities().get(roles["owner"]).unwrap();
             assert_eq!(
-                target_role(&roles, actor.attack_target.target()),
+                target_role(&roles, sim.entities().attack_target_of(roles["owner"])),
                 row["after"]["target"]
             );
             assert_eq!(
@@ -664,7 +672,7 @@ fn original_welding_live_logic_boundaries_match_rng_ids_children_and_same_pass_l
         system_state(sim.particle_systems().get(id).unwrap(), &roles),
         row["birth"]["systems"][0]
     );
-    *sim.scenario_rng =
+    sim.scenario_rng =
         SimRng::from_native_state_hex_for_test(row["scenario_rng_initial_hex"].as_str().unwrap());
     let other_before = [
         sim.main_rng.native_state_hex(),
@@ -788,7 +796,7 @@ fn detached_particle_snapshot_keeps_bodies_and_queue_until_the_common_drain() {
     };
     let native = &native()["live_case"];
     let (mut sim, _, _) = birth(&retail.rules, &native["birth"]);
-    *sim.scenario_rng = SimRng::from_native_state_hex_for_test(
+    sim.scenario_rng = SimRng::from_native_state_hex_for_test(
         native["scenario_rng_initial_hex"].as_str().unwrap(),
     );
     let last = int(&native["retirement_before_drain"]["tick"]);
@@ -812,7 +820,7 @@ fn detached_particle_snapshot_keeps_bodies_and_queue_until_the_common_drain() {
     );
     // Account for the existing native load reinitialization independently of
     // the retained-particle schema. This is no native saved-resource claim.
-    *sim.scenario_rng = SimRng::new(0);
+    sim.scenario_rng = SimRng::new(0);
     let bytes = crate::sim::snapshot::GameSnapshot::save(&sim, 0, 0, "welding-pending", 0);
     let mut restored = crate::sim::snapshot::GameSnapshot::load(&bytes)
         .unwrap()
@@ -839,7 +847,7 @@ fn detached_particle_snapshot_keeps_bodies_and_queue_until_the_common_drain() {
     let mut invalid = crate::sim::snapshot::GameSnapshot::load(&bytes)
         .unwrap()
         .sim;
-    *invalid.substrate.pending_delete = Default::default();
+    invalid.substrate.pending_delete = Default::default();
     assert!(matches!(
         invalid.restore_after_snapshot_load(),
         Err(
@@ -886,8 +894,11 @@ fn original_live_spark_rof_and_fireat_rearm_use_the_retained_link_and_exact_rng(
         let mut weapon = rules.weapon("RepairBullet").unwrap().clone();
         weapon.use_spark_particles = row["input"]["use_spark_particles"].as_bool().unwrap();
         let object = rules.object("FV").unwrap();
+        let (owner_entity, owner_hot) = sim.substrate.entities.get_with_hot(owner).unwrap();
         let snap = build_attacker_snapshot(
-            sim.substrate.entities.get(owner).unwrap(),
+            owner_entity,
+            owner_hot.body_facing(),
+            owner_hot.mission(),
             TargetKind::Entity(roles["target"]),
             None,
         );
@@ -913,20 +924,25 @@ fn original_live_spark_rof_and_fireat_rearm_use_the_retained_link_and_exact_rng(
                 1,
             );
             let rearm = fireat_rearm_frames(tail_rof, row["input"]["berserk"].as_bool().unwrap());
-            let actor = sim.substrate.entities.get_mut(owner).unwrap();
-            actor.rearm_after_fire(int(&row["input"]["frame"]), rearm);
+            let (actor, rearm_timer) = sim
+                .substrate
+                .entities
+                .get_mut_with_rearm_timer(owner)
+                .unwrap();
+            actor.rearm_after_fire(rearm_timer, int(&row["input"]["frame"]), rearm);
             actor.seldom.weapon_burst.complete_shot(weapon.burst.max(1));
             (rof, rearm)
         });
         assert_eq!(rof, int(&row["get_rof"]));
         assert_eq!(rearm, int(&row["rearm"]["rof"]));
         let actor = sim.substrate.entities.get(owner).unwrap();
+        let rearm_timer = sim.substrate.entities.rearm_timer(owner).unwrap().timer();
         assert_eq!(
-            actor.seldom.rearm_timer.timer().start_frame(),
+            rearm_timer.start_frame(),
             int(&row["rearm"]["rearm"][0])
         );
         assert_eq!(
-            actor.seldom.rearm_timer.timer().duration(),
+            rearm_timer.duration(),
             int(&row["rearm"]["rearm"][2])
         );
         assert_eq!(

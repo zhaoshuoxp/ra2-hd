@@ -25,7 +25,7 @@ fn check_fatal_virus_shot(
 ) -> Option<(RuleSet, Simulation)> {
     let rules = retail_rules()?;
     let mut sim = crate::sim::arena_fixture::rival_arena(&rules, 7);
-    *sim.native_unique_ids = Some(NativeUniqueIdCursor::test_at_current_value(1000));
+    sim.native_unique_ids = Some(NativeUniqueIdCursor::test_at_current_value(1000));
     construct_post_load_particle_system_id(
         &mut sim.substrate,
         &sim.interner,
@@ -102,15 +102,15 @@ fn retail_gas_harms_both_houses_but_respects_virus_poison_immunity() {
             return;
         };
         let bystander = sim.spawn_object(kind, owner, 12, 12, 64, &rules).unwrap();
-        let before = sim.entities().get(bystander).unwrap().health.current();
+        let before = sim.entities().health(bystander).unwrap().current();
         // Advance only production particle dispatch: the bystander remains
         // in the cloud and cannot acquire damage from ordinary combat AI.
         for _ in 0..30 {
-            let session = &mut *sim.session;
+            let session = &mut sim.session;
             session.set_binary_frame_for_test(session.binary_frame() + 1);
             super::system_ai::tick_particle_systems(&mut sim, &rules);
         }
-        let after = sim.entities().get(bystander).unwrap().health.current();
+        let after = sim.entities().health(bystander).unwrap().current();
         if immune {
             assert_eq!(after, before, "VIRUS is ImmuneToPoison");
         } else {
@@ -123,7 +123,7 @@ fn retail_gas_harms_both_houses_but_respects_virus_poison_immunity() {
 fn gas_damage_can_append_animal_death_particle_to_the_ticking_system() {
     let Some(rules) = retail_rules() else { return };
     let mut sim = crate::sim::arena_fixture::rival_arena(&rules, 7);
-    *sim.native_unique_ids = Some(NativeUniqueIdCursor::test_at_current_value(1000));
+    sim.native_unique_ids = Some(NativeUniqueIdCursor::test_at_current_value(1000));
     construct_post_load_particle_system_id(
         &mut sim.substrate,
         &sim.interner,
@@ -145,9 +145,8 @@ fn gas_damage_can_append_animal_death_particle_to_the_ticking_system() {
     // ordinary poison receiver and the NotHuman temporary-animation branch.
     sim.substrate
         .entities
-        .get_mut(victim)
+        .health_mut_for_test(victim)
         .unwrap()
-        .health
         .set_for_test(1);
     let c = crate::sim::movement::ground_pose::position_world_coord(
         &sim.entities().get(victim).unwrap().position,
@@ -192,8 +191,8 @@ fn gas_damage_can_append_animal_death_particle_to_the_ticking_system() {
     );
     assert!(
         sim.entities()
-            .get(victim)
-            .is_none_or(|e| e.health.current() <= 1)
+            .health(victim)
+            .is_none_or(|h| h.current() <= 1)
     );
 }
 
@@ -202,7 +201,7 @@ fn retail_gas_snapshot_retains_global_owner_motion_and_child_cleanup() {
     use crate::sim::snapshot::GameSnapshot;
     let Some(rules) = retail_rules() else { return };
     let mut sim = crate::sim::arena_fixture::rival_arena(&rules, 7);
-    *sim.native_unique_ids = Some(NativeUniqueIdCursor::test_at_current_value(1000));
+    sim.native_unique_ids = Some(NativeUniqueIdCursor::test_at_current_value(1000));
     construct_post_load_particle_system_id(
         &mut sim.substrate,
         &sim.interner,
@@ -264,7 +263,7 @@ fn retail_gas_snapshot_retains_global_owner_motion_and_child_cleanup() {
     // Resolved terrain is an asset-derived cache, reinstalled by the normal
     // app loader after snapshot restoration. Supply the same flat arena here.
     restored.rebuild_caches_after_load(
-        (*sim.map.resolved_terrain).clone().unwrap(),
+        sim.map.resolved_terrain.clone().unwrap(),
         Default::default(),
         &rules,
     );
@@ -285,7 +284,7 @@ fn retail_gas_snapshot_retains_global_owner_motion_and_child_cleanup() {
     ));
     // The existing native-style load restarts Scenario RNG; align this test's
     // continuation cursor so only the new saved particle state is compared.
-    *restored.scenario_rng = crate::sim::rng::SimRng::from_native_state_hex_for_test(
+    restored.scenario_rng = crate::sim::rng::SimRng::from_native_state_hex_for_test(
         &sim.scenario_rng.native_state_hex(),
     );
     assert_eq!(

@@ -19,19 +19,23 @@ use crate::sim::world::sim_state_access::retain_process_state_for_load;
 #[test]
 fn production_air_wrapper_keeps_fly_exact_producer_and_reads_live_dummy() {
     let mut sim = Simulation::new();
-    *sim.map.resolved_terrain = Some(ResolvedTerrainGrid::from_cells(1, 1, Vec::new()));
+    sim.map.resolved_terrain = Some(ResolvedTerrainGrid::from_cells(1, 1, Vec::new()));
     sim.map
         .resolved_terrain
         .as_ref()
         .unwrap()
         .test_set_dummy_cell_level_slope(3, 1);
     install_fly_aircraft(&mut sim, 1, SimFixed::from_num(125));
-    let e = sim.substrate.entities.get_mut(1).unwrap();
+    let (e, status) = sim
+        .substrate
+        .entities
+        .get_mut_with_status_for_test(1)
+        .unwrap();
     e.position.set_sub_x_for_test(SimFixed::from_num(64));
     e.position.set_sub_y_for_test(SimFixed::from_num(192));
     e.position.set_z_for_test(99);
     e.position.set_exact_z_leptons_for_test(Some(731));
-    e.set_on_bridge(true);
+    status.set_on_bridge_for_test(true);
     let xy = crate::sim::movement::ground_pose::position_world_xy(&e.position);
     let ground = crate::util::lepton::ground_height_leptons(3, 1, xy[0], xy[1]).unwrap();
     // Keep the physical height steady despite the stale controller cache.
@@ -99,9 +103,13 @@ fn fly_cross_level_move_lands_on_destination_surface_after_restore() {
         ));
         let origin_z = i32::from(origin_level) * 104 + 600;
         let destination_ground = i32::from(destination_level) * 104;
+        sim.substrate
+            .entities
+            .body_facing_mut_for_test(1)
+            .unwrap()
+            .snap(0x0000, 0);
         let entity = sim.substrate.entities.get_mut(1).unwrap();
         entity.position.set_exact_z_leptons_for_test(Some(origin_z));
-        entity.body_facing.snap(0x0000, 0);
         let loco = entity.locomotor.as_mut().unwrap();
         loco.set_fly_target_height(600);
 
@@ -132,7 +140,11 @@ fn fly_cross_level_move_lands_on_destination_surface_after_restore() {
             &mut crate::sim::world::FrameEffects::default(),
         )
         .unwrap();
-        let entity = sim.substrate.entities.get_mut(1).unwrap();
+        let (entity, status) = sim
+            .substrate
+            .entities
+            .get_mut_with_status_for_test(1)
+            .unwrap();
         assert_eq!((entity.position.rx(), entity.position.ry()), (2, 2));
         let moved_z = entity.position.exact_z_leptons().unwrap();
         // Crossing itself does not add the ground delta. Only one bounded
@@ -142,6 +154,7 @@ fn fly_cross_level_move_lands_on_destination_surface_after_restore() {
         assert_eq!(
             crate::sim::movement::air_movement::current_fly_height(
                 entity,
+                status.on_bridge(),
                 sim.map.resolved_terrain.as_ref()
             ),
             moved_z - destination_ground,
@@ -157,7 +170,7 @@ fn fly_cross_level_move_lands_on_destination_surface_after_restore() {
 
         let map_terrain = sim.map.resolved_terrain.as_ref().unwrap().clone();
         // In-scenario load reconstructs Scenario RNG from Seed0.
-        *sim.scenario_rng = crate::sim::rng::SimRng::new(0);
+        sim.scenario_rng = crate::sim::rng::SimRng::new(0);
         let bytes = GameSnapshot::save(&sim, 0, 0, "Fly terrain landing", 0);
         let mut restored = GameSnapshot::load(&bytes).unwrap().sim;
         retain_process_state_for_load(
@@ -169,7 +182,7 @@ fn fly_cross_level_move_lands_on_destination_surface_after_restore() {
             &mut restored.map.shared_cell_dummy,
             crate::sim::world::SnapshotProcessState::Live(&sim),
         );
-        *restored.map.resolved_terrain = Some(map_terrain);
+        restored.map.resolved_terrain = Some(map_terrain);
         restored.restore_after_snapshot_load().unwrap();
         assert_eq!(restored.state_hash(), sim.state_hash());
         let mut landed = false;
@@ -187,9 +200,10 @@ fn fly_cross_level_move_lands_on_destination_surface_after_restore() {
                     .unwrap();
             }
             assert_eq!(restored.state_hash(), sim.state_hash());
-            let entity = sim.substrate.entities.get(1).unwrap();
+            let (entity, status) = sim.substrate.entities.get_with_status(1).unwrap();
             let height = crate::sim::movement::air_movement::current_fly_height(
                 entity,
+                status.on_bridge(),
                 sim.map.resolved_terrain.as_ref(),
             );
             if entity.locomotor.as_ref().unwrap().air_phase(height) == AirMovePhase::Landed {
@@ -371,7 +385,7 @@ fn mixed_display_lifecycle_matches_original_sequences_and_save_restore() {
         let mut sim = Simulation::new();
         // Native Scenario Load reseeds Random(0). These display operations
         // consume no Scenario draws, so the complete saved hash can match.
-        *sim.scenario_rng = crate::sim::rng::SimRng::new(0);
+        sim.scenario_rng = crate::sim::rng::SimRng::new(0);
         for (index, actor) in actors.iter().enumerate() {
             let id = sim.substrate.allocate_stable_id();
             assert_eq!(id, index as u64 + 1);
@@ -677,8 +691,12 @@ fn jumpjet_process_compares_live_layer_queries_not_cached_registration() {
         crate::rules::ruleset::RuleSet::empty_for_test(),
     )
     .unwrap();
-    let entity = sim.substrate.entities.get_mut(id).unwrap();
-    entity.lifecycle.set_object_alive_for_test(false);
+    let (entity, status) = sim
+        .substrate
+        .entities
+        .get_mut_with_status_for_test(id)
+        .unwrap();
+    status.lifecycle_mut_for_test().set_object_alive_for_test(false);
     entity.position.set_exact_z_leptons_for_test(Some(0));
     Simulation::complete_jumpjet_display_process(
         &sim.interner,
@@ -703,7 +721,7 @@ fn display_registration_expires_with_a_resubmitted_uninit_owner() {
     insert_entity(&mut sim, id, EntityCategory::Unit);
     sim.try_reveal_entity(id, common_raw_request(3, 3, 0, 128, 128));
     sim.uninit(id);
-    assert!(sim.substrate.entities.get(id).unwrap().lifecycle.in_limbo());
+    assert!(sim.substrate.entities.in_limbo(id));
     Simulation::submit_entity_display(
         &sim.interner,
         &mut sim.substrate,

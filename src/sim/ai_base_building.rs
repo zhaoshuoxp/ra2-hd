@@ -95,7 +95,7 @@ use crate::sim::production::find_factory;
 use crate::sim::rng::SimRng;
 use crate::sim::scenario_session::ScenarioSession;
 use crate::sim::slave_manager::slave_manager_hand_off;
-use crate::sim::team_script_vm::TeamScriptVm;
+use crate::sim::teams::TeamRoster;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::trigger_runtime::TriggerRuntime;
 use crate::sim::world::FrameEffects;
@@ -105,6 +105,11 @@ use crate::sim::world::cell_overlay;
 use crate::sim::world::gated::DebugTools;
 use crate::sim::world::terrain_cell_level;
 use crate::sim::world::{PlacementEvidence, Simulation};
+
+/// VERA: the most building types a computer keeps behind its current choice.
+/// The player queue is bounded by `MaximumQueuedObjects`; this AI-only tail
+/// is deliberately small so a base plan cannot flood one yard.
+const AI_BUILDING_QUEUE_CAPACITY: usize = 4;
 
 /// The computer's production state on its House.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -132,6 +137,14 @@ pub struct HouseAiProduction {
     /// `AiFactorySlot` order. None is the null pointer.
     #[serde(default)]
     parallel_factories: [Option<u64>; 5],
+    /// VERA: building types the computer's base planner keeps after its
+    /// current choice while `[General] BuildingProductionQueue=` is on.
+    /// Stock `Choose_Building` requests one at a time, so this is empty in
+    /// a game without the switch.
+    #[serde(default)]
+    queued_buildings: [i32; AI_BUILDING_QUEUE_CAPACITY],
+    #[serde(default)]
+    queued_buildings_len: u8,
 }
 
 impl Default for HouseAiProduction {
@@ -144,6 +157,8 @@ impl Default for HouseAiProduction {
             naval_allowed: true,
             parallel_reservations: [0; 5],
             parallel_factories: [None; 5],
+            queued_buildings: [0; AI_BUILDING_QUEUE_CAPACITY],
+            queued_buildings_len: 0,
         }
     }
 }
@@ -162,6 +177,10 @@ impl Hash for HouseAiProduction {
         if self.parallel_factories != [None; 5] {
             b"phobos-parallel-ai-factories-v1".hash(hasher);
             self.parallel_factories.hash(hasher);
+        }
+        if self.queued_buildings_len != 0 {
+            b"vera-ai-building-queue-v1".hash(hasher);
+            self.queued_buildings[..self.queued_len()].hash(hasher);
         }
     }
 }
@@ -295,23 +314,81 @@ impl HouseAiProduction {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) const fn mode(&self) -> i32 {
+    pub const fn mode(&self) -> i32 {
         self.mode
     }
 
-    pub(crate) const fn building_choice(&self) -> i32 {
+    pub const fn building_choice(&self) -> i32 {
         self.building_choice
     }
 
-    /// The building exit (`0x00444F3F`, `0x0044531F`) and a computer house's
-    /// abandoned building (`FactoryClass::AbandonProduction`, `0x004CA0DD`).
+    /// A computer house's abandoned building (`FactoryClass::AbandonProduction`,
+    /// `0x004CA0DD`) and any external reset. The building exit goes through
+    /// [`Self::advance_building_choice`] instead, which may promote VERA's AI
+    /// building tail. Dropping the choice also drops that tail, so an external
+    /// reset cannot later promote a stale type.
     pub(crate) fn clear_building_choice(&mut self) {
         self.building_choice = -1;
+        self.queued_buildings_len = 0;
+    }
+
+    /// VERA: complete the current choice and promote the next building the
+    /// base planner queued under `BuildingProductionQueue=`. Without the
+    /// option this is the stock clear.
+    pub(crate) fn advance_building_choice(&mut self, queue_depth: bool) {
+        let len = self.queued_len();
+        if !queue_depth || len == 0 {
+            self.clear_building_choice();
+            return;
+        }
+        self.building_choice = self.queued_buildings[0];
+        self.queued_buildings.copy_within(1..len, 0);
+        self.queued_buildings[len - 1] = 0;
+        self.queued_buildings_len = (len - 1) as u8;
+    }
+
+    /// VERA: append a planned building behind the current choice when the
+    /// option is on. Returns false when the tail is full or already holds it.
+    pub(crate) fn push_queued_building(&mut self, type_index: i32) -> bool {
+        let len = self.queued_len();
+        if len >= AI_BUILDING_QUEUE_CAPACITY || self.queued_buildings[..len].contains(&type_index) {
+            return false;
+        }
+        self.queued_buildings[len] = type_index;
+        self.queued_buildings_len = (len + 1) as u8;
+        true
+    }
+
+    /// VERA: drop queued types whose plan node is no longer open. A base-plan
+    /// edit, a filled node or a removed node can leave a type behind; the
+    /// factory would otherwise build it without a plan node.
+    pub(crate) fn retain_queued_buildings(&mut self, mut keep: impl FnMut(i32) -> bool) {
+        let mut kept = [0; AI_BUILDING_QUEUE_CAPACITY];
+        let mut kept_len = 0;
+        for index in 0..self.queued_len() {
+            let type_index = self.queued_buildings[index];
+            if keep(type_index) {
+                kept[kept_len] = type_index;
+                kept_len += 1;
+            }
+        }
+        self.queued_buildings = kept;
+        self.queued_buildings_len = kept_len as u8;
+    }
+
+    pub(crate) fn queued_buildings(&self) -> &[i32] {
+        &self.queued_buildings[..self.queued_len()]
+    }
+
+    /// A save's `queued_buildings_len` is external data; clamp it before
+    /// slicing or indexing the fixed tail.
+    fn queued_len(&self) -> usize {
+        usize::from(self.queued_buildings_len).min(AI_BUILDING_QUEUE_CAPACITY)
     }
 
     /// `BuildingClass::Factory_AI`'s refused naval building (`0x00450220`).
     /// Whether the house still chooses naval buildings.
-    pub(crate) const fn naval_allowed(&self) -> bool {
+    pub const fn naval_allowed(&self) -> bool {
         self.naval_allowed
     }
 
@@ -319,6 +396,8 @@ impl HouseAiProduction {
         self.naval_allowed = false;
     }
 
+    /// The house chooses naval buildings again, as VERA AI's commander lets
+    /// it once a Construction Yard can place a Naval Yard.
     pub(crate) fn allow_naval(&mut self) {
         self.naval_allowed = true;
     }
@@ -439,7 +518,7 @@ pub(crate) fn update_production_choices(
     session: &ScenarioSession,
     debug_tools: &DebugTools,
     rng: &mut SimRng,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &mut Houses,
     zone_grid: Option<&ZoneGrid>,
     path_grid: Option<&PathGrid>,
@@ -468,7 +547,7 @@ pub(crate) fn update_production_choices(
         &*houses,
         ext_modules,
         owner,
-        vera20k_wasm_ext::DOMAIN_PRODUCTION,
+        vera20k_wasm_ext_abi::DOMAIN_PRODUCTION,
     ) {
         return;
     }
@@ -479,7 +558,7 @@ pub(crate) fn update_production_choices(
                         session: &ScenarioSession,
                         debug_tools: &DebugTools,
                         rng: &mut SimRng,
-                        teams: &TeamScriptVm,
+                        teams: &dyn TeamRoster,
                         houses: &mut Houses,
                         triggers: &TriggerRuntime,
                         ext_modules: &ExtModules,
@@ -529,6 +608,26 @@ pub(crate) fn update_production_choices(
         UnitChoiceKind::Infantry,
         UnitChoiceKind::Aircraft,
     ];
+    if house.commander_last_stand() {
+        if let Some(house) = houses.get_mut(&owner) {
+            house.ai_production_mut().clear_building_choice();
+        }
+        choose_units(
+            &substrate.entities,
+            interner,
+            type_tech_levels,
+            production,
+            session,
+            debug_tools,
+            rng,
+            teams,
+            houses,
+            triggers,
+            ext_modules,
+            &ALL,
+        );
+        return;
+    }
     // A campaign runs mode 0's choices (`0x004F9099..0x004F90A1`).
     let mode = if session.rule_policy().uses_managed_ai_base() {
         house.ai_production().mode
@@ -751,6 +850,51 @@ fn unit_choice_is_harvester(
         .is_some_and(|index| index == house.ai_unit_choices().get(UnitChoiceKind::Unit))
 }
 
+/// VERA: the next concrete node a computer keeps behind its current building
+/// when `[General] BuildingProductionQueue=` is on. The plan node stays open;
+/// only its type joins the AI tail, which
+/// [`HouseAiProduction::advance_building_choice`] promotes after the current
+/// building leaves the yard.
+fn queue_next_planned_building(
+    substrate: &ObjectSubstrate,
+    houses: &mut Houses,
+    overlays: Option<&OverlayGrid>,
+    rules: &RuleSet,
+    owner: InternedId,
+    registry: Option<&OverlayTypeRegistry>,
+) {
+    if let Some(house) = houses.get_mut(&owner) {
+        house.prune_ai_building_queue();
+    }
+    let Some(house) = houses.get(&owner) else {
+        return;
+    };
+    let current = house.ai_production().building_choice;
+    let queued = house.ai_production().queued_buildings();
+    let naval_allowed = house.ai_production().naval_allowed;
+    let candidate = house
+        .base_plan()
+        .nodes()
+        .iter()
+        .find(|node| {
+            node.type_or_control >= 0
+                && !node.filled
+                && node.type_or_control != current
+                && !queued.contains(&node.type_or_control)
+                && !node_satisfied(substrate, overlays, rules, owner, node, registry)
+                && rules
+                    .building_type_at(node.type_or_control)
+                    .is_some_and(|ty| naval_allowed || !ty.naval)
+        })
+        .map(|node| node.type_or_control);
+    let Some(type_index) = candidate else {
+        return;
+    };
+    if let Some(house) = houses.get_mut(&owner) {
+        house.ai_production_mut().push_queued_building(type_index);
+    }
+}
+
 /// `HouseClass::AI_Choose_Building @ 0x004FE3E0`.
 pub(crate) fn choose_building(
     playfield_bounds: Option<PlayfieldBounds>,
@@ -779,13 +923,22 @@ pub(crate) fn choose_building(
     let Some(house) = houses.get(&owner) else {
         return;
     };
+    let player_rules = house.commander_uses_player_rules(session.rule_policy());
     // `0x004FE3E9..0x004FE416`: a choice already waits, the house has no
     // Construction Yard (`+0x60`, the ConYards count), or no node is open.
-    if house.ai_production().building_choice != -1 || house.build_const_order().is_empty() {
+    if house.ai_production().building_choice != -1 {
+        // VERA: with `BuildingProductionQueue=`, keep the base planner
+        // running behind the current choice. Stock still waits for the
+        // yard's factory before choosing another node.
+        if rules.general.building_production_queue && !player_rules {
+            queue_next_planned_building(substrate, houses, overlays, rules, owner, registry);
+        }
+        return;
+    }
+    if house.build_const_order().is_empty() {
         return;
     }
     let naval_allowed = house.ai_production().naval_allowed;
-    let player_rules = house.commander_uses_player_rules(session.rule_policy());
     // VERA improvement: a VERA AI house with money to spare plans another war
     // factory as its next building ([`vera_extra_factory`]).
     if let Some((at, factory)) = vera_extra_factory(
@@ -1526,7 +1679,7 @@ fn ares_power_plant(
 /// What the Construction Yard's exit answers `Factory_AI`
 /// (`BuildingClass::Exit_Object @ 0x00443C60`'s return value).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum BuildingExit {
+pub enum BuildingExit {
     /// 0: nothing was placed; the yard abandons the object.
     Failed,
     /// 1: units were told to clear the site; the yard tries again later.
@@ -1587,7 +1740,10 @@ pub(crate) fn exit_building(
         true,
     );
     if let Some(house) = sim.houses.get_mut(&owner) {
-        house.ai_production_mut().clear_building_choice();
+        house.prune_ai_building_queue();
+        house
+            .ai_production_mut()
+            .advance_building_choice(rules.general.building_production_queue);
     }
     // `0x0042EB20` with the product type's index (`+0xDF8`): the node or none.
     let node = rules.building_type_index(&ty.id).and_then(|index| {
@@ -1602,6 +1758,18 @@ pub(crate) fn exit_building(
             registry,
         )
     });
+    // Phobos `BuildingClass_KickOutUnit_CleanUpAIBuildingSpace @ 0x4451F8`:
+    // `AIForbidConYard=yes` marks the node `Find_Node` returned and fails the
+    // build before any site search; the `BuildFailed` path at `0x445696`
+    // keeps the node. A null node is not marked.
+    if rules.phobos() && rules.general.ai_forbid_con_yard && ty.construction_yard {
+        if let Some(index) = node
+            && let Some(house) = sim.houses.get_mut(&owner)
+        {
+            house.base_plan_mut().mark_placed(index);
+        }
+        return BuildingExit::Failed;
+    }
     let site = building_site(
         sim.playfield_bounds(),
         sim.playfield_size_height(),
@@ -1668,6 +1836,23 @@ pub(crate) fn exit_building(
     } else {
         site
     };
+    // Phobos `AICleanWallNode=yes` (`0x4451F8`): a wall with no
+    // `ProtectWithWall=` building among its eight neighbours is refused; the
+    // `0x4454E6` failure path removes the wall node.
+    if rules.phobos()
+        && rules.general.ai_clean_wall_node
+        && ty.wall
+        && !wall_protected_by_neighbour(
+            &sim.substrate.entities,
+            &sim.interner,
+            &sim.substrate.occupancy,
+            rules,
+            site,
+        )
+    {
+        forget_failed_site(&mut sim.houses, rules, owner, node, site);
+        return BuildingExit::Failed;
+    }
     let flush = flush_for_placement(
         sim.playfield_bounds(),
         sim.playfield_size_height(),
@@ -1862,10 +2047,11 @@ fn open_site(
     }
     // A distant expansion or an allied construction area may be the first
     // part of this house's build area to reach a usable shore.
-    substrate.entities.iter_sorted().find_map(|(_, provider)| {
+    substrate.entities.iter_sorted().find_map(|(id, provider)| {
+        let status = substrate.entities.status(id)?;
         if provider.category() != EntityCategory::Structure
-            || provider.lifecycle.in_limbo()
-            || provider.death.is_dying()
+            || status.in_limbo()
+            || status.is_dying()
         {
             return None;
         }
@@ -2093,11 +2279,11 @@ fn place_building(
     // The choice clear at `0x0044531F` compares the product with the choice
     // the exit cleared at its start; nothing in between sets it.
     let now = sim.session.binary_frame();
-    if let Some(building) = sim.substrate.entities.get_mut(product)
-        && building.mission.current() == MissionId::NONE
-        && building.mission.queued() == MissionId::from_known(MissionType::Construction)
+    if let Some((building, mission)) = sim.substrate.entities.get_mut_with_mission(product)
+        && mission.current() == MissionId::NONE
+        && mission.queued() == MissionId::from_known(MissionType::Construction)
     {
-        crate::sim::mission::authority::commence_entity_mission(building, now);
+        crate::sim::mission::authority::commence_entity_mission(building, mission, now);
     }
     // Ares BuildingClass_KickOutUnit_Firewall (10014A50, hook 0x445355):
     // a firestorm wall section fills the gaps to the sections it links to.
@@ -2241,6 +2427,82 @@ pub(crate) fn suggest_new_object<'r>(
     }
 }
 
+/// `HouseClass`'s `NumConYards` (`ConYards.Count`): the owner's living
+/// Construction Yards, limbo excluded. The Phobos `[AI]` gates read it at
+/// `0x740A11` (`AIAutoDeployMCV`), `0x739889` (`AISetBaseCenter`) and
+/// `0x4FD538` (`AIBiasSpawnCell`). `ConYards` holds `BuildingClass` objects, so
+/// a unit whose type carries the flag does not count.
+pub(crate) fn con_yard_count(
+    entities: &crate::sim::entity_store::EntityStore,
+    interner: &StringInterner,
+    rules: &RuleSet,
+    owner: InternedId,
+) -> usize {
+    entities
+        .values_with_status()
+        .filter(|(entity, status)| {
+            entity.owner() == owner
+                && entity.category() == EntityCategory::Structure
+                && status.is_object_alive()
+                && !status.in_limbo()
+        })
+        .filter(|(entity, _)| {
+            interner
+                .object_type(entity.type_ref(), rules)
+                .is_some_and(|ty| ty.construction_yard)
+        })
+        .count()
+}
+
+/// `NumConYards > 0`, the `AIAutoDeployMCV` gate's test.
+pub(crate) fn owner_has_con_yard(
+    entities: &crate::sim::entity_store::EntityStore,
+    interner: &StringInterner,
+    rules: &RuleSet,
+    owner: InternedId,
+) -> bool {
+    con_yard_count(entities, interner, rules, owner) > 0
+}
+
+/// Keep enough for a mobile response before expanding the perimeter.
+/// A recent major raid justifies more coverage. Surplus cash removes
+/// the limit, and existing emplacements can always be replaced.
+fn defer_new_defenses(
+    substrate: &ObjectSubstrate,
+    house: &crate::sim::house_state::HouseState,
+    rules: &RuleSet,
+    owner: InternedId,
+    frame: u32,
+) -> bool {
+    if !house.plays_commander()
+        || house.economy().available_money() >= 3000
+        || !house
+            .ai_rules(rules)
+            .vera_brain_tuning()
+            .is_some_and(|t| t.next_gen && !t.turtle)
+    {
+        return false;
+    }
+    let under_pressure = house.vera_commander().is_some_and(|commander| {
+        let army = &commander.army;
+        army.raid >= 3000 && frame.saturating_sub(army.raid_frame) < 1800
+    });
+    let limit = if under_pressure { 7 } else { 4 };
+    house
+        .base_plan()
+        .nodes()
+        .iter()
+        .filter(|node| {
+            node.filled
+                && rules
+                    .building_type_at(node.type_or_control)
+                    .is_some_and(|ty| ty.is_base_defense)
+                && node_building(substrate, owner, node).is_some()
+        })
+        .nth(limit - 1)
+        .is_some()
+}
+
 /// `BaseClass::Find_Node @ 0x0042EB50` for BuildingType index `wanted`, or
 /// the first open node when `wanted` is -1. A node is open when
 /// [`node_satisfied`] rejects it. The nonzero mode arm for -1 (`0x0042EB76`)
@@ -2258,23 +2520,49 @@ pub(crate) fn find_node(
 ) -> Option<usize> {
     let policy = session.rule_policy().ai_base();
     let mut index = 0;
+    let mut defer = None;
     // The count is re-read every step (`0x0042EBAE`).
     while index < houses.get(&owner)?.base_plan().nodes().len() {
         let node = plan_node(&*houses, owner, index);
         if wanted == -1 {
+            // Only generic, unassigned defense slots wait. Leave the slot
+            // in the plan and keep looking for economy or tech work.
+            if node.type_or_control == -1 && !node.filled {
+                let house = houses.get(&owner)?;
+                if *defer.get_or_insert_with(|| {
+                    defer_new_defenses(substrate, house, rules, owner, session.binary_frame())
+                }) {
+                    index += 1;
+                    continue;
+                }
+            }
+            // Phobos `BaseClass_GetBaseNodeIndex_CheckValidBaseNode @
+            // 0x42EB8E` hooks this arm's `0x50CAD0` call: a placed node whose
+            // own type is a Construction Yard is invalid, so the plan moves
+            // on instead of replanning the yard forever. The mode test
+            // (`0x0042EB76`) and the placed byte (`0x0042EB84`) return the
+            // node before the hook is reached.
+            let forbid_yard_node = rules.phobos()
+                && rules.general.ai_forbid_con_yard
+                && node.filled
+                && rules
+                    .building_type_at(node.type_or_control)
+                    .is_some_and(|ty| ty.construction_yard);
             if !node_satisfied(substrate, overlays, rules, owner, &node, registry) {
                 if policy == AiBasePolicy::RetainAuthoredNodes || !node.filled {
                     return Some(index);
                 }
-                if node_may_replan(
-                    &substrate.occupancy,
-                    &substrate.entities,
-                    &*houses,
-                    session.binary_frame(),
-                    rules,
-                    owner,
-                    &node,
-                ) {
+                if !forbid_yard_node
+                    && node_may_replan(
+                        &substrate.occupancy,
+                        &substrate.entities,
+                        &*houses,
+                        session.binary_frame(),
+                        rules,
+                        owner,
+                        &node,
+                    )
+                {
                     if let Some(house) = houses.get_mut(&owner) {
                         house.base_plan_mut().assign_site(index, 0);
                     }
@@ -2416,6 +2704,48 @@ fn node_may_replan(
 
 fn plan_node(houses: &Houses, owner: InternedId, index: usize) -> BasePlanNode {
     houses[&owner].base_plan().nodes()[index]
+}
+
+/// Phobos `AICleanWallNode` (`0x4451F8`: `MapClass::GetCellAt` then the eight
+/// `GetNeighbourCell` directions): any neighbouring building whose type sets
+/// `ProtectWithWall=` keeps the wall node.
+fn wall_protected_by_neighbour(
+    entities: &crate::sim::entity_store::EntityStore,
+    interner: &crate::sim::intern::StringInterner,
+    occupancy: &crate::sim::occupancy::OccupancyGrid,
+    rules: &RuleSet,
+    site: (i16, i16),
+) -> bool {
+    let (Ok(sx), Ok(sy)) = (u16::try_from(site.0), u16::try_from(site.1)) else {
+        return false;
+    };
+    for (dx, dy) in [
+        (0, -1),
+        (1, -1),
+        (1, 0),
+        (1, 1),
+        (0, 1),
+        (-1, 1),
+        (-1, 0),
+        (-1, -1),
+    ] {
+        let Some((cx, cy)) = map_cell_offset(sx, sy, dx, dy) else {
+            continue;
+        };
+        let Some(id) = occupancy.first_building_on_layer(cx, cy, MovementLayer::Ground) else {
+            continue;
+        };
+        let Some(building) = entities.get(id) else {
+            continue;
+        };
+        if interner
+            .object_type(building.type_ref(), rules)
+            .is_some_and(|ty| ty.protect_with_wall)
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// `HouseClass::AI_BuildWalls @ 0x0050C340` for house `owner`'s node at

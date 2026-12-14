@@ -21,16 +21,16 @@ use std::path::PathBuf;
 const FOLDER: &str = "shell";
 
 /// A piece's HD picture: `scale` times its size, straight RGBA.
-pub(crate) struct HdPiece {
-    pub(crate) width: u32,
-    pub(crate) height: u32,
-    pub(crate) rgba: Vec<u8>,
+pub struct HdPiece {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
 }
 
 /// The HD picture for each of `pieces` (`width`, `height`, RGBA), or None,
 /// when `hd_menus` is on; nothing otherwise. Writes the dump first when one
 /// is asked for.
-pub(crate) fn hd_pieces<'a>(
+pub fn hd_pieces<'a>(
     hd_menus: bool,
     pieces: impl Iterator<Item = (u32, u32, &'a [u8])>,
 ) -> Vec<Option<HdPiece>> {
@@ -102,7 +102,7 @@ fn write_dump(dump: &std::path::Path, hash: u64, width: u32, height: u32, rgba: 
     let _ = std::fs::write(dump.join(format!("{hash:016x}.rgba")), bytes);
 }
 
-#[cfg(test)]
+#[cfg(all(test, tests_render_a_r))]
 mod tests {
     use super::*;
 

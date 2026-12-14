@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use crate::rules::combat_damage::CombatDamageDefaults;
 use crate::rules::crate_rules::CrateRules;
 use crate::rules::error::RulesError;
-use crate::rules::ini_parser::IniFile;
+use crate::rules::ini_parser::{IniFile, IniSection};
 use crate::rules::ini_value::NPATCH_ACTION_NAMES;
 use crate::rules::mission_data::MissionControl;
 use crate::rules::native_processing::{
@@ -69,15 +69,122 @@ impl RuleSet {
         rules.ares = processed.ares_inputs().decide(ares_global, &reads);
         rules.ares_kept_off = processed.ares_inputs().kept_off(ares_global, &reads);
         rules.phobos = processed.phobos_inputs().decide(phobos_global, &reads);
+        if rules.phobos
+            && !rules
+                .warheads
+                .contains_key(crate::rules::phobos_radiation::DEFAULT_RADIATION_WARHEAD_ID)
+        {
+            let id = crate::rules::phobos_radiation::DEFAULT_RADIATION_WARHEAD_ID;
+            rules
+                .warhead_types
+                .push(WarheadType::from_ini_section(id, IniSection::empty()));
+            rules.warheads.insert(
+                id.to_owned(),
+                WarheadHandle(rules.warhead_types.len() as u32 - 1),
+            );
+        }
         rules.kratos = processed.kratos_inputs().decide(kratos_global, &reads);
         let npatch_inputs = processed.npatch_inputs();
         let npatch_global = rules.general.npatch_enabled;
         rules.npatch = npatch_inputs.decide(npatch_global, &reads);
         rules.npatch_fixes = npatch_inputs.fixes(npatch_global);
         rules.clear_npatch_superweapon_actions();
+        if rules.phobos {
+            rules.apply_phobos_global_defaults(processed);
+        } else {
+            rules.clear_phobos_locomotor_aliases();
+            // Phobos re-enables `[JumpjetControls]` as the TechnoType
+            // constructor seed. With the switch off, gamemd keeps its own
+            // constructor seeds; restore them after the switch is known.
+            for object in &mut rules.object_list {
+                object.jumpjet_params = object.jumpjet_params_stock.clone();
+                // The type `CrashROT=` is a Phobos-only field. With the
+                // switch off, keep the constructor/absence value so no
+                // saved or partially read type can retain a Phobos rate.
+                object.jumpjet_crash_rot = -1;
+                // `AreaGuardRange=` and `MaxGuardRange=` are Phobos keys too.
+                // Their readers keep the parsed values so the switch decision
+                // can see them (`rules/phobos_switch.rs`); with the switch
+                // off, `GetGuardRange` keeps the original body's shape: no
+                // Area Guard override and the native 0x1000 lepton cap.
+                object.area_guard_range = None;
+                object.max_guard_range = crate::rules::object_type::DEFAULT_MAX_GUARD_RANGE_LEPTONS;
+                // `ConsideredVehicle=` is a Phobos-only BuildingType override.
+                // With the switch off, `is_1x1_with_undeploy` must answer the
+                // stock `UndeploysInto`/Foundation question.
+                object.phobos_considered_vehicle = None;
+                // `SubterraneanHeight=` and `SubterraneanSpeed=` are Phobos
+                // keys too; the Tunnel locomotor keeps its -256 / 19 lepton
+                // shape unless the switch plays.
+                object.subterranean_height = None;
+                object.subterranean_speed = None;
+            }
+        }
         rules.reads_ares_way = processed.native_registry_state().reads_ares_way();
         rules.apply_ra2(crate::util::ra2_launch::enabled());
         Ok(rules)
+    }
+
+    /// Phobos gives three per-object keys a global fallback. `[AudioVisual]
+    /// LeptonMindControlOffset=`/`MindControlRingOffset=` seed every
+    /// TechnoType constructor (`DEFINE_HOOK(0x711835, TechnoTypeClass_CTOR,
+    /// 0x5)`, `src/Ext/TechnoType/Body.cpp:1945`): the type's own reads
+    /// (`0x00714145` for the Ares key, `0x00714350` for the gamemd ring
+    /// offset) then override them. `[CombatDamage] Warhead.PreventScatter=`
+    /// backs Ares' nullable `[Warhead] PreventScatter=`
+    /// (`AresPreventScatter_Override`, `src/Misc/Hooks.Ares.cpp:417`). The
+    /// type's own read then supplies the value, with whatever its reader
+    /// makes of the text. Only this branch runs, so with the switch off each
+    /// object keeps its constructor/default value (70, 140, false).
+    fn apply_phobos_global_defaults(&mut self, processed: &ProcessedRulesLayers) {
+        let ini = processed.ini();
+        let lepton_offset = self.general.phobos_lepton_mind_control_offset;
+        let ring_offset = self.general.phobos_mind_control_ring_offset;
+        let prevent_scatter = self.combat_damage.phobos_warhead_prevent_scatter;
+        // `LeptonMindControlOffset=` is an Ares type key: only an INI read the
+        // Ares way reaches it, so otherwise the global seed stands for every
+        // type. `MindControlRingOffset=` is a gamemd key (`0x00714350`), read
+        // either way.
+        let ares_read = processed.native_registry_state().reads_ares_way();
+        for object in &mut self.object_list {
+            // Each field is the constructor seed, then the type's own read: an
+            // absent key keeps the seed, while text the reader cannot use is
+            // the reader's own answer (`ReadInt`'s atoi gives zero).
+            let section = ini.section_or_empty(&object.id);
+            object.mind_control_ring_offset =
+                section.read_int("MindControlRingOffset", ring_offset);
+            object.lepton_mind_control_offset = if ares_read {
+                section.read_int("LeptonMindControlOffset", lepton_offset)
+            } else {
+                lepton_offset
+            };
+        }
+        for warhead in &mut self.warhead_types {
+            let section = ini.section_or_empty(&warhead.id);
+            if let Some(ares_rules) = warhead.ares_rules_mut() {
+                ares_rules.seed_prevent_scatter(section, prevent_scatter);
+            }
+        }
+    }
+
+    /// A Phobos semantic `Locomotor=` alias is parsed in every build so the
+    /// switch can see it. If the setting, `[General] Phobos=no` or the absence
+    /// of any other Phobos input keeps Phobos off, the alias has no effect:
+    /// restore the type constructor's Teleport seed. Braced CLSIDs never carry
+    /// the flag and keep their value.
+    fn clear_phobos_locomotor_aliases(&mut self) {
+        for object in &mut self.object_list {
+            if object.locomotor_alias {
+                object.locomotor = crate::rules::locomotor_type::DEFAULT_INSTALLED_KIND;
+                object.locomotor_alias = false;
+            }
+        }
+        for warhead in &mut self.warhead_types {
+            if warhead.locomotor_alias {
+                warhead.locomotor = crate::rules::locomotor_type::DEFAULT_INSTALLED_KIND;
+                warhead.locomotor_alias = false;
+            }
+        }
     }
 
     /// A patch action name that survives in a game where NPatch does not play
@@ -110,7 +217,7 @@ impl RuleSet {
 
     /// Test-only: play this game in RA2 Mode, or not, as a load would decide.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn set_ra2_for_test(&mut self, ra2: bool) {
+    pub fn set_ra2_for_test(&mut self, ra2: bool) {
         self.apply_ra2(ra2);
     }
 
@@ -193,7 +300,6 @@ impl RuleSet {
         // Phobos TechnoTypeExt reads insignia keys on every reached pass, so
         // the processor's accumulated state is the owner, not a projection of
         // the final merged section.
-        #[cfg(feature = "phobos")]
         for (category, name, insignia) in processed.techno_insignia_states() {
             if let Some(handle) = rules.object_handle_by_id(category, name) {
                 let object = &mut rules.object_list[handle.0 as usize];
@@ -247,11 +353,8 @@ impl RuleSet {
         (rules.general.shroud_grow, rules.general.shroud_rate) = processed.shroud_growth_inputs();
         rules.general.fog_rate = processed.fog_rate();
         rules.general.prism_type = processed.prism_type().map(str::to_owned);
-        #[cfg(feature = "phobos")]
-        {
-            rules.general.timer_blink_color_scheme = processed.timer_blink_color_scheme();
-            rules.general.missing_cameo = processed.missing_cameo().to_owned();
-        }
+        rules.general.timer_blink_color_scheme = processed.timer_blink_color_scheme();
+        rules.general.missing_cameo = processed.missing_cameo().to_owned();
         let (drop_zone_anim, drop_zone_radius) = processed.drop_zone_controls();
         rules.general.drop_zone_anim = drop_zone_anim.map(str::to_owned);
         rules.general.drop_zone_radius = drop_zone_radius;
@@ -555,11 +658,16 @@ impl RuleSet {
                 object.prerequisite_override = prerequisite_override.to_vec();
             }
         }
-        for (category, name, gunner_turrets) in processed.gunner_turret_states() {
+        for (category, name, gunner_turrets, body, weapon_count) in processed.gunner_turret_states()
+        {
             if let Some(handle) = rules.object_handle_by_id(category, name) {
                 let object = &mut rules.object_list[handle.0 as usize];
                 object.gunner = gunner_turrets.is_gunner();
-                object.gunner_turrets = gunner_turrets.clone();
+                let mut retained = gunner_turrets.clone();
+                // `WeaponGroupAsN` is read from the saved merged body: the
+                // labels are selection inputs, not simulation state.
+                retained.read_weapon_group_as(body, weapon_count);
+                object.gunner_turrets = retained;
             }
         }
         for (category, name, is_gattling, stages) in processed.gattling_states() {
@@ -790,11 +898,11 @@ impl RuleSet {
                     .phobos_super_weapon_metadata
                     .insert(name.to_ascii_uppercase(), availability);
             }
-            for (name, gathering) in processed.ore_gathering_states() {
-                if let Some(handle) = rules.type_handle_in_category(ObjectCategory::Vehicle, name) {
-                    let unit = &mut rules.object_list[handle.0 as usize];
-                    unit.project_ore_gathering(gathering);
-                }
+        }
+        for (name, gathering) in processed.ore_gathering_states() {
+            if let Some(handle) = rules.type_handle_in_category(ObjectCategory::Vehicle, name) {
+                let unit = &mut rules.object_list[handle.0 as usize];
+                unit.project_ore_gathering(gathering);
             }
         }
         if crate::rules::ares_switch::ares_way() {
@@ -924,7 +1032,7 @@ impl RuleSet {
     }
 
     /// Set the ordered list and its per-building membership together.
-    pub(in crate::rules) fn set_build_const_types(&mut self, ids: &[String]) {
+    pub fn set_build_const_types(&mut self, ids: &[String]) {
         self.build_const_types = self.ids_with_objects(ids, ObjectCategory::Building);
         for object in &mut self.object_list {
             object.build_const_eligible = false;
@@ -1023,6 +1131,17 @@ impl RuleSet {
         self.general.enter_grinder_sound = ini
             .section("AudioVisual")
             .and_then(|section| sounds.read_rules_reference(section, "EnterGrinderSound", None));
+        self.general.psychic_dominator_activate_sound =
+            ini.section("AudioVisual").and_then(|section| {
+                sounds.read_rules_reference(section, "PsychicDominatorActivateSound", None)
+            });
+        self.general.genetic_mutator_activate_sound =
+            ini.section("AudioVisual").and_then(|section| {
+                sounds.read_rules_reference(section, "GeneticMutatorActivateSound", None)
+            });
+        self.general.slaves_free_sound = ini
+            .section("AudioVisual")
+            .and_then(|section| sounds.read_rules_reference(section, "SlavesFreeSound", None));
         self.general.sinking_sound = ini
             .section("AudioVisual")
             .and_then(|section| sounds.read_rules_reference(section, "SinkingSound", None));
@@ -1556,11 +1675,8 @@ impl RuleSet {
             .read_bool("AlliedWallTransparency", false);
         let elevation_model = ElevationModel::from_ini(ini);
         let radiation: RadiationRules = RadiationRules::from_ini(ini);
-        #[cfg(feature = "phobos")]
         let insignia_types = processed.insignia_types().cloned().unwrap_or_default();
-        #[cfg(feature = "phobos")]
         let phobos_draw_globals = crate::rules::insignia_type::PhobosDrawGlobals::from_ini(ini);
-        #[cfg(feature = "phobos")]
         let (shield_types, shield_globals) = {
             let shield_types = processed.shield_types().cloned().unwrap_or_default();
             log::info!(
@@ -1572,7 +1688,6 @@ impl RuleSet {
                 crate::rules::phobos_shields::ShieldGlobals::from_ini(ini),
             )
         };
-        #[cfg(feature = "phobos")]
         let (digital_display_types, digital_display_globals) = {
             let digital_display_types = processed
                 .digital_display_types()
@@ -1587,7 +1702,6 @@ impl RuleSet {
                 crate::rules::digital_display::DigitalDisplayGlobals::from_ini(ini),
             )
         };
-        #[cfg(feature = "phobos")]
         let (attach_effect_types, attach_effect_globals) = {
             let attach_effect_types = processed.attach_effect_types().cloned().unwrap_or_default();
             log::info!(
@@ -1599,10 +1713,8 @@ impl RuleSet {
                 crate::rules::attach_effect::AttachEffectGlobals::from_ini(ini),
             )
         };
-        #[cfg(feature = "phobos")]
         let placement_preview_globals =
             crate::rules::phobos_placement_preview::PlacementPreviewGlobals::from_ini(ini);
-        #[cfg(feature = "phobos")]
         let radiation = {
             let mut radiation = radiation;
             radiation.radiation_types = processed.radiation_types().cloned().unwrap_or_default();
@@ -1632,21 +1744,35 @@ impl RuleSet {
                 })
             })
             .collect();
-        #[cfg(feature = "phobos")]
+        let side_weeds_counter: Vec<crate::rules::phobos_weeds_counter::WeedsCounterSideSettings> =
+            country_side_registry
+                .side_ids
+                .iter()
+                .map(|name| {
+                    ini.section(name)
+                    .map(
+                        crate::rules::phobos_weeds_counter::WeedsCounterSideSettings::from_section,
+                    )
+                    .unwrap_or_default()
+                })
+                .collect();
         let sw_sidebar = crate::rules::phobos_sw_sidebar::SuperWeaponSidebarGlobals::from_ini(ini);
         #[cfg(feature = "phobos")]
         let selection_flash =
             crate::rules::phobos_selection_flash::SelectionFlashGlobals::from_ini(ini);
-        #[cfg(feature = "phobos")]
-        let fly_no_wobbles = ini
-            .section("AudioVisual")
-            .and_then(|section| section.read_phobos_nullable_bool("FlyNoWobbles", None));
-        #[cfg(feature = "phobos")]
+        let fly_no_wobbles = crate::rules::phobos_switch::phobos_read(|| {
+            ini.section("AudioVisual")
+                .and_then(|section| section.read_phobos_nullable_bool("FlyNoWobbles", None))
+        });
+        let aircraft_firing_force_scatter = crate::rules::phobos_switch::phobos_read(|| {
+            ini.section("General").map_or(true, |section| {
+                section.read_bool("AircraftFiringForceScatter", true)
+            })
+        });
         let power_plant_enhancer =
             crate::rules::phobos_power_plant_enhancer::PowerPlantEnhancerGlobals::from_ini(ini);
-        #[cfg(feature = "phobos")]
         let phobos_airburst = crate::rules::phobos_airburst::PhobosAirburstGlobals::from_ini(ini);
-        #[cfg(feature = "phobos")]
+        let phobos_globals = crate::rules::phobos_globals::PhobosGlobals::from_ini(ini);
         let side_sw_sidebar_art: Vec<
             crate::rules::phobos_sw_sidebar::SuperWeaponSidebarSideArt,
         > = country_side_registry
@@ -1654,7 +1780,13 @@ impl RuleSet {
             .iter()
             .map(|name| {
                 ini.section(name)
-                    .map(crate::rules::phobos_sw_sidebar::SuperWeaponSidebarSideArt::from_section)
+                    .map(|section| {
+                        crate::rules::phobos_switch::phobos_read(|| {
+                            crate::rules::phobos_sw_sidebar::SuperWeaponSidebarSideArt::from_section(
+                                section,
+                            )
+                        })
+                    })
                     .unwrap_or_default()
             })
             .collect();
@@ -1687,7 +1819,12 @@ impl RuleSet {
                 let array_index =
                     type_array_indices.get_or_insert(category, id, registry_index as i32);
                 if let Some(section) = ini.section(id) {
-                    let mut obj: ObjectType = ObjectType::from_ini_section(id, section, category);
+                    let mut obj: ObjectType = ObjectType::from_ini_section_with_defaults(
+                        id,
+                        section,
+                        category,
+                        &general.jumpjet_defaults,
+                    );
                     if category == ObjectCategory::Building {
                         obj.base_plan_type_index = array_index;
                     }
@@ -1812,6 +1949,10 @@ impl RuleSet {
                 log::trace!("Warhead '{}' referenced but has no section", warhead_id);
             }
         }
+        // Phobos' `Nullable<WarheadTypeClass*>::Read<true>` turns an unknown
+        // `RadSiteWarhead=` into a constructor-default WarheadType. The
+        // switch-on path registers one reserved entry after deciding
+        // `rules.phobos`, so stock rules keep their exact warhead registry.
 
         // Step 4: Collect projectile IDs referenced by weapons and parse them.
         let mut projectiles: LookupMap<String, ProjectileHandle> = LookupMap::default();
@@ -1985,6 +2126,26 @@ impl RuleSet {
             &parse_registry(ini, "AIPersonalities"),
         );
 
+        // Phobos `RulesExt::Read` (`Ext/Rules/Body.cpp`): `[AITargetTypes]`
+        // keys in INI order, each a comma-separated type-name list. A value
+        // with no names contributes an empty list and admits no target.
+        let ai_target_types = ini
+            .section("AITargetTypes")
+            .map(|section| {
+                section
+                    .raw_entries()
+                    .map(|(_, value)| {
+                        value
+                            .split(',')
+                            .map(str::trim)
+                            .filter(|name| !name.is_empty())
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
         let mut rules = RuleSet {
             object_list,
             object_index,
@@ -2015,21 +2176,20 @@ impl RuleSet {
             ),
             #[cfg(feature = "phobos")]
             side_gdi_positions,
-            #[cfg(feature = "phobos")]
+            side_weeds_counter,
             sw_sidebar,
             #[cfg(feature = "phobos")]
             selection_flash,
-            #[cfg(feature = "phobos")]
             fly_no_wobbles,
-            #[cfg(feature = "phobos")]
+            aircraft_firing_force_scatter,
             power_plant_enhancer,
-            #[cfg(feature = "phobos")]
             phobos_airburst,
-            #[cfg(feature = "phobos")]
+            phobos_globals,
             side_sw_sidebar_art,
             side_extensions: country_side_registry.side_extensions,
             side_indices: country_side_registry.side_indices,
             country_sides: country_side_registry.country_sides,
+            ai_target_types,
             color_schemes,
             enemy_team_palette,
             house_color_ramps,
@@ -2111,31 +2271,20 @@ impl RuleSet {
             elevation_model,
             radiation,
             radiation_site_warhead: None,
-            #[cfg(feature = "phobos")]
             shield_types,
-            #[cfg(feature = "phobos")]
             insignia_types,
-            #[cfg(feature = "phobos")]
             phobos_draw_globals,
-            #[cfg(feature = "phobos")]
             shield_globals,
-            #[cfg(feature = "phobos")]
             crit_globals: crate::rules::phobos_crit::CritGlobals::from_ini(ini),
             #[cfg(feature = "phobos")]
             invulnerability_globals:
                 crate::rules::invulnerability_rules::InvulnerabilityGlobals::from_ini(ini),
-            #[cfg(feature = "phobos")]
             phobos_warhead_anim:
                 crate::rules::phobos_warhead_anim::PhobosWarheadAnimGlobals::from_ini(ini),
-            #[cfg(feature = "phobos")]
             digital_display_types,
-            #[cfg(feature = "phobos")]
             digital_display_globals,
-            #[cfg(feature = "phobos")]
             attach_effect_types,
-            #[cfg(feature = "phobos")]
             attach_effect_globals,
-            #[cfg(feature = "phobos")]
             placement_preview_globals,
             skirmish_color_mode,
             radar_event_config,
@@ -2227,7 +2376,7 @@ fn parse_registry(ini: &IniFile, section_name: &str) -> Vec<String> {
 }
 
 struct ProjectedCountrySideRegistry {
-    rules: HashMap<String, CountryRules>,
+    pub rules: HashMap<String, CountryRules>,
     country_ids: Vec<String>,
     country_indices: LookupMap<String, CountryIdx>,
     country_name_indices: LookupMap<String, CountryIdx>,
@@ -2290,16 +2439,22 @@ fn project_country_side_registry<'a>(
             u16::try_from(country_ids.len())
                 .expect("COUNTRY_LIMIT keeps the Country registry within u16"),
         );
-        country_ids.push(id.to_owned());
-        country_indices
-            .entry(id.to_ascii_uppercase())
-            .or_insert(index);
+        // A full name can allocate a new country even when its first 24
+        // characters are already stored. The first slot owns name lookup.
+        // A house constructed with a later slot keeps that slot's defaults.
+        let key = if country_indices.contains_key(&id.to_ascii_uppercase()) {
+            format!("{id}\0{}", index.0)
+        } else {
+            id.to_owned()
+        };
+        country_indices.insert(key.to_ascii_uppercase(), index);
+        country_ids.push(key.clone());
         country_sides.push((side >= 0).then(|| {
             let index = usize::try_from(side).expect("nonnegative Side index");
             assert!(index < side_ids.len(), "retained Country Side exists");
             SideIdx(u8::try_from(side).expect("SIDE_LIMIT keeps the Side registry within u8"))
         }));
-        let fields = rules.entry(id.to_owned()).or_insert_with(|| {
+        let fields = rules.entry(key.clone()).or_insert_with(|| {
             let mut fields = CountryRules::from_ini_section(section);
             fields.color_scheme = color;
             fields.parent_country = parent.to_owned();
@@ -2315,7 +2470,7 @@ fn project_country_side_registry<'a>(
         // identity matches, so an earlier Country keeps a name a later one
         // repeats. The alias is the one the scan reads for this identity
         // (`RuleSet::country_lookup_members`).
-        for name in fields.name.as_deref().into_iter().chain([id]) {
+        for name in fields.name.as_deref().into_iter().chain([key.as_str()]) {
             country_name_indices
                 .entry(name.to_ascii_uppercase())
                 .or_insert(index);
@@ -2445,6 +2600,42 @@ mod tests {
         }
     }
 
+    /// Phobos re-enables `[JumpjetControls]` as the TechnoType seed. With the
+    /// extension off, an authored `[JumpjetControls] Speed=` must not change
+    /// a type's constructor defaults.
+    #[test]
+    fn jumpjet_controls_seed_types_only_with_phobos() {
+        let ini = |phobos: &str| {
+            IniFile::from_str(&format!(
+                "[General]\nPhobos={phobos}\n\
+                 [JumpjetControls]\nSpeed=20\n\
+                 [VehicleTypes]\n0=ZEP\n\
+                 [ZEP]\nJumpJet=yes\nCrashROT=256\n"
+            ))
+        };
+        let on = RuleSet::from_rules_layers(&RulesLayerStack::new(ini("yes")))
+            .expect("the Phobos rules read");
+        let zep = on.object("ZEP").expect("ZEP reads");
+        assert_eq!(
+            zep.jumpjet_params.speed,
+            crate::util::fixed_math::SimFixed::from_num(20)
+        );
+        assert_eq!(zep.jumpjet_crash_rot, 256);
+
+        let off = RuleSet::from_rules_layers(&RulesLayerStack::new(ini("no")))
+            .expect("the stock rules read");
+        let zep = off.object("ZEP").expect("ZEP reads");
+        assert_eq!(
+            zep.jumpjet_params.speed,
+            crate::util::fixed_math::SimFixed::from_num(14),
+            "gamemd keeps its constructor seed when Phobos is off"
+        );
+        assert_eq!(
+            zep.jumpjet_crash_rot, -1,
+            "a Phobos-off type keeps the absence value for CrashROT"
+        );
+    }
+
     /// game.exe's `0x0045EAA0` executed under its own x87 mode (53-bit chop,
     /// which `_ftol @ 0x0077F110` leaves set;
     /// `tools/ra2_ai_oracle/base_defense_values.json`, `synthetic`):
@@ -2541,6 +2732,25 @@ mod tests {
             (rules.tiberium_near_scan, rules.tiberium_far_scan),
             (6 * 256, 48 * 256)
         );
+    }
+
+    /// A projectile allocates its `AirburstWeapon=` while the weapon sweep
+    /// has already passed. The child weapon still reads its own fields
+    /// (`Projectile=`, `Damage=`), as a Phobos airburst/splits child does.
+    #[test]
+    fn a_projectile_allocated_airburst_weapon_reads_its_fields() {
+        let ini = IniFile::from_str(
+            "[VehicleTypes]\n0=TANK\n[TANK]\nPrimary=PARENT\n\
+             [PARENT]\nProjectile=PARENTP\nDamage=1\n\
+             [PARENTP]\nAirburst=yes\nAirburstWeapon=CHILD\nCluster=1\n\
+             [CHILD]\nProjectile=CHILDP\nDamage=8\nWarhead=HE\nRange=9\nSpeed=40\nROF=30\n\
+             [WarheadTypes]\n0=HE\n[HE]\nVerses=100%\n",
+        );
+        let rules = RuleSet::from_ini(&ini).expect("the rules read");
+        let child = rules.weapon("CHILD").expect("the child weapon reads");
+        assert_eq!(child.projectile.as_deref(), Some("CHILDP"));
+        assert_eq!(child.damage, 8);
+        assert_eq!(child.range_leptons, 9 * 256);
     }
 
     #[test]

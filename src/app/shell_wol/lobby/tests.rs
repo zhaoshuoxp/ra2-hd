@@ -38,6 +38,62 @@ fn republished_limit_counts_open_rows_within_the_setup() {
 }
 
 #[test]
+fn shared_start_republishes_the_limit_when_an_opponent_seat_opens_or_closes() {
+    use crate::app::frontend::skirmish_session::MultiplayerShellRuntime;
+    use crate::app::match_runtime::session::{NetworkReturnContext, SeatPick};
+    use crate::app::scenario_catalog::ScenarioCatalog;
+    use crate::assets::asset_manager::MediaArchiveMode;
+    use crate::skirmish_launch::LaunchStartPosition::{Auto, Position};
+
+    let mut visit = WolVisit::open(false);
+    let mut runner = new_runner(Runner::Lobby, false, false, Instant::now(), true);
+    runner.current = Some(created_channel(
+        "Host",
+        false,
+        false,
+        1024,
+        0,
+        String::new(),
+    ));
+    visit.lobby = Some(runner);
+    let runtime = MultiplayerShellRuntime::new_for_test_with_lan_ini(b"");
+    let maps = Maps::new(ScenarioCatalog::from_records(Vec::new()), Vec::new());
+    let assets = ProcessAssets::new(MediaArchiveMode::STOCK_DIGITAL, false);
+    let setup =
+        &crate::test_fixture::json("tests/fixtures/lobby/options.json")["rooms"]["shared_campaign"];
+    let launch: crate::skirmish_launch::SkirmishLaunchSession =
+        serde_json::from_value(setup["launch"].clone()).unwrap();
+    let mode = launch.mode.clone();
+    let mut session = MatchSession::default();
+    session.enter_network(NetworkReturnContext::Wol);
+    session
+        .accept_network_setup(launch, true, Some(7), true)
+        .unwrap();
+    session
+        .select_network_map(mode, "Two.map".into(), 2)
+        .unwrap();
+    session.set_network_people_limit(4).unwrap();
+    session.set_network_spectators(false).unwrap();
+    for (pick, limit) in [(Auto, 2), (Position(0), 3), (Auto, 2)] {
+        session
+            .set_network_seat_picks(&[0, 1].map(|row| (row, SeatPick::Start(pick))))
+            .unwrap();
+        assert!(people_limit_changed(Some(&visit), &session));
+        let updated =
+            republish_channel(Some(&mut visit), &runtime, &maps, &session, &assets).unwrap();
+        assert_eq!(updated.max_users, limit);
+        assert!(!people_limit_changed(Some(&visit), &session));
+    }
+    session.set_network_spectators(true).unwrap();
+    assert_eq!(session.network_people_capacity(), Some(4));
+    let campaign = serde_json::from_value(setup["campaign"].clone()).unwrap();
+    session.accept_campaign_room(Some(campaign), 2).unwrap();
+    assert_eq!(session.network_people_capacity(), Some(2));
+    session.accept_campaign_room(None, 2).unwrap();
+    assert!(people_limit_changed(Some(&visit), &session));
+}
+
+#[test]
 fn online_admission_matches_only_its_current_request_and_bounds_the_wait() {
     let now = Instant::now();
     let mut step = Step::JoiningGame { request: None };
@@ -140,7 +196,7 @@ fn join_errors_follow_the_on_join_sink() {
         }
     );
     assert_eq!(
-        join_error_reply(KEPT_OUT_JOIN_ERROR, true),
+        join_error_reply(crate::app::services_protocol::KEPT_OUT_JOIN_ERROR, true),
         JoinErrorReply::Box {
             key: "TXT_JOINBAN",
             close: false,
@@ -230,4 +286,246 @@ fn the_created_record_carries_name_users_and_flags() {
         created_channel("a", false, true, 640, 0, String::new()).screen_limit(),
         640
     );
+}
+
+#[test]
+fn send_join_uses_only_visit_dialogs_and_strings() {
+    let mut visit = WolVisit::open(false);
+    let mut runner = new_runner(Runner::Lobby, false, false, Instant::now(), true);
+    runner.shown = true;
+    visit.lobby = Some(runner);
+    let mut dialogs = DialogController::default();
+    let strings = Strings::new(None);
+    let game = created_channel("Host", false, false, 1024, 0, String::new());
+
+    let slide = send_join(
+        Some(&mut visit),
+        &mut dialogs,
+        &strings,
+        game.clone(),
+        "secret".into(),
+        true,
+        false,
+    );
+    assert!(matches!(slide, Some(WolSlide::LobbyHide)));
+    let lobby = visit.lobby.as_ref().expect("lobby runner present");
+    assert!(matches!(lobby.step, Step::JoiningGame { .. }));
+    assert_eq!(
+        lobby.pending.as_ref().map(|c| c.name.as_str()),
+        Some("Host's_game")
+    );
+    assert!(matches!(
+        visit.requests.as_slice(),
+        [WolServiceRequest::JoinChannel { channel, key }]
+            if channel.name == game.name && key == "secret"
+    ));
+
+    // Joining a chat lobby never hides the lobby dialog.
+    visit.requests.clear();
+    let chat = WolChannel {
+        name: PUBLIC_LOBBY_NAME.into(),
+        kind: 0,
+        ..WolChannel::default()
+    };
+    let slide = send_join(
+        Some(&mut visit),
+        &mut dialogs,
+        &strings,
+        chat,
+        String::new(),
+        false,
+        true,
+    );
+    assert!(slide.is_none());
+    assert!(matches!(
+        visit.lobby.as_ref().expect("lobby").step,
+        Step::JoiningLobby { entry: true, .. }
+    ));
+}
+
+#[test]
+fn failed_wol_host_setup_queues_single_leave_before_lobby_reentry() {
+    use crate::app::config::Config;
+    use crate::app::frontend::frontend_owners::SkirmishAuxOwner;
+    use crate::app::frontend::online_owners::{MultiplayerSetupOwner, OnlineRoomPrefsOwner};
+    use crate::app::frontend::shell_art::ShellArt;
+    use crate::app::frontend::shell_chrome::ShellChromeOwner;
+    use crate::app::frontend::shell_layout::ShellLayout;
+    use crate::app::frontend::skirmish_session::MultiplayerShellRuntime;
+    use crate::app::frontend::startup_options::ScreenSize;
+    use crate::app::maps::Maps;
+    use crate::app::match_runtime::session::{MatchSession, NetworkReturnContext, SessionMode};
+    use crate::app::match_runtime::sim_host::SimHost;
+    use crate::app::process_assets::ProcessAssets;
+    use crate::app::process_random::ProcessRandom;
+    use crate::app::scenario_catalog::ScenarioCatalog;
+    use crate::app::shell_route::ShellRoute;
+    use crate::app::state::{PlatformState, PlatformWindow};
+    use crate::assets::asset_manager::MediaArchiveMode;
+    use crate::ui::game_screen::GameScreen;
+    use crate::ui::skirmish_shell::SkirmishShellState;
+    use winit::dpi::PhysicalSize;
+
+    let mut visit = WolVisit::open(false);
+    let mut runner = new_runner(Runner::Lobby, false, false, Instant::now(), true);
+    runner.current = Some(created_channel("Host", false, false, 1024, 0, String::new()));
+    visit.lobby = Some(runner);
+
+    let platform = PlatformState::new(
+        PlatformWindow::headless(PhysicalSize::new(1024, 768)),
+        false,
+        None,
+        ScreenSize {
+            width: 1024,
+            height: 768,
+        },
+        "test",
+        "test".into(),
+    );
+    let config = Config::new(None);
+    let mut shell_art = ShellArt::new(None);
+    let mut chrome = ShellChromeOwner::new(GameScreen::MainMenu, ShellRoute::Wol);
+    let mut skirmish_shell_state = SkirmishShellState::default();
+    let mut skirmish_aux = SkirmishAuxOwner::default();
+    let mut multiplayer_shell_runtime = MultiplayerShellRuntime::new_for_test_with_lan_ini(b"");
+    let room_prefs = OnlineRoomPrefsOwner::default();
+    let mut lan = None;
+    let mut multiplayer_setup = MultiplayerSetupOwner::default();
+    let mut protocol = None;
+    let mut dialogs = DialogController::default();
+    let shell_layout = ShellLayout::default();
+    let maps = Maps::new(ScenarioCatalog::from_records(Vec::new()), Vec::new());
+    let mut session = MatchSession::default();
+    session.enter_network(NetworkReturnContext::Wol);
+    let sim_runtime = SimHost::without_drivers_for_test();
+    let process_assets = ProcessAssets::new(MediaArchiveMode::STOCK_DIGITAL, false);
+    let mut random = ProcessRandom::new(1);
+
+    let err = setup::open_host_setup(
+        &platform,
+        &config,
+        &mut shell_art,
+        &mut chrome,
+        &mut skirmish_shell_state,
+        &mut skirmish_aux,
+        &mut multiplayer_shell_runtime,
+        &room_prefs,
+        &mut lan,
+        &mut multiplayer_setup,
+        &mut protocol,
+        Some(&visit),
+        &mut dialogs,
+        &shell_layout,
+        &maps,
+        &mut session,
+        SessionMode::Wol,
+        &sim_runtime,
+        &process_assets,
+        &mut random,
+        false,
+    )
+    .expect_err("empty map catalog must fail WOL host setup");
+    assert!(err.wol());
+    assert!(
+        visit.requests.is_empty(),
+        "open_host_setup must not queue a duplicate leave; caller owns cleanup"
+    );
+
+    // Caller runs single failure leave before lobby re-entry.
+    host_setup_left(Some(&mut visit));
+    request(
+        Some(&mut visit),
+        WolServiceRequest::ListChannels { kind: 0, flags: 0 },
+    );
+    assert!(matches!(
+        visit.requests.as_slice(),
+        [
+            WolServiceRequest::LeaveChannel,
+            WolServiceRequest::ListChannels { kind: 0, flags: 0 }
+        ]
+    ));
+}
+
+#[test]
+fn failed_wol_guest_admission_returns_none_and_rejects_roster_without_setup() {
+    use crate::app::config::Config;
+    use crate::app::frontend::online_owners::{MultiplayerSetupOwner, OnlineRoomPrefsOwner};
+    use crate::app::frontend::shell_art::ShellArt;
+    use crate::app::frontend::shell_chrome::ShellChromeOwner;
+    use crate::app::frontend::shell_layout::ShellLayout;
+    use crate::app::frontend::skirmish_session::MultiplayerShellRuntime;
+    use crate::app::frontend::startup_options::ScreenSize;
+    use crate::app::maps::Maps;
+    use crate::app::match_runtime::session::{MatchSession, NetworkReturnContext};
+    use crate::app::process_assets::ProcessAssets;
+    use crate::app::scenario_catalog::ScenarioCatalog;
+    use crate::app::shell_route::ShellRoute;
+    use crate::app::state::{PlatformState, PlatformWindow};
+    use crate::assets::asset_manager::MediaArchiveMode;
+    use crate::ui::game_screen::GameScreen;
+    use crate::ui::skirmish_shell::SkirmishShellState;
+    use winit::dpi::PhysicalSize;
+
+    let mut visit = WolVisit::open(false);
+    let mut runner = new_runner(Runner::Lobby, false, false, Instant::now(), true);
+    runner.current = Some(created_channel("Host", false, false, 1024, 0, String::new()));
+    visit.lobby = Some(runner);
+
+    let platform = PlatformState::new(
+        PlatformWindow::headless(PhysicalSize::new(1024, 768)),
+        false,
+        None,
+        ScreenSize {
+            width: 1024,
+            height: 768,
+        },
+        "test",
+        "test".into(),
+    );
+    let config = Config::new(None);
+    let mut shell_art = ShellArt::new(None);
+    let mut chrome = ShellChromeOwner::new(GameScreen::MainMenu, ShellRoute::Wol);
+    let mut skirmish_shell_state = SkirmishShellState::default();
+    let mut multiplayer_shell_runtime = MultiplayerShellRuntime::new_for_test_with_lan_ini(b"");
+    let room_prefs = OnlineRoomPrefsOwner::default();
+    let mut lan = None;
+    let mut multiplayer_setup = MultiplayerSetupOwner::default();
+    let mut protocol = None;
+    let mut dialogs = DialogController::default();
+    let shell_layout = ShellLayout::default();
+    let maps = Maps::new(ScenarioCatalog::from_records(Vec::new()), Vec::new());
+    let mut session = MatchSession::default();
+    session.enter_network(NetworkReturnContext::Wol);
+    let process_assets = ProcessAssets::new(MediaArchiveMode::STOCK_DIGITAL, false);
+    let local = multiplayer_shell_runtime.local_participant();
+
+    let result = setup::open_wol_joined_setup(
+        &platform,
+        &config,
+        &mut shell_art,
+        &mut chrome,
+        &mut skirmish_shell_state,
+        &mut multiplayer_shell_runtime,
+        &room_prefs,
+        &mut lan,
+        &mut multiplayer_setup,
+        &mut protocol,
+        Some(&visit),
+        &mut dialogs,
+        &shell_layout,
+        &maps,
+        &mut session,
+        &process_assets,
+        local,
+        Some(7),
+    );
+    assert_eq!(result, Err(None));
+    assert!(protocol.is_none());
+    // Even if a roster with an operator arrives without an admitted setup,
+    // guest_users_listed must reject it rather than reporting join success.
+    assert!(!setup::guest_users_listed(
+        &mut protocol,
+        &mut session,
+        &[("Host".to_string(), true)],
+    ));
 }

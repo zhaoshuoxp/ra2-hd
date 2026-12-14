@@ -16,16 +16,21 @@ use crate::sim::world::{FrameEffects, Simulation};
 const DIGGER: u64 = 1;
 
 fn fixture() -> (Simulation, RuleSet) {
-    let rules = RuleSet::from_ini(&IniFile::from_str(
-        "[General]\nTunnelSpeed=1\n[AudioVisual]\nDigSound=DigSnd\n\
+    fixture_with("", "")
+}
+
+fn fixture_with(general_extra: &str, type_extra: &str) -> (Simulation, RuleSet) {
+    let rules = RuleSet::from_ini(&IniFile::from_str(&format!(
+        "[General]\nTunnelSpeed=1\n{general_extra}\n[AudioVisual]\nDigSound=DigSnd\n\
          [VehicleTypes]\n0=DIGR\n[DIGR]\nStrength=300\nSpeed=6\nROT=8\n\
-         MovementZone=Normal\nLocomotor={4A582743-9839-11D1-B709-00A024DDAFD1}\n",
-    ))
+         MovementZone=Normal\nLocomotor={{4A582743-9839-11D1-B709-00A024DDAFD1}}\n\
+         {type_extra}\n"
+    )))
     .expect("Tunnel fixture rules");
     let mut sim = Simulation::new();
     let owner = sim.interner.intern("Americans");
     let type_id = sim.interner.intern("DIGR");
-    let mut entity = GameEntity::new_at_frame_zero_for_test(
+    let (mut entity, hot) = GameEntity::new_at_frame_zero_for_test(
         DIGGER,
         10,
         10,
@@ -43,8 +48,13 @@ fn fixture() -> (Simulation, RuleSet) {
         rules.object("DIGR").expect("DIGR type"),
         0,
     ));
-    entity.lifecycle.set_in_limbo_for_test(false);
-    sim.substrate.entities.insert(entity);
+    sim.substrate.entities.insert_pair((entity, hot));
+    sim.substrate
+        .entities
+        .status_mut_for_test(DIGGER)
+        .unwrap()
+        .lifecycle_mut_for_test()
+        .set_in_limbo_for_test(false);
     crate::sim::arena_fixture::supply_native_map(&mut sim);
     (sim, rules)
 }
@@ -82,18 +92,26 @@ fn long_trip_digs_travels_underground_and_surfaces() {
     for frame in 1..3000 {
         sim.session.set_binary_frame_for_test(frame);
         sim.process_tunnel_locomotor(DIGGER, &rules, None, &mut FrameEffects::default());
-        let entity = sim.substrate.entities.get(DIGGER).unwrap();
+        let (entity, status) = sim.substrate.entities.get_with_status(DIGGER).unwrap();
         if entity.movement_layer_or_ground() == MovementLayer::Underground {
             underground_frames += 1;
-            let location =
-                super::ground_pose::object_location(entity, sim.map.resolved_terrain.as_ref());
+            let location = super::ground_pose::object_location(
+                entity,
+                status.on_bridge(),
+                sim.map.resolved_terrain.as_ref(),
+            );
             assert_eq!(location.z, TUNNEL_DEPTH_Z);
             assert!(
-                !entity.lifecycle.cell_marked(),
+                !status.cell_marked(),
                 "underground leaves the cell"
             );
             assert_eq!(
-                crate::sim::world::entity_layer(entity, sim.map.resolved_terrain.as_ref(), None),
+                crate::sim::world::entity_layer(
+                    entity,
+                    status,
+                    sim.map.resolved_terrain.as_ref(),
+                    None
+                ),
                 crate::sim::world::display_layers::DisplayLayer::UNDERGROUND
             );
         }
@@ -103,14 +121,22 @@ fn long_trip_digs_travels_underground_and_surfaces() {
     }
     assert!(underground_frames > 0, "the trip ran below the cells");
     assert_eq!(tunnel_state(&sim), Some(TunnelState::Idle));
-    let entity = sim.substrate.entities.get(DIGGER).unwrap();
-    let location = super::ground_pose::object_location(entity, sim.map.resolved_terrain.as_ref());
+    let (entity, status) = sim.substrate.entities.get_with_status(DIGGER).unwrap();
+    let location = super::ground_pose::object_location(
+        entity,
+        status.on_bridge(),
+        sim.map.resolved_terrain.as_ref(),
+    );
     assert_eq!((location.x / 256, location.y / 256), (30, 10));
     assert_eq!(
-        super::air_movement::current_fly_height(entity, sim.map.resolved_terrain.as_ref()),
+        super::air_movement::current_fly_height(
+            entity,
+            status.on_bridge(),
+            sim.map.resolved_terrain.as_ref()
+        ),
         0
     );
-    assert!(entity.lifecycle.cell_marked());
+    assert!(status.cell_marked());
 }
 
 /// A destination that stops allowing burrowing while the digger travels:
@@ -142,8 +168,12 @@ fn blocked_destination_surfaces_on_a_burrowable_neighbour() {
         sim.process_tunnel_locomotor(DIGGER, &rules, None, &mut FrameEffects::default());
         assert!(frame < 3000, "the digger surfaces");
     }
-    let entity = sim.substrate.entities.get(DIGGER).unwrap();
-    let location = super::ground_pose::object_location(entity, sim.map.resolved_terrain.as_ref());
+    let (entity, status) = sim.substrate.entities.get_with_status(DIGGER).unwrap();
+    let location = super::ground_pose::object_location(
+        entity,
+        status.on_bridge(),
+        sim.map.resolved_terrain.as_ref(),
+    );
     let cell = (location.x / 256, location.y / 256);
     assert_ne!(cell, (30, 10));
     assert!(
@@ -235,6 +265,96 @@ fn ares_null_destination_ends_the_dig() {
         .set_state(TunnelState::PreDigIn);
     sim.process_tunnel_locomotor(DIGGER, &rules, None, &mut FrameEffects::default());
     assert_eq!(tunnel_state(&sim), Some(TunnelState::DugOut));
+}
+
+/// A Phobos `SubterraneanHeight`/`SubterraneanSpeed` pair on the type replaces
+/// both the -256 depth and the 19-lepton step. `SubterraneanSpeed=5` converts
+/// to 12 whole leptons/frame, and the type's height is used for the arrived Z.
+#[test]
+fn type_subterranean_values_override_the_globals() {
+    let (mut sim, rules) = fixture_with(
+        "[General]\nSubterraneanHeight=-512\nSubterraneanSpeed=10\n",
+        "SubterraneanHeight=-384\nSubterraneanSpeed=5\n",
+    );
+    assert!(rules.phobos(), "the keys turn Phobos on");
+    assert_eq!(
+        rules.object("DIGR").unwrap().subterranean_height,
+        Some(-384)
+    );
+    assert_eq!(rules.object("DIGR").unwrap().subterranean_speed, Some(12));
+    order(&mut sim, &rules, (30, 10));
+
+    let mut frame = 0;
+    while tunnel_state(&sim) != Some(TunnelState::Digging) {
+        frame += 1;
+        sim.session.set_binary_frame_for_test(frame);
+        sim.process_tunnel_locomotor(DIGGER, &rules, None, &mut FrameEffects::default());
+        assert!(frame < 1000, "the digger reaches its underground state");
+    }
+    let before = {
+        let (entity, status) = sim.substrate.entities.get_with_status(DIGGER).unwrap();
+        super::ground_pose::object_location(
+            entity,
+            status.on_bridge(),
+            sim.map.resolved_terrain.as_ref(),
+        )
+    };
+    assert_eq!(before.z, -384, "the type height is the underground Z");
+
+    sim.session.set_binary_frame_for_test(frame + 1);
+    sim.process_tunnel_locomotor(DIGGER, &rules, None, &mut FrameEffects::default());
+    let after = {
+        let (entity, status) = sim.substrate.entities.get_with_status(DIGGER).unwrap();
+        super::ground_pose::object_location(
+            entity,
+            status.on_bridge(),
+            sim.map.resolved_terrain.as_ref(),
+        )
+    };
+    assert_eq!(after.x - before.x, 12, "SubterraneanSpeed=5 is 12/frame");
+    assert_eq!(after.z, -384);
+}
+
+/// Without a type override, the global keys drive both the depth and the
+/// horizontal step: `SubterraneanSpeed=10` is 25 whole leptons/frame.
+#[test]
+fn global_subterranean_values_drive_the_type_without_its_own() {
+    let (mut sim, rules) = fixture_with(
+        "[General]\nSubterraneanHeight=-512\nSubterraneanSpeed=10\n",
+        "",
+    );
+    assert_eq!(rules.general.subterranean_height, -512);
+    assert_eq!(rules.general.subterranean_speed, 25);
+    order(&mut sim, &rules, (30, 10));
+
+    let mut frame = 0;
+    while tunnel_state(&sim) != Some(TunnelState::Digging) {
+        frame += 1;
+        sim.session.set_binary_frame_for_test(frame);
+        sim.process_tunnel_locomotor(DIGGER, &rules, None, &mut FrameEffects::default());
+        assert!(frame < 1000, "the digger reaches its underground state");
+    }
+    let before = {
+        let (entity, status) = sim.substrate.entities.get_with_status(DIGGER).unwrap();
+        super::ground_pose::object_location(
+            entity,
+            status.on_bridge(),
+            sim.map.resolved_terrain.as_ref(),
+        )
+    };
+    assert_eq!(before.z, -512);
+
+    sim.session.set_binary_frame_for_test(frame + 1);
+    sim.process_tunnel_locomotor(DIGGER, &rules, None, &mut FrameEffects::default());
+    let after = {
+        let (entity, status) = sim.substrate.entities.get_with_status(DIGGER).unwrap();
+        super::ground_pose::object_location(
+            entity,
+            status.on_bridge(),
+            sim.map.resolved_terrain.as_ref(),
+        )
+    };
+    assert_eq!(after.x - before.x, 25);
 }
 
 /// `Z_Adjust` (`0x00729E50`): `_ftol` truncates DiggingIn's ramp, a body

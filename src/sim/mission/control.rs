@@ -16,7 +16,7 @@ use crate::rules::ruleset::RuleSet;
 /// the vtable pointer `0x007E9E64` stored at `0x00A8E390` (`0x004E6BFD`). So
 /// `NoThreat=`, `Zombie=`, `Recruitable=` and `Paralyzed=` read clear, and
 /// `Retaliate=` and `Scatter=` read set.
-pub(crate) fn current_control<'a>(
+pub fn current_control<'a>(
     rules: &'a RuleSet,
     mission: &MissionCom,
 ) -> Option<&'a MissionControlEntry> {
@@ -30,7 +30,7 @@ pub(crate) fn current_control<'a>(
 /// recruited: always with none (-1), else the mission's `Recruitable=`
 /// (`MissionControl[m]+6`, constructor 1). Read by `FootClass::IsRecruitable
 /// @ 0x004DA230` and `TeamClass::Can_Add @ 0x006EA72C`.
-pub(crate) fn mission_recruitable(rules: &RuleSet, mission: MissionId) -> bool {
+pub fn mission_recruitable(rules: &RuleSet, mission: MissionId) -> bool {
     if mission == MissionId::NONE {
         return true;
     }

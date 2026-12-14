@@ -154,30 +154,35 @@ fn compare_native_phase(scene: &TerrorScene, phase: &serde_json::Value) {
     use serde_json::json;
 
     let sim = &scene.sim;
-    let source = sim.substrate.entities.get(scene.source).unwrap();
-    let target = sim.substrate.entities.get(scene.target).unwrap();
+    let (source, source_hot) = sim.substrate.entities.get_with_hot(scene.source).unwrap();
+    let source_status = source_hot.status();
+    let target_core = sim.substrate.entities.core_of(scene.target).unwrap();
+    let target_status = target_core.status();
     let location = crate::sim::movement::ground_pose::position_world_coord(&source.position);
-    let stage = source.native_stage();
+    let stage = source_hot.stage();
     let actual = json!({
         "frame": sim.session.binary_frame(),
-        "health": source.health.current(),
-        "alive": u8::from(source.lifecycle.object_alive()),
-        "limbo": u8::from(source.lifecycle.in_limbo()),
-        "marked": u8::from(source.lifecycle.cell_marked()),
+        "health": source_hot.health().current(),
+        "alive": u8::from(source_status.is_object_alive()),
+        "limbo": u8::from(source_status.in_limbo()),
+        "marked": u8::from(source_status.cell_marked()),
         "logic": sim.live_object_order_snapshot().contains(&scene.source),
         "location": [location.x, location.y, location.z],
-        "target": if source.attack_target.target().is_none() { "null" } else { "target" },
+        "target": if sim.substrate.entities.attack_target_of(source.stable_id()).is_none() { "null" } else { "target" },
         "current_weapon": source.current_weapon_number(),
-        "mission": source.mission.current().raw(),
+        "mission": source_hot.mission().current().raw(),
         "pending": source.mission_leaf.foot_firing_sequence_latch(),
         "doing": source.mission_leaf.as_infantry().unwrap().doing(),
         "stage": stage.value(),
         "sequence": {"start":stage.timer().start_frame(), "duration":stage.timer().duration(), "rate":stage.rate()},
-        "rearm": {"start":source.seldom.rearm_timer.start_frame(), "duration":source.seldom.rearm_timer.duration()},
+        "rearm": {
+            "start": sim.substrate.entities.rearm_timer(source.stable_id()).unwrap().start_frame(),
+            "duration": sim.substrate.entities.rearm_timer(source.stable_id()).unwrap().duration(),
+        },
         "burst": source.seldom.weapon_burst.index(),
-        "last_fire": source.last_fire_frame.frame(),
-        "target_health": target.health.current(),
-        "target_alive": u8::from(target.lifecycle.object_alive()),
+        "last_fire": sim.substrate.entities.last_fire_frame(source.stable_id()).unwrap().frame(),
+        "target_health": target_core.health().current(),
+        "target_alive": u8::from(target_status.is_object_alive()),
     });
     compare_native_fields(&actual, &phase["source"], phase["label"].as_str().unwrap());
     compare_native_rng(sim, phase);
@@ -228,11 +233,11 @@ fn stock_terror_suicide_short_circuits_normal_fire() {
         }
         // Original constructor/Unlimbo owns placement. Only the three measured
         // stream priors are imported; the real Rust RNG produces every word.
-        *scene.sim.main_rng =
+        scene.sim.main_rng =
             SimRng::from_native_state_hex_for_test(initial["rng"]["main"].as_str().unwrap());
-        *scene.sim.scenario_rng =
+        scene.sim.scenario_rng =
             SimRng::from_native_state_hex_for_test(initial["rng"]["scenario"].as_str().unwrap());
-        *scene.sim.mapgen_rng =
+        scene.sim.mapgen_rng =
             SimRng::from_native_state_hex_for_test(initial["rng"]["mapgen"].as_str().unwrap());
         let (_, draws) = crate::sim::rng::trace_draws(|| {
             compare_native_phase(&scene, initial);
@@ -322,9 +327,15 @@ fn stock_terror_suicide_short_circuits_normal_fire() {
             }
             compare_native_phase(&scene, native_phase(row, "after_fire"));
             // The suicide leaves a corpse that keeps IsAlive at Health 0.
-            let source = scene.sim.substrate.entities.get(scene.source).unwrap();
-            assert!(source.lifecycle.object_alive() && !source.death.is_dying());
-            assert_eq!(source.health.current(), 0);
+            let source_core = scene
+                .sim
+                .substrate
+                .entities
+                .core_of(scene.source)
+                .unwrap();
+            let source_status = source_core.status();
+            assert!(source_status.is_object_alive() && !source_status.is_dying());
+            assert_eq!(source_core.health().current(), 0);
             assert!(
                 scene
                     .sim
@@ -342,9 +353,16 @@ fn stock_terror_suicide_short_circuits_normal_fire() {
                     .sim
                     .advance_live_object_turn(scene.source, &scene.rules, &mut ai)
                     .unwrap();
-                let source = scene.sim.substrate.entities.get(scene.source).unwrap();
+                let (source, source_hot) = scene
+                    .sim
+                    .substrate
+                    .entities
+                    .get_with_hot(scene.source)
+                    .unwrap();
+                let source_status = source_hot.status();
+                let source_stage = source_hot.stage();
                 compare_native_fields(
-                    &serde_json::json!({"health":source.health.current(),"alive":u8::from(source.lifecycle.object_alive()),"logic":scene.sim.live_object_order_snapshot().contains(&scene.source),"doing":source.mission_leaf.as_infantry().unwrap().doing(),"stage":source.native_stage().value()}),
+                    &serde_json::json!({"health":source_hot.health().current(),"alive":u8::from(source_status.is_object_alive()),"logic":scene.sim.live_object_order_snapshot().contains(&scene.source),"doing":source.mission_leaf.as_infantry().unwrap().doing(),"stage":source_stage.value()}),
                     visit,
                     "death visit",
                 );
@@ -423,15 +441,25 @@ fn ordinary_terror_attack_finishes_die2_and_retires_its_source() {
     }
     let source = scene.sim.substrate.entities.get(scene.source).unwrap();
     let owner = source.owner();
-    let rearm = source.seldom.rearm_timer;
-    let last_fire = source.last_fire_frame;
+    let rearm = scene
+        .sim
+        .substrate
+        .entities
+        .rearm_timer(scene.source)
+        .unwrap();
+    let last_fire = scene
+        .sim
+        .substrate
+        .entities
+        .last_fire_frame(scene.source)
+        .unwrap();
     queue_command(
         &scene.sim.session,
         &mut scene.sim.pending_commands,
         &scene.sim.local_commands,
         &scene.sim.dispatch_reserved_slots,
         &mut scene.sim.frame_command_admissions,
-        *scene.sim.replaying_recorded_commands,
+        scene.sim.replaying_recorded_commands,
         CommandEnvelope::new(
             owner,
             1,
@@ -467,16 +495,29 @@ fn ordinary_terror_attack_finishes_die2_and_retires_its_source() {
                 .all(|shot| shot.attacker_id != scene.source),
             "Suicide has no ordinary outgoing shot"
         );
-        match scene.sim.substrate.entities.get(scene.source) {
-            Some(source) if source.health.current() == 0 => {
+        match scene.sim.substrate.entities.get_with_core(scene.source) {
+            Some((source, source_core)) if source_core.health().current() == 0 => {
+                let source_status = source_core.status();
                 saw_die2 = true;
-                assert!(!source.death.is_dying() && source.lifecycle.object_alive());
+                assert!(!source_status.is_dying() && source_status.is_object_alive());
                 assert_eq!(source.mission_leaf.as_infantry().unwrap().doing(), 12);
-                assert_eq!(source.seldom.rearm_timer, rearm);
-                assert_eq!(source.last_fire_frame.frame(), last_fire.frame());
-                assert!(source.attack_target.target().is_none());
+                assert_eq!(
+                    scene.sim.substrate.entities.rearm_timer(scene.source).unwrap(),
+                    rearm
+                );
+                assert_eq!(
+                    scene
+                        .sim
+                        .substrate
+                        .entities
+                        .last_fire_frame(scene.source)
+                        .unwrap()
+                        .frame(),
+                    last_fire.frame()
+                );
+                assert!(scene.sim.substrate.entities.attack_target_of(scene.source).is_none());
             }
-            Some(source) => assert_eq!(source.health.current(), 75),
+            Some((_, source_core)) => assert_eq!(source_core.health().current(), 75),
             None => {
                 retired = true;
                 break;
@@ -508,9 +549,8 @@ fn ordinary_terror_attack_finishes_die2_and_retires_its_source() {
             .sim
             .substrate
             .entities
-            .get(scene.target)
+            .health(scene.target)
             .unwrap()
-            .health
             .current()
             > 0
     );
@@ -560,9 +600,8 @@ fn assert_suicide_blast_reports_building_loss(direct: bool) {
             .sim
             .substrate
             .entities
-            .get(scene.target)
+            .health(scene.target)
             .unwrap()
-            .health
             .current(),
         100
     );
@@ -582,9 +621,8 @@ fn assert_suicide_blast_reports_building_loss(direct: bool) {
                 .sim
                 .substrate
                 .entities
-                .get(scene.target)
+                .status(scene.target)
                 .unwrap()
-                .death
                 .is_dying()
         );
         assert!(
@@ -615,7 +653,7 @@ fn assert_suicide_blast_reports_building_loss(direct: bool) {
         &scene.sim.local_commands,
         &scene.sim.dispatch_reserved_slots,
         &mut scene.sim.frame_command_admissions,
-        *scene.sim.replaying_recorded_commands,
+        scene.sim.replaying_recorded_commands,
         CommandEnvelope::new(
             owner,
             1,
@@ -642,8 +680,8 @@ fn assert_suicide_blast_reports_building_loss(direct: bool) {
             .sim
             .substrate
             .entities
-            .get(scene.target)
-            .is_none_or(|target| target.health.current() <= 0)
+            .health(scene.target)
+            .is_none_or(|health| health.current() <= 0)
         {
             assert!(
                 output.tick.destroyed_structure,
@@ -719,11 +757,11 @@ fn npatch_a_secondary_suicide_weapon_triggers_the_death_weapon() {
         );
         assert!(
             sim.entities()
-                .get(source)
-                .is_none_or(|source| source.death.is_dying()),
+                .status(source)
+                .is_none_or(|status| status.is_dying()),
             "the suicide packet kills the firer"
         );
-        sim.entities().get(target).unwrap().health.current()
+        sim.entities().health(target).unwrap().current()
     }
     assert_eq!(
         target_health(false),

@@ -30,7 +30,7 @@ impl Scene {
         let target = world
             .spawn_object(kind, "Russians", 16, 16, 0, &rules)
             .unwrap();
-        *world.map.resolved_terrain = terrain;
+        world.map.resolved_terrain = terrain;
         world
             .assign_target_represented(
                 source,
@@ -48,8 +48,15 @@ impl Scene {
     }
 
     fn centre(&self) -> ProjectileCoord {
+        let (target, status) = self
+            .world
+            .substrate
+            .entities
+            .get_with_status(self.target)
+            .unwrap();
         let point = crate::sim::movement::ground_pose::object_get_coords(
-            self.world.substrate.entities.get(self.target).unwrap(),
+            target,
+            status.on_bridge(),
             self.world.map.resolved_terrain.as_ref(),
         );
         ProjectileCoord::new(point.x, point.y, point.z)
@@ -71,7 +78,17 @@ impl Scene {
         assert_eq!(selected.weapon.id, "HoverMissile");
         let target = self.world.substrate.entities.get(self.target).unwrap();
         let shot = world_fire::AdmittedFire {
-            snap: build_attacker_snapshot(actor, TargetKind::Entity(self.target), None),
+            snap: build_attacker_snapshot(
+                actor,
+                self.world
+                    .substrate
+                    .entities
+                    .body_facing(self.source)
+                    .unwrap(),
+                self.world.substrate.entities.mission(self.source).unwrap(),
+                TargetKind::Entity(self.target),
+                None,
+            ),
             obj: object,
             selected,
             target_coords: super::target_coords(target),
@@ -98,7 +115,7 @@ impl Scene {
     }
 
     fn visit(&mut self, id: u64) {
-        let session = &mut *self.world.session;
+        let session = &mut self.world.session;
         session.set_binary_frame_for_test(session.binary_frame() + 1);
         self.world
             .visit_combat_tail(id, &self.rules, None, &mut FrameEffects::default());
@@ -247,9 +264,8 @@ fn guided_mode_one_snap_keeps_get_coords_before_the_impact_ladder() {
         .world
         .substrate
         .entities
-        .get(scene.target)
+        .health(scene.target)
         .unwrap()
-        .health
         .current();
     scene.visit(id);
     let bullet = scene
@@ -279,9 +295,8 @@ fn guided_mode_one_snap_keeps_get_coords_before_the_impact_ladder() {
             .world
             .substrate
             .entities
-            .get(scene.target)
+            .health(scene.target)
             .unwrap()
-            .health
             .current()
             < health,
         "the normal damage/impact receiver runs after the snap"

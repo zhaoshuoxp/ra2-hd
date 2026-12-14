@@ -61,35 +61,44 @@ fn cheer_matches_original_admission_and_shared_do_action_clock() {
                 &mut FrameEffects::default(),
             )
             .unwrap();
-        let actor = sim.substrate.entities.get_mut(id).unwrap();
-        actor
-            .lifecycle
+        let status = sim.substrate.entities.status_mut_for_test(id).unwrap();
+        status
+            .lifecycle_mut_for_test()
             .set_object_alive_for_test(input["alive"].as_i64().unwrap_or(1) != 0);
-        actor
-            .lifecycle
+        status
+            .lifecycle_mut_for_test()
             .set_in_limbo_for_test(input["limbo"].as_i64().unwrap_or(0) != 0);
-        actor.health.set_for_test(100);
-        actor.mission.apply_test_fixture(MissionTestFixture {
-            current: MissionId::from_raw(input["mission"].as_i64().unwrap() as i32),
-            queued: MissionId::from_raw(input["queued"].as_i64().unwrap_or(-1) as i32),
-            suspended: MissionId::NONE,
-            movement_bypass_latch: 0,
-            handler_state: 0,
-            mission_start_frame: 0,
-            ai_counter: 0,
-            dispatch_timer: MissionDispatchTimer::at_frame(0),
-        });
+        sim.substrate
+            .entities
+            .health_mut_for_test(id)
+            .unwrap()
+            .set_for_test(100);
+        sim.substrate
+            .entities
+            .mission_mut_for_test(id)
+            .unwrap()
+            .apply_test_fixture(MissionTestFixture {
+                current: MissionId::from_raw(input["mission"].as_i64().unwrap() as i32),
+                queued: MissionId::from_raw(input["queued"].as_i64().unwrap_or(-1) as i32),
+                suspended: MissionId::NONE,
+                movement_bypass_latch: 0,
+                handler_state: 0,
+                mission_start_frame: 0,
+                ai_counter: 0,
+                dispatch_timer: MissionDispatchTimer::at_frame(0),
+            });
+        let (actor, stage) = sim.substrate.entities.get_mut_with_stage(id).unwrap();
         actor
             .mission_leaf
             .set_infantry_doing_verified(input["doing"].as_i64().unwrap() as i32)
             .unwrap();
-        actor.install_native_stage_fixture(crate::sim::stage::StageClass::from_native_fixture(
+        *stage = crate::sim::stage::StageClass::from_native_fixture(
             7,
             0,
             crate::sim::timer::CdTimer::from_raw(17, 91),
             92,
             1,
-        ));
+        );
         let before_rng = rng_state(&sim.scenario_rng, &sim.main_rng, &sim.mapgen_rng);
         infantry_cheer(
             sim.playfield_bounds(),
@@ -105,7 +114,7 @@ fn cheer_matches_original_admission_and_shared_do_action_clock() {
             &sim.house_alliances,
             &mut sim.lifecycle_test_events,
             &mut sim.sound_events,
-            &sim.team_script_vm,
+            &*sim.team_script_vm,
             &sim.houses,
             sim.map.zone_grid.as_ref(),
             &sim.map.path_grid,
@@ -118,7 +127,7 @@ fn cheer_matches_original_admission_and_shared_do_action_clock() {
             input["bypass_admission"].as_bool().unwrap_or(false),
             &rules,
         );
-        let actor = sim.substrate.entities.get(id).unwrap();
+        let stage = sim.substrate.entities.stage(id).unwrap();
         let after = &row["after"];
         assert_eq!(
             doing(&sim, id),
@@ -126,15 +135,15 @@ fn cheer_matches_original_admission_and_shared_do_action_clock() {
             "{input}"
         );
         assert_eq!(
-            actor.native_stage().value(),
+            stage.value(),
             after["frame"].as_i64().unwrap() as i32,
             "{input}"
         );
         assert_eq!(
             [
-                actor.native_stage().timer().start_frame(),
-                actor.native_stage().timer().duration(),
-                actor.native_stage().rate()
+                stage.timer().start_frame(),
+                stage.timer().duration(),
+                stage.rate()
             ],
             [
                 // The native packet omits +104 and projects +100/+108/+10C/+110:
@@ -227,15 +236,20 @@ fn rocketeer(input: &Value) -> (Simulation, RuleSet, u64) {
         )
         .expect("rocketeer");
     let height = input["height"].as_i64().unwrap_or(500) as i32;
-    let entity = sim.substrate.entities.get_mut(id).unwrap();
-    entity.lifecycle.set_in_limbo_for_test(false);
+    let status = sim.substrate.entities.status_mut_for_test(id).unwrap();
+    status.lifecycle_mut_for_test().set_in_limbo_for_test(false);
     // jumpjet_infantry_actions.Actions supplies OWNER+74=1; Do_Action's
     // Object5F6B90 height predicate requires this independently of XYZ.
-    entity.lifecycle.set_cell_marked_for_test(true);
-    entity
-        .health
+    status
+        .lifecycle_mut_for_test()
+        .set_cell_marked_for_test(true);
+    status.set_on_bridge_for_test(input["on_bridge"].as_bool().unwrap_or(false));
+    sim.substrate
+        .entities
+        .health_mut_for_test(id)
+        .unwrap()
         .set_for_test(input["health"].as_i64().unwrap_or(125) as _);
-    entity.set_on_bridge(input["on_bridge"].as_bool().unwrap_or(false));
+    let (entity, stage) = sim.substrate.entities.get_mut_with_stage(id).unwrap();
     entity.position.set_exact_z_leptons_for_test(Some(height));
     entity
         .mission_leaf
@@ -256,13 +270,13 @@ fn rocketeer(input: &Value) -> (Simulation, RuleSet, u64) {
         );
     }
     // The supplied signed +0xF8 and native clock belong to the Stage owner.
-    entity.install_native_stage_fixture(crate::sim::stage::StageClass::from_native_fixture(
+    *stage = crate::sim::stage::StageClass::from_native_fixture(
         input["stage"].as_i64().unwrap_or(0) as i32,
         0,
         crate::sim::timer::CdTimer::from_raw(17, 91),
         92,
         1,
-    ));
+    );
     let locomotor = entity.locomotor.as_mut().expect("Jumpjet locomotor");
     let runtime = locomotor.jumpjet_runtime_mut().expect("Jumpjet runtime");
     *runtime = runtime
@@ -274,8 +288,7 @@ fn rocketeer(input: &Value) -> (Simulation, RuleSet, u64) {
 
 /// Compare the retained native dwords, including a refused action's clock.
 fn assert_stage(sim: &Simulation, id: u64, output: &Value, name: &str) {
-    let entity = sim.substrate.entities.get(id).unwrap();
-    let stage = entity.native_stage();
+    let stage = sim.substrate.entities.stage(id).unwrap();
     let expected: Vec<i32> = output["timer"]
         .as_array()
         .unwrap()
@@ -361,10 +374,7 @@ fn jumpjet_infantry_actions_match_the_native_bodies() {
                 assert_eq!(removed, native_removed, "{name}: UnInit");
                 if removed {
                     assert!(
-                        sim.substrate
-                            .entities
-                            .get(id)
-                            .is_none_or(|entity| !entity.lifecycle.object_alive()),
+                        !sim.substrate.entities.is_object_alive(id),
                         "{name}: removed"
                     );
                     compared += 1;
@@ -480,9 +490,18 @@ fn walk_consumer(input: &Value) -> (Simulation, RuleSet, u64) {
             &mut crate::sim::world::FrameEffects::default(),
         )
         .expect("infantryman");
-    let entity = sim.substrate.entities.get_mut(id).unwrap();
-    entity.lifecycle.set_in_limbo_for_test(false);
-    entity.health.set_for_test(100);
+    sim.substrate
+        .entities
+        .status_mut_for_test(id)
+        .unwrap()
+        .lifecycle_mut_for_test()
+        .set_in_limbo_for_test(false);
+    sim.substrate
+        .entities
+        .health_mut_for_test(id)
+        .unwrap()
+        .set_for_test(100);
+    let (entity, stage) = sim.substrate.entities.get_mut_with_stage(id).unwrap();
     entity
         .infantry
         .as_mut()
@@ -492,13 +511,13 @@ fn walk_consumer(input: &Value) -> (Simulation, RuleSet, u64) {
         .mission_leaf
         .set_infantry_doing_verified(input["current"].as_i64().unwrap() as i32)
         .unwrap();
-    entity.install_native_stage_fixture(crate::sim::stage::StageClass::from_native_fixture(
+    *stage = crate::sim::stage::StageClass::from_native_fixture(
         7,
         0,
         crate::sim::timer::CdTimer::from_raw(17, 91),
         92,
         0,
-    ));
+    );
     if input["motion"] == true {
         let locomotor = entity.locomotor.as_mut().expect("Walk locomotor");
         locomotor.set_step_head(Some(crate::sim::components::DriveCoord {
@@ -548,7 +567,7 @@ fn walk_locomotion_actions_match_original_consumer_rows() {
             Some(row["motion"] != 0),
             "{name}: Walk +0x36"
         );
-        let stage = entity.native_stage();
+        let stage = sim.substrate.entities.stage(id).unwrap();
         assert_eq!(
             [
                 stage.value(),
@@ -609,7 +628,7 @@ fn retail_teleport_default_action_matches_the_native_sequencer() {
         let input = &row["input"];
         let name = format!("Teleport row {index} {input}");
         let mut sim = Simulation::with_seed(31);
-        *sim.map.resolved_terrain = Some(
+        sim.map.resolved_terrain = Some(
             crate::map::resolved_terrain::ResolvedTerrainGrid::from_cells(
                 32,
                 32,
@@ -645,10 +664,20 @@ fn retail_teleport_default_action_matches_the_native_sequencer() {
                 &mut crate::sim::world::FrameEffects::default(),
             )
             .unwrap();
-        let actor = sim.substrate.entities.get_mut(id).unwrap();
-        actor.lifecycle.set_in_limbo_for_test(false);
-        actor.lifecycle.set_cell_marked_for_test(true);
-        actor.health.set_for_test(125);
+        sim.substrate
+            .entities
+            .health_mut_for_test(id)
+            .unwrap()
+            .set_for_test(125);
+        let (actor, status) = sim
+            .substrate
+            .entities
+            .get_mut_with_status_for_test(id)
+            .unwrap();
+        status.lifecycle_mut_for_test().set_in_limbo_for_test(false);
+        status
+            .lifecycle_mut_for_test()
+            .set_cell_marked_for_test(true);
         actor.position.set_exact_z_leptons_for_test(Some(0));
         actor
             .infantry
@@ -672,7 +701,7 @@ fn retail_teleport_default_action_matches_the_native_sequencer() {
                 .unwrap()
             );
         }
-        let actor = sim.substrate.entities.get_mut(id).unwrap();
+        let (actor, stage) = sim.substrate.entities.get_mut_with_stage(id).unwrap();
         if producer == "move_stop" {
             super::super::teleport_movement::teleport_stop_moving(actor);
         }
@@ -683,13 +712,13 @@ fn retail_teleport_default_action_matches_the_native_sequencer() {
         actor
             .foot_speed
             .set_speed_fraction_native_bits(input["fraction"].as_f64().unwrap().to_bits());
-        actor.install_native_stage_fixture(crate::sim::stage::StageClass::from_native_fixture(
+        *stage = crate::sim::stage::StageClass::from_native_fixture(
             input["stage"].as_i64().unwrap() as i32,
             0,
             crate::sim::timer::CdTimer::from_raw(17, 91),
             92,
             1,
-        ));
+        );
         let native_moving = row["before"]["request_byte"].as_u64().unwrap() != 0;
         assert_eq!(
             super::super::motion_query::is_moving(actor),
@@ -720,4 +749,299 @@ fn retail_teleport_default_action_matches_the_native_sequencer() {
             );
         }
     }
+}
+
+/// An infantryman of a type with all 42 native records of six frames, his
+/// action `doing` at stage 7 (its loop over), the prone byte and fear given,
+/// Health 100, standing at frame 100.
+fn finished_loop(doing: i32, prone: bool, fear: u16) -> Option<(Simulation, RuleSet, u64)> {
+    finished_loop_with(doing, prone, fear, true, false)
+}
+
+/// The same finished-loop fixture with the type's `Crawls=` byte and the
+/// RA2 gate chosen explicitly, so the YR-only `0x0051D77A` refusal can be
+/// compared against retail RA2's admission.
+fn finished_loop_with(
+    doing: i32,
+    prone: bool,
+    fear: u16,
+    crawls: bool,
+    ra2: bool,
+) -> Option<(Simulation, RuleSet, u64)> {
+    let ini = IniFile::from_str(
+        "[InfantryTypes]\n0=E1\n[E1]\nStrength=100\nSpeed=4\n\
+         Locomotor={4A582744-9839-11D1-B709-00A024DDAFD1}\nMovementZone=Infantry\n",
+    );
+    // Crawls is an ARTMD key (InfantryType +0xEBD), so the fixed art must
+    // carry the no-Crawls byte that 0x0051D77A tests.
+    let mut text = format!(
+        "[E1]\nCrawls={}\nSequence=SuppliedSequence\n[SuppliedSequence]\n",
+        if crawls { "yes" } else { "no" }
+    );
+    for name in crate::rules::infantry_sequence::NATIVE_SEQUENCE_NAMES {
+        text.push_str(&format!("{name}=0,6,0\n"));
+    }
+    let art = IniFile::from_str(&text);
+    let mut rules = RuleSet::from_ini_with_fixed_art_for_test(&ini, &art).unwrap();
+    rules.set_ra2_for_test(ra2);
+    rules.replace_art_registry_for_test(crate::rules::art_data::ArtRegistry::from_ini(&art));
+    let mut sim = Simulation::with_seed(0);
+    sim.session.set_binary_frame_for_test(100);
+    let house = sim.interner.intern("Americans");
+    sim.houses
+        .register(crate::sim::house_state::HouseState::new(
+            house, 0, None, true, 0, 10,
+        ));
+    let id = sim
+        .construct_object_limbo_at_height(
+            "E1",
+            "Americans",
+            10,
+            10,
+            0,
+            0,
+            &rules,
+            &mut crate::sim::world::FrameEffects::default(),
+        )
+        .expect("infantryman");
+    sim.substrate
+        .entities
+        .status_mut_for_test(id)
+        .unwrap()
+        .lifecycle_mut_for_test()
+        .set_in_limbo_for_test(false);
+    sim.substrate
+        .entities
+        .health_mut_for_test(id)
+        .unwrap()
+        .set_for_test(100);
+    let (entity, stage) = sim.substrate.entities.get_mut_with_stage(id).unwrap();
+    let infantry = entity.infantry.as_mut().unwrap();
+    infantry.set_is_prone_for_test(prone);
+    infantry.set_fear_level_for_test(fear);
+    entity
+        .mission_leaf
+        .set_infantry_doing_verified(doing)
+        .ok()?;
+    *stage = crate::sim::stage::StageClass::from_native_fixture(
+        7,
+        0,
+        crate::sim::timer::CdTimer::from_raw(17, 91),
+        92,
+        0,
+    );
+    Some((sim, rules, id))
+}
+
+/// Phase 3 keeps an infantryman whose action's loop is over on its
+/// parallel plan when the default arm's request is one `Do_Action` refuses
+/// (`combat::parallel_fire`, the default arm). For every action that ends
+/// in the default arm, standing and lying down, calm and panicking: where
+/// [`forced_do_action_refused`] answers a refusal, the sequencer leaves the
+/// world's hash as it was; where it answers none, the sequencer starts
+/// another action.
+#[test]
+fn a_default_arm_refusal_answers_as_the_sequencer_acts() {
+    let (mut refused, mut started) = (0, 0);
+    for doing in 0..crate::rules::infantry_sequence::NATIVE_SEQUENCE_NAMES.len() as i32 {
+        if !sequencer_takes_default_arm(doing) {
+            continue;
+        }
+        for prone in [false, true] {
+            for fear in [0, 250] {
+                let Some((mut sim, rules, id)) = finished_loop(doing, prone, fear) else {
+                    continue;
+                };
+                let (actor, status) = sim.substrate.entities.get_with_status(id).unwrap();
+                let sequences = sim.interner.animation_sequence_in_category(
+                    actor.type_ref(),
+                    crate::rules::object_type::ObjectCategory::Infantry,
+                    &rules,
+                );
+                let object = sim.interner.object_type(actor.type_ref(), &rules).unwrap();
+                let DefaultArm::Request(requested) = default_arm_request(
+                    actor,
+                    sim.substrate.entities.attack_target_of(id).is_some(),
+                    doing,
+                ) else {
+                    panic!("Doing {doing}: no designator here");
+                };
+                let answer = forced_do_action_refused(
+                    actor,
+                    status.on_bridge(),
+                    sequences,
+                    object.movement_zone,
+                    object.crawls,
+                    rules.ra2(),
+                    fear,
+                    || {
+                        crate::sim::movement::air_movement::is_high_flying(
+                            actor,
+                            status,
+                            sim.map.resolved_terrain.as_ref(),
+                            Some((&rules, &sim.interner)),
+                        )
+                    },
+                    requested,
+                );
+                let before = sim.state_hash();
+                let uninit = sim.infantry_sequencer(
+                    id,
+                    &rules,
+                    &mut crate::sim::world::FrameEffects::default(),
+                );
+                assert!(!uninit, "Doing {doing}");
+                let now = sim.substrate.entities.get(id).unwrap();
+                let now_doing = now.mission_leaf.as_infantry().unwrap().doing();
+                let case = format!("Doing {doing}, prone {prone}, fear {fear}");
+                match answer {
+                    Some(true) => {
+                        refused += 1;
+                        assert_eq!(sim.state_hash(), before, "{case}");
+                        assert_eq!(now_doing, doing, "{case}");
+                    }
+                    Some(false) => {
+                        started += 1;
+                        assert_ne!(sim.state_hash(), before, "{case}");
+                    }
+                    None => panic!("{case}: neither amphibious nor a slave"),
+                }
+            }
+        }
+    }
+    assert!(
+        refused >= 4 && started >= 20,
+        "{refused} refused, {started} started"
+    );
+}
+
+/// [`forced_do_action_refused`] answers as `Do_Action` acts on the moving
+/// requests too, which the default arm makes while the man walks: Walk and
+/// Crawl asked by force of every action, standing and lying down, calm and
+/// at fear 250, where Walk becomes Panic (`0x0051D8F5`). Where it answers a
+/// refusal, `Do_Action` refuses and leaves the world's hash as it was;
+/// where it answers none, `Do_Action` takes the action.
+#[test]
+fn a_forced_walk_or_crawl_refusal_answers_as_do_action_acts() {
+    let (mut refused, mut taken, mut panicked) = (0, 0, 0);
+    for doing in 0..crate::rules::infantry_sequence::NATIVE_SEQUENCE_NAMES.len() as i32 {
+        for requested in [DO_WALK, DO_CRAWL] {
+            for prone in [false, true] {
+                for fear in [0, 250] {
+                    let Some((mut sim, rules, id)) = finished_loop(doing, prone, fear) else {
+                        continue;
+                    };
+                    let (actor, status) = sim.substrate.entities.get_with_status(id).unwrap();
+                    let sequences = sim.interner.animation_sequence_in_category(
+                        actor.type_ref(),
+                        crate::rules::object_type::ObjectCategory::Infantry,
+                        &rules,
+                    );
+                    let object = sim.interner.object_type(actor.type_ref(), &rules).unwrap();
+                    let answer = forced_do_action_refused(
+                        actor,
+                        status.on_bridge(),
+                        sequences,
+                        object.movement_zone,
+                        object.crawls,
+                        rules.ra2(),
+                        fear,
+                        || {
+                            crate::sim::movement::air_movement::is_high_flying(
+                                actor,
+                                status,
+                                sim.map.resolved_terrain.as_ref(),
+                                Some((&rules, &sim.interner)),
+                            )
+                        },
+                        requested,
+                    );
+                    let before = sim.state_hash();
+                    let case =
+                        format!("Doing {doing}, asked {requested}, prone {prone}, fear {fear}");
+                    let taken_now = sim
+                        .infantry_do_action(id, requested, true, &rules)
+                        .unwrap_or_else(|error| panic!("{case}: {error}"));
+                    match answer {
+                        Some(true) => {
+                            refused += 1;
+                            assert!(!taken_now, "{case}");
+                            assert_eq!(sim.state_hash(), before, "{case}");
+                        }
+                        Some(false) => {
+                            taken += 1;
+                            assert!(taken_now, "{case}");
+                            let now = sim.substrate.entities.get(id).unwrap();
+                            let now_doing = now.mission_leaf.as_infantry().unwrap().doing();
+                            panicked += usize::from(now_doing == DO_PANIC && requested == DO_WALK);
+                        }
+                        None => panic!("{case}: neither amphibious nor a slave"),
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        refused >= 4 && taken >= 40 && panicked >= 20,
+        "{refused} refused, {taken} taken, {panicked} panicked"
+    );
+}
+
+/// YR's `0x0051D77A` refuses Down when the type has `Crawls=no`; retail RA2
+/// has no such gate, so a dog or Flak trooper still lies down and inherits
+/// the `0x00521DBC` no-Crawls 1.5x prone speed. This is the missing link in
+/// the player report that fodder no longer makes tanks turn their turrets.
+#[test]
+fn ra2_admits_down_for_a_non_crawling_type_and_keeps_the_prone_speed_bonus() {
+    for ra2 in [false, true] {
+        let (mut sim, rules, id) =
+            finished_loop_with(DO_READY, false, 0, false, ra2).expect("a ready infantryman");
+        let before = sim.state_hash();
+        let taken = sim
+            .infantry_do_action(id, DO_DOWN, true, &rules)
+            .unwrap_or_else(|error| panic!("ra2={ra2}: {error}"));
+        assert_eq!(taken, ra2, "ra2={ra2}");
+        let now = sim.substrate.entities.get(id).unwrap();
+        assert_eq!(now.infantry.as_ref().unwrap().is_prone(), ra2, "ra2={ra2}");
+        if ra2 {
+            assert_ne!(sim.state_hash(), before, "ra2={ra2}: Down was written");
+            assert_eq!(
+                crate::sim::infantry::apply_prone_speed(
+                    crate::util::fixed_math::SimFixed::from_num(10),
+                    false,
+                    None,
+                ),
+                crate::util::fixed_math::SimFixed::from_num(15),
+                "ra2={ra2}: no-Crawls prone speed"
+            );
+        } else {
+            assert_eq!(sim.state_hash(), before, "ra2={ra2}: Down was refused");
+        }
+    }
+}
+
+#[test]
+fn water_remap_sends_secondary_fire_and_prone_to_wet_attack_under_the_land_only_key() {
+    for requested in [DO_SECONDARY_FIRE, DO_SECONDARY_PRONE] {
+        assert_eq!(remap_water_action(requested, false, true), DO_WET_ATTACK);
+        assert_eq!(remap_water_action(requested, false, false), requested);
+    }
+    // The native rows keep their own targets whatever the key says.
+    assert_eq!(remap_water_action(4, false, true), DO_WET_ATTACK);
+    assert_eq!(remap_water_action(8, false, false), DO_WET_ATTACK);
+    assert_eq!(remap_water_action(DO_WALK, false, false), DO_SWIM);
+    assert_eq!(remap_water_action(DO_CRAWL, false, true), DO_SWIM);
+    assert_eq!(remap_water_action(DO_READY, false, true), DO_TREAD);
+    assert_eq!(remap_water_action(DO_PRONE, false, true), DO_TREAD);
+    assert_eq!(remap_water_action(5, false, false), 5);
+    assert_eq!(remap_water_action(5, true, false), DO_TREAD);
+    assert_eq!(remap_water_action(12, false, true), 21);
+    assert_eq!(
+        remap_water_action(DO_WET_ATTACK, false, true),
+        DO_WET_ATTACK
+    );
+    assert_eq!(
+        remap_water_action(DO_SECONDARY_FIRE, true, false),
+        DO_SECONDARY_FIRE
+    );
 }

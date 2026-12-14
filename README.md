@@ -84,8 +84,8 @@ release 下载并解压的 mod 分卷）。
 ```sh
 git clone https://github.com/zhaoshuoxp/ra2-hd.git
 cd ra2-hd
-cp config.toml.example config.toml
-# 编辑 config.toml，把 ra2_dir 设为你的游戏文件夹。
+cp VERA.INI.example VERA.INI
+# 编辑 VERA.INI，把 [Paths] 下的 GameDir 设为你的游戏文件夹。
 cargo build --release --bin vera20k
 ```
 

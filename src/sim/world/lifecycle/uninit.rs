@@ -23,10 +23,7 @@ use crate::sim::entity_store::EntityStore;
 use crate::sim::ext_modules::ExtModules;
 use crate::sim::ext_modules::forget_ext_module_object;
 use crate::sim::game_entity::destroy_ares_attach_effects;
-#[cfg(feature = "phobos")]
-use crate::sim::house_tracking::phobos_tracking_begin_uninit;
-#[cfg(feature = "phobos")]
-use crate::sim::house_tracking::phobos_tracking_end_uninit;
+use crate::sim::house_tracking::{phobos_tracking_begin_uninit, phobos_tracking_end_uninit};
 use crate::sim::houses::Houses;
 use crate::sim::intern::StringInterner;
 use crate::sim::light_sources::LightingSources;
@@ -41,8 +38,7 @@ use crate::sim::projectile::ProjectileStore;
 use crate::sim::rng::SimRng;
 use crate::sim::scenario_session::ScenarioSession;
 use crate::sim::smudge_grid::SmudgeGrid;
-use crate::sim::team_script_vm::TeamScriptVm;
-use crate::sim::team_script_vm::leave_team;
+use crate::sim::teams::TeamRoster;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::trigger_runtime::TriggerRuntime;
 use crate::sim::trigger_runtime::delete_live_tag;
@@ -91,17 +87,17 @@ impl Simulation {
     /// ObjectClass::UnInit represented ordering on the rules an empty INI
     /// reads to.  Physical removal is deferred.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn uninit(&mut self, stable_id: u64) {
+    pub fn uninit(&mut self, stable_id: u64) {
         self.uninit_with_context(stable_id, UninitContext::default());
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn uninit_with_rules(&mut self, stable_id: u64, rules: &RuleSet) {
+    pub fn uninit_with_rules(&mut self, stable_id: u64, rules: &RuleSet) {
         self.uninit_with_context(stable_id, UninitContext::new(rules));
     }
 
     pub fn uninit_with_context(&mut self, stable_id: u64, mut context: UninitContext<'_>) {
-        if classify_object(
+        let class = classify_object(
             &self.substrate.logic,
             &self.substrate.entities,
             &self.substrate.anims,
@@ -113,24 +109,12 @@ impl Simulation {
             &self.waves,
             self.map.smudge_grid.as_ref(),
             stable_id,
-        ) == Some(ObjectKind::Terrain)
-        {
+        );
+        if class == Some(ObjectKind::Terrain) {
             self.retire_non_entity_object(stable_id, context);
             return;
         }
-        let Some(kind) = classify_uninit_kind(
-            &self.substrate.logic,
-            &self.substrate.entities,
-            &self.substrate.anims,
-            &self.substrate.voxel_anims,
-            &self.substrate.spotlights,
-            &self.substrate.particle_systems,
-            &self.terrain_objects,
-            &self.projectiles,
-            &self.waves,
-            self.map.smudge_grid.as_ref(),
-            stable_id,
-        ) else {
+        let Some(kind) = uninit_kind(&self.substrate.particle_systems, class, stable_id) else {
             return;
         };
         if kind == ObjectKind::Entity {
@@ -156,32 +140,14 @@ impl Simulation {
     }
 }
 
-fn classify_uninit_kind(
-    logic: &LogicVector,
-    entities: &EntityStore,
-    anims: &AnimStore,
-    voxel_anims: &VoxelAnimStore,
-    spotlights: &crate::sim::world::SpotlightStore,
+/// The kind UnInit retires `stable_id` as, of its kind `class`
+/// ([`classify_object`]).
+fn uninit_kind(
     particle_systems: &ParticleSystemStore,
-    terrain_objects: &TerrainObjectStore,
-    projectiles: &ProjectileStore,
-    waves: &WaveStore,
-    smudge_grid: Option<&SmudgeGrid>,
+    class: Option<ObjectKind>,
     stable_id: u64,
 ) -> Option<ObjectKind> {
-    match classify_object(
-        logic,
-        entities,
-        anims,
-        voxel_anims,
-        spotlights,
-        particle_systems,
-        terrain_objects,
-        projectiles,
-        waves,
-        smudge_grid,
-        stable_id,
-    ) {
+    match class {
         Some(
             kind @ (ObjectKind::Entity
             | ObjectKind::Spotlight
@@ -242,12 +208,13 @@ impl Simulation {
         }
         // `0x004DE604`: then the object leaves its team.
         if foot {
-            leave_team(
-                self.object_placement_scope_depth(),
+            let placement_scope_depth = self.object_placement_scope_depth();
+            crate::sim::teams::leave_team(
+                placement_scope_depth,
                 &mut self.substrate.entities,
                 &mut self.substrate.call_follow_ups,
                 &self.session,
-                &mut self.team_script_vm,
+                &mut *self.team_script_vm,
                 &self.houses,
                 &mut self.trigger_runtime,
                 stable_id,
@@ -261,13 +228,15 @@ impl Simulation {
             &mut self.lifecycle_test_events,
             stable_id,
         );
-        #[cfg(feature = "phobos")]
         phobos_tracking_begin_uninit(
             &self.substrate.entities,
             &mut self.substrate.phobos_limbo_control,
             &mut self.houses,
             stable_id,
         );
+        // `TechnoExt::~TechnoExt` removes the object from
+        // `ScenarioExt::AutoDeathObjects`; a later stable id must not revive it.
+        self.auto_death_objects.remove(stable_id);
         // `ObjectClass::UnInit` kills a Techno's passengers with no attacker
         // (`0x005F660D`).
         kill_passengers(
@@ -283,8 +252,8 @@ impl Simulation {
             let (object_alive, cell_marked) = self
                 .substrate
                 .entities
-                .get(stable_id)
-                .map(|entity| (entity.lifecycle.object_alive, entity.lifecycle.cell_marked))
+                .status(stable_id)
+                .map(|status| (status.is_object_alive(), status.cell_marked()))
                 .unwrap_or((false, false));
             trace_lifecycle_for_test(
                 &mut self.lifecycle_test_events,
@@ -337,9 +306,9 @@ impl Simulation {
             }
             ObjectKind::Entity => {
                 let _ = self.techno_limbo_with_context(stable_id, context);
-                if let Some(entity) = self.substrate.entities.get_mut(stable_id) {
-                    entity.lifecycle.object_alive = false;
-                    entity.death.begin();
+                if let Some(status) = self.substrate.entities.status_mut(stable_id) {
+                    status.lifecycle_mut().object_alive = false;
+                    status.death_mut().begin();
                 }
             }
             ObjectKind::Anim
@@ -356,10 +325,8 @@ fn queue_uninit_delete(
     pending_delete: &mut DeferredDeleteQueue,
     lifecycle_test_events: &mut LifecycleTestEvents,
     stable_id: u64,
-    _kind: ObjectKind,
+    kind: ObjectKind,
 ) {
-    #[cfg(not(feature = "phobos"))]
-    let _ = phobos_limbo_control;
     #[cfg(not(any(test, feature = "test-support")))]
     let _ = lifecycle_test_events;
     #[cfg(any(test, feature = "test-support"))]
@@ -376,15 +343,14 @@ fn queue_uninit_delete(
         &mut *lifecycle_test_events,
         LifecycleTestEvent::PendingDeleteQueued { stable_id },
     );
-    #[cfg(feature = "phobos")]
-    if _kind == ObjectKind::Entity {
+    if kind == ObjectKind::Entity {
         phobos_tracking_end_uninit(&mut *phobos_limbo_control);
     }
 }
 
 impl Simulation {
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn despawn_entity(&mut self, stable_id: u64) {
+    pub fn despawn_entity_for_test(&mut self, stable_id: u64) {
         self.uninit(stable_id);
     }
 
@@ -542,8 +508,8 @@ fn pending_object_is_ready(
             .and_then(|grid| grid.object(stable_id))
             .is_some_and(|smudge| !smudge.object_alive()),
         ObjectKind::Entity => entities
-            .get(stable_id)
-            .is_some_and(|entity| !entity.lifecycle.object_alive),
+            .status(stable_id)
+            .is_some_and(|status| !status.is_object_alive()),
         // Every ordinary Anim retirement Conceals before queueing. Owner
         // expiry425196 only sets19B and leaves Logic live until its own AI;
         // that byte is not ObjectUnInit5F6625's readiness state.
@@ -596,6 +562,16 @@ impl Simulation {
                 self.finalize_and_remove_common(passenger, context.reborrow(), game_state);
             }
         }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn finalize_and_remove_common_for_test(
+        &mut self,
+        stable_id: u64,
+        context: UninitContext<'_>,
+        game_state: i32,
+    ) {
+        self.finalize_and_remove_common(stable_id, context, game_state)
     }
 
     /// Shared physical destructor owner for deferred retirement, direct Cargo
@@ -706,7 +682,7 @@ impl Simulation {
                     &self.interner,
                     &self.session,
                     &self.object_placement_scope,
-                    &mut self.team_script_vm,
+                    &mut *self.team_script_vm,
                     &mut self.houses,
                     &mut self.trigger_runtime,
                     stable_id,
@@ -813,7 +789,7 @@ fn entity_destructor_leave_team(
     interner: &StringInterner,
     session: &ScenarioSession,
     object_placement_scope: &ObjectPlacementScope,
-    teams: &mut TeamScriptVm,
+    teams: &mut dyn TeamRoster,
     houses: &mut Houses,
     triggers: &mut TriggerRuntime,
     stable_id: u64,
@@ -835,12 +811,12 @@ fn entity_destructor_leave_team(
     {
         houses.request_house_tech_tree_recheck(owner);
     }
-    leave_team(
+    crate::sim::teams::leave_team(
         object_placement_scope.depth(),
         entities,
         call_follow_ups,
         session,
-        teams,
+        &mut *teams,
         houses,
         triggers,
         stable_id,
@@ -1172,8 +1148,8 @@ impl Simulation {
 fn finish_foot_destructor_expiry(entities: &mut EntityStore, stable_id: u64, infantry: bool) {
     // Infantry517E75 announces expiry while still Alive;517F83 clears it
     // only afterward, before delegated Foot517F89. HP/kill state survive.
-    if infantry && let Some(entity) = entities.get_mut(stable_id) {
-        entity.lifecycle.object_alive = false;
+    if infantry && let Some(status) = entities.status_mut(stable_id) {
+        status.lifecycle_mut().object_alive = false;
     }
 }
 
@@ -1200,7 +1176,7 @@ impl Simulation {
             &mut self.sound_events,
             &mut self.projectiles,
             &mut self.waves,
-            &mut self.team_script_vm,
+            &mut *self.team_script_vm,
             &mut self.houses,
             &mut self.expiry_listeners,
             &mut self.map,
@@ -1251,7 +1227,7 @@ fn release_common_destructor_runtime_state(
     sounds: &mut FrameChannel<crate::sim::world::SimSoundEvent>,
     projectiles: &mut ProjectileStore,
     waves: &mut WaveStore,
-    teams: &mut TeamScriptVm,
+    teams: &mut dyn TeamRoster,
     houses: &mut Houses,
     expiry_listeners: &mut ExpiryListeners,
     map: &mut WorldMap,
@@ -1602,7 +1578,7 @@ impl Simulation {
     /// The pending-delete drain of test fixtures, on the rules an empty INI
     /// reads to (see [`Self::process_pending_delete_with`]).
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn process_pending_delete(&mut self) {
+    pub fn process_pending_delete(&mut self) {
         self.process_pending_delete_with(
             crate::rules::ruleset::RuleSet::empty_for_test(),
             &mut FrameEffects::default(),

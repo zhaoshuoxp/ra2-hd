@@ -135,8 +135,10 @@ OverlayWalls=2,26,243,250,6
 PlayableCountries=9
 ```
 
-`OverlayWalls` entries map the Side at the same index to its wall overlay; missing entries
-keep the stock GAWALL, NAWALL, Yuri-wall and fourth-wall fallbacks. The same list also
+`OverlayWalls` assigns each wall overlay to the Side at the same index. List decimal
+indices from 0 to 255. An empty or invalid entry rejects the whole override and keeps
+the previous mapping. Sides beyond the end of a valid list use the stock GAWALL,
+NAWALL, Yuri-wall and fourth-wall fallbacks. The same list also
 answers ordinary wall queries and spark collision. `SideGateOne/Two` are side-indexed gate
 lists: an empty comma slot keeps the index, so `SideGateOne=,,YAGATE,FGATE,XGATE` puts
 `YAGATE` on side 2, `FGATE` on side 3 and `XGATE` on side 4. A gate stands on its own
@@ -160,12 +162,17 @@ implementation adopted: each chain fixes a defect the original game carries,
 so with NPatch data on they are deliberate, documented deviations from native
 behavior, not parity fixes. The inventory and its policy live in
 [#3024](https://github.com/YuriPlanet/vera20k/issues/3024). Retail data turns
-none of them on. Two unrelated corrections run in every build: a war factory
-captured while letting a unit out still lets it out
-([#3593](https://github.com/YuriPlanet/vera20k/issues/3593)), and a
-`Crashable=` transport such as the Night Hawk destroyed on the ground lets
-its passengers out instead of killing them
-([#2958](https://github.com/YuriPlanet/vera20k/issues/2958)).
+none of them on. [Fix Original Gameplay Bugs](original-bug-fixes.md) plays
+many of them without NPatch, among them item 29: a `Crashable=` transport
+such as the Night Hawk destroyed on the ground lets its passengers out
+instead of killing them
+([#2958](https://github.com/YuriPlanet/vera20k/issues/2958)). The box also
+plays VERA's narrower form of
+[#2949](https://github.com/YuriPlanet/vera20k/issues/2949), which alternates
+only a two-sided vehicle's single shots, and one VERA correction NPatch does
+not carry: a war factory captured while letting a unit out still lets it out
+([#3593](https://github.com/YuriPlanet/vera20k/issues/3593)). Until the box
+existed these three ran in every build.
 Each implemented fix records its issue, the NPExt changelog item it adopts,
 and the native site the defect lives at, next to the Rust that changes it.
 The chains are split by behavior:

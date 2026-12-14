@@ -5,12 +5,17 @@
 //! including when its requested next action refuses. Unit simple deployment
 //! uses its Mission leaf, the same Techno Stage and attached AnimClass.
 
+use crate::map::cell_index::NativeCellIdentity;
 use crate::map::entities::EntityCategory;
 use crate::map::resolved_terrain::SharedCellDummy;
+use crate::rules::locomotor_type::{MovementZone, SpeedType};
 use crate::rules::ruleset::RuleSet;
 use crate::rules::terrain_rules::LandType;
 use crate::sim::ares_firestorm::FirestormHouses;
-use crate::sim::cell_rect::PlayfieldBounds;
+use crate::sim::cell_rect::{
+    CellPassabilityArgs, CellPassabilityMap, CellRef, PlayfieldBounds, canonical_cell_ref,
+    check_cell_passability,
+};
 use crate::sim::combat::{TargetKind, combat_weapon};
 use crate::sim::entity_store::EntityStore;
 use crate::sim::house_diplomacy::HouseAlliances;
@@ -27,7 +32,7 @@ use crate::sim::pathfinding::PathGrid;
 use crate::sim::pathfinding::zone_map::ZoneGrid;
 use crate::sim::rng::SimRng;
 use crate::sim::scenario_session::ScenarioSession;
-use crate::sim::team_script_vm::TeamScriptVm;
+use crate::sim::teams::TeamRoster;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::trigger_runtime::TriggerRuntime;
 use crate::sim::vision::FogState;
@@ -100,9 +105,13 @@ pub(crate) fn issue_order(
     rules: &RuleSet,
     effects: &mut FrameEffects<'_>,
 ) -> bool {
-    if !sim.substrate.entities.get(id).is_some_and(|e| {
-        e.lifecycle.object_alive()
-            && !e.lifecycle.in_limbo()
+    if !sim
+        .substrate
+        .entities
+        .get_with_status(id)
+        .is_some_and(|(e, status)| {
+            status.is_object_alive()
+                && !status.in_limbo()
             && e.seldom.tether.partner().is_none()
             // Event9 has no occupant/cargo gate. Selection730B28 owns the
             // garrison D admission; an accepted Building event may be empty.
@@ -130,9 +139,8 @@ pub(crate) fn issue_order(
     if matches!(
         sim.substrate
             .entities
-            .get(id)
+            .mission(id)
             .expect("admitted actor")
-            .mission
             .current()
             .known(),
         Some(MissionType::Construction | MissionType::Selling)
@@ -190,7 +198,7 @@ pub(crate) fn issue_order(
         &sim.house_alliances,
         &mut sim.lifecycle_test_events,
         &mut sim.sound_events,
-        &sim.team_script_vm,
+        &*sim.team_script_vm,
         &sim.houses,
         sim.map.zone_grid.as_ref(),
         &sim.map.path_grid,
@@ -293,7 +301,7 @@ impl Simulation {
             .flatten()
             .and_then(|actor| {
                 let object = self.object_type(actor.type_ref(), rules)?;
-                let target = actor.attack_target.target()?;
+                let target = self.substrate.entities.attack_target_of(id)?;
                 let subject = crate::sim::combat::fire_error_world::FireSubject {
                     occupancy: &self.substrate.occupancy,
                     entities: &self.substrate.entities,
@@ -378,6 +386,9 @@ impl Simulation {
             &self.interner,
             &self.houses,
             self.map.resolved_terrain.as_ref(),
+            Some(&self.substrate.raw_cell_occupation),
+            self.map.zone_grid.as_ref(),
+            self.map.overlay_grid.as_ref(),
             self.session.binary_frame(),
             id,
             rules,
@@ -422,11 +433,14 @@ pub fn can_deploy_slash_unload(
     interner: &StringInterner,
     houses: &Houses,
     resolved_terrain: Option<&crate::map::resolved_terrain::ResolvedTerrainGrid>,
+    raw_occupation: Option<&crate::sim::occupancy::RawCellOccupationGrid>,
+    zone_grid: Option<&ZoneGrid>,
+    overlays: Option<&OverlayGrid>,
     binary_frame: u32,
     id: u64,
     rules: &RuleSet,
 ) -> bool {
-    let Some(entity) = entities.get(id) else {
+    let Some((entity, status)) = entities.get_with_status(id) else {
         return false;
     };
     let Some(object) = interner.object_type(entity.type_ref(), rules) else {
@@ -447,13 +461,19 @@ pub fn can_deploy_slash_unload(
             // admission (tools/mcv_deploy_oracle.json). For the live
             // Drive victim it vetoes both AI Hunt deploy and Guard→Unload
             // through this owner.
-            if entity.is_under_emp() {
+            if entity.is_under_emp(
+                entities
+                    .unit_death_counter(entity.stable_id())
+                    .unwrap_or_default(),
+            ) {
                 return false;
             }
             // Ares 3.0 TechnoClass_CanDeploySlashUnload_Immobile
             // (1005D1C0, hook 0x700E47) also refuses a falling or
             // warping-in unit.
-            if ares && (entity.is_falling_down() || entity.is_warping_in()) {
+            if rules.refuses_deploy_while_falling()
+                && (entity.is_falling_down() || entity.is_warping_in())
+            {
                 return false;
             }
             if entity.active_tube().is_some() {
@@ -477,6 +497,73 @@ pub fn can_deploy_slash_unload(
                 return false;
             }
             if object.passengers <= 0 {
+                // Phobos `SimpleDeployerAllowedToDeploy` (UnitExt/Body.cpp
+                // 255-272): the cell's `LandType` must not be in
+                // `IsSimpleDeployer.DisallowedLandTypes=`, defaulting to
+                // water|beach for a `DeployToLand=` lander.
+                if rules.phobos() && object.is_simple_deployer {
+                    let disallowed = object.is_simple_deployer_disallowed_land_types.unwrap_or(
+                        if object.deploy_to_land {
+                            (1 << 2) | (1 << 6)
+                        } else {
+                            0
+                        },
+                    );
+                    if disallowed != 0
+                        && let Some(terrain) = terrain
+                        && let Some(own) = terrain.native_fixed_cell_index(rx as i16, ry as i16)
+                        && disallowed & (1 << terrain.cells()[own].land_type) != 0
+                    {
+                        return false;
+                    }
+                    if object.is_simple_deployer_consider_pathfinding {
+                        // Phobos `SimpleDeployerAllowedToDeploy` reads the
+                        // Ares `Convert.Deploy` type's speed and movement zone
+                        // when it exists; otherwise the deploying type's own.
+                        let path_type = object
+                            .techno_combat()
+                            .convert_deploy()
+                            .and_then(|target| {
+                                rules.object_in_category(target.category, &target.id)
+                            })
+                            .unwrap_or(object);
+                        if path_type.speed_type != SpeedType::Invalid
+                            && path_type.movement_zone != MovementZone::Invalid
+                            && let Some(terrain) = terrain
+                            && let Some(own) = terrain.native_fixed_cell_index(rx as i16, ry as i16)
+                        {
+                            let cell = canonical_cell_ref(terrain, NativeCellIdentity::Real(own));
+                            let is_bridge = match &cell {
+                                CellRef::Real(cell) => {
+                                    cell.bridge_flags()
+                                        & crate::map::bridge_facts::BRIDGE_FLAG_STRUCTURAL
+                                        != 0
+                                }
+                                CellRef::Dummy { .. } => false,
+                            };
+                            let passability = CellPassabilityMap {
+                                terrain: Some(terrain),
+                                overlays,
+                                zones: zone_grid,
+                                native_cells: None,
+                                raw_occupation,
+                                listed_occupancy: Some(occupancy),
+                            };
+                            let args = CellPassabilityArgs {
+                                speed_type: path_type.speed_type,
+                                ignore_infantry: true,
+                                ignore_vehicles: true,
+                                zone: None,
+                                movement_zone: path_type.movement_zone,
+                                level: None,
+                                is_bridge,
+                            };
+                            if !check_cell_passability(&cell, args, &passability).admits() {
+                                return false;
+                            }
+                        }
+                    }
+                }
                 return true;
             }
             // Ares 3.0 10049E70 (hook 0x700EEC): a `NoManualUnload`
@@ -484,7 +571,7 @@ pub fn can_deploy_slash_unload(
             if ares && object.techno_combat().movement().no_manual_unload() && !bunkered {
                 return false;
             }
-            if entity.on_bridge() {
+            if status.on_bridge() {
                 return false;
             }
             if let Some(terrain) = terrain
@@ -528,7 +615,9 @@ pub fn can_deploy_slash_unload(
                         .mission_leaf
                         .as_infantry()
                         .is_some_and(|leaf| leaf.doing() == 31)
-                    || entity.seldom.rearm_timer.remaining(binary_frame as i32) != 0)
+                    || entities
+                        .rearm_timer(id)
+                        .is_some_and(|timer| timer.remaining(binary_frame as i32) != 0))
             {
                 return false;
             }
@@ -558,9 +647,9 @@ impl Simulation {
         if !matches!(requested, 27 | 31) {
             return Ok(());
         }
-        let actor = substrate
+        let (actor, status) = substrate
             .entities
-            .get(id)
+            .get_with_status(id)
             .ok_or("deployment sound receiver retired")?;
         let object = interner
             .object_type(actor.type_ref(), rules)
@@ -573,7 +662,9 @@ impl Simulation {
         let Some(sound) = sound else {
             return Ok(());
         };
-        let world = crate::sim::movement::ground_pose::object_location(actor, terrain).into();
+        let world =
+            crate::sim::movement::ground_pose::object_location(actor, status.on_bridge(), terrain)
+                .into();
         let sound_id = interner.intern(sound);
         sound_events.emit(if requested == 27 {
             SimSoundEvent::EntityDeployed {
@@ -615,7 +706,7 @@ impl Simulation {
             &self.house_alliances,
             &mut self.lifecycle_test_events,
             &mut self.sound_events,
-            &self.team_script_vm,
+            &*self.team_script_vm,
             &self.houses,
             self.map.zone_grid.as_ref(),
             &self.map.path_grid,
@@ -650,7 +741,7 @@ pub(crate) fn infantry_pending_deploy_stop_callback(
     alliances: &HouseAlliances,
     lifecycle_test_events: &mut LifecycleTestEvents,
     sounds: &mut FrameChannel<SimSoundEvent>,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     zone_grid: Option<&ZoneGrid>,
     path_grid_slot: &Option<std::sync::Arc<PathGrid>>,
@@ -731,7 +822,7 @@ pub(crate) fn infantry_request_deploy(
     alliances: &HouseAlliances,
     lifecycle_test_events: &mut LifecycleTestEvents,
     sounds: &mut FrameChannel<SimSoundEvent>,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     zone_grid: Option<&ZoneGrid>,
     path_grid_slot: &Option<std::sync::Arc<PathGrid>>,
@@ -801,7 +892,7 @@ pub(crate) fn infantry_deploy_completion(
     alliances: &HouseAlliances,
     lifecycle_test_events: &mut LifecycleTestEvents,
     sounds: &mut FrameChannel<SimSoundEvent>,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     map: &WorldMap,
     ares_firestorm: &FirestormHouses,
@@ -932,7 +1023,7 @@ impl Simulation {
                     &self.house_alliances,
                     &mut self.lifecycle_test_events,
                     &mut self.sound_events,
-                    &self.team_script_vm,
+                    &*self.team_script_vm,
                     &self.houses,
                     self.map.zone_grid.as_ref(),
                     &self.map.path_grid,
@@ -955,7 +1046,7 @@ impl Simulation {
             // Ares 3.0 InfantryClass_Mi_Unload_Undeploy (1005CD20, hook
             // 0x51F716): this arm returns 1 after Guard instead of reaching
             // FootUnload's 450.
-            if rules.ares() {
+            if rules.undeploy_resumes_promptly() {
                 delay = 1;
             }
         } else if !crate::sim::ext_modules::deploy_allowed_ask(&self.trigger_runtime, id)
@@ -978,7 +1069,7 @@ impl Simulation {
                 &self.house_alliances,
                 &mut self.lifecycle_test_events,
                 &mut self.sound_events,
-                &self.team_script_vm,
+                &*self.team_script_vm,
                 &self.houses,
                 self.map.zone_grid.as_ref(),
                 &self.map.path_grid,

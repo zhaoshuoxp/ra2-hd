@@ -381,8 +381,10 @@ fn original_fire_at_births_match_the_production_magnetic_commit() {
             .spawn_object("MTNK", "Russians", 50, 48, 0, rules)
             .unwrap();
         for (id, key) in [(source, "source"), (target, "target")] {
+            let (entity, status) = sim.substrate.entities.get_with_status(id).unwrap();
             let location = crate::sim::movement::ground_pose::object_location(
-                sim.substrate.entities.get(id).unwrap(),
+                entity,
+                status.on_bridge(),
                 sim.map.resolved_terrain.as_ref(),
             );
             assert_eq!(
@@ -391,17 +393,24 @@ fn original_fire_at_births_match_the_production_magnetic_commit() {
             );
         }
         let heading = integer(&input["heading"]) as u16;
-        let firer = sim.substrate.entities.get_mut(source).unwrap();
+        let (firer, body_facing) = sim
+            .substrate
+            .entities
+            .get_mut_with_body_facing(source)
+            .unwrap();
         // The harness sets both of the firer's facings (+0x388, +0x3A0).
-        firer.body_facing =
-            crate::sim::movement::FacingClass::with_rate_of(heading, &firer.body_facing);
+        *body_facing = crate::sim::movement::FacingClass::with_rate_of(heading, body_facing);
         if let Some(barrel) = firer.barrel_facing.as_mut() {
             *barrel = crate::sim::movement::FacingClass::with_rate_of(heading, barrel);
         }
-        firer
-            .attack_target
+        sim.substrate
+            .entities
+            .attack_target_mut_for_test(source)
+            .unwrap()
             .set_for_test(Some(TargetKind::Entity(target)));
         let firer = sim.substrate.entities.get(source).unwrap();
+        let firer_body_facing = sim.substrate.entities.body_facing(source).unwrap();
+        let firer_attack_target = sim.substrate.entities.attack_target_of(source);
         let object = sim.interner.object_type(firer.type_ref(), rules).unwrap();
         let fire = crate::sim::combat::fire_coord::fire_coordinate(
             &sim.substrate.entities,
@@ -410,7 +419,11 @@ fn original_fire_at_births_match_the_production_magnetic_commit() {
             sim.map.resolved_terrain.as_ref(),
             sim.session.binary_frame(),
             rules,
-            &crate::sim::combat::fire_coord::FireSource::of_entity(firer),
+            &crate::sim::combat::fire_coord::FireSource::of_entity(
+                firer,
+                firer_body_facing,
+                firer_attack_target,
+            ),
             object,
             0,
             0,
@@ -474,8 +487,7 @@ fn vera_only_wave_construction_uses_the_true_square() {
 /// NPatch bug-fix item 14 (#2944): a wave remembers FireAt's weapon index;
 /// its geometry anchor reads that slot instead of the hardcoded primary.
 /// Stock keeps the primary and leaves the field unset (and unhashed).
-#[test]
-fn npatch_a_secondary_sonic_wave_reads_the_emitting_weapon() {
+fn npatch_a_secondary_sonic_wave_reads_the_emitting_weapon_with(npatch: bool, fix: bool) {
     use crate::rules::ini_parser::IniFile;
     use crate::rules::ruleset::RuleSet;
     use crate::sim::world::Simulation;
@@ -514,15 +526,20 @@ fn npatch_a_secondary_sonic_wave_reads_the_emitting_weapon() {
         .unwrap();
     sim.substrate
         .entities
-        .get_mut(source)
+        .attack_target_mut_for_test(source)
         .unwrap()
-        .attack_target
         .set_for_test(Some(TargetKind::Entity(target)));
     let secondary: i32 = 1;
     let (fire, primary_anchor) = {
         let owner = sim.substrate.entities.get(source).unwrap();
+        let owner_body_facing = sim.substrate.entities.body_facing(source).unwrap();
+        let owner_attack_target = sim.substrate.entities.attack_target_of(source);
         let object = sim.interner.object_type(owner.type_ref(), &rules).unwrap();
-        let source_ref = crate::sim::combat::fire_coord::FireSource::of_entity(owner);
+        let source_ref = crate::sim::combat::fire_coord::FireSource::of_entity(
+            owner,
+            owner_body_facing,
+            owner_attack_target,
+        );
         let fire = crate::sim::combat::fire_coord::fire_coordinate(
             &sim.substrate.entities,
             &sim.interner,
@@ -565,12 +582,13 @@ fn npatch_a_secondary_sonic_wave_reads_the_emitting_weapon() {
         "stock geometry reads the primary"
     );
 
-    rules.set_npatch_fixes_for_test(true);
-    let mut npatch = Simulation::with_seed(5);
-    crate::sim::arena_fixture::flat_arena(&mut npatch, &rules);
+    rules.set_npatch_fixes_for_test(npatch);
+    rules.general.fix_original_bugs = fix;
+    let mut fixed = Simulation::with_seed(5);
+    crate::sim::arena_fixture::flat_arena(&mut fixed, &rules);
     for (name, index) in [("Americans", 0i32), ("Russians", 1i32)] {
-        let house = npatch.intern(name);
-        npatch
+        let house = fixed.intern(name);
+        fixed
             .houses_mut_for_test()
             .register(crate::sim::house_state::HouseState::new(
                 house,
@@ -581,34 +599,39 @@ fn npatch_a_secondary_sonic_wave_reads_the_emitting_weapon() {
                 10,
             ));
     }
-    npatch.intern_rule_type_ids(&rules);
-    npatch.resolve_type_handles(&rules);
-    let source2 = npatch
+    fixed.intern_rule_type_ids(&rules);
+    fixed.resolve_type_handles(&rules);
+    let source2 = fixed
         .spawn_object("SONIC", "Americans", 10, 10, 0, &rules)
         .unwrap();
-    let target2 = npatch
+    let target2 = fixed
         .spawn_object("MTNK", "Russians", 14, 10, 0, &rules)
         .unwrap();
-    npatch
+    fixed
         .substrate
         .entities
-        .get_mut(source2)
+        .attack_target_mut_for_test(source2)
         .unwrap()
-        .attack_target
         .set_for_test(Some(TargetKind::Entity(target2)));
     let (fire2, secondary_anchor) = {
-        let owner2 = npatch.substrate.entities.get(source2).unwrap();
-        let object2 = npatch
+        let owner2 = fixed.substrate.entities.get(source2).unwrap();
+        let owner2_body_facing = fixed.substrate.entities.body_facing(source2).unwrap();
+        let owner2_attack_target = fixed.substrate.entities.attack_target_of(source2);
+        let object2 = fixed
             .interner
             .object_type(owner2.type_ref(), &rules)
             .unwrap();
-        let source_ref = crate::sim::combat::fire_coord::FireSource::of_entity(owner2);
+        let source_ref = crate::sim::combat::fire_coord::FireSource::of_entity(
+            owner2,
+            owner2_body_facing,
+            owner2_attack_target,
+        );
         let fire = crate::sim::combat::fire_coord::fire_coordinate(
-            &npatch.substrate.entities,
-            &npatch.interner,
-            &npatch.terrain_objects,
-            npatch.map.resolved_terrain.as_ref(),
-            npatch.session.binary_frame(),
+            &fixed.substrate.entities,
+            &fixed.interner,
+            &fixed.terrain_objects,
+            fixed.map.resolved_terrain.as_ref(),
+            fixed.session.binary_frame(),
             &rules,
             &source_ref,
             object2,
@@ -617,11 +640,11 @@ fn npatch_a_secondary_sonic_wave_reads_the_emitting_weapon() {
             crate::rules::flh::Flh::default(),
         );
         let anchor = crate::sim::combat::fire_coord::fire_coordinate(
-            &npatch.substrate.entities,
-            &npatch.interner,
-            &npatch.terrain_objects,
-            npatch.map.resolved_terrain.as_ref(),
-            npatch.session.binary_frame(),
+            &fixed.substrate.entities,
+            &fixed.interner,
+            &fixed.terrain_objects,
+            fixed.map.resolved_terrain.as_ref(),
+            fixed.session.binary_frame(),
             &rules,
             &source_ref,
             object2,
@@ -632,13 +655,13 @@ fn npatch_a_secondary_sonic_wave_reads_the_emitting_weapon() {
         (fire.coord, anchor.coord)
     };
     let mut event2 = crate::sim::world::SimFireEvent::for_test(source2);
-    event2.weapon_id = npatch.intern("LoudPing");
+    event2.weapon_id = fixed.intern("LoudPing");
     event2.target = TargetKind::Entity(target2);
     event2.fire_coord = fire2;
-    npatch.commit_fired_wave(&rules, &event2, 3, secondary);
-    let wave2 = npatch
+    fixed.commit_fired_wave(&rules, &event2, 3, secondary);
+    let wave2 = fixed
         .waves
-        .get(npatch.active_wave_id(source2).unwrap())
+        .get(fixed.active_wave_id(source2).unwrap())
         .unwrap();
     assert_eq!(
         wave2.emitting_weapon_index(),
@@ -650,4 +673,15 @@ fn npatch_a_secondary_sonic_wave_reads_the_emitting_weapon() {
         [secondary_anchor.x, secondary_anchor.y],
         "secondary FLH anchor"
     );
+}
+
+#[test]
+fn npatch_a_secondary_sonic_wave_reads_the_emitting_weapon() {
+    npatch_a_secondary_sonic_wave_reads_the_emitting_weapon_with(true, false);
+}
+
+/// Fix Original Gameplay Bugs plays the same fix without NPatch.
+#[test]
+fn fix_original_bugs_a_secondary_sonic_wave_reads_the_emitting_weapon() {
+    npatch_a_secondary_sonic_wave_reads_the_emitting_weapon_with(false, true);
 }

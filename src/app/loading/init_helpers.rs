@@ -18,7 +18,9 @@ use crate::render::sidebar_cameo_atlas::{self, SidebarCameoAtlas};
 use crate::render::sprite_atlas::{self, SpriteAtlas};
 use crate::render::tile_atlas::{self, TileAtlas};
 use crate::render::unit_atlas::{self, UnitAtlas};
+#[cfg(test)]
 use crate::rules::effect_asset_catalog::tolerant_anim_class_roots;
+#[cfg(test)]
 use crate::rules::ini_parser::IniFile;
 #[cfg(test)]
 use crate::rules::retail_sources::load_startup_rules;
@@ -68,29 +70,7 @@ pub(crate) fn maybe_export_sidebar_cameo_debug(asset_manager: &AssetManager, rul
     );
 }
 
-/// Init_Game `0x0052BA60` converts CAMEO.PAL like every palette load; the
-/// later names are VERA fallbacks for installs without it.
-pub(crate) fn load_sidebar_cameo_palette(asset_manager: &AssetManager) -> Option<Palette> {
-    let palette_names = [
-        "cameo.pal",
-        "cameomd.pal",
-        "mousepal.pal",
-        "anim.pal",
-        "unittem.pal",
-        "unit.pal",
-        "temperat.pal",
-    ];
-    for name in palette_names {
-        if let Some(palette) =
-            crate::render::sidebar_cameo_atlas::load_cameo_palette(asset_manager, name)
-        {
-            log::info!("Sidebar cameos using palette {}", name);
-            return Some(palette);
-        }
-    }
-    log::warn!("Sidebar cameo palette not found");
-    None
-}
+pub(crate) use crate::app::presentation::sidebar_surface::load_sidebar_cameo_palette;
 
 /// `RA2_DEBUG_SPAWN_UNITS` owner: the scenario's current House (`A83D4C`), so
 /// every run spawns for the local player. A world without one has no player to
@@ -354,160 +334,7 @@ pub(crate) fn load_rules_with_prefix_for_test(
     Some((rules, processed_ini, fixed_art_ini, receipt))
 }
 
-/// Install the process-selected ART metadata before terrain construction or
-/// saved-cell rebinding. RulesLoad675210 restores type state, while the
-/// hierarchy/theater loaders rebind resident images (LoadContent67E730).
-/// Keep the same gameplay ART projection and marking dimensions on both routes.
-pub(crate) fn bind_rules_art_metadata(
-    rules: &mut RuleSet,
-    fixed_art: &IniFile,
-    assets: &AssetManager,
-    theater_ext: &str,
-    theater_name: &str,
-) {
-    // ARTMD is read the way the game's Rules were (`ares_switch::ares_way`).
-    let _ares_way = crate::rules::ares_switch::read_ares_way(rules.reads_ares_way());
-    // This load's art problems, shown once its match has loaded
-    // (`input::messages::post_art_problems`), start here.
-    crate::rules::art_problems::begin();
-    let mut art = crate::rules::art_data::ArtRegistry::from_ini(fixed_art);
-    adopt_game_folder_pictures(&mut art, assets, theater_ext, theater_name);
-    // RA2 HD fork (topic 43): the HD pack's reference palette from the game.
-    crate::render::ra2hd_reference_palette::remember(assets);
-    // RA2 HD fork, phase 2 (W2.2): one mod for every theater.
-    let dropped = art.drop_pictures_the_theater_lacks(theater_name, |file| assets.contains(file));
-    if !dropped.is_empty() {
-        log::info!(
-            "{} art sections draw their SHP, their picture lacking in {theater_name}, such as {}",
-            dropped.len(),
-            dropped[..dropped.len().min(8)].join(", ")
-        );
-    }
-    // A packed mod (`expandmd90.mix`) holds its pictures in an archive, not
-    // as files in its folder: their size then comes from the archive.
-    let fitted = art.fit_theater_picture_sizes(
-        theater_name,
-        |file| assets.contains(file),
-        |file| mod_picture_size(file).or_else(|| assets.get_ref(file).and_then(png_size)),
-    );
-    if !fitted.is_empty() {
-        log::info!(
-            "{} art sections take their {theater_name} picture's own canvas, such as {}",
-            fitted.len(),
-            fitted[..fitted.len().min(8)].join(", ")
-        );
-    }
-    rules.install_art_data(art);
-    let (populated, fallback) = rules.populate_anim_frame_dims(assets, theater_ext, theater_name);
-    log::info!("Anim frame dims: {populated} populated, {fallback} fallback (defaults to 30x30)");
-}
-
-/// RA2 HD fork, phase 2 (W2.2): the size of PNG `file` in the selected
-/// mod's folder, from its header; None for any other file.
-fn mod_picture_size(file: &str) -> Option<[u32; 2]> {
-    use std::io::Read;
-    let path = crate::map::source::mod_dir()?.join(file);
-    let mut header = [0u8; 24];
-    std::fs::File::open(path)
-        .ok()?
-        .read_exact(&mut header)
-        .ok()?;
-    png_size(&header)
-}
-
-/// A PNG's size in pixels, from the start of its bytes (its IHDR chunk).
-fn png_size(bytes: &[u8]) -> Option<[u32; 2]> {
-    let header = bytes.get(..24)?;
-    if &header[..8] != b"\x89PNG\r\n\x1a\n" || &header[12..16] != b"IHDR" {
-        return None;
-    }
-    let read = |at: usize| u32::from_be_bytes(header[at..at + 4].try_into().expect("four bytes"));
-    Some([read(16), read(20)])
-}
-
-/// The largest game-folder art INI [`adopt_game_folder_pictures`] reads.
-const GAME_FOLDER_ART_MAX: usize = 64 << 20;
-
-/// VERA (docs/en/picture-model-art.md, "Pictures a game folder declares"): a
-/// game whose art is not the game folder's own (a mod's `artmd.ini`, or
-/// RA2 Mode's art) draws the pictures the game folder's art root and
-/// `artmd.ini` declare for the sections whose SHP neither the mod nor the
-/// game folder holds ([`ArtRegistry::adopt_game_folder_pictures`]), the
-/// first file declaring a section winning. A picture pack leaves out the
-/// SHPs its pictures replace, so without this those sections draw nothing.
-fn adopt_game_folder_pictures(
-    art: &mut crate::rules::art_data::ArtRegistry,
-    assets: &AssetManager,
-    theater_ext: &str,
-    theater_name: &str,
-) {
-    let root = assets.ini_roots().art();
-    if !assets.mod_selected() && root.eq_ignore_ascii_case("artmd.ini") {
-        return;
-    }
-    let mut names = vec![root];
-    if !root.eq_ignore_ascii_case("artmd.ini") {
-        names.push("artmd.ini");
-    }
-    for name in names {
-        let Some((bytes, source)) = assets
-            .base_asset_candidates(name, GAME_FOLDER_ART_MAX)
-            .next()
-        else {
-            continue;
-        };
-        let folder_art = match IniFile::from_bytes(bytes) {
-            Ok(ini) => ini,
-            Err(error) => {
-                log::warn!("Game folder {name} from {source} does not read ({error})");
-                continue;
-            }
-        };
-        let adopted =
-            art.adopt_game_folder_pictures(&folder_art, theater_ext, theater_name, |file| {
-                assets.contains(file)
-            });
-        if !adopted.is_empty() {
-            log::info!(
-                "{} art sections without their SHP draw the pictures the game folder's {name} \
-                 ({source}) declares, such as {}",
-                adopted.len(),
-                adopted[..adopted.len().min(8)].join(", ")
-            );
-        }
-    }
-}
-
-/// The common post-terrain asset binding order. Saved loading supplies the
-/// complete retained scheduler closure, including authored animations that
-/// have since expired, rather than constructing their objects again. The
-/// Terrain phase preserves the distinct fresh/saved shape residency.
-/// Map-authored trigger and script animations bind tolerantly; the ones that
-/// bind join that closure.
-pub(crate) fn bind_rules_asset_closure(
-    rules: &mut RuleSet,
-    roots: &[String],
-    authored_anim_roots: &[String],
-    assets: &AssetManager,
-    theater_ext: &str,
-    theater_name: &str,
-    terrain_phase: crate::rules::terrain_asset_catalog::TerrainAssetLoadPhase,
-) -> anyhow::Result<()> {
-    // The asset closures follow the way the game's Rules were read.
-    let _ares_way = crate::rules::ares_switch::read_ares_way(rules.reads_ares_way());
-    rules.bind_scheduler_anim_assets(roots, assets, theater_ext, theater_name);
-    // The strict pass replaces the scheduler set; tolerant bindings must follow.
-    let tolerant_roots = tolerant_anim_class_roots(rules);
-    let unbound = rules.bind_anim_class_assets(&tolerant_roots, assets, theater_ext, theater_name);
-    crate::rules::effect_asset_catalog::log_unbound_combat_explosion_roots(unbound);
-    rules.bind_anim_class_assets(authored_anim_roots, assets, theater_ext, theater_name);
-    rules.bind_effect_assets(assets, theater_ext, theater_name);
-    rules.bind_building_buildup_assets(assets, theater_name);
-    rules.bind_building_rubble_assets(assets, theater_ext, theater_name);
-    rules.bind_terrain_assets(assets, theater_ext, terrain_phase);
-    rules.bind_alpha_images(assets);
-    Ok(())
-}
+pub(crate) use crate::rules::asset_binding::{bind_rules_art_metadata, bind_rules_asset_closure};
 
 /// Palette variants reachable from scenario-start crate CellAnim before the
 /// post-map placer has constructed those AnimObjects. Initial atlases are built
@@ -641,6 +468,7 @@ pub(crate) fn prepare_presentation_manifest(
         sprite_atlas::prepare_sprite_atlas(
             gpu.device().limits().max_texture_dimension_2d,
             sim.entities(),
+            sim.has_any_miner(),
             asset_manager,
             pal,
             theater_ext,
@@ -722,6 +550,11 @@ pub(crate) fn finish_presentation_assets(
     house_color_map: HouseColorMap,
     csf: Option<crate::assets::csf_file::CsfFile>,
 ) -> anyhow::Result<crate::app::loading::init::PresentationLoadAssets> {
+    // RA2 HD fork (topic 43): the HD pack's reference palette from the game,
+    // before the match's first frame opens the pack. Upstream moved the art
+    // binding (`rules::asset_binding`) below the render crate, so it is
+    // taken here, on the fresh and the saved route alike.
+    crate::render::ra2hd_reference_palette::remember(asset_manager);
     // These nested MIXes live inside local.mix/localmd.mix and are not
     // auto-extracted by the two-level archive discovery pass.
     for cameo_mix in ["cameomd.mix", "cameo.mix"] {
@@ -765,20 +598,25 @@ pub(crate) fn finish_presentation_assets(
         });
     }
     let match_layout_ini = read_match_layouts(asset_manager);
-    #[cfg(feature = "phobos")]
-    let uimd_bytes = asset_manager.get_ref("UIMD.INI");
-    #[cfg(feature = "phobos")]
-    let sw_sidebar_ui = uimd_bytes
-        .map(crate::rules::phobos_sw_sidebar::SuperWeaponSidebarUi::from_uimd_bytes)
+    let uimd = crate::rules::retail_sources::select_uimd(asset_manager);
+    let mut sw_sidebar_ui = uimd
+        .as_ref()
+        .map(crate::rules::phobos_sw_sidebar::SuperWeaponSidebarUi::from_ini)
         .unwrap_or_default();
+    let weeds_counter_ui = uimd
+        .as_ref()
+        .map(crate::rules::phobos_weeds_counter::WeedsCounterUi::from_ini)
+        .unwrap_or_default();
+    if !rules.phobos() {
+        sw_sidebar_ui.enabled = false;
+    }
     // The same loaded `uimd.ini` carries the pause-menu switch; Phobos reads
     // both from `[Sidebar]` at startup.
-    #[cfg(feature = "phobos")]
-    let center_pause_menu_background = uimd_bytes
-        .map(crate::rules::phobos_pause_menu::PauseMenuUi::from_uimd_bytes)
+    let center_pause_menu_background = uimd
+        .as_ref()
+        .map(crate::rules::phobos_pause_menu::PauseMenuUi::from_ini)
         .unwrap_or_default()
         .center_background;
-    #[cfg(feature = "phobos")]
     let sw_sidebar_art = sw_sidebar_ui
         .enabled
         .then(|| {
@@ -815,7 +653,7 @@ pub(crate) fn finish_presentation_assets(
             .side_graphical_text(simulation.session().scenario_side())
             .unwrap_or((None, None));
         if image.is_some() || palette.is_some() {
-            crate::app::presentation::outcome_banner::OutcomeBannerArt::build_for_side(
+            crate::app::outcome_banner_art::OutcomeBannerArt::build_for_side(
                 gpu,
                 batch,
                 asset_manager,
@@ -861,7 +699,10 @@ pub(crate) fn finish_presentation_assets(
     let building_zshape =
         crate::render::building_zshape::BuildingZShape::load(gpu, batch, asset_manager);
     if building_zshape.is_none() {
-        log::warn!("BUILDNGZ.SHA not loaded: building bodies write flat depth");
+        log::warn!(
+            "{} not loaded: building bodies write flat depth",
+            crate::render::building_zshape::buildngz_file()
+        );
     }
     // Ares draws every cursor through the scenario's [MouseCursors] list
     // (`render::cursor_atlas`, hook 0x5BDC8C).
@@ -913,11 +754,9 @@ pub(crate) fn finish_presentation_assets(
         sidebar_cameo_atlas,
         sidebar_chrome,
         match_layout_ini,
-        #[cfg(feature = "phobos")]
         sw_sidebar_ui,
-        #[cfg(feature = "phobos")]
+        weeds_counter_ui,
         center_pause_menu_background,
-        #[cfg(feature = "phobos")]
         sw_sidebar_art,
         outcome_banner_side_art,
         end_game_banner,

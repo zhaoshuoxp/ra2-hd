@@ -51,7 +51,7 @@ impl Scene {
             crate::sim::scenario_session::ScenarioGameMode::from_legacy_nonzero(true),
         );
         sim.session.game_options_mut_for_test().short_game = false;
-        *sim.fog = crate::sim::vision::FogState::new(32, 32);
+        sim.fog = crate::sim::vision::FogState::new(32, 32);
         for name in ["Americans", "Russians"] {
             sim.fog
                 .reveal_all_for_owner(sim.interner.get(name).unwrap());
@@ -88,6 +88,14 @@ impl Scene {
 
     fn actor(&self, id: u64) -> &crate::sim::game_entity::GameEntity {
         self.0.simulation.entities().get(id).expect("live actor")
+    }
+
+    fn rearm_timer(&self, id: u64) -> crate::sim::combat::rof::RearmTimer {
+        self.0
+            .simulation
+            .entities()
+            .rearm_timer(id)
+            .expect("live actor")
     }
 
     fn count(&self, id: u64) -> i32 {
@@ -193,7 +201,7 @@ impl Scene {
             &mut restored.metallic_debris,
             &mut restored.terrain_speed_config,
             resources.terrain_template.clone().unwrap(),
-            (*live.terrain_speed_config).clone(),
+            live.terrain_speed_config.clone(),
             &resources.rules,
         );
         restored
@@ -363,7 +371,17 @@ fn fraidycat_last_round_does_not_use_fearless_gate() {
     scene.shot(infantry, target);
     assert_eq!(scene.count(infantry), 0);
     assert_eq!(scene.actor(infantry).infantry.unwrap().fear_level(), 300);
-    assert_eq!(scene.actor(infantry).mission.queued().raw(), 5);
+    assert_eq!(
+        scene
+            .0
+            .simulation
+            .entities()
+            .mission(infantry)
+            .unwrap()
+            .queued()
+            .raw(),
+        5
+    );
 }
 
 // This is the stock GetROF6FCFA9 magazine shortcut. Installed Ares hook
@@ -390,7 +408,7 @@ fn finite_building_fires_a_rapid_pair_refills_zero_and_keeps_last_round_rearm() 
         1,
         "the actual first ordinary shot debits two to one"
     );
-    assert_eq!(scene.actor(gun).seldom.rearm_timer.duration(), 1);
+    assert_eq!(scene.rearm_timer(gun).duration(), 1);
     let second = scene.now();
     let output = scene.frame();
     assert!(fired(&output, gun), "ROF1 admits the next ordinary visit");
@@ -400,7 +418,7 @@ fn finite_building_fires_a_rapid_pair_refills_zero_and_keeps_last_round_rearm() 
         2,
         "zero refills in the same outer Building visit"
     );
-    let rearm = scene.actor(gun).seldom.rearm_timer.timer();
+    let rearm = scene.rearm_timer(gun).timer();
     assert_eq!(rearm.start_frame(), second);
     assert!(rearm.duration() > 1);
     while scene.now() < rearm.start_frame() + rearm.duration() {
@@ -409,7 +427,7 @@ fn finite_building_fires_a_rapid_pair_refills_zero_and_keeps_last_round_rearm() 
             "refill must preserve the long cooldown"
         );
     }
-    assert_eq!(scene.actor(gun).seldom.rearm_timer.timer(), rearm);
+    assert_eq!(scene.rearm_timer(gun).timer(), rearm);
     let third = scene.shot(gun, target);
     assert!(third >= rearm.start_frame() + rearm.duration());
     assert_eq!(scene.count(gun), 1);
@@ -444,7 +462,7 @@ fn finite_unit_empty_reload_expires_after_fire_and_survives_actual_snapshot_rest
         "the real returned Bullet empties the Unit"
     );
     let reload = scene.reload(tank);
-    let rearm = scene.actor(tank).seldom.rearm_timer.timer();
+    let rearm = scene.rearm_timer(tank).timer();
     assert_eq!((reload.start_frame(), reload.duration()), (shot, 36));
     assert!((60..=62).contains(&rearm.duration()));
     for _ in 0..7 {
@@ -463,7 +481,7 @@ fn finite_unit_empty_reload_expires_after_fire_and_survives_actual_snapshot_rest
     let loaded = scene.restored(&bytes);
     scene.0.replace_simulation(loaded);
     assert_eq!(scene.reload(tank), reload);
-    assert_eq!(scene.actor(tank).seldom.rearm_timer.timer(), rearm);
+    assert_eq!(scene.rearm_timer(tank).timer(), rearm);
     let mut saw_refill = false;
     let mut saw_next_shot = false;
     for _ in 0..80 {
@@ -477,7 +495,7 @@ fn finite_unit_empty_reload_expires_after_fire_and_survives_actual_snapshot_rest
             assert!(!shot_again);
             assert_eq!(scene.count(tank), 1);
             assert!(rearm.remaining(now) > 0, "reload never clears weapon rearm");
-            assert_eq!(scene.actor(tank).seldom.rearm_timer.timer(), rearm);
+            assert_eq!(scene.rearm_timer(tank).timer(), rearm);
             saw_refill = true;
         }
         if shot_again {
@@ -532,7 +550,10 @@ fn damage_reduces_readiness_before_object_immunity_and_restarts_reload() {
     // Native701AEF uses defended damage, before Object's Immune/Verses
     // gates. Half the type's Strength consumes half its four-round magazine.
     hit(&mut scene, 100, 0);
-    assert_eq!(scene.actor(tank).health.current(), 200);
+    assert_eq!(
+        scene.0.simulation.entities().health(tank).unwrap().current(),
+        200
+    );
     assert_eq!(scene.count(tank), 2);
     assert_eq!(scene.reload(tank), CdTimer::started(now, 12));
     hit(&mut scene, 100, 0);

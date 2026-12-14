@@ -114,11 +114,11 @@ doesn't need one; a mod that needs `[VeraWasm]` or INI triggers starts from a fu
 
 You need Rust with the WebAssembly target: `rustup target add wasm32-unknown-unknown`.
 
-1. Copy an example from `sdk/examples/` in the VERA20K source: `minimal-rules` or
+1. Copy an example from `examples/rust/` in the [wasm-sdk](https://github.com/YuriPlanet/wasm-sdk) repository: `minimal-rules` or
    `tutorial-bounty` for a simulation module, `ui-reinforcements` for a pair of modules.
    Keep its `.cargo/config.toml`: it targets Wasm and turns off the WebAssembly features
    the game refuses (reference types, SIMD and others).
-2. Point its `Cargo.toml` dependency at `sdk/rust/vera20k-sdk`.
+2. Point its `Cargo.toml` dependency at `rust/vera20k-sdk` of that repository.
 3. Write the code. A minimal simulation module:
 
    ```rust
@@ -300,7 +300,7 @@ vera20k_sdk::on_events!(SHIELD_TYPES => load_shield_type, SHIELD => attach_shiel
 - Loading a save delivers nothing again: what the handlers built is in the module's
   memory, which the save keeps.
 
-`sdk/examples/ini-shield`, `ini-aura`, `ini-counter` and `ini-academy` are complete
+`wasm-sdk/examples/rust/ini-shield`, `ini-aura`, `ini-counter` and `ini-academy` are complete
 mods configured this way, each with a `rulesmd.ini` and a README in Chinese.
 
 ## Debugging
@@ -370,6 +370,33 @@ Client modules:
 Hot paths should look names up once, read many values with `get_many`, and stagger work
 over frames.
 
+## Bots
+
+A bot is a simulation module that plays one computer player, so bots written by different people
+can fight each other while others watch ([RFC 0001 section 6j](../rfcs/0001-wasm-extension-modules.md#6j-bot-seats)).
+It is built like a `rules.wasm`, with the same SDKs, but it belongs to no mod or map and works
+under any of them. The [bot tutorial](bot-tutorial.md) builds one step by step.
+
+- **Installing one.** Put the `.wasm` file in the `Bots` folder of your settings folder (beside
+  `Maps` and `Mods`). Skirmish lists every bot there in each computer row's list, after Easy,
+  Normal and Hard. Pick Observer in your own Side list to watch bots play each other. A launcher
+  seats bots with `spawn.ini` ([bot seats](../spawn.md#bot-seats)).
+- **Its house.** The global property `SeatHouse` gives the house it plays
+  (`Prop::named("SeatHouse")` and `get(Global, ...)` in the Rust SDK). The house starts with all
+  four `ControlDomains` bits held by the bot, so the game's own AI never runs for it. The bot may
+  give a domain back to the game's AI by writing `ControlDomains` on its own house.
+- **What it may do.** It reads the whole game, gives orders to its own house, sets `Mission` on
+  its own units and makes triggers whose actions are all `Module` deliveries. Everything else that
+  would change the game refuses with `Refused`: actions, modifiers, variable writes, rules writes,
+  INI names, notifications, decisions, and orders or claims for any other house. The engine does
+  not hide what your house cannot see; a fair bot limits itself with `Visible` and `Revealed`.
+- **Limits.** Each bot gets 500,000 operations a frame and 32 MiB of memory, the same for every
+  bot. A bot cannot export `on_rules` or declare variables (`vera.vars`). If it traps or runs over
+  its budget, it stops on every machine; its house stands idle and everyone is told which bot
+  stopped and why.
+- **Online.** Every player needs the same file: the launch names its SHA-256, and a game whose
+  file differs refuses the match.
+
 ## Saves and online play
 
 - Saves keep each simulation module's memory, variables, modifiers and triggers; loading
@@ -387,7 +414,7 @@ over frames.
 
 ## Examples
 
-All in `sdk/examples/` of the VERA20K source; each builds with `cargo build --release`.
+All in `examples/rust/` of the [wasm-sdk](https://github.com/YuriPlanet/wasm-sdk) repository; each builds with `cargo build --release`.
 
 | Example | Shows |
 | --- | --- |

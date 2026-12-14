@@ -74,9 +74,9 @@ fn a_shot_before_an_unarmed_occupant_rearms_without_an_rng_draw() {
         }
         assert_eq!(building.passenger_role().occupants().ids(), [2, 3]);
         world.substrate.entities.insert(building);
-        *world.interner = test_interner();
+        world.interner = test_interner();
         crate::sim::arena_fixture::flat_arena(&mut world, &rules);
-        *world.scenario_rng = crate::sim::rng::SimRng::new(31);
+        world.scenario_rng = crate::sim::rng::SimRng::new(31);
         assert_eq!(world.scenario_rng.native_state_hex(), golden["rng_before"]);
 
         let building = world.substrate.entities.get(1).unwrap();
@@ -93,6 +93,8 @@ fn a_shot_before_an_unarmed_occupant_rearms_without_an_rng_draw() {
         let shot = super::world_fire::AdmittedFire {
             snap: super::build_attacker_snapshot(
                 building,
+                world.substrate.entities.body_facing(1).unwrap(),
+                world.substrate.entities.mission(1).unwrap(),
                 super::TargetKind::Cell(14, 10),
                 Some(super::GarrisonSnapshot {
                     fire_index: 0,
@@ -137,9 +139,10 @@ fn a_shot_before_an_unarmed_occupant_rearms_without_an_rng_draw() {
             )
             .is_none()
         );
-        assert_eq!(building.seldom.rearm_timer.start_frame(), 17);
+        let rearm = world.substrate.entities.rearm_timer(1).unwrap();
+        assert_eq!(rearm.start_frame(), 17);
         assert_eq!(
-            i64::from(building.seldom.rearm_timer.duration()),
+            i64::from(rearm.duration()),
             golden["output"].as_i64().unwrap(),
             "missing weapon at occupant rank {rank}"
         );
@@ -351,16 +354,20 @@ fn ra2_garrison_fires_building_gun_without_yr_fields() {
         object.occupants_fire(),
         "GetFireError's B1 reads the same answer"
     );
-    let mut building = GameEntity::test_default_of_category(
-        1, "HOUSE", "Test", 10, 10, EntityCategory::Structure,
-    );
+    let mut building =
+        GameEntity::test_default_of_category(1, "HOUSE", "Test", 10, 10, EntityCategory::Structure);
     building
         .passenger_role_mut_for_test()
         .occupants_mut()
         .add_for_test(2);
     let mut entities = EntityStore::new();
     entities.insert(GameEntity::test_default_of_category(
-        2, "E1", "Test", 10, 10, EntityCategory::Infantry,
+        2,
+        "E1",
+        "Test",
+        10,
+        10,
+        EntityCategory::Infantry,
     ));
     let interner = test_interner();
 

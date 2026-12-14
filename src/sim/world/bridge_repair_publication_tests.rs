@@ -34,6 +34,7 @@ fn player_house(sim: &mut Simulation) {
 /// XYZ through Mark, which skips an Infantry's raw receiver
 /// (`0x0047E9EA` / `0x0047EAFE`): his bit stays on the head his acceptance
 /// marked, after it cleared his old spot (`0x0075C2A0` / `0x0075C5F1`).
+#[cfg(tests_sim_world_a_b)]
 #[test]
 fn walk_boundary_relinks_current_xyz_and_leaves_the_raw_bit_on_the_head() {
     use crate::sim::components::DriveCoord;
@@ -104,9 +105,9 @@ fn walk_boundary_relinks_current_xyz_and_leaves_the_raw_bit_on_the_head() {
         &rules,
         Some(&registry),
     );
-    let e = sim.substrate.entities.get(id).unwrap();
+    let (e, e_status) = sim.substrate.entities.get_with_status(id).unwrap();
     assert_eq!(ground_pose::position_world_coord(&e.position), crossing);
-    assert!(e.lifecycle.cell_marked() && e.foot_occupation_enabled());
+    assert!(e_status.cell_marked() && sim.substrate.entities.foot_occupation_enabled(id));
     assert_eq!(e.sub_cell(), Some(0));
     assert_eq!(e.locomotor.as_ref().unwrap().step_head(), Some(head));
     assert_eq!(e.navigation.path_replay().clone(), queue);
@@ -136,6 +137,7 @@ fn walk_boundary_relinks_current_xyz_and_leaves_the_raw_bit_on_the_head() {
     assert!(repair_sounds(&sim).is_empty());
 }
 
+#[cfg(tests_sim_world_a_b)]
 #[test]
 fn production_fresh_head_and_raw_history_match_original_walk_producer() {
     use crate::sim::components::DriveCoord;
@@ -162,7 +164,7 @@ fn production_fresh_head_and_raw_history_match_original_walk_producer() {
             c.level = 2;
             c.slope_type = 1;
         }
-        *sim.map.path_grid = Some(Arc::new(PathGrid::from_resolved_terrain(
+        sim.map.path_grid = Some(Arc::new(PathGrid::from_resolved_terrain(
             sim.map.resolved_terrain.as_ref().unwrap(),
         )));
         let owner = {
@@ -178,11 +180,11 @@ fn production_fresh_head_and_raw_history_match_original_walk_producer() {
             .clear_ground_infantry(9, 10, 0x1f);
         sim.substrate
             .raw_cell_occupation
-            .mark_ground_infantry(9, 10, 4, owner);
+            .mark_ground_infantry_for_test(9, 10, 4, owner);
         let ground = case["input"]["ground"].as_u64().unwrap() as u8;
         sim.substrate
             .raw_cell_occupation
-            .mark_ground_infantry(10, 10, ground, owner);
+            .mark_ground_infantry_for_test(10, 10, ground, owner);
         let grid = path_grid_snapshot(&sim.map.path_grid);
         assert!(sim.apply_command(
             "Americans",
@@ -246,7 +248,7 @@ pub(in crate::sim::world) fn ready_repair_fixture(
     u64,
 ) {
     let (mut sim, rules, registry) = fixture();
-    *sim.mapgen_rng = Simulation::with_seed(0).mapgen_rng.into_inner();
+    sim.mapgen_rng = Simulation::with_seed(0).mapgen_rng;
     player_house(&mut sim);
     let hut = sim
         .spawn_object("CABHUT", "Soviets", 16, 15, 0, &rules)
@@ -354,6 +356,7 @@ fn repair_sounds(sim: &Simulation) -> Vec<bool> {
         .collect()
 }
 
+#[cfg(tests_sim_world_a_b)]
 #[test]
 fn repair_pointer_expiry_uses_descending_infantry_registry_and_preserves_paid_heads() {
     use crate::sim::components::NavTargetRef;
@@ -366,12 +369,12 @@ fn repair_pointer_expiry_uses_descending_infantry_registry_and_preserves_paid_he
     let mut locomotors = BTreeMap::new();
     for id in [c, b, a] {
         delays.insert(id, expected.next_range_u32_inclusive(4, 8));
-        let e = sim.substrate.entities.get_mut(id).unwrap();
-        e.attack_target
+        sim.substrate
+            .entities
+            .attack_target_mut_for_test(id)
+            .unwrap()
             .set_for_test(Some(crate::sim::combat::TargetKind::Entity(hut)));
-        e.passive_scan
-            .timer_mut_for_test()
-            .arm(sim.session.binary_frame(), 30);
+        let e = sim.substrate.entities.get_mut(id).unwrap();
         e.navigation
             .set_nav_com_aux_for_test(Some(NavTargetRef::Cell { rx: 19, ry: 19 }));
         e.navigation
@@ -380,13 +383,19 @@ fn repair_pointer_expiry_uses_descending_infantry_registry_and_preserves_paid_he
             .push_nav_queue_for_test(NavTargetRef::Cell { rx: 16, ry: 15 });
         e.mark_live_contact_with(hut);
         locomotors.insert(id, serde_json::to_value(&e.locomotor).unwrap());
+        sim.substrate
+            .entities
+            .passive_scan_mut_for_test(id)
+            .unwrap()
+            .timer_mut_for_test()
+            .arm(sim.session.binary_frame(), 30);
     }
     // Registry membership survives Limbo and is independent of Logic's list.
     sim.substrate
         .entities
-        .get_mut(c)
+        .status_mut_for_test(c)
         .unwrap()
-        .lifecycle
+        .lifecycle_mut_for_test()
         .set_in_limbo_for_test(true);
     // The hut itself is not an Infantry receiver even if it holds the pointer.
     sim.substrate
@@ -403,8 +412,16 @@ fn repair_pointer_expiry_uses_descending_infantry_registry_and_preserves_paid_he
     assert_eq!(sim.scenario_rng.state(), expected.state());
     for id in [a, b, c] {
         let e = sim.substrate.entities.get(id).unwrap();
-        assert_eq!(e.passive_scan.timer().duration(), delays[&id]);
-        assert!(e.attack_target.target().is_none());
+        assert_eq!(
+            sim.substrate
+                .entities
+                .passive_scan(id)
+                .unwrap()
+                .timer()
+                .duration(),
+            delays[&id]
+        );
+        assert!(sim.substrate.entities.attack_target_of(id).is_none());
         assert_eq!(e.navigation.nav_com(), None);
         assert_eq!(e.navigation.nav_com_aux(), None, "native clears the pair");
         assert_eq!(
@@ -428,6 +445,7 @@ fn repair_pointer_expiry_uses_descending_infantry_registry_and_preserves_paid_he
     );
 }
 
+#[cfg(tests_sim_world_a_b)]
 #[test]
 fn hut_queries_pending_uninit_and_active_tube_exit_before_other_gates() {
     use crate::map::resolved_terrain::ResolvedTerrainGrid;
@@ -451,9 +469,9 @@ fn hut_queries_pending_uninit_and_active_tube_exit_before_other_gates() {
         y: 10624,
         z: 0,
     };
-    let e = sim.substrate.entities.get_mut(id).unwrap();
-    e.lifecycle.set_object_alive_for_test(false);
-    e.lifecycle.set_in_limbo_for_test(true);
+    let (e, status) = sim.substrate.entities.get_mut_with_status_for_test(id).unwrap();
+    status.lifecycle_mut_for_test().set_object_alive_for_test(false);
+    status.lifecycle_mut_for_test().set_in_limbo_for_test(true);
     e.locomotor.as_mut().unwrap().set_step_head(Some(head));
     assert!(
         !sim.scatter_building_infantry(
@@ -476,18 +494,18 @@ fn hut_queries_pending_uninit_and_active_tube_exit_before_other_gates() {
         row["output"]["dummy"]
     );
     let terrain = sim.map.resolved_terrain.as_ref().unwrap();
-    *sim.map.resolved_terrain = Some(ResolvedTerrainGrid::from_cells_with_tubes(
+    sim.map.resolved_terrain = Some(ResolvedTerrainGrid::from_cells_with_tubes(
         33,
         33,
         terrain.cells().to_vec(),
         vec![TubeFact::explicit((15, 15), (u16::MAX, 2), 0, vec![0])],
     ));
     let e = sim.substrate.entities.get_mut(id).unwrap();
-    e.low_bridge_tube_state = Some(LowBridgeTubeMovementState::for_test(
+    e.low_bridge_tube_state = Some(Box::new(LowBridgeTubeMovementState::for_test(
         TubeId(0),
         0,
         DriveCoord::cell(7, 8, 999),
-    ));
+    )));
     e.locomotor = None;
     let coord = foot_navigation_coordinate(
         &sim.substrate.entities,
@@ -504,6 +522,7 @@ fn hut_queries_pending_uninit_and_active_tube_exit_before_other_gates() {
 /// An unrelated stock-kind Rocketeer still receives +4C before the hut gate.
 /// Covers production construction/order and native phase0 activation; full
 /// Jumpjet flight/landing and a Rocketeer actually occupying the hut are separate.
+#[cfg(tests_sim_world_a_b)]
 #[test]
 fn repair_queries_unrelated_rocketeer_after_move_and_snapshot_restore() {
     use crate::sim::{components::DriveCoord, snapshot::GameSnapshot};
@@ -707,15 +726,15 @@ fn repair_queries_unrelated_rocketeer_after_move_and_snapshot_restore() {
                 .is_some_and(|t| t.bridge_repair_hut)
         );
         let describe = |world: &Simulation| {
-            let e = world.substrate.entities.get(engineer);
+            let e = world.substrate.entities.get_with_hot(engineer);
             format!(
                 "actor={:?}; first_hut={:?}; overlay={:?}; wood={}; sounds={:?}",
-                e.map(|e| (
+                e.map(|(e, hot)| (
                     crate::sim::movement::ground_pose::position_world_coord(&e.position),
-                    e.mission.current(),
+                    hot.mission().current(),
                     e.navigation.nav_com(),
                     e.locomotor.as_ref().and_then(|l| l.step_head()),
-                    e.lifecycle,
+                    hot.status().lifecycle(),
                 )),
                 world.substrate.occupancy.first_building_on_layer(
                     16,
@@ -746,18 +765,12 @@ fn repair_queries_unrelated_rocketeer_after_move_and_snapshot_restore() {
             describe(&restored)
         );
         assert!(restored.substrate.entities.get(engineer).is_none());
-        assert!(
-            restored
-                .substrate
-                .entities
-                .get(rocketeer)
-                .unwrap()
-                .is_alive()
-        );
+        assert!(restored.substrate.entities.is_alive(rocketeer));
         assert_eq!(repair_sounds(&restored), [true]);
     }
 }
 
+#[cfg(tests_sim_world_a_b)]
 #[test]
 fn jumpjet_query_fields_hash_and_restore_as_one_suspended_instance() {
     use crate::rules::locomotor_type::LocomotorKind;
@@ -861,6 +874,7 @@ fn jumpjet_query_fields_hash_and_restore_as_one_suspended_instance() {
     assert_eq!(loco.jumpjet_runtime(), Some(&retained));
 }
 
+#[cfg(tests_sim_world_a_b)]
 #[test]
 fn failed_jumpjet_stop_stock_fatal_receiver_precedes_cache_retirement() {
     use crate::sim::{components::DriveCoord, movement::jumpjet_movement::JumpjetRuntime};
@@ -893,9 +907,8 @@ fn failed_jumpjet_stop_stock_fatal_receiver_precedes_cache_retirement() {
                     .hover = Some(crate::rules::terrain_rules::test_speed_percent(0));
             }
         }
-        let e = sim.substrate.entities.get_mut(id).unwrap();
-        e.health
-            .set_for_test(i32::try_from(row["input"]["health"].as_i64().unwrap()).unwrap());
+        let (e, health) = sim.substrate.entities.get_mut_with_health(id).unwrap();
+        health.set_for_test(i32::try_from(row["input"]["health"].as_i64().unwrap()).unwrap());
         *e.locomotor.as_mut().unwrap().jumpjet_runtime_mut().unwrap() = JumpjetRuntime::default()
             .with_destination_for_test(DriveCoord {
                 x: 2752,
@@ -922,10 +935,10 @@ fn failed_jumpjet_stop_stock_fatal_receiver_precedes_cache_retirement() {
             &rules
         ));
         sim.apply_call_follow_ups(&rules, &mut crate::sim::world::FrameEffects::default());
-        let e = sim.substrate.entities.get(id).unwrap();
+        let (e, e_core) = sim.substrate.entities.get_with_core(id).unwrap();
         let state = e.locomotor.as_ref().unwrap().jumpjet_runtime().unwrap();
         assert_eq!(
-            i64::from(e.health.current()),
+            i64::from(e_core.health().current()),
             row["output"]["health"].as_i64().unwrap()
         );
         assert_eq!(
@@ -940,7 +953,7 @@ fn failed_jumpjet_stop_stock_fatal_receiver_precedes_cache_retirement() {
         assert_eq!(json!(state.phase()), row["output"]["state"]["phase"]);
         if row["input"]["health"] == 100 {
             assert!(
-                e.death.is_dying() || !e.is_alive(),
+                e_core.status().is_dying() || !e_core.is_alive(),
                 "fatal receiver/lifecycle completed before Stop returns"
             );
             assert_eq!(row["output"]["damage_trace"][1]["health"], 0);
@@ -951,7 +964,7 @@ fn failed_jumpjet_stop_stock_fatal_receiver_precedes_cache_retirement() {
             );
         } else {
             assert!(
-                !e.death.is_dying(),
+                !e_core.status().is_dying(),
                 "nonpositive-health Stop never dispatches damage"
             );
             assert!(row["output"]["damage_trace"].as_array().unwrap().is_empty());
@@ -965,5 +978,455 @@ fn accept_destination(sim: &mut Simulation, id: u64, rules: &RuleSet) {
     let timing =
         crate::sim::movement::DestinationTiming::from_rules(sim.session.binary_frame(), rules);
     let e = sim.substrate.entities.get_mut(id).unwrap();
-    timing.accept(e);
+    crate::sim::movement::movement_commands::accept_destination_timing(timing, e);
+}
+
+#[cfg(tests_sim_world_a_b)]
+#[test]
+fn floating_ordinary_bridge_middle_collapses_kills_units_and_opens_water_passage() {
+    use crate::map::resolved_terrain::zone_class;
+    use crate::rules::locomotor_type::MovementZone;
+    use crate::rules::terrain_rules::LandType;
+    use crate::sim::movement::locomotor::MovementLayer;
+
+    let mut extra = String::from(
+        "[VehicleTypes]\n0=MTNK\n1=BSUB\n\
+         [MTNK]\nStrength=300\nArmor=heavy\nSpeed=6\nSpeedType=Track\nMovementZone=Normal\n\
+         Locomotor={4A582741-9839-11d1-B709-00A024DDAFD1}\n\
+         [BSUB]\nStrength=300\nArmor=heavy\nNaval=yes\nSpeed=4\nSpeedType=Float\n\
+         MovementZone=Water\nLocomotor={2BEA74E1-7CCA-11d3-BE14-00104B62A16C}\n\
+         [Water]\nFoot=0%\nTrack=0%\nWheel=0%\nFloat=100%\nBuildable=no\n\
+         [Road]\nFoot=100%\nTrack=100%\nWheel=100%\nFloat=0%\nBuildable=no\n",
+    );
+    for id in 74..=99 {
+        extra.push_str(&format!("[O{id}]\nLand=Road\nNoUseTileLandType=yes\n"));
+    }
+    // Retail LOBRDG27 (100): Land=Clear, NoUseTileLandType=no so recalc
+    // restores the underlying TMP Water tile's LandType::Water & WATER zone.
+    extra.push_str("[O100]\nLand=Clear\nNoUseTileLandType=no\n");
+
+    let (mut sim, rules, _registry) = fixture_with_rules(&extra);
+    player_house(&mut sim);
+    let owner = sim.interner.intern("Americans");
+    sim.session.set_current_house_for_test(Some(owner));
+    *sim.fog_mut_for_test() = crate::sim::vision::FogState::new(33, 33);
+    sim.fog_mut_for_test().reveal_all_for_owner(owner);
+
+    // Carve a north-south water channel across x=15..=17, separated by dry land
+    // at x<=14 and x>=18 north/south of the bridge, crossed by a 3-wide wooden
+    // NS bridge at x=12..=20, y=15..=17 (ramps at x=12 and x=20, body over
+    // water at x=13..=19). Breaking x=13 alone leaves x=14..=19 standing and
+    // cannot connect to x=15..=17 (even diagonally); breaking x=19 detaches
+    // x=14..=18 and collapses the entire middle into water.
+    {
+        let terrain = sim.map.resolved_terrain.as_mut().unwrap();
+        crate::map::resolved_terrain::install_water_repair_test_catalog_with_rules(
+            terrain,
+            &rules.terrain_rules,
+        );
+        terrain.set_land_speed_rules_for_test(&rules.terrain_rules);
+        let water_costs = terrain.land_speed_costs(i32::from(LandType::Water.as_index()));
+        let road_costs = terrain.land_speed_costs(i32::from(LandType::Road.as_index()));
+        let grid = sim.map.overlay_grid.as_mut().unwrap();
+
+        for y in 0..33u16 {
+            for x in 15..=17u16 {
+                let cell = terrain.cell_mut_for_test(x, y).unwrap();
+                cell.final_tile_index = 1;
+                cell.final_sub_tile = 0;
+                cell.land_type = LandType::Water.as_index();
+                cell.base_land_type = LandType::Water.as_index();
+                cell.speed_costs = water_costs;
+                cell.base_speed_costs = water_costs;
+                cell.zone_type = zone_class::WATER;
+                cell.ground_walk_blocked = true;
+            }
+        }
+        for x in 12..=20u16 {
+            let overlay = match x {
+                12 => 92u8,
+                20 => 94u8,
+                _ => 74u8,
+            };
+            for y in 15..=17u16 {
+                grid.place_overlay(x, y, overlay, 0);
+                let cell = terrain.cell_mut_for_test(x, y).unwrap();
+                // Body spans (13..=19) sit over water tile 1; ramps (12, 20) sit on dry bank tile 0.
+                cell.final_tile_index = if (13..=19).contains(&x) { 1 } else { 0 };
+                cell.final_sub_tile = 0;
+                cell.land_type = LandType::Road.as_index();
+                cell.speed_costs = road_costs;
+                cell.zone_type = zone_class::GROUND;
+                cell.ground_walk_blocked = false;
+            }
+        }
+    }
+    assert!(sim.rebuild_dynamic_navigation(&rules));
+
+    // Spawn infantry and a tank on top of the middle bridge section, plus a
+    // naval unit in the south river basin.
+    let infantry = sim
+        .spawn_object("ENGINEER", "Americans", 16, 16, 0, &rules)
+        .expect("spawn infantry on bridge middle");
+    let tank = sim
+        .spawn_object("MTNK", "Americans", 15, 16, 0, &rules)
+        .expect("spawn tank on bridge middle");
+    let bsub = sim
+        .spawn_object("BSUB", "Americans", 16, 19, 0, &rules)
+        .expect("spawn BSUB in south water");
+
+    assert!(
+        !sim.map.zone_grid.as_ref().unwrap().can_reach(
+            MovementZone::Water,
+            (16, 19),
+            MovementLayer::Ground,
+            (16, 13),
+            MovementLayer::Ground,
+        ),
+        "intact wooden bridge must block water passage"
+    );
+
+    // Hit 1 & 2: destroy west bridge end at (13, 16).
+    let mut effects = FrameEffects::default();
+    assert!(
+        !BridgeDamageDrivers::new(&mut sim, &rules, effects.reborrow())
+            .publication()
+            .damage_ordinary((13, 16), Family::Low)
+            .unwrap()
+            .returned
+    );
+    assert!(
+        BridgeDamageDrivers::new(&mut sim, &rules, effects.reborrow())
+            .publication()
+            .damage_ordinary((13, 16), Family::Low)
+            .unwrap()
+            .returned
+    );
+    // Middle section (14..=19) is still attached to east bank: units survive, channel still blocked.
+    assert!(sim.substrate.entities.is_alive(infantry));
+    assert!(sim.substrate.entities.is_alive(tank));
+    assert!(
+        !sim.map.zone_grid.as_ref().unwrap().can_reach(
+            MovementZone::Water,
+            (16, 19),
+            MovementLayer::Ground,
+            (16, 13),
+            MovementLayer::Ground,
+        ),
+        "single broken end beside shore bank must not open the middle water channel"
+    );
+
+    // Hit 3 & 4: destroy east bridge end at (19, 16), detaching x=14..=18 from both banks.
+    assert!(
+        !BridgeDamageDrivers::new(&mut sim, &rules, effects.reborrow())
+            .publication()
+            .damage_ordinary((19, 16), Family::Low)
+            .unwrap()
+            .returned
+    );
+    assert!(
+        BridgeDamageDrivers::new(&mut sim, &rules, effects.reborrow())
+            .publication()
+            .damage_ordinary((19, 16), Family::Low)
+            .unwrap()
+            .returned
+    );
+
+    // The entire middle span (x=13..=19, y=15..=17) collapsed into open water.
+    for x in 13..=19u16 {
+        for y in 15..=17u16 {
+            assert_eq!(
+                sim.map.overlay_grid.as_ref().unwrap().cell(x, y).overlay_id,
+                Some(100),
+                "collapsed cell ({x},{y}) must carry destroyed overlay 100"
+            );
+            let cell = sim
+                .map
+                .resolved_terrain
+                .as_ref()
+                .unwrap()
+                .cell(x, y)
+                .unwrap();
+            assert_eq!(
+                cell.land_type,
+                LandType::Water.as_index(),
+                "collapsed cell ({x},{y}) must become Water"
+            );
+            assert_eq!(
+                cell.zone_type,
+                zone_class::WATER,
+                "collapsed cell ({x},{y}) must have WATER zone class"
+            );
+        }
+    }
+    // Shore ramps remain standing.
+    assert_eq!(
+        sim.map
+            .overlay_grid
+            .as_ref()
+            .unwrap()
+            .cell(12, 16)
+            .overlay_id,
+        Some(93)
+    );
+    assert_eq!(
+        sim.map
+            .overlay_grid
+            .as_ref()
+            .unwrap()
+            .cell(20, 16)
+            .overlay_id,
+        Some(95)
+    );
+
+    // Every unit standing on top of the detached middle bridge was destroyed.
+    assert!(
+        sim.substrate
+            .entities
+            .core_of(infantry)
+            .is_none_or(|core| !core.is_alive() || core.status().is_dying()),
+        "infantry on detached bridge middle must be destroyed"
+    );
+    assert!(
+        sim.substrate
+            .entities
+            .core_of(tank)
+            .is_none_or(|core| !core.is_alive() || core.status().is_dying()),
+        "tank on detached bridge middle must be destroyed"
+    );
+
+    // Sea vessels can now reach and route straight across through the opened gap.
+    assert!(
+        sim.map.zone_grid.as_ref().unwrap().can_reach(
+            MovementZone::Water,
+            (16, 19),
+            MovementLayer::Ground,
+            (16, 13),
+            MovementLayer::Ground,
+        ),
+        "collapsing the detached middle must connect south and north water zones"
+    );
+    let dest = sim
+        .cell_click_destination(owner, bsub, (16, 13), false, &rules)
+        .expect("naval click resolves");
+    assert_eq!(
+        dest,
+        Some((16, 13)),
+        "BSUB must be able to navigate straight across through the collapsed bridge gap"
+    );
+
+    // Ground traffic across the river is blocked while the bridge is collapsed.
+    assert!(
+        !sim.map.zone_grid.as_ref().unwrap().can_reach(
+            MovementZone::Normal,
+            (11, 16),
+            MovementLayer::Ground,
+            (21, 16),
+            MovementLayer::Ground,
+        ),
+        "collapsed bridge must disconnect west and east banks for ground traffic"
+    );
+
+    // Now repair the fully collapsed bridge via an Engineer at the west hut.
+    assert!(
+        crate::sim::world::bridge_orchestrator::bridge_hut_can_repair(&sim, (12, 14)),
+        "repair hut must recognize collapsed ordinary bridge as repairable"
+    );
+    let sub_in_gap = sim
+        .spawn_object("BSUB", "Americans", 16, 16, 0, &rules)
+        .expect("spawn BSUB inside open bridge gap");
+    let repair_eng = sim
+        .spawn_object("ENGINEER", "Americans", 12, 14, 0, &rules)
+        .expect("spawn repair engineer at west hut");
+    assert!(
+        repair_from_engineer(&mut sim, &rules, repair_eng, &mut effects)
+            .expect("engineer repairs collapsed ordinary bridge")
+    );
+
+    // Every span cell (x=13..=19, y=15..=17) is restored to Road/GROUND, and
+    // shore ramps return to healthy (92/94).
+    for x in 13..=19u16 {
+        for y in 15..=17u16 {
+            let overlay = sim.map.overlay_grid.as_ref().unwrap().cell(x, y).overlay_id;
+            assert!(
+                matches!(overlay, Some(74..=77)),
+                "repaired cell ({x},{y}) must carry healthy bridge overlay, got {overlay:?}"
+            );
+            let cell = sim
+                .map
+                .resolved_terrain
+                .as_ref()
+                .unwrap()
+                .cell(x, y)
+                .unwrap();
+            assert_eq!(
+                cell.land_type,
+                LandType::Road.as_index(),
+                "repaired cell ({x},{y}) must return to Road"
+            );
+            assert_eq!(
+                cell.zone_type,
+                zone_class::GROUND,
+                "repaired cell ({x},{y}) must return to GROUND zone class"
+            );
+        }
+    }
+    assert_eq!(
+        sim.map
+            .overlay_grid
+            .as_ref()
+            .unwrap()
+            .cell(12, 16)
+            .overlay_id,
+        Some(92)
+    );
+    assert_eq!(
+        sim.map
+            .overlay_grid
+            .as_ref()
+            .unwrap()
+            .cell(20, 16)
+            .overlay_id,
+        Some(94)
+    );
+    assert!(
+        !crate::sim::world::bridge_orchestrator::bridge_hut_can_repair(&sim, (12, 14)),
+        "repaired bridge must no longer report as needing repair"
+    );
+
+    // Any sea vessel sitting inside the gap when repaired is destroyed.
+    assert!(
+        sim.substrate
+            .entities
+            .core_of(sub_in_gap)
+            .is_none_or(|core| !core.is_alive() || core.status().is_dying()),
+        "naval unit inside the gap when bridge is repaired must be destroyed"
+    );
+
+    // Ground traffic can cross the repaired bridge again.
+    assert!(
+        sim.map.zone_grid.as_ref().unwrap().can_reach(
+            MovementZone::Normal,
+            (11, 16),
+            MovementLayer::Ground,
+            (21, 16),
+            MovementLayer::Ground,
+        ),
+        "repaired bridge must reconnect west and east banks for ground traffic"
+    );
+    let crossing_tank = sim
+        .spawn_object("MTNK", "Americans", 11, 16, 0, &rules)
+        .expect("spawn tank on west bank");
+    assert_eq!(
+        sim.cell_click_destination(owner, crossing_tank, (21, 16), false, &rules)
+            .expect("ground click resolves"),
+        Some((21, 16)),
+        "ground tank must route straight across the repaired bridge"
+    );
+
+    // Sea traffic is blocked again by the repaired bridge.
+    assert!(
+        !sim.map.zone_grid.as_ref().unwrap().can_reach(
+            MovementZone::Water,
+            (16, 19),
+            MovementLayer::Ground,
+            (16, 13),
+            MovementLayer::Ground,
+        ),
+        "repaired bridge must block water connectivity again"
+    );
+    let blocked_dest = sim
+        .cell_click_destination(owner, bsub, (16, 13), false, &rules)
+        .expect("naval click resolves");
+    assert!(
+        blocked_dest.is_none_or(|(_, ry)| ry >= 18),
+        "BSUB must not route across the repaired bridge, got {blocked_dest:?}"
+    );
+}
+
+#[cfg(tests_sim_world_a_b)]
+#[test]
+fn collapse_detached_bridges_no_keeps_retail_floating_middle_and_alters_config_hash() {
+    use crate::map::resolved_terrain::zone_class;
+    use crate::sim::pathfinding::passability::LandType;
+
+    let mut base_extra = String::from(
+        "[OverlayTypes]\n74=O74\n75=O75\n76=O76\n77=O77\n80=O80\n81=O81\n82=O82\n92=O92\n93=O93\n94=O94\n95=O95\n100=O100\n",
+    );
+    for id in [74, 75, 76, 77, 80, 81, 82, 92, 93, 94, 95] {
+        base_extra.push_str(&format!("[O{id}]\nLand=Road\nNoUseTileLandType=yes\n"));
+    }
+    base_extra.push_str("[O100]\nLand=Clear\nNoUseTileLandType=no\n");
+
+    let (_, default_rules, _) = fixture_with_rules(&base_extra);
+    assert!(default_rules.general.collapse_detached_bridges);
+
+    let strict_extra = format!("[General]\nCollapseDetachedBridges=no\n{base_extra}");
+    let (mut sim, rules, _) = fixture_with_rules(&strict_extra);
+    assert!(!rules.general.collapse_detached_bridges);
+    assert_ne!(
+        default_rules.simulation_config_hash(),
+        rules.simulation_config_hash(),
+        "CollapseDetachedBridges=no must change simulation_config_hash"
+    );
+
+    {
+        let terrain = sim.map.resolved_terrain.as_mut().unwrap();
+        crate::map::resolved_terrain::install_water_repair_test_catalog_with_rules(
+            terrain,
+            &rules.terrain_rules,
+        );
+        terrain.set_land_speed_rules_for_test(&rules.terrain_rules);
+        let road_costs = terrain.land_speed_costs(i32::from(LandType::Road.as_index()));
+        let grid = sim.map.overlay_grid.as_mut().unwrap();
+        for x in 12..=20u16 {
+            let overlay = match x {
+                12 => 92u8,
+                20 => 94u8,
+                _ => 74u8,
+            };
+            for y in 15..=17u16 {
+                grid.place_overlay(x, y, overlay, 0);
+                let cell = terrain.cell_mut_for_test(x, y).unwrap();
+                cell.final_tile_index = if (13..=19).contains(&x) { 1 } else { 0 };
+                cell.land_type = LandType::Road.as_index();
+                cell.speed_costs = road_costs;
+                cell.zone_type = zone_class::GROUND;
+                cell.ground_walk_blocked = false;
+            }
+        }
+    }
+    assert!(sim.rebuild_dynamic_navigation(&rules));
+
+    let mut effects = FrameEffects::default();
+    for x in [13, 19] {
+        assert!(
+            !BridgeDamageDrivers::new(&mut sim, &rules, effects.reborrow())
+                .publication()
+                .damage_ordinary((x, 16), Family::Low)
+                .unwrap()
+                .returned
+        );
+        assert!(
+            BridgeDamageDrivers::new(&mut sim, &rules, effects.reborrow())
+                .publication()
+                .damage_ordinary((x, 16), Family::Low)
+                .unwrap()
+                .returned
+        );
+    }
+
+    // Strict gamemd.exe parity: middle cells x=14..=18 stay standing.
+    for x in 14..=18u16 {
+        assert_ne!(
+            sim.map
+                .overlay_grid
+                .as_ref()
+                .unwrap()
+                .cell(x, 16)
+                .overlay_id,
+            Some(100),
+            "CollapseDetachedBridges=no must leave detached middle ({x},16) standing"
+        );
+    }
 }

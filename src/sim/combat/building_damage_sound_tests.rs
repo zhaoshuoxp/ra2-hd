@@ -211,16 +211,20 @@ fn replay_building_history(corpus: &Value, rules: &RuleSet, history: &Value, typ
         "ordinary source Unlimbo coordinate"
     );
     world.resolve_type_handles(rules);
-    let target = world.substrate.entities.get_mut(target_id).unwrap();
+    let (target, target_health) = world
+        .substrate
+        .entities
+        .get_mut_with_health(target_id)
+        .unwrap();
     assert_eq!(
-        target.health.current(),
+        target_health.current(),
         history["building_constructor"]["health"].as_i64().unwrap() as i32
     );
     assert_eq!(
         crate::sim::movement::ground_pose::position_world_coord(&target.position),
         location
     );
-    target.sample_building_health_for_power();
+    target.sample_building_health_for_power(*target_health);
     // Use the production MTNK/weapon readers rather than supplying an armor
     // kernel. The oracle declares the original stock AP receiver argument.
     assert_eq!(history["input"]["warhead"], "original stock AP");
@@ -229,11 +233,11 @@ fn replay_building_history(corpus: &Value, rules: &RuleSet, history: &Value, typ
         .unwrap();
     assert_eq!(weapon.warhead.as_deref(), Some("AP"));
     let warhead = world.interner.intern(weapon.warhead.as_deref().unwrap());
-    *world.main_rng =
+    world.main_rng =
         SimRng::from_native_state_hex_for_test(rng_boundary(history, &first["before"], "main"));
-    *world.scenario_rng =
+    world.scenario_rng =
         SimRng::from_native_state_hex_for_test(rng_boundary(history, &first["before"], "scenario"));
-    *world.mapgen_rng =
+    world.mapgen_rng =
         SimRng::from_native_state_hex_for_test(rng_boundary(history, &first["before"], "mapgen"));
 
     for row in steps {
@@ -241,9 +245,9 @@ fn replay_building_history(corpus: &Value, rules: &RuleSet, history: &Value, typ
         world
             .session
             .set_binary_frame_for_test(row["before"]["frame"].as_u64().unwrap() as u32);
-        let target = world.entities().get(target_id).unwrap();
+        let (target, target_core) = world.entities().get_with_core(target_id).unwrap();
         assert_eq!(
-            target.health.current(),
+            target_core.health().current(),
             row["before"]["building"]["health"].as_i64().unwrap() as i32,
             "{label}: naturally retained health"
         );
@@ -298,8 +302,8 @@ fn replay_building_history(corpus: &Value, rules: &RuleSet, history: &Value, typ
         // Snapshot the existing health owner only to observe its return value.
         // The actual world transaction below owns the live entity and effects.
         let mut local_world = Simulation::new();
-        *local_world.substrate.entities = (*world.substrate.entities).clone();
-        *local_world.interner = (*world.interner).clone();
+        local_world.substrate.entities = world.substrate.entities.clone();
+        local_world.interner = world.interner.clone();
         *local_world.house_alliances_mut_for_test() = world.house_alliances.as_map().clone();
         local_world
             .session
@@ -356,9 +360,9 @@ fn replay_building_history(corpus: &Value, rules: &RuleSet, history: &Value, typ
             expected_draws,
             "{label}: receiver raw RNG order"
         );
-        let target = world.entities().get(target_id).unwrap();
+        let (target, target_core) = world.entities().get_with_core(target_id).unwrap();
         assert_eq!(
-            target.health.current(),
+            target_core.health().current(),
             row["after_receiver"]["building"]["health"]
                 .as_i64()
                 .unwrap() as i32,
@@ -445,8 +449,12 @@ fn replay_building_history(corpus: &Value, rules: &RuleSet, history: &Value, typ
             target_id,
             rules,
         );
-        let target = world.substrate.entities.get_mut(target_id).unwrap();
-        target.sample_building_health_for_power();
+        let (target, target_health) = world
+            .substrate
+            .entities
+            .get_mut_with_health(target_id)
+            .unwrap();
+        target.sample_building_health_for_power(*target_health);
         assert_eq!(
             target.building_power_health_sample().unwrap(),
             row["after_sample"]["building"]["sampled_health"]

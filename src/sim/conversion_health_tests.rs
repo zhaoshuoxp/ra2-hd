@@ -64,12 +64,12 @@ fn original_conversion_health_corpus() {
             .unwrap();
         damage(&mut sim, source, value("current"));
         let captured = super::ConversionHealth::capture(
-            sim.substrate.entities.get(source).unwrap(),
+            sim.substrate.entities.health(source).unwrap(),
             rules.object("SRC").unwrap(),
             rules.object("DST").unwrap(),
             kind,
         );
-        captured.apply(sim.substrate.entities.get_mut(destination).unwrap());
+        captured.apply_in_store(&mut sim.substrate.entities, destination);
         assert_health(&sim, destination, value("actual"));
     }
 }
@@ -99,15 +99,23 @@ fn with_buildup(mut rules: RuleSet) -> RuleSet {
 }
 
 fn damage(sim: &mut Simulation, id: u64, actual: i32) {
-    let entity = sim.substrate.entities.get_mut(id).unwrap();
-    entity.health.set_for_test(actual);
-    entity.estimated_health = EstimatedHealth::from_raw(-73);
+    sim.substrate
+        .entities
+        .health_mut_for_test(id)
+        .unwrap()
+        .set_for_test(actual);
+    *sim.substrate
+        .entities
+        .estimated_health_mut_for_test(id)
+        .unwrap() = EstimatedHealth::from_raw(-73);
 }
 
 fn assert_health(sim: &Simulation, id: u64, actual: i32) {
-    let entity = sim.substrate.entities.get(id).unwrap();
-    assert_eq!(entity.health.current(), actual);
-    assert_eq!(entity.estimated_health.get(), actual);
+    assert_eq!(sim.substrate.entities.health(id).unwrap().current(), actual);
+    assert_eq!(
+        sim.substrate.entities.estimated_health(id).unwrap().get(),
+        actual
+    );
 }
 
 #[test]
@@ -126,11 +134,8 @@ fn building_conversion_reads_health_when_animation_finishes() {
         &mut crate::sim::world::FrameEffects::default()
     ));
     damage(&mut sim, source, 250);
-    sim.substrate
-        .entities
-        .get_mut(source)
-        .unwrap()
-        .finish_pack_up_for_test();
+    let (entity, mission) = sim.substrate.entities.get_mut_with_mission(source).unwrap();
+    entity.finish_pack_up_for_test(mission);
     sim.advance_tick(&[], Some(&rules), None, None, 22);
     assert!(sim.substrate.entities.get(source).is_none());
     let destination = sim
@@ -154,11 +159,12 @@ fn deploy(sim: &mut Simulation, rules: &RuleSet, source: u64, into: &str) -> u64
     ));
     sim.substrate
         .entities
-        .values()
-        .find(|entity| {
-            entity.lifecycle.object_alive() && sim.interner.resolve(entity.type_ref()) == into
+        .values_with_status()
+        .find(|(entity, status)| {
+            status.is_object_alive() && sim.interner.resolve(entity.type_ref()) == into
         })
         .unwrap()
+        .0
         .stable_id()
 }
 
@@ -168,9 +174,7 @@ fn deploy(sim: &mut Simulation, rules: &RuleSet, source: u64, into: &str) -> u64
 fn undeploy(sim: &mut Simulation, rules: &RuleSet, building: u64, into: &str) -> u64 {
     sim.substrate
         .entities
-        .get_mut(building)
-        .unwrap()
-        .finish_building_construction_for_test();
+        .finish_building_construction_for_test(building);
     assert!(sim.undeploy_building(
         building,
         false,
@@ -178,19 +182,21 @@ fn undeploy(sim: &mut Simulation, rules: &RuleSet, building: u64, into: &str) ->
         None,
         &mut crate::sim::world::FrameEffects::default()
     ));
-    sim.substrate
+    let (entity, mission) = sim
+        .substrate
         .entities
-        .get_mut(building)
-        .unwrap()
-        .finish_pack_up_for_test();
+        .get_mut_with_mission(building)
+        .unwrap();
+    entity.finish_pack_up_for_test(mission);
     sim.advance_tick(&[], Some(rules), None, None, 22);
     sim.substrate
         .entities
-        .values()
-        .find(|entity| {
-            entity.lifecycle.object_alive() && sim.interner.resolve(entity.type_ref()) == into
+        .values_with_status()
+        .find(|(entity, status)| {
+            status.is_object_alive() && sim.interner.resolve(entity.type_ref()) == into
         })
         .unwrap()
+        .0
         .stable_id()
 }
 
@@ -221,9 +227,8 @@ fn undeployed_unit_faces_the_building_types_deploy_facing() {
         assert_eq!(
             sim.substrate
                 .entities
-                .get(unit)
-                .unwrap()
-                .body_facing_byte(frame),
+                .body_facing_byte(unit, frame)
+                .unwrap(),
             expected
         );
     }
@@ -239,9 +244,8 @@ fn slave_conversions_reset_master_health_but_preserve_retained_slave_state() {
         .unwrap();
     let pool = |sim: &Simulation, master: u64| -> Vec<u64> {
         sim.substrate
-            .entities
+            .slave_managers
             .get(master)
-            .and_then(|entity| entity.slave_manager())
             .map(|manager| manager.slaves().collect())
             .unwrap_or_default()
     };
@@ -258,9 +262,15 @@ fn slave_conversions_reset_master_health_but_preserve_retained_slave_state() {
     assert_health(&sim, unit, 50);
     assert_eq!(pool(&sim, unit), slaves);
     for slave in slaves {
-        let child = sim.substrate.entities.get(slave).unwrap();
-        assert_eq!(child.health.current(), 100);
-        assert_eq!(child.estimated_health.get(), -73);
+        assert_eq!(sim.substrate.entities.health(slave).unwrap().current(), 100);
+        assert_eq!(
+            sim.substrate
+                .entities
+                .estimated_health(slave)
+                .unwrap()
+                .get(),
+            -73
+        );
     }
 }
 
@@ -309,10 +319,10 @@ fn mcv_building_slots_wait_for_completion_and_use_converted_health() {
         None,
         &mut crate::sim::world::FrameEffects::default()
     ));
-    let destination = sim.entities().get(destination_id).unwrap();
-    assert_eq!(destination.health.current(), 250);
+    let (destination, destination_hot) = sim.entities().get_with_hot(destination_id).unwrap();
+    assert_eq!(destination_hot.health().current(), 250);
     assert_eq!(destination.techno_ctor_random_word(), constructor_word);
-    assert!(destination.building_up());
+    assert!(destination.building_up(destination_hot.mission()));
     assert!(!destination.building_art.actually_placed());
     assert!(
         destination
@@ -328,8 +338,8 @@ fn mcv_building_slots_wait_for_completion_and_use_converted_health() {
     for _ in 0..31 {
         sim.advance_tick(&[], Some(&rules), None, None, 67);
     }
-    let destination = sim.entities().get(destination_id).unwrap();
-    assert!(!destination.building_up());
+    let (destination, destination_hot) = sim.entities().get_with_hot(destination_id).unwrap();
+    assert!(!destination.building_up(destination_hot.mission()));
     assert!(destination.building_art.actually_placed());
     let anim = sim
         .anim(destination.building_art.anim_slots()[18].unwrap())

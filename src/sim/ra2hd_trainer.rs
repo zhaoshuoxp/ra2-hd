@@ -31,9 +31,9 @@ pub const MAX_PROTECTED: usize = 4_096;
 const LOGIC_FRAMES_PER_SECOND: u32 = 15;
 
 /// Instant build covers buildings and defenses; units use fast production.
-pub(crate) const INSTANT_BUILD_KINDS: u8 = 0b11;
+pub const INSTANT_BUILD_KINDS: u8 = 0b11;
 /// Infantry, vehicles, ships and aircraft.
-pub(crate) const UNIT_FACTORY_KINDS: u8 = 0b11_1100;
+pub const UNIT_FACTORY_KINDS: u8 = 0b11_1100;
 
 /// The trainer's sustained switches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
@@ -113,7 +113,7 @@ impl TrainerSave {
 
 /// The fork's part of [`super::DebugToolsState`].
 #[derive(Debug, Clone, Default)]
-pub(crate) struct TrainerExtra {
+pub struct TrainerExtra {
     fast_units_seconds: u8,
     fast_recharge: bool,
     protected: BTreeSet<u64>,
@@ -124,7 +124,7 @@ pub(crate) struct TrainerExtra {
 
 impl TrainerExtra {
     /// What [`Simulation::clear_debug_tools`] keeps.
-    pub(crate) fn cleared(&self) -> Self {
+    pub fn cleared(&self) -> Self {
         Self {
             playback: self.playback,
             ..Self::default()
@@ -133,13 +133,13 @@ impl TrainerExtra {
 }
 
 /// The admission gate on top of VERA's offline one.
-pub(crate) fn admitted(context: DebugSessionContext, extra: &TrainerExtra) -> bool {
+pub fn admitted(context: DebugSessionContext, extra: &TrainerExtra) -> bool {
     context == DebugSessionContext::Offline
         || (context == DebugSessionContext::Replay && extra.playback)
 }
 
 /// The sustained switches for the app's display.
-pub(crate) fn trainer_settings(
+pub fn trainer_settings(
     debug_tools: &crate::sim::world::gated::DebugTools,
 ) -> TrainerSettings {
     TrainerSettings {
@@ -150,7 +150,7 @@ pub(crate) fn trainer_settings(
 }
 
 /// The save trailer's contents; empty for an untouched match.
-pub(crate) fn trainer_save(debug_tools: &crate::sim::world::gated::DebugTools) -> TrainerSave {
+pub fn trainer_save(debug_tools: &crate::sim::world::gated::DebugTools) -> TrainerSave {
     TrainerSave {
         settings: trainer_settings(debug_tools),
         protected: debug_tools.ra2hd.protected.iter().copied().collect(),
@@ -160,12 +160,12 @@ pub(crate) fn trainer_save(debug_tools: &crate::sim::world::gated::DebugTools) -
     }
 }
 
-pub(crate) fn protected_count(debug_tools: &crate::sim::world::gated::DebugTools) -> usize {
+pub fn protected_count(debug_tools: &crate::sim::world::gated::DebugTools) -> usize {
     debug_tools.ra2hd.protected.len()
 }
 
 /// Fast unit production's limit for `owner`, 0 when off.
-pub(crate) fn fast_units_for(
+pub fn fast_units_for(
     session: &crate::sim::scenario_session::ScenarioSession,
     debug_tools: &crate::sim::world::gated::DebugTools,
     houses: &crate::sim::houses::Houses,
@@ -178,8 +178,27 @@ pub(crate) fn fast_units_for(
     }
 }
 
+/// Whether the trainer's fast production keeps a unit the exit put off
+/// (TryLater) instead of the refund that follows.
+pub fn waits_for_exit(
+    session: &crate::sim::scenario_session::ScenarioSession,
+    debug_tools: &crate::sim::world::gated::DebugTools,
+    houses: &crate::sim::houses::Houses,
+    production: &mut crate::sim::production::ProductionState,
+    owner: InternedId,
+    category: crate::sim::production::ProductionCategory,
+    try_later: bool,
+) -> bool {
+    if !try_later || fast_units_for(session, debug_tools, houses, owner) == 0 {
+        return false;
+    }
+    production
+        .edit_factories()
+        .ra2hd_hold_for_exit(owner, category)
+}
+
 /// The frames a fast-produced unit may take at most.
-pub(crate) fn fast_unit_frames(seconds: u8) -> u32 {
+pub fn fast_unit_frames(seconds: u8) -> u32 {
     u32::from(seconds) * LOGIC_FRAMES_PER_SECOND
 }
 
@@ -187,7 +206,7 @@ pub(crate) fn fast_unit_frames(seconds: u8) -> u32 {
 /// campaign those of every other house the map puts in the player's
 /// control, whose units the player commands as their own (ALL02S: Tanya is
 /// the Germans', the rocketeers the Alliance's).
-pub(crate) fn commands_house(
+pub fn commands_house(
     session: &crate::sim::scenario_session::ScenarioSession,
     debug_tools: &crate::sim::world::gated::DebugTools,
     houses: &crate::sim::houses::Houses,
@@ -199,7 +218,7 @@ pub(crate) fn commands_house(
 
 /// The trainer's sustained switches as they act on `house`'s objects:
 /// invincibility on what it owns, the damage boost on what it fires.
-pub(crate) fn flags_for_house(
+pub fn flags_for_house(
     session: &crate::sim::scenario_session::ScenarioSession,
     debug_tools: &crate::sim::world::gated::DebugTools,
     houses: &crate::sim::houses::Houses,
@@ -220,7 +239,7 @@ pub(crate) fn flags_for_house(
 /// strip would drop them anyway, but first the hundreds of them would fill
 /// the building strip's 75 records and keep Yuri's buildings, last in the
 /// type list, off it.
-pub(crate) fn tech_all_reaches(
+pub fn tech_all_reaches(
     rules: &RuleSet,
     obj: &crate::rules::object_type::ObjectType,
     ownable: u32,
@@ -242,7 +261,7 @@ pub(crate) fn tech_all_reaches(
 /// `Naval=`). An Allied barracks then trains Yuri infantry, as the Electron
 /// trainer did, while a type no side's factory builds (a civilian building)
 /// stays off the strip. Only asked while the switch is on.
-pub(crate) fn tech_all_factory_mask(
+pub fn tech_all_factory_mask(
     rules: &RuleSet,
     factory: &crate::rules::object_type::ObjectType,
 ) -> u32 {
@@ -257,7 +276,7 @@ pub(crate) fn tech_all_factory_mask(
 
 /// Whether a positive hit on `target` is dropped: it is one of the
 /// trainer's protected objects.
-pub(crate) fn protected_target(
+pub fn protected_target(
     session: &crate::sim::scenario_session::ScenarioSession,
     debug_tools: &crate::sim::world::gated::DebugTools,
     houses: &crate::sim::houses::Houses,
@@ -272,7 +291,7 @@ pub(crate) fn protected_target(
 /// Whether a crush of `victim` is skipped: crushing kills outright, outside
 /// the damage filter, so invincibility and per-object protection are checked
 /// here too.
-pub(crate) fn spared_from_crush(
+pub fn spared_from_crush(
     session: &crate::sim::scenario_session::ScenarioSession,
     debug_tools: &crate::sim::world::gated::DebugTools,
     houses: &crate::sim::houses::Houses,
@@ -286,6 +305,15 @@ impl Simulation {
     /// The trainer's admission context.
     pub fn ra2hd_trainer_context(&self) -> DebugSessionContext {
         self.debug_tools.context
+    }
+
+    /// Whether the trainer holds anything a dropped context would lose: a
+    /// running switch, protection, or work queued for the next frame.
+    pub fn ra2hd_trainer_engaged(&self) -> bool {
+        trainer_settings(&self.debug_tools) != TrainerSettings::default()
+            || !self.debug_tools.ra2hd.protected.is_empty()
+            || !self.debug_tools.ra2hd.captures.is_empty()
+            || self.debug_tools.pending != 0
     }
 
     /// The sustained switches, for the bar's toggles.
@@ -316,15 +344,16 @@ impl Simulation {
             credits: self.houses.get(&owner)?.economy().credits(),
             ..TrainerProbe::default()
         };
-        for entity in self.substrate.entities.values() {
-            if entity.owner() != owner
-                || !entity.lifecycle.object_alive()
-                || entity.death.is_dying()
-            {
+        for (id, entity, status) in self.substrate.entities.iter_with_status() {
+            if entity.owner() != owner || !status.is_object_alive() || status.is_dying() {
                 continue;
             }
             probe.objects += 1;
-            probe.health += i64::from(entity.health.current());
+            probe.health += self
+                .substrate
+                .entities
+                .health(id)
+                .map_or(0, |health| i64::from(health.current()));
             if entity.veterancy.rank_kind() == crate::sim::combat::veterancy::VeterancyRank::Elite {
                 probe.elite += 1;
             }
@@ -588,24 +617,26 @@ impl Simulation {
     /// A living object of `owner`'s or of another house the player
     /// commands (see [`commands_house`]).
     fn commanded_live(&self, owner: InternedId, id: u64) -> bool {
-        self.substrate.entities.get(id).is_some_and(|entity| {
+        let entities = &self.substrate.entities;
+        entities.get_with_status(id).is_some_and(|(entity, status)| {
             (entity.owner() == owner
                 || Self::is_human_player(&self.session, &self.houses, entity.owner()))
-                && entity.lifecycle.object_alive()
-                && !entity.death.is_dying()
-                && entity.health.current() > 0
+                && status.is_object_alive()
+                && !status.is_dying()
+                && entities.health(id).is_some_and(|health| health.current() > 0)
         })
     }
 
     /// An enemy or neutral object: alive, not the local player's, and not
     /// another human's.
     fn capturable(&self, owner: InternedId, id: u64, rules: &RuleSet) -> bool {
-        self.substrate.entities.get(id).is_some_and(|entity| {
+        let entities = &self.substrate.entities;
+        entities.get_with_status(id).is_some_and(|(entity, status)| {
             let house = entity.owner();
             house != owner
-                && entity.lifecycle.object_alive()
-                && !entity.death.is_dying()
-                && entity.health.current() > 0
+                && status.is_object_alive()
+                && !status.is_dying()
+                && entities.health(id).is_some_and(|health| health.current() > 0)
                 && self
                     .houses
                     .get(&house)
@@ -642,12 +673,17 @@ impl Simulation {
             else {
                 continue;
             };
-            if strength <= entity.health.current() {
+            let structure = entity.category() == crate::map::entities::EntityCategory::Structure;
+            if self
+                .substrate
+                .entities
+                .health(id)
+                .is_none_or(|health| strength <= health.current())
+            {
                 continue;
             }
-            let structure = entity.category() == crate::map::entities::EntityCategory::Structure;
-            if let Some(entity) = self.substrate.entities.get_mut(id) {
-                entity.health.set(strength);
+            if let Some(health) = self.substrate.entities.health_mut(id) {
+                health.set(strength);
                 healed_structure |= structure;
             }
         }
@@ -659,7 +695,7 @@ impl Simulation {
     /// At the master-frame boundary, before VERA's [`Self::apply_debug_tools`]:
     /// queue fast recharge, drop protection that no longer applies, and take
     /// the queued captures through the owner-change path.
-    pub(crate) fn apply_ra2hd_trainer_at_frame(
+    pub fn apply_ra2hd_trainer_at_frame(
         &mut self,
         rules: &RuleSet,
         registry: Option<&crate::rules::overlay_types::OverlayTypeRegistry>,
@@ -689,9 +725,9 @@ impl Simulation {
                 .iter()
                 .copied()
                 .filter(|&id| {
-                    entities.get(id).is_some_and(|entity| {
+                    entities.get_with_status(id).is_some_and(|(entity, status)| {
                         commands_house(session, debug_tools, houses, entity.owner())
-                            && !entity.death.is_dying()
+                            && !status.is_dying()
                     })
                 })
                 .collect();
@@ -774,7 +810,7 @@ mod tests {
         for (id, house) in [(1, owner), (2, owner), (3, enemy)] {
             sim.substrate
                 .entities
-                .insert(GameEntity::new_at_frame_zero_for_test(
+                .insert_pair(GameEntity::new_at_frame_zero_for_test(
                     id,
                     1,
                     1,
@@ -830,9 +866,9 @@ mod tests {
             &rules,
         )
         .unwrap();
-        assert_eq!(sim.entities().get(1).unwrap().health.current(), 100);
-        assert_eq!(sim.entities().get(2).unwrap().health.current(), 10);
-        assert_eq!(sim.entities().get(3).unwrap().health.current(), 10);
+        assert_eq!(sim.entities().health(1).unwrap().current(), 100);
+        assert_eq!(sim.entities().health(2).unwrap().current(), 10);
+        assert_eq!(sim.entities().health(3).unwrap().current(), 10);
         sim.apply_ra2hd_trainer(
             &TrainerCommand::Protect {
                 targets: vec![1, 2, 3],
@@ -908,8 +944,8 @@ mod tests {
             &rules,
         )
         .unwrap();
-        assert_eq!(sim.entities().get(2).unwrap().health.current(), 100);
-        assert_eq!(sim.entities().get(3).unwrap().health.current(), 10);
+        assert_eq!(sim.entities().health(2).unwrap().current(), 100);
+        assert_eq!(sim.entities().health(3).unwrap().current(), 10);
         sim.apply_ra2hd_trainer(
             &TrainerCommand::Protect {
                 targets: vec![2, 3],
@@ -1053,7 +1089,7 @@ mod tests {
             let ty = sim.interner.intern(name);
             sim.substrate
                 .entities
-                .insert(GameEntity::new_at_frame_zero_for_test(
+                .insert_pair(GameEntity::new_at_frame_zero_for_test(
                     id,
                     1,
                     1,

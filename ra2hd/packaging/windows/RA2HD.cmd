@@ -4,7 +4,9 @@ rem finds or asks for the game folder and makes RA2HD-Play (windows\playable.ps1
 rem every run then starts the game from there.
 setlocal
 set "here=%~dp0"
-if not exist "%here%RA2HD-Play\config.toml" (
+rem Since VERA20K v0.5.0 the play folder's VERA.INI holds the game folder too
+rem (a folder from RA2 HD 1.0.0 also has config.toml, which the game imports once).
+if not exist "%here%RA2HD-Play\VERA.INI" (
   powershell -NoProfile -ExecutionPolicy Bypass -File "%here%windows\playable.ps1"
   if errorlevel 1 (
     echo.

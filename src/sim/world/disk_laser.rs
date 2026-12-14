@@ -221,8 +221,10 @@ pub(crate) fn fire_disk_laser(
         cells.as_ref(),
     )
     .expect("retained Disk target");
-    let source_coord =
-        object_get_coords(entities.get(source).expect("retained Disk source"), terrain);
+    let (source_entity, source_status) = entities
+        .get_with_status(source)
+        .expect("retained Disk source");
+    let source_coord = object_get_coords(source_entity, source_status.on_bridge(), terrain);
     let facing = crate::util::direction_tables::facing16_between(
         [source_coord.x, source_coord.y],
         [target_coord.x, target_coord.y],
@@ -302,12 +304,16 @@ impl Simulation {
             let weapon = rules
                 .weapon(self.interner.resolve(weapon_id))
                 .expect("retained Disk weapon");
-            let source = self
+            let (source, source_status) = self
                 .substrate
                 .entities
-                .get(source_id)
+                .get_with_status(source_id)
                 .expect("live Disk source before Detach");
-            let mut from = object_get_coords(source, self.map.resolved_terrain.as_ref());
+            let mut from = object_get_coords(
+                source,
+                source_status.on_bridge(),
+                self.map.resolved_terrain.as_ref(),
+            );
             let cells = self
                 .map
                 .resolved_terrain
@@ -323,6 +329,7 @@ impl Simulation {
             .expect("live Disk target before Detach");
             if crate::sim::movement::air_movement::is_high_flying(
                 source,
+                source_status,
                 self.map.resolved_terrain.as_ref(),
                 Some((rules, &self.interner)),
             ) {
@@ -350,6 +357,11 @@ impl Simulation {
                 .interner
                 .object_type(source.type_ref(), rules)
                 .expect("Disk source type");
+            let source_hot = self
+                .substrate
+                .entities
+                .hot_of(source.stable_id())
+                .unwrap_or_default();
             let muzzle = fire_coordinate(
                 &self.substrate.entities,
                 &self.interner,
@@ -357,7 +369,11 @@ impl Simulation {
                 self.map.resolved_terrain.as_ref(),
                 self.session.binary_frame(),
                 rules,
-                &FireSource::of_entity(source),
+                &FireSource::of_entity(
+                    source,
+                    source_hot.body_facing(),
+                    source_hot.attack_target().target(),
+                ),
                 obj,
                 0,
                 source.seldom.weapon_burst.index(),
@@ -391,13 +407,13 @@ impl Simulation {
                     self.map.resolved_terrain.as_ref(),
                     &self.map.shared_cell_dummy,
                     rules,
-                    target.projectile_target(
+                    crate::sim::combat::target_projectile_target(target,
                         &self.terrain_objects,
                         self.map.resolved_terrain.as_ref(),
                     ),
                 )
                 .expect("Disk effect target");
-                construct(
+                let birth = construct(
                     &self.session,
                     &mut self.lifecycle_outputs,
                     first,
@@ -407,6 +423,30 @@ impl Simulation {
                     color,
                     NativeF32Bits::POSITIVE_ZERO,
                 );
+                // Phobos hook 0x4A7696 tracks the activated main beam against
+                // the disk's owner and target; the rotating segment beams are
+                // not tracked. `Source == Target` is the native early return.
+                if first != impact
+                    && let Some(source) = shot.source
+                {
+                    birth.follow = crate::sim::combat::laser::follow_for_entity(
+                        &self.substrate.entities,
+                        &self.interner,
+                        &self.terrain_objects,
+                        &self.session,
+                        self.map.resolved_terrain.as_ref(),
+                        rules,
+                        source,
+                        crate::sim::combat::target_projectile_target(target,
+                            &self.terrain_objects,
+                            self.map.resolved_terrain.as_ref(),
+                        ),
+                        0,
+                        weapon,
+                        first,
+                        false,
+                    );
+                }
                 let warhead_name = weapon.warhead.as_deref().expect("Disk damage warhead");
                 let warhead = rules.weapon_warhead(weapon).expect("Disk damage warhead");
                 let warhead_id = self.interner.intern(warhead_name);
@@ -591,7 +631,7 @@ pub(crate) fn validate_disk_lasers_after_restore(
     if disk_lasers.shots.is_empty() {
         return Ok(());
     }
-    let logic_ids: BTreeSet<_> = logic.as_slice().iter().copied().collect();
+    let logic_ids: BTreeSet<_> = logic.iter().collect();
     for (&id, shot) in &disk_lasers.shots {
         if logic_ids.contains(&id) || display.layer_of(id).is_some() {
             return Err((id, "DiskLaser registered in Logic or Display"));

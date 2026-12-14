@@ -29,7 +29,7 @@ use crate::render::batch::{BatchRenderer, BatchTexture, SpriteInstance};
 use crate::render::gpu::GpuContext;
 
 /// The banner's size in the battlefield's pixels (RA2 HD's logical size).
-pub(crate) const LOGICAL: [f32; 2] = [436.0, 112.0];
+pub const LOGICAL: [f32; 2] = [436.0, 112.0];
 
 /// Texels per logical pixel: RA2 HD's 2x pictures, sampled linearly.
 const DENSITY: f32 = 2.0;
@@ -50,7 +50,7 @@ const SHADOW: [u8; 3] = [0x48, 0x44, 0x38];
 
 /// The two banners, lettered for the texts they were made with.
 #[derive(Default)]
-pub(crate) struct ResultBanner {
+pub struct ResultBanner {
     texts: Option<[String; 2]>,
     victory: Option<BatchTexture>,
     defeat: Option<BatchTexture>,
@@ -59,7 +59,7 @@ pub(crate) struct ResultBanner {
 impl ResultBanner {
     /// Letter the banners for `victory` and `defeat` when the HD interface is
     /// on and they were made for other texts; drop them when it is off.
-    pub(crate) fn prepare(
+    pub fn prepare(
         &mut self,
         gpu: &GpuContext,
         batch: &BatchRenderer,
@@ -103,7 +103,7 @@ impl ResultBanner {
     }
 
     /// The banner for the result, when it was made.
-    pub(crate) fn texture(&self, victory: bool) -> Option<&BatchTexture> {
+    pub fn texture(&self, victory: bool) -> Option<&BatchTexture> {
         if victory {
             self.victory.as_ref()
         } else {
@@ -113,7 +113,7 @@ impl ResultBanner {
 
     /// The banner centred in a `view` of the battlefield's pixels, at most
     /// 95 % of its width as RA2 HD's; with the lane `camera`.
-    pub(crate) fn quad(
+    pub fn quad(
         &self,
         victory: bool,
         view: [i32; 2],
@@ -149,7 +149,7 @@ pub(super) fn is_han(text: &str) -> bool {
 }
 
 /// The face `text` is lettered in: its bytes and its index in a collection.
-pub(crate) fn face_for(text: &str) -> Option<(std::borrow::Cow<'static, [u8]>, usize)> {
+pub fn face_for(text: &str) -> Option<(std::borrow::Cow<'static, [u8]>, usize)> {
     use std::borrow::Cow;
     if !is_han(text) {
         return Some((
@@ -171,7 +171,7 @@ pub(crate) fn face_for(text: &str) -> Option<(std::borrow::Cow<'static, [u8]>, u
 /// The lettering's coverage on a `w` x `h` canvas: `text` at `size` px,
 /// centred on `centre`, its baseline at `baseline`, each glyph widened by
 /// `embolden` px; with the text box's top and bottom (the gradient's span).
-pub(crate) fn coverage(
+pub fn coverage(
     font: swash::FontRef<'_>,
     text: &str,
     [w, h]: [u32; 2],
@@ -255,7 +255,7 @@ fn blur(mask: &mut [f32], w: usize, h: usize, sigma: f32) {
 }
 
 /// `colour` at `alpha` over the straight-alpha pixel `dst`.
-pub(crate) fn over(dst: &mut [u8], colour: [u8; 3], alpha: f32) {
+pub fn over(dst: &mut [u8], colour: [u8; 3], alpha: f32) {
     if alpha <= 0.0 {
         return;
     }
@@ -317,7 +317,7 @@ fn compose(mut rgba: Vec<u8>, w: u32, h: u32, text: &str, victory: bool) -> Vec<
     rgba
 }
 
-#[cfg(test)]
+#[cfg(all(test, tests_render_a_r))]
 mod ra2hd_result_banner_tests {
     use super::*;
 

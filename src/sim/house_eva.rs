@@ -226,7 +226,7 @@ mod tests {
     }
 
     fn set_health(entities: &mut EntityStore, id: u64, health: i32) {
-        entities.get_mut(id).unwrap().health.set_for_test(health);
+        entities.health_mut_for_test(id).unwrap().set_for_test(health);
     }
 
     fn sim_with_house(credits: i32, human: bool) -> (Simulation, InternedId) {
@@ -263,7 +263,7 @@ mod tests {
             for line in house_lines(&mut sim.sound_events) {
                 lines.push((frame, line));
             }
-            let session = &mut *sim.session;
+            let session = &mut sim.session;
             session.set_binary_frame_for_test(session.binary_frame() + 1);
         }
         lines

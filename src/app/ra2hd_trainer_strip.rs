@@ -13,7 +13,7 @@ use crate::ui::sidebar::cameo_order::{Cameo, CameoId};
 
 /// `cameos` without the object cameos `atlas` has no picture for, while
 /// All Technology is on; otherwise `cameos` as they are.
-pub(crate) fn without_iconless(
+pub fn without_iconless(
     cameos: Arc<Vec<Cameo>>,
     sim: &Simulation,
     atlas: Option<&SidebarCameoAtlas>,
@@ -22,7 +22,7 @@ pub(crate) fn without_iconless(
         return cameos;
     };
     let iconless = |cameo: &Cameo| match cameo.id {
-        CameoId::Object(id) => atlas.ra2hd_iconless(sim.interner().resolve(id)),
+        CameoId::Object(build) => atlas.ra2hd_iconless(sim.interner().resolve(build.id)),
         CameoId::SuperWeapon(_) => false,
     };
     if !cameos.iter().any(iconless) {

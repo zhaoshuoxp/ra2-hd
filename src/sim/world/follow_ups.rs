@@ -24,7 +24,6 @@ use crate::sim::entity_store::EntityStore;
 use crate::sim::movement::DestinationTiming;
 use crate::sim::movement::locomotor::LocomotorState;
 use crate::sim::slave_manager::reset_live_slaves;
-use crate::sim::team_script_vm::team_remove_member;
 use crate::sim::world::fly_process::fly_flight_step_tail;
 use crate::sim::world::lifecycle::begin_particle_system_retirement;
 use crate::sim::world::lifecycle::finish_particle_system_retirement;
@@ -77,8 +76,8 @@ impl DiscoveryFollowUp {
         match self {
             Self::TagEvent { id, .. } => entities.contains(id),
             Self::GrandOpening { id, .. } => entities
-                .get(id)
-                .is_some_and(|entity| entity.is_object_alive() && !entity.in_limbo()),
+                .status(id)
+                .is_some_and(|status| status.is_object_alive() && !status.in_limbo()),
         }
     }
 }
@@ -87,7 +86,7 @@ impl DiscoveryFollowUp {
 /// in the order they were left. Never saved, compared or hashed: the world
 /// applies them in the frame that left them.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct DiscoveryFollowUps(Vec<DiscoveryFollowUp>);
+pub struct DiscoveryFollowUps(Vec<DiscoveryFollowUp>);
 
 impl DiscoveryFollowUps {
     /// Leave `follow_up` for the world.
@@ -144,7 +143,7 @@ impl Simulation {
     /// applying one leaves applies right after it and before the next, as
     /// gamemd nests it in that one's call; there it runs mid-call, here after
     /// the call (sim-scale deviation).
-    pub(crate) fn apply_world_follow_ups(
+    pub fn apply_world_follow_ups(
         &mut self,
         rules: &RuleSet,
         frame_effects: &mut FrameEffects<'_>,
@@ -486,7 +485,7 @@ pub(crate) enum CallFollowUp {
     /// trainee turns elite first (`promote`).
     HospitalExit { building: u64, promote: bool },
     /// `TeamClass::Remove_Member` (`0x006EA870`, idle entry allowed,
-    /// [`crate::sim::team_script_vm::team_remove_member`]) of `id` from `team` that its
+    /// [`Simulation::team_remove_member`]) of `id` from `team` that its
     /// callee made as its last act: Drop_Payload's landed passenger
     /// (`0x00415DF6..0x00415EAA`).
     TeamRemove { team: u64, id: u64 },
@@ -635,8 +634,39 @@ pub(crate) enum CallFollowUp {
         bullet: crate::sim::combat::FiredBullet,
     },
     /// `ParasiteClass::ExitUnit` ([`Simulation::parasite_exit_unit`]) a
-    /// forced release made on `owner`'s parasite as its last act.
+    /// forced release made on `owner`'s parasite as its last act, or before
+    /// the notes after it: Phobos AutoDeath's limbo arm
+    /// ([`crate::sim::auto_death`]) and PassengerDeletion's parasite
+    /// ([`crate::sim::passenger_deletion`]).
     ParasiteExit { owner: u64 },
+    /// `AnimExt::CreateRandomAnim`'s construction half
+    /// ([`Simulation::spawn_owned_anim`]) of the anim type its callee
+    /// already drew, owned by `owner_house` (and `owner_object`, if any) and
+    /// invoked by `invoker`, before the notes after it: Phobos AutoDeath's
+    /// Vanish arm and PassengerDeletion. An anim is made whoever lives.
+    SpawnOwnedAnim {
+        type_name: InternedId,
+        coord: crate::sim::anim_class::AnimWorldCoord,
+        owner_house: InternedId,
+        owner_object: Option<u64>,
+        invoker: Option<u64>,
+    },
+    /// `BuildingClass::UnloadBunker @ 0x004593A0`'s sell/death release of
+    /// `building`'s occupant
+    /// ([`crate::sim::docking::bunker_link::release_sell_destroy`]), before
+    /// the notes after it: Phobos AutoDeath's Vanish arm.
+    BunkerRelease { building: u64 },
+    /// `transport`'s gunner hand-off after a rider left for good
+    /// ([`crate::sim::passenger::hand_gunner_to_cargo_tail`]): `RemoveGunner`
+    /// (`UnitClass` vt+0x4D8) of `removed`, then the cargo's last passenger's
+    /// `ReceiveGunner` (vt+0x4D4). Phobos AutoDeath's limbo arm leaves it
+    /// after the rider's UnInit, PassengerDeletion before its kill. Phobos
+    /// makes both calls whoever lives, and their guards read the transport's
+    /// `Gunner=` as the note applies.
+    GunnerHandOff {
+        transport: u64,
+        removed: Option<u64>,
+    },
     /// Orders reset to Guard (vt+0x3D0, [`Simulation::reset_orders_to_guard`])
     /// its callee made on `id` as its last act: a capture's captive, a slave
     /// manager's slaves ([`reset_live_slaves`]), an open-topped rider before
@@ -917,6 +947,26 @@ pub(crate) enum Teardown {
     /// call passed the frame's effects (a particle's or a smudge's retirement
     /// passes none).
     UnInit { id: u64, effects: bool },
+    /// `RecordKill` (vtable `+0xE0`, or `+0xE4` for a House `source`,
+    /// [`Simulation::record_the_kill`]) of `id`, then its UnInit with the
+    /// frame's effects: Phobos AutoDeath's Vanish and limbo arms and
+    /// PassengerDeletion's deleted passenger. Their callers make both
+    /// whoever lives: the limbo arm's own parasite exit may already have
+    /// UnInit the object (`ParasiteClass::ExitUnit @ 0x0062A4A0`'s suppressed
+    /// arm), and the kill is still recorded.
+    RecordKillAndUnInit {
+        id: u64,
+        source: crate::sim::combat::KillSource,
+    },
+    /// Phobos AutoDeath's Vanish arm's `Stun` of `id` (Foot `0x004D5660`,
+    /// Techno vt+0x3A0, [`Simulation::stun`]) after its passengers' kills.
+    /// Phobos makes the arm's Stun, Limbo, RegisterKill and UnInit whoever
+    /// lives, though a passenger's death (its Tag, or a module's FatalDamage
+    /// event) can kill the object first.
+    Stun { id: u64 },
+    /// The same arm's `Limbo` of `id` after its Stun
+    /// ([`Simulation::techno_limbo_with_context`]).
+    Limbo { id: u64 },
     /// The scalar destructor of a never-Fired Bullet (`Release 0x0046AFF0`
     /// to `0x0046B5C0`, [`Simulation::finalize_and_remove_common`]).
     DestroyBullet { id: u64 },
@@ -943,11 +993,15 @@ pub(crate) enum Teardown {
 impl Teardown {
     /// What the dead rule weighs ([`CallFollowUp::acted_on`]): an UnInit or a
     /// Fly object's retreat acts on its object; the destruction of a Bullet
-    /// or a particle system keeps its books whoever lives.
+    /// or a particle system, a recorded kill with its UnInit, and the Vanish
+    /// arm's Stun and Limbo before it keep their books whoever lives.
     fn acted_on(self) -> Option<(u64, Option<u64>)> {
         match self {
             Self::UnInit { id, .. } | Self::FlyRetreat { id } => Some((id, None)),
-            Self::DestroyBullet { .. }
+            Self::RecordKillAndUnInit { .. }
+            | Self::Stun { .. }
+            | Self::Limbo { .. }
+            | Self::DestroyBullet { .. }
             | Self::RetireParticleSystem { .. }
             | Self::DeleteParticleSystem { .. }
             | Self::Retire { .. } => None,
@@ -1018,7 +1072,7 @@ impl SelfDestructTail {
 /// holding the world applies them when the call into a chain that leaves
 /// them returns, before it goes on.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct CallFollowUps {
+pub struct CallFollowUps {
     notes: Vec<CallFollowUp>,
     /// The emptied buffer of the last drain, for the next to fill.
     applying: VecDeque<(CallFollowUp, LeftAlive)>,
@@ -1058,19 +1112,17 @@ impl LeftAlive {
     }
 }
 
-/// IsAlive as the per-object AI reads it ([`crate::sim::game_entity::GameEntity::is_ai_alive`]).
+/// IsAlive as the per-object AI reads it ([`EntityStore::is_ai_alive`]).
 fn lives(entities: &EntityStore, id: u64) -> bool {
-    entities
-        .get(id)
-        .is_some_and(crate::sim::game_entity::GameEntity::is_ai_alive)
+    entities.is_ai_alive(id)
 }
 
 impl CallFollowUp {
     /// What the dead rule weighs: the object a note acts for or on, and the
     /// object it targets. `None` for a note that keeps books whoever lives
     /// (damage, light, a Tag, a refund, tech, a raid's end, a team's
-    /// removals and factory books) and for a bullet already fired or
-    /// detonating; a Limbo,
+    /// removals and factory books), for a gunner hand-off, which Phobos makes
+    /// whoever lives, and for a bullet already fired or detonating; a Limbo,
     /// owner change or team join acts on its object, and a [`Teardown`] as
     /// its own rule says.
     fn acted_on(&self) -> Option<(u64, Option<u64>)> {
@@ -1098,6 +1150,7 @@ impl CallFollowUp {
             | Self::TeslaCharge { id }
             | Self::WaypointStop { id }
             | Self::ParasiteExit { owner: id }
+            | Self::BunkerRelease { building: id }
             | Self::GuardOrders { id }
             | Self::OpenToppedLogic { id }
             | Self::BuildingStuff { id, .. }
@@ -1127,6 +1180,7 @@ impl CallFollowUp {
             Self::Damage(_)
             | Self::Light(_)
             | Self::Tag(_)
+            | Self::GunnerHandOff { .. }
             | Self::HijackerRefund { .. }
             | Self::TechRecheck { .. }
             | Self::RaidOver { .. }
@@ -1162,6 +1216,7 @@ impl CallFollowUp {
             | Self::LogicDetonation { .. }
             | Self::SendPlanes { .. }
             | Self::KillPassengers { .. }
+            | Self::SpawnOwnedAnim { .. }
             | Self::RubbleSwitch { .. }
             | Self::DetachAllExpired { .. }
             | Self::OwnedSupers { .. }
@@ -1172,6 +1227,29 @@ impl CallFollowUp {
 }
 
 impl CallFollowUps {
+    /// Leave a [`CallFollowUp::TeamAdd`] note: `id` joins `team` when the
+    /// notes apply.
+    pub fn team_add(&mut self, team: u64, id: u64) {
+        self.push(CallFollowUp::TeamAdd { team, id });
+    }
+
+    /// Leave a [`CallFollowUp::TeamJoin`] note: `id` joins `team` for the
+    /// TaskForce entry `slot` when the notes apply.
+    pub fn team_join(&mut self, team: u64, id: u64, constrained: bool, slot: usize) {
+        self.push(CallFollowUp::TeamJoin {
+            team,
+            id,
+            constrained,
+            slot,
+        });
+    }
+
+    /// Leave a [`CallFollowUp::DestroyTeam`] note: `team` is deleted when the
+    /// notes apply.
+    pub fn destroy_team(&mut self, team: u64) {
+        self.push(CallFollowUp::DestroyTeam { team });
+    }
+
     /// Leave `follow_up` for the world.
     pub(crate) fn push(&mut self, follow_up: CallFollowUp) {
         self.notes.push(follow_up);
@@ -1253,7 +1331,7 @@ impl CallFollowUps {
 
     /// How many wait: compared around a call, whether it left any.
     #[inline]
-    pub(crate) fn len(&self) -> usize {
+    pub fn len(&self) -> usize {
         self.notes.len()
     }
 
@@ -1314,7 +1392,7 @@ impl Simulation {
     /// that one's call. A note whose unit or target an earlier note killed
     /// is skipped (the dead rule).
     #[inline]
-    pub(crate) fn apply_call_follow_ups(
+    pub fn apply_call_follow_ups(
         &mut self,
         rules: &RuleSet,
         frame_effects: &mut FrameEffects<'_>,
@@ -1401,7 +1479,9 @@ impl Simulation {
                     if let Some(entity) = self.substrate.entities.get_mut(id) {
                         let note = entity.note_names();
                         entity.navigation.store_nav_com(None, note);
-                        timing.accept(entity);
+                        crate::sim::movement::movement_commands::accept_destination_timing(
+                            timing, entity,
+                        );
                     }
                 }
                 CallFollowUp::PowerOffTail { id } => {
@@ -1559,8 +1639,8 @@ impl Simulation {
                     );
                 }
                 CallFollowUp::MissionState { id, state } => {
-                    if let Some(entity) = self.substrate.entities.get_mut(id) {
-                        entity.mission.set_handler_state(state);
+                    if let Some(mission) = self.substrate.entities.mission_mut(id) {
+                        mission.set_handler_state(state);
                     }
                 }
                 CallFollowUp::NullDestination { id } => self.assign_null_destination(id, rules),
@@ -1662,12 +1742,13 @@ impl Simulation {
                     );
                 }
                 CallFollowUp::TeamRemove { team, id } => {
-                    team_remove_member(
-                        self.object_placement_scope_depth(),
+                    let placement_scope_depth = self.object_placement_scope_depth();
+                    crate::sim::teams::team_remove_member(
+                        placement_scope_depth,
                         &mut self.substrate.entities,
                         &mut self.substrate.call_follow_ups,
                         &self.session,
-                        &mut self.team_script_vm,
+                        &mut *self.team_script_vm,
                         &self.houses,
                         &mut self.trigger_runtime,
                         team,
@@ -1698,8 +1779,8 @@ impl Simulation {
                     );
                 }
                 CallFollowUp::MissionTimer { id, start, delay } => {
-                    if let Some(entity) = self.substrate.entities.get_mut(id) {
-                        entity.mission.write_dispatch_epilogue(start, delay);
+                    if let Some(mission) = self.substrate.entities.mission_mut(id) {
+                        mission.write_dispatch_epilogue(start, delay);
                     }
                 }
                 CallFollowUp::Commence { id } => {
@@ -1837,6 +1918,28 @@ impl Simulation {
                 }
                 CallFollowUp::ParasiteExit { owner } => {
                     self.parasite_exit_unit(owner, rules, frame_effects);
+                }
+                CallFollowUp::SpawnOwnedAnim {
+                    type_name,
+                    coord,
+                    owner_house,
+                    owner_object,
+                    invoker,
+                } => {
+                    let _ = self.spawn_owned_anim(
+                        rules,
+                        type_name,
+                        coord,
+                        owner_house,
+                        owner_object,
+                        invoker,
+                    );
+                }
+                CallFollowUp::BunkerRelease { building } => {
+                    self.release_sell_destroy(building, rules);
+                }
+                CallFollowUp::GunnerHandOff { transport, removed } => {
+                    self.hand_gunner_to_cargo_tail(rules, transport, removed);
                 }
                 CallFollowUp::GuardOrders { id } => {
                     self.reset_orders_to_guard(id, rules);
@@ -2289,12 +2392,7 @@ impl Simulation {
                     target,
                     registry,
                 } => {
-                    let target = target.or_else(|| {
-                        self.substrate
-                            .entities
-                            .get(id)
-                            .and_then(|entity| entity.attack_target.target())
-                    });
+                    let target = target.or_else(|| self.substrate.entities.attack_target_of(id));
                     if let Some(target) = target {
                         let registry = registry.then(|| rules.overlay_registry());
                         let _ = self.commit_fire_visit(
@@ -2335,6 +2433,28 @@ impl Simulation {
                 } else {
                     self.uninit_with_context(id, context);
                 }
+            }
+            Teardown::RecordKillAndUnInit { id, source } => {
+                let mut context = super::UninitContext::new(rules).with_effects(frame_effects);
+                self.record_the_kill(
+                    id,
+                    source,
+                    crate::sim::combat::KillCallback::Terminal,
+                    context.reborrow(),
+                );
+                self.uninit_with_context(id, context);
+            }
+            Teardown::Stun { id } => {
+                self.stun(
+                    id,
+                    super::UninitContext::new(rules).with_effects(frame_effects),
+                );
+            }
+            Teardown::Limbo { id } => {
+                let _ = self.techno_limbo_with_context(
+                    id,
+                    super::UninitContext::new(rules).with_effects(frame_effects),
+                );
             }
             Teardown::DestroyBullet { id } => self.finalize_and_remove_common(
                 id,

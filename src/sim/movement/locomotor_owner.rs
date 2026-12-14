@@ -187,6 +187,7 @@ fn end_piggyback(entity: &mut GameEntity) -> PiggybackEnd {
 pub(crate) fn try_end_piggyback(
     occupancy: &OccupancyGrid,
     entities: &mut EntityStore,
+    miners: &crate::sim::miner::MinerStore,
     interner: &StringInterner,
     houses: &Houses,
     terrain: Option<&ResolvedTerrainGrid>,
@@ -198,6 +199,7 @@ pub(crate) fn try_end_piggyback(
         && end_admitted_piggyback(
             occupancy,
             entities,
+            miners,
             interner,
             houses,
             terrain,
@@ -216,6 +218,7 @@ pub(crate) fn try_end_piggyback(
 pub(crate) fn end_admitted_piggyback(
     occupancy: &OccupancyGrid,
     entities: &mut EntityStore,
+    miners: &crate::sim::miner::MinerStore,
     interner: &StringInterner,
     houses: &Houses,
     terrain: Option<&ResolvedTerrainGrid>,
@@ -241,6 +244,7 @@ pub(crate) fn end_admitted_piggyback(
             let _ = mission_queue_exact(
                 occupancy,
                 entities,
+                miners,
                 interner,
                 houses,
                 terrain,
@@ -407,8 +411,11 @@ pub(crate) fn locomotor_occupation_cleared(
 
 /// Techno70C5B0/70C5C0 expose the represented warp bytes to Walk/Fly: the
 /// teleport's warp-out and warp-in and a Temporal warp.
-pub(crate) fn owner_is_warping(entity: &GameEntity) -> bool {
-    entity.is_warping_in() || entity.is_warped_out()
+pub(crate) fn owner_is_warping(
+    entity: &GameEntity,
+    status: crate::sim::entity_store::HotStatus,
+) -> bool {
+    entity.is_warping_in() || status.is_warped_out()
 }
 
 #[cfg(all(test, tests_sim_movement))]

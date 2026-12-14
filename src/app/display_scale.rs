@@ -33,7 +33,7 @@ use crate::app::persistence::options_profile::RetailOptionsProfile;
 use crate::ui::main_menu_dialogs::options::SidebarSize;
 
 /// RA2 HD's logical height (`Presentation.ts`).
-pub(crate) const REFERENCE_HEIGHT: f32 = 900.0;
+pub const REFERENCE_HEIGHT: f32 = 900.0;
 
 /// The Sidebar size's rows as steps on the reference scale.
 fn step(size: SidebarSize) -> f32 {
@@ -49,7 +49,7 @@ fn step(size: SidebarSize) -> f32 {
 /// the original's 100. A step the frame has no room for (gamemd's smallest
 /// mode, 640x480 at that size, as `SidebarSize` asks) gives way to the
 /// largest that fits.
-pub(crate) fn percent_for(width: u32, height: u32, size: SidebarSize) -> u32 {
+pub fn percent_for(width: u32, height: u32, size: SidebarSize) -> u32 {
     let fits = |percent: u32| width * 100 >= 640 * percent && height * 100 >= 480 * percent;
     [
         SidebarSize::ExtraLarge,
@@ -66,7 +66,7 @@ pub(crate) fn percent_for(width: u32, height: u32, size: SidebarSize) -> u32 {
 /// [`percent_for`] with the profile's Sidebar size when `applies` (the
 /// caller's HD art switch, outside captures); None leaves the original
 /// sizes.
-pub(crate) fn sidebar_percent(
+pub fn sidebar_percent(
     settings: &RetailOptionsProfile,
     applies: bool,
     width: u32,
@@ -81,7 +81,7 @@ pub(crate) fn sidebar_percent(
 /// the active-game menus) then scales by `height / 900`, as RA2 HD's does,
 /// and the battlefield shows 900 game pixels. The window must hold the
 /// gamemd's smallest mode, 640x480, at that zoom; never below 100.
-pub(crate) fn hd_zoom_percent(width: u32, height: u32) -> u32 {
+pub fn hd_zoom_percent(width: u32, height: u32) -> u32 {
     let wanted = (height as f32 * 100.0 / REFERENCE_HEIGHT).round() as u32;
     let fits = (width * 100 / 640).min(height * 100 / 480);
     wanted.min(fits).max(100)
@@ -91,11 +91,11 @@ pub(crate) fn hd_zoom_percent(width: u32, height: u32) -> u32 {
 /// frame `frame_height` high, within the wheel's range (`app::input::camera`
 /// `MIN_ZOOM`..`MAX_ZOOM`). Below 1 (a frame lower than 900) the original
 /// zoom stays: the battlefield never shrinks below the game's pixels.
-pub(crate) fn camera_zoom(frame_height: u32) -> f32 {
+pub fn camera_zoom(frame_height: u32) -> f32 {
     (frame_height as f32 / REFERENCE_HEIGHT).clamp(1.0, 4.0)
 }
 
-#[cfg(all(test, tests_app))]
+#[cfg(all(test, tests_app_leaf))]
 mod tests {
     use super::*;
 

@@ -81,7 +81,7 @@ impl App {
     /// Returns the run's outcome: `Ok` after the PNG is written, the session's
     /// error otherwise. RA2 HD fork: also the macOS desktop's map-picture run
     /// (`entry::run_with_args`).
-    pub(crate) fn run_map_picture_headless(
+    pub fn run_map_picture_headless(
         request: MapPictureRequest,
         mod_switch: Option<ModSwitch>,
     ) -> Result<()> {
@@ -108,6 +108,8 @@ impl App {
             false,
             app.mod_switch.as_ref(),
             ares,
+            None,
+            None,
         )?;
         match step.finish_synchronously()? {
             InitializationStep::Ready(state, _events) => app.state = Some(*state),

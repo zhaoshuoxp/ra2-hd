@@ -17,8 +17,8 @@ use crate::sim::world::sim_state_access::retain_process_state_for_load;
 use crate::sim::world::{ObjectAiCtx, Simulation};
 
 fn guard_with_target(sim: &mut Simulation, id: u64, target: u64, mission: MissionType) {
-    let entity = sim.substrate.entities.get_mut(id).unwrap();
-    entity.mission.apply_test_fixture(MissionTestFixture {
+    let (_, mut hot) = sim.substrate.entities.hot_slot_mut_for_test(id).unwrap();
+    hot.mission_mut().apply_test_fixture(MissionTestFixture {
         current: MissionId::from_known(mission),
         queued: MissionId::NONE,
         suspended: MissionId::NONE,
@@ -28,8 +28,7 @@ fn guard_with_target(sim: &mut Simulation, id: u64, target: u64, mission: Missio
         ai_counter: 0,
         dispatch_timer: MissionDispatchTimer::at_frame(0),
     });
-    entity
-        .attack_target
+    hot.attack_target_mut()
         .set_for_test(Some(TargetKind::Entity(target)));
 }
 
@@ -108,6 +107,7 @@ fn a_landed_rocketeer_holding_a_target_re_anchors_on_guard_and_attack() {
     assert_ne!(
         crate::sim::movement::air_movement::current_fly_height(
             sim.substrate.entities.get(aloft).unwrap(),
+            sim.substrate.entities.on_bridge(aloft),
             sim.map.resolved_terrain.as_ref(),
         ),
         0
@@ -223,9 +223,8 @@ fn failed_hover_attack_reanchor_keeps_the_original_jumpjet_handoff() {
             let target = Some(TargetKind::Cell(50, 50));
             sim.substrate
                 .entities
-                .get_mut(actor)
+                .attack_target_mut_for_test(actor)
                 .unwrap()
-                .attack_target
                 .set_for_test(target);
             assert_eq!(
                 techno_nearby_location(
@@ -248,7 +247,7 @@ fn failed_hover_attack_reanchor_keeps_the_original_jumpjet_handoff() {
                 None,
                 "{kind}: actual search must fail, including the occupied centre"
             );
-            *sim.scenario_rng = crate::sim::rng::SimRng::new(1);
+            sim.scenario_rng = crate::sim::rng::SimRng::new(1);
             let rng = sim.scenario_rng.native_state_hex();
             // Compare exactly the native prefix's setter-return boundary,
             // before either mission performs later targeting/cadence work.
@@ -294,7 +293,7 @@ fn failed_hover_attack_reanchor_keeps_the_original_jumpjet_handoff() {
                 entity.navigation.path_runtime().movement_timer().duration(),
                 expected["movement_timer"][1].as_i64().unwrap() as i32
             );
-            assert_eq!(entity.attack_target.target(), target);
+            assert_eq!(sim.substrate.entities.attack_target_of(actor), target);
             assert!(expected["rng_unchanged"].as_bool().unwrap());
             assert_eq!(
                 sim.scenario_rng.native_state_hex(),
@@ -316,9 +315,8 @@ fn failed_reanchor_on_guard_lifts_the_stock_unit_and_survives_save() {
     guard_with_target(&mut sim, actor, actor, MissionType::Guard);
     sim.substrate
         .entities
-        .get_mut(actor)
+        .attack_target_mut_for_test(actor)
         .unwrap()
-        .attack_target
         .set_for_test(Some(TargetKind::Cell(50, 50)));
     crate::sim::world::dispatch_foot_mission(&mut sim, actor, &rules, &mut ObjectAiCtx::default())
         .unwrap();
@@ -344,7 +342,7 @@ fn failed_reanchor_on_guard_lifts_the_stock_unit_and_survives_save() {
         &mut restored.map.shared_cell_dummy,
         SnapshotProcessState::Live(&sim),
     );
-    *restored.map.resolved_terrain = (*sim.map.resolved_terrain).clone();
+    restored.map.resolved_terrain = sim.map.resolved_terrain.clone();
     restored.restore_after_snapshot_load().unwrap();
     rebuild_caches_after_load(
         &mut restored.interner,
@@ -382,7 +380,7 @@ fn failed_reanchor_on_guard_lifts_the_stock_unit_and_survives_save() {
         )
         .same_identity(&control_dummy)
     );
-    *sim.scenario_rng = crate::sim::rng::SimRng::new(0);
+    sim.scenario_rng = crate::sim::rng::SimRng::new(0);
     // Player load clears planning tokens (6370B0 / 70BF79).
     reset_planning_after_player_load(&mut sim.planning);
     for id in sim.substrate.entities.keys_sorted() {
@@ -396,10 +394,11 @@ fn failed_reanchor_on_guard_lifts_the_stock_unit_and_survives_save() {
         }
         assert_eq!(restored.state_hash(), sim.state_hash());
     }
-    let entity = sim.substrate.entities.get(actor).unwrap();
+    let (entity, status) = sim.substrate.entities.get_with_status(actor).unwrap();
     assert!(
         crate::sim::movement::air_movement::current_fly_height(
             entity,
+            status.on_bridge(),
             sim.map.resolved_terrain.as_ref()
         ) > 0,
         "failed relocation still starts the Jumpjet lift"

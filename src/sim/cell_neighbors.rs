@@ -9,63 +9,12 @@ use crate::sim::intern::StringInterner;
 use crate::sim::overlay_grid::OverlayGrid;
 use crate::sim::world::ObjectSubstrate;
 use crate::sim::world::Simulation;
-use std::collections::VecDeque;
+#[cfg(test)]
+use crate::sim::sim_geo::NeighborCountChanges;
 
-#[derive(
-    Debug, Default, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
-)]
-pub struct FootNeighborState {
-    cell: (i16, i16),
-}
+pub use vera20k_sim_world::sim::cell_neighbors_state::FootNeighborState;
 
-impl FootNeighborState {
-    /// Foot+55C: the last map cell recorded by Unlimbo/PerCell, unchanged
-    /// while the object is in limbo (a LimboLaunch firer's launch cell).
-    pub(crate) fn cell(&self) -> (i16, i16) {
-        self.cell
-    }
-}
 
-/// Derived bounded journal for movement's cached sum. Readers that fall behind
-/// rebuild from the retained plane; no simulation decision reads this journal.
-#[derive(Debug, Default, Clone)]
-pub(crate) struct NeighborCountChanges {
-    revision: u64,
-    entries: VecDeque<(usize, u8)>,
-}
-
-impl NeighborCountChanges {
-    pub(crate) fn revision(&self) -> u64 {
-        self.revision
-    }
-
-    /// Returns false on revision rollover so the owner can invalidate cache keys.
-    pub(crate) fn record(&mut self, index: usize, add: bool) -> bool {
-        let continued = self.revision != u64::MAX;
-        if !continued {
-            self.revision = 0;
-            self.entries.clear();
-        }
-        self.revision += 1;
-        // Bound idle-reader memory; missed deltas cause an exact rebuild.
-        if self.entries.len() == 4096 {
-            self.entries.pop_front();
-        }
-        self.entries
-            .push_back((index, if add { 1 } else { u8::MAX }));
-        continued
-    }
-
-    pub(crate) fn since(&self, revision: u64) -> Option<impl Iterator<Item = (usize, u8)> + '_> {
-        let count = usize::try_from(self.revision.checked_sub(revision)?).ok()?;
-        (count <= self.entries.len()).then(|| {
-            self.entries
-                .iter()
-                .skip(self.entries.len() - count)
-                .copied()
-        })
-    }
-}
 
 impl Simulation {
     fn foot_neighbor_position(substrate: &ObjectSubstrate, id: u64) -> Option<(i16, i16)> {
@@ -93,8 +42,13 @@ fn foot_neighbor_high_flight(
     id: u64,
     rules: &crate::rules::ruleset::RuleSet,
 ) -> bool {
-    entities.get(id).is_some_and(|entity| {
-        crate::sim::movement::air_movement::is_high_flying(entity, terrain, Some((rules, interner)))
+    entities.get_with_status(id).is_some_and(|(entity, status)| {
+        crate::sim::movement::air_movement::is_high_flying(
+            entity,
+            status,
+            terrain,
+            Some((rules, interner)),
+        )
     })
 }
 
@@ -127,7 +81,7 @@ pub(crate) fn foot_neighbors_after_unlimbo(
             .unwrap()
             .navigation
             .neighbor_state_mut()
-            .cell = cell;
+            .record_cell(cell);
     }
     high_flight
 }
@@ -150,7 +104,7 @@ impl Simulation {
             .unwrap()
             .navigation
             .neighbor_state()
-            .cell;
+            .cell();
         if old == (0, 0) {
             return;
         }
@@ -162,7 +116,7 @@ impl Simulation {
             .unwrap()
             .navigation
             .neighbor_state_mut()
-            .cell = cell;
+            .record_cell(cell);
         Self::adjust_foot_neighbors(resolved_terrain, overlay_grid, cell, true);
     }
 
@@ -177,12 +131,12 @@ impl Simulation {
         if Self::foot_neighbor_position(substrate, id).is_none() {
             return;
         }
-        let entity = substrate.entities.get(id).unwrap();
-        if !entity.lifecycle.in_limbo() {
+        let (entity, status) = substrate.entities.get_with_status(id).unwrap();
+        if !status.in_limbo() {
             Self::adjust_foot_neighbors(
                 resolved_terrain,
                 overlay_grid,
-                entity.navigation.neighbor_state().cell,
+                entity.navigation.neighbor_state().cell(),
                 false,
             );
         }
@@ -206,7 +160,7 @@ pub(crate) fn foot_neighbors_after_owner_change(
             .unwrap()
             .navigation
             .neighbor_state_mut()
-            .cell = cell;
+            .record_cell(cell);
     }
 }
 
@@ -219,7 +173,7 @@ impl Simulation {
         cell: (i16, i16),
     ) {
         if let Some(entity) = substrate.entities.get_mut(id) {
-            entity.navigation.neighbor_state_mut().cell = cell;
+            entity.navigation.neighbor_state_mut().record_cell(cell);
         }
     }
 
@@ -236,8 +190,10 @@ impl Simulation {
         });
         if let Some(entity) = substrate.entities.get_mut(id) {
             let centre_cell = |n: i16| ((i32::from(n) * 256 + 128) / 256) as i16;
-            entity.navigation.neighbor_state_mut().cell =
-                (centre_cell(cell.0), centre_cell(cell.1));
+            entity
+                .navigation
+                .neighbor_state_mut()
+                .record_cell((centre_cell(cell.0), centre_cell(cell.1)));
         }
     }
 
@@ -258,7 +214,7 @@ impl Simulation {
             .unwrap()
             .navigation
             .neighbor_state()
-            .cell;
+            .cell();
         if old != (0, 0) {
             Self::adjust_foot_neighbors(resolved_terrain, overlay_grid, old, false);
         }
@@ -268,7 +224,7 @@ impl Simulation {
             .unwrap()
             .navigation
             .neighbor_state_mut()
-            .cell = cell;
+            .record_cell(cell);
         Self::adjust_foot_neighbors(resolved_terrain, overlay_grid, cell, true);
     }
 }
@@ -283,7 +239,7 @@ mod tests {
 
     fn fixture(width: u16, seed: u8) -> Simulation {
         let mut sim = Simulation::with_seed(31);
-        *sim.map.resolved_terrain = Some(ResolvedTerrainGrid::from_cells(
+        sim.map.resolved_terrain = Some(ResolvedTerrainGrid::from_cells(
             width,
             width,
             (0..width)
@@ -292,7 +248,7 @@ mod tests {
         ));
         let mut grid = OverlayGrid::new(width, width);
         grid.seed_neighbor_counts_for_tests(seed);
-        *sim.map.overlay_grid = Some(grid);
+        sim.map.overlay_grid = Some(grid);
         for _ in 0..seed {
             sim.map
                 .resolved_terrain
@@ -326,18 +282,19 @@ mod tests {
             entity.set_category_for_test(EntityCategory::Aircraft);
             entity.set_type_ref_for_test(sim.intern("ORCA"));
             entity.set_owner_for_test(sim.intern("Americans"));
-            entity.lifecycle.set_in_limbo_for_test(false);
-            entity
-                .lifecycle
-                .set_cell_marked_for_test(input["marked"].as_bool().unwrap_or(true));
             entity
                 .position
                 .set_exact_z_leptons_for_test(Some(input["z"].as_i64().unwrap_or(0) as i32));
-            entity.navigation.neighbor_state_mut().cell = (
+            entity.navigation.neighbor_state_mut().record_cell((
                 input["old"][0].as_i64().unwrap() as i16,
                 input["old"][1].as_i64().unwrap() as i16,
-            );
+            ));
             sim.substrate.entities.insert(entity);
+            let status = sim.substrate.entities.status_mut_for_test(1).unwrap();
+            status.lifecycle_mut_for_test().set_in_limbo_for_test(false);
+            status
+                .lifecycle_mut_for_test()
+                .set_cell_marked_for_test(input["marked"].as_bool().unwrap_or(true));
             let rules = input["rocket_phase"].as_u64().map(|phase| {
                 // The supplied phase is the installed Rocket's MissionState
                 // (+0x40); zero stands for no Rocket locomotor at all.
@@ -407,7 +364,7 @@ mod tests {
                 .unwrap()
                 .navigation
                 .neighbor_state()
-                .cell;
+                .cell();
             assert_eq!(
                 serde_json::json!([cell.0, cell.1]),
                 row["neighbor_cell"],
@@ -459,7 +416,7 @@ mod tests {
                 .unwrap()
                 .navigation
                 .neighbor_state()
-                .cell,
+                .cell(),
             (3, 3)
         );
         let before = sim
@@ -497,7 +454,7 @@ mod tests {
                 .unwrap()
                 .navigation
                 .neighbor_state()
-                .cell,
+                .cell(),
             (3, 3)
         );
         assert_eq!(
@@ -530,7 +487,7 @@ mod tests {
             .unwrap()
             .navigation
             .neighbor_state_mut()
-            .cell = (5, 3);
+            .record_cell((5, 3));
         assert_ne!(restored.state_hash(), hash);
         restored
             .substrate
@@ -539,8 +496,8 @@ mod tests {
             .unwrap()
             .navigation
             .neighbor_state_mut()
-            .cell = (3, 3);
-        *restored.map.resolved_terrain = (*sim.map.resolved_terrain).clone();
+            .record_cell((3, 3));
+        restored.map.resolved_terrain = sim.map.resolved_terrain.clone();
         restored.techno_limbo(1);
         assert!(
             restored
@@ -571,7 +528,7 @@ mod tests {
                 .unwrap()
                 .navigation
                 .neighbor_state()
-                .cell,
+                .cell(),
             (3, 3)
         );
     }
@@ -595,10 +552,10 @@ mod tests {
             let mut sim = fixture(128, 0);
             let mut entity = GameEntity::test_default(1, "ORCA", "Americans", 64, 64);
             let old = &row["before"]["neighbor_cell"];
-            entity.navigation.neighbor_state_mut().cell = (
+            entity.navigation.neighbor_state_mut().record_cell((
                 old[0].as_i64().unwrap() as i16,
                 old[1].as_i64().unwrap() as i16,
-            );
+            ));
             sim.substrate.entities.insert(entity);
             let seed = row["input"]["neighbor_seed"].as_u64().unwrap_or(0) as u8;
             sim.map
@@ -649,7 +606,7 @@ mod tests {
             journal.since(4096).unwrap().collect::<Vec<_>>(),
             vec![(4096, 1)]
         );
-        journal.revision = u64::MAX;
+        journal.set_revision_for_test(u64::MAX);
         assert!(!journal.record(3, false));
         assert!(journal.since(u64::MAX).is_none());
         assert_eq!(

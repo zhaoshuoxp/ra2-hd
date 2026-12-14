@@ -171,7 +171,10 @@ pub(crate) fn sample_building_turret_rotation(
     let Some(object) = interner.object_type(entity.type_ref(), rules) else {
         return false;
     };
-    object.has_turret && entity.body_facing.is_rotating(binary_frame)
+    object.has_turret
+        && entities
+            .body_facing(id)
+            .is_some_and(|facing| facing.is_rotating(binary_frame))
 }
 
 /// `TechnoClass::AI_Update`'s turret block (`0x006F9FA9..0x006FA04F`) for
@@ -200,9 +203,12 @@ pub(crate) fn visit_turret_rotate_sound(
     rules: &RuleSet,
     effects: &mut FrameEffects<'_>,
 ) {
-    let Some((has_turret, armed)) = entities.get(id).and_then(|entity| {
+    let Some((has_turret, armed)) = entities.get_in_hot_slot(id).and_then(|(slot, entity)| {
         let object = interner.object_type(entity.type_ref(), rules)?;
-        Some((object.has_turret, entity.turret_rotate_latch.is_armed()))
+        Some((
+            object.has_turret,
+            entities.turret_rotate_latch_at(slot).is_armed(),
+        ))
     }) else {
         return;
     };
@@ -232,8 +238,8 @@ pub(crate) fn visit_turret_rotate_sound(
                 },
                 rules,
             );
-            if let Some(entity) = entities.get_mut(id) {
-                entity.turret_rotate_latch.arm();
+            if let Some(latch) = entities.turret_rotate_latch_mut(id) {
+                latch.arm();
             }
         }
         return;
@@ -297,8 +303,8 @@ pub(crate) fn visit_turret_rotate_sound(
             rules,
         );
     }
-    if let Some(entity) = entities.get_mut(id) {
-        entity.turret_rotate_latch.disarm();
+    if let Some(latch) = entities.turret_rotate_latch_mut(id) {
+        latch.disarm();
     }
 }
 
@@ -343,8 +349,8 @@ pub(crate) fn turret_rotate_sound_limbo(
         },
         rules,
     );
-    if let Some(entity) = substrate.entities.get_mut(id) {
-        entity.turret_rotate_latch.arm();
+    if let Some(latch) = substrate.entities.turret_rotate_latch_mut(id) {
+        latch.arm();
     }
 }
 
@@ -353,8 +359,8 @@ impl Simulation {
     fn turret_rotate_loop_live(substrate: &ObjectSubstrate, id: u64) -> bool {
         substrate
             .entities
-            .get(id)
-            .is_some_and(|entity| !entity.turret_rotate_latch.is_armed())
+            .turret_rotate_latch(id)
+            .is_some_and(|latch| !latch.is_armed())
     }
 }
 

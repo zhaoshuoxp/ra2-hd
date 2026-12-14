@@ -1,9 +1,13 @@
+// Copyright (c) 2026 Halvor Nikolai Rusten and VERA20K contributors.
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional GPLv3 Section 7 terms apply where applicable; see LEGAL.md.
+
 //! Extract selected Yuri's Revenge INIs from the configured retail assets into
 //! `ini/` for research and retail-data tests.
 //! Run from the repository root with: `cargo run --bin extract-ini [RA2_DIR]`
 //!
 //! The install folder comes from the optional argument, then `$RA2_DIR`,
-//! then `config.toml` (`resolve_ra2_dir`).
+//! then `VERA.INI` (`resolve_ra2_dir`).
 
 use std::fs;
 use std::path::{Path, PathBuf};

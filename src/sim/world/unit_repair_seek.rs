@@ -8,7 +8,7 @@
 //! (`0x0043C3F3`), so a damaged computer tank near its own Naval Yard takes
 //! that yard as its station. Ares 3.0 (`1005CB50`, hook `0x455E4C`) asks only
 //! a bay of the unit's own Naval kind that is no aircraft pad, and takes only
-//! ROGER.
+//! ROGER; Fix Original Gameplay Bugs plays the ROGER half only.
 //!
 //! The separate `UnitClass::Mission_Repair @ 0x00740EF0` handler, also
 //! accepted by the map placement reader, uses the retained `[General]
@@ -55,8 +55,8 @@ use std::ops::ControlFlow;
 /// rate.
 pub(crate) fn unit_mission_repair_rate(entities: &EntityStore, id: u64, rules: &RuleSet) -> i32 {
     let mission = entities
-        .get(id)
-        .and_then(|unit| unit.mission.current().known());
+        .mission(id)
+        .and_then(|mission| mission.current().known());
     rules
         .mission_control
         .rate_frames(mission.unwrap_or(MissionType::Repair))
@@ -146,6 +146,7 @@ pub(crate) fn unit_mission_repair(
             let _ = mission_queue_exact(
                 &substrate.occupancy,
                 &mut substrate.entities,
+                &mut substrate.miners,
                 interner,
                 houses,
                 terrain,
@@ -212,10 +213,11 @@ pub(crate) fn unit_ai_seek_repair(
     if session.binary_frame() & 0xF != 0 {
         return;
     }
-    let Some(unit) = substrate.entities.get(id) else {
+    let Some((slot, unit)) = substrate.entities.get_in_hot_slot(id) else {
         return;
     };
-    let current = unit.mission.current();
+    let mission = substrate.entities.mission_at(slot);
+    let current = mission.current();
     let area_guard = current == MissionId::from_known(MissionType::AreaGuard);
     if unit.category() != EntityCategory::Unit
         || !(area_guard || current == MissionId::from_known(MissionType::Guard))
@@ -223,15 +225,15 @@ pub(crate) fn unit_ai_seek_repair(
             .get(&unit.owner())
             .is_none_or(|house| house.is_controlled_by_human(session.rule_policy()))
         // A house whose `Forces` a Wasm module claims (RFC 0001 6i).
-        || module_claims(houses, ext_modules, unit.owner(), vera20k_wasm_ext::DOMAIN_FORCES)
-        || unit.mission.queued() != MissionId::NONE
+        || module_claims(houses, ext_modules, unit.owner(), vera20k_wasm_ext_abi::DOMAIN_FORCES)
+        || mission.queued() != MissionId::NONE
     {
         return;
     }
     let Some(object) = interner.object_type(unit.type_ref(), rules) else {
         return;
     };
-    if unit.health.current() >= object.strength
+    if substrate.entities.health_at(slot).current() >= object.strength
         || (unit.archive_target().is_some() && !area_guard)
         || object.harvester
         || object.weeder
@@ -264,6 +266,7 @@ pub(crate) fn unit_ai_seek_repair(
     let _ = mission_queue_exact(
         &substrate.occupancy,
         &mut substrate.entities,
+        &mut substrate.miners,
         interner,
         houses,
         map.resolved_terrain.as_ref(),
@@ -357,18 +360,22 @@ fn nearest_unit_repair_station(
             crate::sim::radio::RadioPayload::default(),
             rules,
         );
-        // 1005CB50 also takes only ROGER; the original any answer.
-        if answer == RadioResponse::None || rules.ares() && answer != RadioResponse::Roger {
+        // 1005CB50 also takes only ROGER; the original any answer. Fix
+        // Original Gameplay Bugs plays this half without Ares.
+        if answer == RadioResponse::None
+            || rules.repair_seek_takes_only_roger() && answer != RadioResponse::Roger
+        {
             continue;
         }
-        let (Some(unit), Some(building)) =
-            (substrate.entities.get(id), substrate.entities.get(station))
-        else {
+        let (Some((unit, unit_status)), Some((building, building_status))) = (
+            substrate.entities.get_with_status(id),
+            substrate.entities.get_with_status(station),
+        ) else {
             continue;
         };
         let terrain = resolved_terrain;
-        let from = object_location(unit, terrain);
-        let to = object_location(building, terrain);
+        let from = object_location(unit, unit_status.on_bridge(), terrain);
+        let to = object_location(building, building_status.on_bridge(), terrain);
         let distance = distance_3d_leptons([to.x, to.z, to.y], [from.x, from.z, from.y]);
         if distance < best_distance && distance < reach {
             best_distance = distance;

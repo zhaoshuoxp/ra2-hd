@@ -11,7 +11,7 @@ use crate::i18n::tr_fill;
 
 /// One of the page's amount lists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TrainerAmount {
+pub enum TrainerAmount {
     /// What Add Credits adds.
     AddCredits,
     /// What Set Credits sets and Keep Minimum keeps.
@@ -22,7 +22,7 @@ pub(crate) enum TrainerAmount {
     Damage,
 }
 
-pub(crate) const AMOUNTS: [TrainerAmount; 4] = [
+pub const AMOUNTS: [TrainerAmount; 4] = [
     TrainerAmount::AddCredits,
     TrainerAmount::Credits,
     TrainerAmount::FastUnits,
@@ -36,7 +36,7 @@ const DAMAGE: [i32; 5] = [2, 3, 5, 10, 100];
 
 impl TrainerAmount {
     /// The list's steps.
-    pub(crate) const fn steps(self) -> &'static [i32] {
+    pub const fn steps(self) -> &'static [i32] {
         match self {
             Self::AddCredits => &ADD_CREDITS,
             Self::Credits => &CREDITS,
@@ -45,7 +45,7 @@ impl TrainerAmount {
         }
     }
 
-    pub(crate) const fn default_value(self) -> i32 {
+    pub const fn default_value(self) -> i32 {
         match self {
             Self::AddCredits => 10_000,
             Self::Credits => 100_000,
@@ -55,7 +55,7 @@ impl TrainerAmount {
     }
 
     /// Its `[VERA]` key.
-    pub(crate) const fn ini_key(self) -> &'static str {
+    pub const fn ini_key(self) -> &'static str {
         match self {
             Self::AddCredits => "RA2HDTrainerAddCredits",
             Self::Credits => "RA2HDTrainerCredits",
@@ -65,7 +65,7 @@ impl TrainerAmount {
     }
 
     /// The step nearest `value`.
-    pub(crate) fn snap(self, value: i32) -> i32 {
+    pub fn snap(self, value: i32) -> i32 {
         self.steps()
             .iter()
             .copied()
@@ -74,7 +74,7 @@ impl TrainerAmount {
     }
 
     /// How a step reads in the list.
-    pub(crate) fn label(self, value: i32) -> String {
+    pub fn label(self, value: i32) -> String {
         match self {
             Self::AddCredits | Self::Credits => {
                 tr_fill("VERA:RA2HDTrainerCreditsValue", &[("amount", &value)])
@@ -85,7 +85,7 @@ impl TrainerAmount {
     }
 
     /// The list's caption and status help.
-    pub(crate) const fn text(self) -> (&'static str, &'static str) {
+    pub const fn text(self) -> (&'static str, &'static str) {
         match self {
             Self::AddCredits => (
                 "VERA:RA2HDTrainerAddCreditsAmount",
@@ -109,7 +109,7 @@ impl TrainerAmount {
 
 /// The amounts the bar's buttons use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct TrainerOptions {
+pub struct TrainerOptions {
     values: [i32; 4],
 }
 
@@ -122,11 +122,11 @@ impl Default for TrainerOptions {
 }
 
 impl TrainerOptions {
-    pub(crate) fn get(&self, amount: TrainerAmount) -> i32 {
+    pub fn get(&self, amount: TrainerAmount) -> i32 {
         self.values[amount as usize]
     }
 
-    pub(crate) fn set(&mut self, amount: TrainerAmount, value: i32) {
+    pub fn set(&mut self, amount: TrainerAmount, value: i32) {
         self.values[amount as usize] = amount.snap(value);
     }
 }

@@ -41,7 +41,58 @@ fn birth(value: &Value) -> LaserBirth {
         fade_end: crate::util::native_x87::NativeF32Bits::from_bits(
             value["fade_end_bits"].as_u64().unwrap() as u32,
         ),
+        follow: None,
     }
+}
+
+#[test]
+fn tracking_update_keeps_the_last_coordinate_for_a_missing_endpoint() {
+    let native = crate::test_fixture::json("tools/spatial_oracle/disk_laser.json");
+    let value = &native["laser_draw"][0]["laser"];
+    let mut tracked = birth(value);
+    tracked.follow = Some(LaserFollow {
+        shooter: Some(1),
+        target: None,
+        weapon_index: 0,
+        local_flh: Default::default(),
+        frozen_burst_index: 0,
+        saved_offset: ProjectileCoord::new(0, 0, 0),
+        stop_on_firer_convert: false,
+        original_type: None,
+    });
+    let original_from = tracked.from;
+    let original_to = tracked.to;
+    let mut lasers = Lasers::default();
+    lasers.create(tracked, |_| panic!("explicit color has no House lookup"));
+
+    lasers.update_tracking(0, |_| LaserTrackingUpdate {
+        from: None,
+        to: None,
+        clear_shooter: false,
+    });
+    assert_eq!(lasers.draws().next().unwrap().from, original_from);
+    assert_eq!(lasers.draws().next().unwrap().to, original_to);
+
+    let from = ProjectileCoord::new(9, 8, 7);
+    let to = ProjectileCoord::new(6, 5, 4);
+    lasers.update_tracking(0, |_| LaserTrackingUpdate {
+        from: Some(from),
+        to: Some(to),
+        clear_shooter: false,
+    });
+    assert_eq!(lasers.draws().next().unwrap().from, from);
+    assert_eq!(lasers.draws().next().unwrap().to, to);
+
+    lasers.update_tracking(0, |_| LaserTrackingUpdate {
+        from: None,
+        to: None,
+        clear_shooter: true,
+    });
+    assert_eq!(
+        lasers.live[0].birth.follow.unwrap().shooter,
+        None,
+        "a converted firer is cleared once and cannot resume"
+    );
 }
 
 #[test]
@@ -460,4 +511,33 @@ fn births_after_the_logic_update_keep_constructor_age_until_the_next_visit() {
         lasers.draws().map(|draw| draw.age).collect::<Vec<_>>(),
         vec![0, 1]
     );
+}
+
+#[test]
+fn single_color_laser_draws_through_special_house_color_path_at_high_detail() {
+    let mut lasers = Lasers::default();
+    lasers.create(
+        LaserBirth {
+            frame: 100,
+            from: ProjectileCoord::new(1280, 1280, 0),
+            to: ProjectileCoord::new(1536, 1280, 0),
+            z_adjust: 0,
+            duration: 15,
+            width: 3,
+            supported: false,
+            color: LaserColor::SingleColor([240, 80, 40]),
+            fade_start: crate::util::native_x87::NativeF32Bits::ONE,
+            fade_end: crate::util::native_x87::NativeF32Bits::POSITIVE_ZERO,
+            follow: None,
+        },
+        |_| panic!("single-color laser must not query house color"),
+    );
+    let draw = lasers.draws().next().unwrap();
+    assert_eq!(draw.color, LaserDrawColor::House([240, 80, 40]));
+    let mut lines = Vec::new();
+    draw.lines([0, 0], true, |line| lines.push(line));
+    assert!(!lines.is_empty());
+    let obs = serde_json::to_value(lasers.observations().next().unwrap()).unwrap();
+    assert_eq!(obs["house_color"], true);
+    assert_eq!(obs["rgb"], serde_json::json!([240, 80, 40]));
 }

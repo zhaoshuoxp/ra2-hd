@@ -164,22 +164,10 @@ fn starting_repair_wakes_the_building_with_its_owed_visits() {
         0,
         "repair wakes the building"
     );
-    let woken = asleep
-        .substrate
-        .entities
-        .get(1)
-        .unwrap()
-        .mission
-        .ai_counter();
+    let woken = asleep.substrate.entities.mission_ai_counter(1).unwrap();
     assert_eq!(
         woken,
-        awake
-            .substrate
-            .entities
-            .get(1)
-            .unwrap()
-            .mission
-            .ai_counter()
+        awake.substrate.entities.mission_ai_counter(1).unwrap()
     );
 }
 
@@ -302,6 +290,7 @@ fn radiation_in_a_sleeping_gis_cell_wakes_it() {
             assert!(wake_at > pulse, "the GI wakes at {wake_at}, before {pulse}");
         }
         let theater = sim.session.theater();
+        let mut light_deltas = Vec::new();
         sim.radiation.apply_detonation(
             crate::sim::radiation::RadDetonation {
                 rx: 16,
@@ -316,7 +305,8 @@ fn radiation_in_a_sleeping_gis_cell_wakes_it() {
             &theater,
             rules,
             sim.map.resolved_terrain.as_ref(),
-            &mut sim.lighting_sources,
+            &mut light_deltas,
         );
+        sim.lighting_sources.apply_radiation_deltas(light_deltas);
     });
 }

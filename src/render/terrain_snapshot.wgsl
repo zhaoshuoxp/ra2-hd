@@ -1,3 +1,7 @@
+// Copyright (c) 2026 Halvor Nikolai Rusten and VERA20K contributors.
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional GPLv3 Section 7 terms apply where applicable; see LEGAL.md.
+
 // Read the current attachments while neither is attached for writing.
 // The color binding is explicitly non-sRGB: these are encoded display bytes.
 @group(0) @binding(0) var scene: texture_2d<f32>;
@@ -11,14 +15,16 @@ fn vs_main(@builtin(vertex_index) vertex: u32) -> @builtin(position) vec4f {
 
 struct Snapshot {
     @location(0) word: u32,
-    @location(1) depth: f32,
+    @location(1) depth: u32,
 };
 fn snapshot_at(position: vec4f) -> Snapshot {
     let p = vec2i(position.xy);
     let rgb = vec3u(round(textureLoad(scene, p, 0).rgb * 255.0));
     var output: Snapshot;
     output.word = native_rgb565_word(rgb);
-    output.depth = textureLoad(live_depth, p, 0);
+    // R32Uint, not R32Float: the OpenGL compatibility mode offers no float
+    // colour target, and the float bits survive the move unchanged.
+    output.depth = bitcast<u32>(textureLoad(live_depth, p, 0));
     return output;
 }
 
@@ -29,7 +35,7 @@ fn fs_main(@builtin(position) position: vec4f) -> Snapshot { return snapshot_at(
 // takes this snapshot into 2 and 3 (terrain_packed.rs).
 struct PackedSnapshot {
     @location(2) word: u32,
-    @location(3) depth: f32,
+    @location(3) depth: u32,
 };
 @fragment
 fn fs_packed_snapshot(@builtin(position) position: vec4f) -> PackedSnapshot {

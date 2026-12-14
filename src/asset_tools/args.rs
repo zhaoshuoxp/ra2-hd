@@ -100,6 +100,10 @@ USAGE
   asset wasm-check <module.wasm|map>          Wasm module load checks (no retail needed)
   asset wasm-embed <map> <rules.wasm> <out>   embed rules.wasm in a copy of the map
   asset wasm-extract <map> <out.wasm>         write a map's embedded rules.wasm
+  asset audio-export <MIX> <dir> [--names F]  bag samples and listed WAVs as PCM WAVs
+  asset mix-rebuild <MIX> <out> [--drop N] [--drop-list F] [--add N=P] [--add-dir D]
+                                              unencrypted copy less/plus entries
+                                              (MIX may be outer.mix::nested.mix)
 
 VERBS
   ini-get <SECTION> <KEY>  Inspect exact authored values and a production INI accessor.
@@ -166,7 +170,7 @@ GLOBAL OPTIONS
   --ini-profile <yr|auto|ra2|custom>  ini-roots/get/type: overrides [ini] as a unit.
   --rules-ini <NAME> --art-ini <NAME> --ai-ini <NAME>
                        Custom profile requires all three plain INI basenames.
-  --ra2-dir <PATH>     Retail install root. Overrides $RA2_DIR and config.toml.
+  --ra2-dir <PATH>     Retail install root. Overrides $RA2_DIR and VERA.INI.
   --mod-dir <PATH>     Overlay a mod directory using its mod.ini loading rules.
   --all-mixes          Also mount archives the game's startup path skips.
                        Tooling-only: hits found this way are not what the game

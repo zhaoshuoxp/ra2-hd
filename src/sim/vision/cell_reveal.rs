@@ -13,7 +13,11 @@ use crate::map::resolved_terrain::{NativeCellQuery, ROW_NEIGHBORS};
 use serde::{Deserialize, Serialize};
 use std::hash::{Hash, Hasher};
 
-#[cfg(test)] // shared by test groups
+#[cfg(any(test, feature = "test-support"))]
+#[path = "cell_reveal_fixture.rs"]
+pub(crate) mod cell_reveal_fixture;
+
+#[cfg(all(test, tests_sim_t_z))]
 #[path = "cell_reveal_tests.rs"]
 pub(crate) mod tests;
 
@@ -107,7 +111,7 @@ impl MapCellLookup {
 /// operation is shared. Sustained sources already have an indexed lifetime,
 /// while action/weapon reveal pairs retain a transient visible observation.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum MapRevealProjection {
+pub enum MapRevealProjection {
     Source,
     Transient,
     /// Map5673A0 S32=true: skip a fully initialized/open receiver first;
@@ -125,7 +129,7 @@ pub(crate) enum MapRevealProjection {
 
 /// Synchronous MapCell receiver arguments. The coordinate is read after both
 /// edge queries from the cached Cell pointer. A Dummy may have been restamped.
-pub(crate) struct MapCellNotification {
+pub struct MapCellNotification {
     pub(crate) cell: (u16, u16),
     pub(crate) fresh: bool,
     pub(crate) clean_fog: bool,
@@ -238,12 +242,18 @@ impl CellBounds {
             max: (bounds.max.0.max(x), bounds.max.1.max(y)),
         }))
     }
+
+    /// The rectangle from corner `min` to corner `max`.
+    pub(super) fn from_corners(min: (u16, u16), max: (u16, u16)) -> Self {
+        debug_assert!(min.0 <= max.0 && min.1 <= max.1, "corners {min:?}, {max:?}");
+        Self { min, max }
+    }
 }
 
 /// The cells one pass of a shroud-edge update must visit
 /// ([`FogState::take_edge_cells`]).
 #[derive(Debug, Default)]
-pub(crate) struct ListedEdgeCells {
+pub struct ListedEdgeCells {
     /// For the sweep, the cells that may be pending; for the refresh, the
     /// cells whose ground bits or ground frame changed.
     pub(crate) cells: Vec<(u16, u16)>,
@@ -298,6 +308,34 @@ fn packed_edge_input(ground: u8, cache: MapCellEdgeCache) -> u16 {
 const EDGE_FRAME_BITS: [u8; 8] = [0x40, 0x80, 0x01, 0x20, 0x02, 0x10, 0x08, 0x04];
 
 impl OwnerVisibility {
+    /// VERA: drop every Cell140 bit400000 stamp on this plane, the real grid
+    /// and the shared Dummy record alike. The bulk map stores write Cell12C
+    /// bits18 and Cell140 bits3 only (native 577D90's loop,
+    /// [`Self::store_bulk_map_cell`]), and `CellClass::CleanFog`'s
+    /// `and 0xFFBFFFFF` (0x486C25) is the only native cleaner, so a whole-map
+    /// reveal leaves the stamp behind and `IsAllFogged` (0x00457A10) still
+    /// reads true for every building the reveal thawed.
+    pub(super) fn clear_objects_fogged(&mut self) {
+        for cache in &mut self.map_cell_edge_cache {
+            cache.objects_fogged = false;
+        }
+        self.dummy_visibility.cache.objects_fogged = false;
+    }
+
+    /// VERA: put the Cell140 bit400000 stamp back on every cell a bulk reset
+    /// store left unmapped, as `Full_Init`'s `FogCell` pass over the
+    /// never-mapped cells leaves a new map (`initialize_fog_of_war`). The
+    /// reset stores write no stamp, so without this a building whose
+    /// foundation is only partly seen again never passes `IsAllFogged`
+    /// (0x00457A10) and the returning fog cannot freeze it.
+    pub(super) fn stamp_unmapped_objects_fogged(&mut self) {
+        for cache in &mut self.map_cell_edge_cache {
+            if !cache.initialized {
+                cache.objects_fogged = true;
+            }
+        }
+    }
+
     /// Store `index`'s ground bits, listing the cell for the next shroud-edge
     /// refresh when they change.
     pub(super) fn set_ground_bits(&mut self, index: usize, bits: u8) {
@@ -912,7 +950,7 @@ impl OwnerVisibility {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn map_cell_edge_cache_for_test(&self, cell: (u16, u16)) -> ([i8; 2], u32) {
+    pub fn map_cell_edge_cache_for_test(&self, cell: (u16, u16)) -> ([i8; 2], u32) {
         let cache = self.map_cell_edge_cache[self.index(cell.0, cell.1).unwrap()];
         (
             cache.frames,
@@ -1389,12 +1427,18 @@ impl FogState {
         origin: (u16, u16, i32),
         radius: i32,
         inner: i32,
+        ares: bool,
         native_cells: Option<&NativeCellQuery<'_>>,
     ) {
-        let inputs = (origin, radius, inner);
+        let inputs = (origin, radius, inner, ares);
         if self.border_geometry.inputs != Some(inputs) {
-            self.border_geometry.cells = super::sight_border_cells(origin, radius, inner);
-            self.border_geometry.bounds = CellBounds::of(&self.border_geometry.cells);
+            let walk = if ares {
+                super::ares_border_into
+            } else {
+                super::sight_border_into
+            };
+            self.border_geometry.bounds =
+                walk(origin, radius, inner, &mut self.border_geometry.cells);
             self.border_geometry.inputs = Some(inputs);
         }
         let Some(bounds) = self.border_geometry.bounds else {
@@ -1407,6 +1451,11 @@ impl FogState {
             &self.border_geometry.cells,
             native_cells,
         );
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn last_border_cells(&self) -> &[(u16, u16)] {
+        &self.border_geometry.cells
     }
 
     /// Original Display4A9890, via Map653810/Execute16. Unlike4A9CA0 it

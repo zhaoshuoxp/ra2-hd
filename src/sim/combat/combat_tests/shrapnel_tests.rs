@@ -12,13 +12,11 @@ fn campaign_reverse_only_alliance_keeps_shrapnel_hostile_head_before_random_cell
     ))
     .expect("shrapnel rules");
     let mut entities = EntityStore::new();
-    let mut source = make_entity_owned(1, "MTNK", 5, 5, 100, "Soviet");
-    source.lifecycle.set_cell_marked_for_test(true);
-    entities.insert(source);
+    let source = make_entity_owned(1, "MTNK", 5, 5, 100, "Soviet");
+    insert_marked(&mut entities, source);
     // First ring-table entry is (+1,-1).
-    let mut target = make_entity_owned(2, "MTNK", 6, 4, 100, "Americans");
-    target.lifecycle.set_cell_marked_for_test(true);
-    entities.insert(target);
+    let target = make_entity_owned(2, "MTNK", 6, 4, 100, "Americans");
+    insert_marked(&mut entities, target);
     let mut occupancy = OccupancyGrid::rebuild(&entities);
     let mut interner = test_interner();
     let detonation = crate::sim::projectile::ProjectileDetonation {
@@ -95,22 +93,21 @@ fn shrapnel_rules(count: i32, child: &str) -> RuleSet {
 }
 
 /// A world for SpawnShrapnel commits, `entities` marked into the cell lists.
-fn shrapnel_world(rules: &RuleSet, entities: Vec<GameEntity>) -> Simulation {
+fn shrapnel_world(rules: &RuleSet, entities: Vec<TestEntity>) -> Simulation {
     let mut store = EntityStore::new();
     let mut next_id = 1;
-    for mut entity in entities {
-        entity.lifecycle.set_cell_marked_for_test(true);
+    for entity in entities {
         next_id = next_id.max(entity.stable_id() + 1);
-        store.insert(entity);
+        insert_marked(&mut store, entity);
     }
     let mut sim = Simulation::with_seed(1);
-    *sim.interner = test_interner();
-    *sim.substrate.occupancy = OccupancyGrid::rebuild(&store);
-    *sim.substrate.entities = store;
+    sim.interner = test_interner();
+    sim.substrate.occupancy = OccupancyGrid::rebuild(&store);
+    sim.substrate.entities = store;
     set_next_stable_object_id_for_test(&mut sim.substrate.next_stable_object_id, next_id);
     intern_rule_type_ids(&mut sim.interner, rules);
     sim.resolve_type_handles(rules);
-    *sim.native_unique_ids =
+    sim.native_unique_ids =
         Some(crate::sim::native_identity::NativeUniqueIdCursor::for_synthetic_simulation());
     sim
 }
@@ -178,11 +175,9 @@ fn shrapnel_at_cell_5_5(
 ) -> (Vec<crate::sim::projectile::ProjectileSpawn>, SimRng) {
     let ids = entities.keys_sorted();
     for &id in &ids {
-        entities
-            .get_mut(id)
-            .unwrap()
-            .lifecycle
-            .set_cell_marked_for_test(true);
+        let status = entities.status_mut_for_test(id).unwrap();
+        status.lifecycle_mut_for_test().set_in_limbo_for_test(false);
+        status.lifecycle_mut_for_test().set_cell_marked_for_test(true);
     }
     let mut occupancy = OccupancyGrid::rebuild(&entities);
     let mut interner = test_interner();
@@ -225,9 +220,15 @@ fn projectile_shrapnel_without_a_firer_throws_only_at_random_cells() {
     use crate::sim::projectile::{ProjectileTarget, projectile_random_shrapnel_cell};
     let rules = shrapnel_admission_rules(2);
     let mut entities = EntityStore::new();
-    entities.insert(make_entity_owned(2, "MTNK", 5, 5, 100, "Americans"));
+    insert_live(
+        &mut entities,
+        make_entity_owned(2, "MTNK", 5, 5, 100, "Americans"),
+    );
     // The first ring-table entry is (+1,-1).
-    entities.insert(make_entity_owned(3, "MTNK", 6, 4, 100, "Americans"));
+    insert_live(
+        &mut entities,
+        make_entity_owned(3, "MTNK", 6, 4, 100, "Americans"),
+    );
     let (fragments, rng) = shrapnel_at_cell_5_5(&rules, entities, 1);
 
     let mut expected = SimRng::new(0x46_a3d6);
@@ -427,9 +428,8 @@ fn gsi_04_01_projectile_shrapnel_captures_each_shared_dummy_lookup() {
     ))
     .expect("shrapnel rules");
     let mut entities = EntityStore::new();
-    let mut source = make_entity_owned(1, "MTNK", 5, 5, 100, "Soviet");
-    source.lifecycle.set_cell_marked_for_test(true);
-    entities.insert(source);
+    let source = make_entity_owned(1, "MTNK", 5, 5, 100, "Soviet");
+    insert_marked(&mut entities, source);
     let occupancy = OccupancyGrid::rebuild(&entities);
     let mut interner = test_interner();
     let detonation = crate::sim::projectile::ProjectileDetonation {
@@ -488,11 +488,11 @@ fn gsi_04_01_projectile_shrapnel_captures_each_shared_dummy_lookup() {
         expected_target(expected_cells[2], true),
     ];
     let mut sim = Simulation::with_seed(0x46_a310);
-    *sim.substrate.entities = entities;
-    *sim.substrate.occupancy = occupancy;
+    sim.substrate.entities = entities;
+    sim.substrate.occupancy = occupancy;
     set_next_stable_object_id_for_test(&mut sim.substrate.next_stable_object_id, 2);
-    *sim.interner = interner;
-    *sim.native_unique_ids =
+    sim.interner = interner;
+    sim.native_unique_ids =
         Some(crate::sim::native_identity::NativeUniqueIdCursor::for_synthetic_simulation());
     sim.install_resolved_terrain_for_new_map(terrain.clone());
     emit_projectile_shrapnel(&mut sim, &rules, &detonation, detonation.impact);

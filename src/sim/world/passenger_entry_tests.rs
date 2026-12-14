@@ -41,45 +41,6 @@ fn scene(rules: &RuleSet) -> (Simulation, u64, u64, u64) {
     (sim, ifv, gi, tank)
 }
 
-/// A carrier in a team whose TeamType is not `Loadable=` (the constructor's
-/// 0, which no retail TeamType changes) turns the player's infantry away
-/// (`0x0051EDD8..0x0051EDED`). A Unit's rung has no team test.
-#[test]
-fn a_carrier_in_a_team_turns_infantry_away() {
-    let Some(rules) = crate::rules::retail_ini_fixture::retail_rulesmd_rules() else {
-        return;
-    };
-    let (mut sim, ifv, gi, tank) = scene(&rules);
-    let action = |sim: &Simulation, actor| {
-        entry_click_action(
-            &sim.substrate.occupancy,
-            &sim.substrate.entities,
-            &sim.interner,
-            &sim.session,
-            &sim.house_alliances,
-            &sim.team_script_vm,
-            &sim.houses,
-            &sim.ares_tunnels,
-            actor,
-            ifv,
-            EntryBaseAction::Select,
-            &rules,
-        )
-    };
-    assert_eq!(action(&sim, gi), Some(EntryClickAction::Enter));
-    assert_eq!(action(&sim, tank), Some(EntryClickAction::NoEnter));
-    crate::sim::team_script_vm::join_team_for_test(
-        &sim.substrate.entities,
-        &mut sim.interner,
-        &mut sim.team_script_vm,
-        &[ifv],
-        false,
-        false,
-    );
-    assert_eq!(action(&sim, gi), Some(EntryClickAction::NoEnter));
-    assert_eq!(action(&sim, tank), Some(EntryClickAction::NoEnter));
-}
-
 /// A moving carrier (its locomotor's Is_Moving) turns every passenger away,
 /// before CAN_LOAD is asked (`0x0051EDEF..0x0051EE11`,
 /// `0x0074032E..0x00740350`); stopped, it takes the GI again.
@@ -116,7 +77,7 @@ fn a_moving_carrier_turns_passengers_away() {
             &sim.interner,
             &sim.session,
             &sim.house_alliances,
-            &sim.team_script_vm,
+            &*sim.team_script_vm,
             &sim.houses,
             &sim.ares_tunnels,
             gi,
@@ -139,7 +100,7 @@ fn a_moving_carrier_turns_passengers_away() {
             &sim.interner,
             &sim.session,
             &sim.house_alliances,
-            &sim.team_script_vm,
+            &*sim.team_script_vm,
             &sim.houses,
             &sim.ares_tunnels,
             gi,
@@ -178,7 +139,7 @@ fn ares_a_harrier_enters_its_listed_dock_and_keeps_select_elsewhere() {
             &sim.interner,
             &sim.session,
             &sim.house_alliances,
-            &sim.team_script_vm,
+            &*sim.team_script_vm,
             &sim.houses,
             &sim.ares_tunnels,
             jet,

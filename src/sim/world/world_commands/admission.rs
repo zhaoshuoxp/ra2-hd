@@ -29,8 +29,8 @@ use crate::sim::world::world_orders::control_projection;
 
 impl Simulation {
     /// Direct owner comparison for component fixtures.
-    #[cfg(test)]
-    pub(crate) fn entity_owned_by_id(&self, command_owner: &str, stable_id: u64) -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn entity_owned_by_id(&self, command_owner: &str, stable_id: u64) -> bool {
         entity_owned_by_id(
             &self.substrate.entities,
             &self.interner,
@@ -43,8 +43,8 @@ impl Simulation {
 }
 
 /// Direct owner comparison for component fixtures.
-#[cfg(test)]
-pub(crate) fn entity_owned_by_id(
+#[cfg(any(test, feature = "test-support"))]
+pub fn entity_owned_by_id(
     entities: &EntityStore,
     interner: &StringInterner,
     session: &ScenarioSession,
@@ -587,10 +587,14 @@ fn resolve_command_subject<'a>(
             CommandSubject::House(owner, FullControl)
         }),
         Command::QueueProduction { .. }
+        | Command::CameoAtFactory { .. }
+        | Command::QueueProductionAtFactory { .. }
         | Command::SuspendProduction { .. }
+        | Command::SuspendProductionAtFactory { .. }
         | Command::CycleProducerFocus { .. }
         | Command::PlaceReadyBuilding { .. }
         | Command::CancelProductionByType { .. }
+        | Command::CancelProductionAtFactory { .. }
         | Command::PlaceProducedMobile { .. }
         | Command::LaunchSuperWeapon { .. }
         | Command::BeginPaidSuperWeapon { .. }
@@ -668,6 +672,12 @@ fn resolve_native_command_subject(
                 })
                 .unwrap_or(CommandSubject::Local)
         }
+        crate::sim::command::MoveTogetherRecord::OPCODE => {
+            crate::sim::command::MoveTogetherRecord::decode(record)
+                .map_or(CommandSubject::Refused, |event| {
+                    CommandSubject::Actor(u64::from(event.actor), Tactical)
+                })
+        }
         crate::sim::command::MEGAMISSION_OPCODE => MegaMissionRecord::decode(record)
             .and_then(|event| u64::try_from(event.source_id).ok())
             .map_or(CommandSubject::Local, |actor| {
@@ -683,6 +693,7 @@ fn resolve_native_command_subject(
         | crate::sim::command::ABANDON_ALL_OPCODE
         | crate::sim::command::PLACE_OPCODE
         | crate::sim::command::VERA_PAID_SUPER_OPCODE
+        | crate::sim::command::VERA_SILO_SUPER_OPCODE
         | crate::sim::command::VERA_CYCLE_PRODUCER_OPCODE
         | SpecialPlaceRecord::OPCODE => CommandSubject::Primary(FullControl),
         // Only decoded receivers above may execute synchronized records.

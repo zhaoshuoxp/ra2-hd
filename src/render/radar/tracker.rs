@@ -38,14 +38,14 @@ use super::visibility::{RadarRegistrationVisibilityFacts, radar_cell_shrouded};
 const TRACKER_BUCKET_COUNT: usize = 256;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct RadarTrackerEntry {
+pub struct RadarTrackerEntry {
     pub stable_id: u64,
     pub x: i32,
     pub y: i32,
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(super) struct RadarProjectionFacts {
+pub struct RadarProjectionFacts {
     pub native_surface: Option<NativeRadarSurfaceGeometry>,
     pub world_origin_x: f32,
     pub world_origin_y: f32,
@@ -92,7 +92,7 @@ impl RadarProjectionFacts {
     }
 }
 
-pub(super) fn radar_entity_owner_color(
+pub fn radar_entity_owner_color(
     entity: &impl crate::render::snapshot::SnapshotObject,
     interner: Option<&crate::sim::intern::StringInterner>,
     house_colors: &HouseColorMap,
@@ -156,7 +156,7 @@ pub(super) fn radar_combat_flash_inverts(
 
 /// RenderCellPixel's test of one tracker entry. `pixel_cell` is the cell its
 /// inverse (`0x00655CB8..0x00655D03`) names for the entry's pixel.
-pub(super) fn radar_pixel_candidate_eligible(
+pub fn radar_pixel_candidate_eligible(
     entry: RadarTrackerEntry,
     frame: &impl crate::render::snapshot::SnapshotObjects,
     houses: &crate::sim::houses::Houses,
@@ -190,12 +190,30 @@ pub(super) fn radar_pixel_candidate_eligible(
         // hostile RadarInvisible object.
         // `PlayerPtr->Is_Ally_ByObject(object)` (`0x00655E09`), asked only of
         // a RadarInvisible object: nothing else in this test reads it.
-        if object.is_some_and(|object| object.radar_invisible)
-            && entity.owner() != local_owner
-            && !interner
-                .is_some_and(|interner| alliances.is_allied(interner, local_owner, entity.owner()))
-        {
-            return false;
+        // Phobos replaces that two-way ally test with its
+        // `RadarInvisibleToHouse`/`CanTargetHouse` buckets.
+        if let Some(object_type) = object.filter(|object| object.radar_invisible) {
+            let hides = if rules.is_some_and(|rules| rules.phobos()) {
+                let viewer_is_neutral = houses
+                    .get(&local_owner)
+                    .is_some_and(|house| house.multiplay_passive());
+                radar_invisible_to_house_hides(
+                    object_type.radar_invisible_to_house,
+                    entity.owner(),
+                    local_owner,
+                    viewer_is_neutral,
+                    interner,
+                    alliances,
+                )
+            } else {
+                entity.owner() != local_owner
+                    && !interner.is_some_and(|interner| {
+                        alliances.is_allied(interner, local_owner, entity.owner())
+                    })
+            };
+            if hides {
+                return false;
+            }
         }
     }
 
@@ -212,6 +230,35 @@ pub(super) fn radar_pixel_candidate_eligible(
     true
 }
 
+/// Phobos `EnumFunctions::CanTargetHouse(RadarInvisibleToHouse.Get(Enemies),
+/// pTechno->Owner, HouseClass::CurrentPlayer)` (`src/Utilities/EnumFunctions.cpp`)
+/// at hook `0x655DDD`: the object owner's bucket against the viewing player.
+/// `owner` first asks `Owner`; a neutral viewer asks `Neutral` before the
+/// alliance test (`HouseClass::IsNeutral` is the house's `MultiplayPassive`);
+/// an ally asks `Allies`; anyone else `Enemies`.
+fn radar_invisible_to_house_hides(
+    flags: crate::rules::phobos_shields::AffectedHouse,
+    owner: InternedId,
+    viewer: InternedId,
+    viewer_is_neutral: bool,
+    interner: Option<&crate::sim::intern::StringInterner>,
+    alliances: &crate::sim::house_diplomacy::HouseAlliances,
+) -> bool {
+    use crate::rules::phobos_shields::AffectedHouse;
+    if owner == viewer {
+        return flags.contains(AffectedHouse::OWNER);
+    }
+    if viewer_is_neutral {
+        return flags.contains(AffectedHouse::NEUTRAL);
+    }
+    let allied = interner.is_some_and(|interner| alliances.is_allied(interner, owner, viewer));
+    if allied {
+        flags.contains(AffectedHouse::ALLIES)
+    } else {
+        flags.contains(AffectedHouse::ENEMIES)
+    }
+}
+
 #[derive(Debug, Clone)]
 struct RadarObjectCache {
     cached_x: i32,
@@ -224,7 +271,7 @@ struct RadarObjectCache {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct RadarObjectUpdate {
+pub struct RadarObjectUpdate {
     pub stable_id: u64,
     pub owner: InternedId,
     pub origin: (i32, i32),
@@ -252,7 +299,7 @@ pub(super) struct RadarObjectUpdate {
 /// the fresh pixel lies off the surface, and always for Buildings, whose
 /// cached pixel the tracker may test instead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct RadarSurfaceEdge {
+pub struct RadarSurfaceEdge {
     pub size: (i32, i32),
     pub in_playfield_origin: Option<(i32, i32)>,
 }
@@ -264,7 +311,7 @@ impl RadarSurfaceEdge {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct RadarSensedPresentationEvent {
+pub struct RadarSensedPresentationEvent {
     pub stable_id: u64,
     pub out_code: u8,
     pub cell: (u16, u16),
@@ -275,7 +322,7 @@ pub(super) struct RadarSensedPresentationEvent {
 /// it. Bucket order is observable because `RenderCellPixel @ 0x00655C50`
 /// selects the first eligible exact-coordinate entry.
 #[derive(Debug, Clone)]
-pub(super) struct RetainedRadarTracker {
+pub struct RetainedRadarTracker {
     buckets: Vec<Vec<RadarTrackerEntry>>,
     /// By stable id. Its order reaches nothing: stale objects' entries leave
     /// the same buckets in whatever order they are removed.
@@ -391,6 +438,18 @@ impl RetainedRadarTracker {
             }
             _ => (origin, visibility.visible),
         };
+        // An unseen mobile has no persistent state until discovery or a
+        // radar contact. Its next turn computes a fresh origin. Buildings
+        // retain their first pixel even while hidden. A previously detected
+        // mobile still needs its removal and its discovery history.
+        if existing.is_none()
+            && !discovered
+            && !visible
+            && visibility.out_code == 0
+            && update.foundation.is_none()
+        {
+            return None;
+        }
         let registration_identity_changed = existing.is_some_and(|cache| {
             cache.owner != update.owner || cache.local_front != update.local_front
         });
@@ -402,35 +461,41 @@ impl RetainedRadarTracker {
         }
 
         let registered_after_remove = was_registered && !remove;
-        self.objects
-            .entry(update.stable_id)
-            .and_modify(|cache| {
-                cache.cached_x = origin.0;
-                cache.cached_y = origin.1;
-                cache.discovered = discovered;
-                cache.owner = update.owner;
-                cache.local_front = update.local_front;
-            })
-            .or_insert(RadarObjectCache {
-                cached_x: origin.0,
-                cached_y: origin.1,
-                registered: false,
-                discovered,
-                owner: update.owner,
-                local_front: update.local_front,
-                pixels: Vec::new(),
-            });
+        if old_origin != Some(origin)
+            || registration_identity_changed
+            || was_discovered != discovered
+        {
+            self.objects
+                .entry(update.stable_id)
+                .and_modify(|cache| {
+                    cache.cached_x = origin.0;
+                    cache.cached_y = origin.1;
+                    cache.discovered = discovered;
+                    cache.owner = update.owner;
+                    cache.local_front = update.local_front;
+                })
+                .or_insert(RadarObjectCache {
+                    cached_x: origin.0,
+                    cached_y: origin.1,
+                    registered: false,
+                    discovered,
+                    owner: update.owner,
+                    local_front: update.local_front,
+                    pixels: Vec::new(),
+                });
+        }
 
         if visible && !registered_after_remove {
-            let offsets = update.foundation.map_or_else(
-                || vec![(0, 0)],
-                |(width, height)| radar_foundation_brush(width, height, update.radar_scale),
-            );
-            let pixels: Vec<(i32, i32)> = offsets
-                .into_iter()
-                .map(|(x, y)| (origin.0.wrapping_add(x), origin.1.wrapping_add(y)))
-                .collect();
-            self.register(update.stable_id, &pixels, update.local_front);
+            if let Some((width, height)) = update.foundation {
+                let mut pixels = radar_foundation_brush(width, height, update.radar_scale);
+                for (x, y) in &mut pixels {
+                    *x = origin.0.wrapping_add(*x);
+                    *y = origin.1.wrapping_add(*y);
+                }
+                self.register(update.stable_id, &pixels, update.local_front);
+            } else {
+                self.register(update.stable_id, &[origin], update.local_front);
+            }
         }
         if visibility.out_code != 0 && update.enemy_sensed_prefilter && update.sensor_array_warn {
             update
@@ -461,7 +526,13 @@ impl RetainedRadarTracker {
     }
 
     fn register(&mut self, stable_id: u64, pixels: &[(i32, i32)], local_front: bool) {
-        let mut inserted = Vec::with_capacity(pixels.len());
+        // Registration follows removal. Reuse its pixel storage, including
+        // the one-pixel case used by every moving vehicle and infantryman.
+        let mut inserted = self
+            .objects
+            .get_mut(&stable_id)
+            .map(|cache| std::mem::take(&mut cache.pixels))
+            .unwrap_or_default();
         for &(x, y) in pixels {
             let entry = RadarTrackerEntry { stable_id, x, y };
             if self.add(entry, local_front) {
@@ -471,11 +542,7 @@ impl RetainedRadarTracker {
         }
         if let Some(cache) = self.objects.get_mut(&stable_id) {
             cache.registered = true;
-            for pixel in inserted {
-                if !cache.pixels.contains(&pixel) {
-                    cache.pixels.push(pixel);
-                }
-            }
+            cache.pixels = inserted;
         }
     }
 
@@ -685,6 +752,33 @@ mod tests {
         assert_eq!(tracker.entries_at(40, 60), vec![1, 2, 3]);
         tracker.unregister(2);
         assert_eq!(tracker.entries_at(40, 60), vec![1, 3]);
+    }
+
+    #[test]
+    fn unseen_mobiles_need_no_cache_until_the_first_contact() {
+        let mut tracker = RetainedRadarTracker::default();
+        let mut mobile = update(9, false);
+        mobile.discovery_observed = false;
+        mobile.visibility = RadarRegistrationVisibilityFacts::Mobile(RadarMobileVisibilityFacts {
+            shrouded: true,
+            ..visible_mobile_facts()
+        });
+        for x in 0..100 {
+            mobile.origin.0 = x;
+            assert_eq!(tracker.update_object(mobile, false), None);
+        }
+        assert!(tracker.objects.is_empty());
+        assert!(tracker.take_dirty_pixels().is_empty());
+        mobile.visibility = RadarRegistrationVisibilityFacts::Mobile(visible_mobile_facts());
+        tracker.update_object(mobile, false);
+        assert!(tracker.is_registered(9));
+        assert_eq!(tracker.take_dirty_pixels(), [mobile.origin]);
+        tracker.update_object(mobile, false);
+        assert!(tracker.take_dirty_pixels().is_empty());
+        mobile.origin = (80, 90);
+        tracker.update_object(mobile, false);
+        assert_eq!(tracker.take_dirty_pixels(), [(99, 60), (80, 90)]);
+        assert_eq!(tracker.entries_at(80, 90), vec![9]);
     }
 
     #[test]

@@ -20,7 +20,7 @@
 use crate::util::time::{Duration, Instant};
 
 /// The calling thread's CPU time so far, where the system reports it.
-pub(crate) fn calling_thread_cpu() -> Option<Duration> {
+pub fn calling_thread_cpu() -> Option<Duration> {
     platform::thread_cpu_ns().map(Duration::from_nanos)
 }
 
@@ -37,14 +37,14 @@ struct CpuTimes {
 /// worker pool, the frame hand-off, audio and the graphics driver's threads,
 /// so it passes 100 when several of them run at once.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct ThreadLoads {
-    pub(crate) main: f32,
-    pub(crate) simulation: f32,
-    pub(crate) others: f32,
+pub struct ThreadLoads {
+    pub main: f32,
+    pub simulation: f32,
+    pub others: f32,
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct ThreadLoadSampler {
+pub struct ThreadLoadSampler {
     previous: Option<(Instant, CpuTimes)>,
 }
 
@@ -52,7 +52,7 @@ impl ThreadLoadSampler {
     /// The loads since the previous call. Call it on the main thread, with
     /// the simulation thread's CPU time as its host last heard it. `None` on
     /// the first call and where the platform has no thread clocks.
-    pub(crate) fn sample(&mut self, now: Instant, simulation: Duration) -> Option<ThreadLoads> {
+    pub fn sample(&mut self, now: Instant, simulation: Duration) -> Option<ThreadLoads> {
         let times = CpuTimes {
             main: platform::thread_cpu_ns()?,
             simulation: u64::try_from(simulation.as_nanos()).unwrap_or(u64::MAX),
@@ -145,7 +145,8 @@ mod platform {
     }
 }
 
-#[cfg(unix)]
+// Horizon's newlib bindings expose the monotonic clock but no CPU clocks.
+#[cfg(all(unix, not(target_os = "horizon")))]
 mod platform {
     /// https://man7.org/linux/man-pages/man3/clock_gettime.3.html
     fn clock_ns(clock: libc::clockid_t) -> Option<u64> {
@@ -169,7 +170,7 @@ mod platform {
     }
 }
 
-#[cfg(not(any(windows, unix)))]
+#[cfg(any(target_os = "horizon", not(any(windows, unix))))]
 mod platform {
     pub(super) fn thread_cpu_ns() -> Option<u64> {
         None
@@ -180,7 +181,7 @@ mod platform {
     }
 }
 
-#[cfg(all(test, tests_app))]
+#[cfg(all(test, tests_app_leaf))]
 mod tests {
     use super::{CpuTimes, ThreadLoadSampler, thread_loads};
     use crate::util::time::{Duration, Instant};
@@ -219,7 +220,7 @@ mod tests {
     /// The platform's clocks through the sampler: the 20 ms this thread
     /// works between two samples are in its load.
     #[test]
-    #[cfg(any(windows, unix))]
+    #[cfg(any(windows, all(unix, not(target_os = "horizon"))))]
     fn the_sampler_reads_the_calling_threads_own_work() {
         let clock = || super::platform::thread_cpu_ns().expect("a thread clock");
         let mut sampler = ThreadLoadSampler::default();

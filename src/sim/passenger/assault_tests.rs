@@ -142,17 +142,14 @@ fn an_assaulter_kills_the_occupants_of_an_enemy_building() {
     let sim = &scene.sim;
     for &occupant in &scene.occupants {
         assert!(
-            sim.substrate
-                .entities
-                .get(occupant)
-                .is_none_or(|entity| !entity.lifecycle.object_alive()),
+            !sim.substrate.entities.is_object_alive(occupant),
             "occupant {occupant} killed"
         );
     }
     let bunker = sim.substrate.entities.get(scene.bunker).unwrap();
     assert_eq!(sim.interner.resolve(bunker.owner()), "Russians");
-    let boris = sim.substrate.entities.get(scene.boris).unwrap();
-    assert!(boris.lifecycle.object_alive() && !boris.passenger_role().is_inside_transport());
+    let (boris, boris_status) = sim.substrate.entities.get_with_status(scene.boris).unwrap();
+    assert!(boris_status.is_object_alive() && !boris.passenger_role().is_inside_transport());
     assert_eq!(boris.category(), EntityCategory::Infantry);
     let splashes = sim
         .substrate
@@ -161,11 +158,24 @@ fn an_assaulter_kills_the_occupants_of_an_enemy_building() {
         .filter(|(_, anim)| sim.interner.resolve(anim.type_id()) == "UCBLOOD")
         .count();
     assert_eq!(splashes, 2);
-    let (russians, americans) = if scene.rules.ares_form() {
+    let (russians, americans) = if scene.rules.books_assault_kills_to_assaulter() {
         ((0, 2), (2, 0))
     } else {
         ((2, 0), (0, 2))
     };
     assert_eq!(scene.stats("Russians"), russians);
     assert_eq!(scene.stats("Americans"), americans);
+}
+
+/// Fix Original Gameplay Bugs books the cleared occupants to Boris without
+/// Ares (`1005C510`, hook `0x004586D6`).
+#[test]
+fn fix_original_bugs_books_the_cleared_occupants_to_the_assaulter() {
+    let Some(mut scene) = ordered_assault("") else {
+        return;
+    };
+    scene.rules.general.fix_original_bugs = true;
+    assert!(scene.run_until_cleared(300), "Boris clears the bunker");
+    assert_eq!(scene.stats("Russians"), (0, 2));
+    assert_eq!(scene.stats("Americans"), (2, 0));
 }

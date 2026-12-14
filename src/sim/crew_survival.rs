@@ -120,7 +120,6 @@ use crate::sim::occupancy::RawCellKey;
 use crate::sim::passenger::clear_all_in_open_transport;
 use crate::sim::rng::SimRng;
 use crate::sim::scenario_session::ScenarioSession;
-use crate::sim::team_script_vm::team_add_member;
 use crate::sim::world::ObjectSubstrate;
 use crate::sim::world::WorldMap;
 use crate::sim::world::foot_can_enter;
@@ -177,8 +176,9 @@ impl HasBeenCaptured {
 /// A building's NoSurvivor byte, `BuildingClass+0x6E0`. The constructor
 /// clears it (`0x0043B95A`) and DestructionEffects sets it from the killing
 /// ReceiveDamage's IgnoreDefenses (`0x00441EFC..0x00441F0B`, [`Self::mark`]).
-/// With Ares, Mission_Selling's stage-1 tail sets it once the sale's survivors
-/// are out (BuildingClass_Mi_Selling_Crew 1005C530, hook 0x44A8A2).
+/// With Ares, or under Fix Original Gameplay Bugs, Mission_Selling's stage-1
+/// tail sets it once the sale's survivors are out
+/// (BuildingClass_Mi_Selling_Crew 1005C530, hook 0x44A8A2).
 /// How_Many_Survivors (`0x00451334`), SpawnSurvivors' absorbed passengers
 /// (`0x00442F2A`) and Mission_Selling (`0x0044A4CA`) read it, and the frame CRC
 /// hashes it (`0x00454407`). A building that outlives its killing blow at
@@ -210,17 +210,7 @@ impl NoSurvivor {
 
 /// The building's foundation cells in `vt+0x108(0)` list order (the order
 /// Phase B walks), from its origin cell.
-pub(crate) fn foundation_cells(
-    rx: u16,
-    ry: u16,
-    foundation: &crate::rules::foundation::Foundation,
-) -> impl Iterator<Item = (u16, u16)> + '_ {
-    foundation.cell_offsets().filter_map(move |(dx, dy)| {
-        let x = u16::try_from(i32::from(rx) + i32::from(dx)).ok()?;
-        let y = u16::try_from(i32::from(ry) + i32::from(dy)).ok()?;
-        Some((x, y))
-    })
-}
+pub(crate) use crate::sim::sim_geo::foundation_cells;
 
 /// The unit gate against `CrewEscape=` (`0x00738218..0x0073822D`: FILD,
 /// FMUL `0x007E3570`, FCOMP `Rules+0x5C0`, `TEST AH,1`). For the stock 50% it
@@ -628,13 +618,21 @@ impl Simulation {
                     target,
                     Some((rules, &self.interner)),
                 );
-                if let Some(survivor) = self.substrate.entities.get_mut(id) {
+                if let Some(survivor_mission) = self.substrate.entities.mission(id)
+                    && let Some((survivor, attack_target, passive_scan)) = self
+                        .substrate
+                        .entities
+                        .get_mut_with_target_and_passive_scan(id)
+                {
                     crate::sim::mission::concrete_effects::represented_assign_target_admitted(
                         survivor,
+                        survivor_mission,
+                        attack_target,
+                        passive_scan,
                         target,
                         stored,
                         rules.ares_form(),
-                        rules.npatch_fixes(),
+                        rules.keeps_interrupted_burst(),
                     );
                 }
             }
@@ -754,15 +752,18 @@ impl Simulation {
                     },
                 );
             }
-            let Some(building) = self.substrate.entities.get(building_id) else {
+            let Some((building, building_status)) = self.substrate.entities.get_with_status(building_id)
+            else {
                 break 'placement;
             };
             let owner = building.owner();
-            let on_bridge = building.on_bridge();
+            let on_bridge = building_status.on_bridge();
             // `0x00442F3C..0x00442F63`: the building's `+0x388` Current() as a
             // rounded DirType is the Unlimbo direction.
             let frame = self.session.binary_frame();
-            let facing = building.body_facing_dir(frame);
+            let Some(facing) = self.substrate.entities.body_facing_dir(building_id, frame) else {
+                break 'placement;
+            };
             let requested = building.position;
             let positioned = if infantry && !no_survivor {
                 self.infantry_unlimbo_position(requested, rules)
@@ -775,9 +776,9 @@ impl Simulation {
             });
             // The dying building's expiry broadcast already cleared the
             // passenger's carrier relation; the cargo list still held it.
-            if let Some(entity) = self.substrate.entities.get_mut(passenger) {
+            if let Some((entity, status)) = self.substrate.entities.get_mut_with_status(passenger) {
                 entity.passenger_role_mut().clear_carrier_relation();
-                entity.on_bridge.store(on_bridge);
+                status.on_bridge_mut().store(on_bridge);
                 match spot_offset {
                     Some((sub_x, sub_y)) => entity.seldom.sub_cell.hold_offset(sub_x, sub_y),
                     None => entity.seldom.sub_cell.release(),
@@ -851,7 +852,7 @@ impl Simulation {
         selected_by_player: bool,
         effects: &mut FrameEffects<'_>,
     ) {
-        let Some(entity) = self.substrate.entities.get(unit_id) else {
+        let Some((entity, entity_status)) = self.substrate.entities.get_with_status(unit_id) else {
             return;
         };
         let Some(object) = self.object_type(entity.type_ref(), rules) else {
@@ -869,7 +870,7 @@ impl Simulation {
             rules,
             &self.interner,
         );
-        let on_bridge = entity.on_bridge();
+        let on_bridge = entity_status.on_bridge();
         let position = entity.position;
         let Some(side) = self.houses.get(&owner).map(|house| house.side_index()) else {
             return;
@@ -970,12 +971,34 @@ impl Simulation {
         self.raise_module_event(rules, effects, ModuleEvent::birth(id, Some(unit_id)));
     }
 
+    /// The dying unit's passengers released, `attacker` its killer, the
+    /// kill `ignore_defenses`, the unit `selected_by_player` on entry.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn release_dying_unit_passengers_for_test(
+        &mut self,
+        rules: &RuleSet,
+        registry: Option<&OverlayTypeRegistry>,
+        unit_id: u64,
+        attacker: Option<u64>,
+        ignore_defenses: bool,
+        selected_by_player: bool,
+        effects: &mut FrameEffects<'_>,
+    ) {
+        let dying = DyingTransport {
+            attacker,
+            ignore_defenses,
+            selected_by_player,
+        };
+        self.release_dying_unit_passengers(rules, registry, unit_id, dying, effects)
+    }
+
     /// The passenger block of `UnitClass::ReceiveDamage`
     /// (`0x00737F80..0x007381B6`), after the dying unit's Mark(UP) and
     /// before its crew roll. Above 0xD0 leptons (`0x00737F97..0x00737FAB`)
     /// KillPassengers kills them all, crediting the attacker; gamemd stops
-    /// every `Crashable=` type (`+0xD95`) there (`0x00737FB0`), VERA only an
-    /// airborne one, whose Crash then kills them uncredited (#2958, below).
+    /// every `Crashable=` type (`+0xD95`) there (`0x00737FB0`); NPatch's
+    /// fixes and Fix Original Gameplay Bugs only an airborne one, whose Crash
+    /// then kills them uncredited (#2958, below).
     /// Every other passenger, in cargo order, steps out onto the unit's cell
     /// or dies, the attacker taking the kill. An `OpenTopped=` unit
     /// first clears each passenger's InOpenTransport (`0x007104C0`, `+0x82`)
@@ -988,7 +1011,7 @@ impl Simulation {
         dying: DyingTransport,
         effects: &mut FrameEffects<'_>,
     ) {
-        let Some(unit) = self.substrate.entities.get(unit_id) else {
+        let Some((unit, unit_status)) = self.substrate.entities.get_with_status(unit_id) else {
             return;
         };
         let (crashable, open_topped) = self
@@ -998,6 +1021,7 @@ impl Simulation {
             });
         let height = crate::sim::movement::air_movement::current_fly_height(
             unit,
+            unit_status.on_bridge(),
             self.map.resolved_terrain.as_ref(),
         );
         // UnitClass::ReceiveDamage737F80..737F92 runs this before any
@@ -1014,8 +1038,8 @@ impl Simulation {
             );
             self.apply_call_follow_ups(rules, effects);
         }
-        // VERA fix of a gamemd bug, in every build (#2958, after NPExt's
-        // changelog item 29): gamemd exits here for every `Crashable=` type
+        // NPExt's changelog item 29 (#2958), under NPatch's fixes or Fix
+        // Original Gameplay Bugs: gamemd exits here for every `Crashable=` type
         // (`0x00737FB0`) and leaves the passengers to its Crash, but Crash
         // refuses a unit on the ground (`0x004DEBB6`), so ReceiveDamage
         // UnInits it (`0x0073847F`) and UnInit kills the cargo with no kill
@@ -1023,7 +1047,7 @@ impl Simulation {
         // after landing killed everyone aboard. A grounded one here lets them
         // out like any other transport; an airborne one still crashes with
         // them.
-        if crashable && height > 0 {
+        if crashable && (height > 0 || !rules.releases_grounded_crashable_passengers()) {
             return;
         }
         // `FootClass::RemoveFirstPassenger @ 0x004DE710` (`0x00737FD4`) until
@@ -1073,19 +1097,21 @@ impl Simulation {
         }
         let infantry = entity.category() == EntityCategory::Infantry;
         let passenger_owner = entity.owner();
-        let Some(unit) = self.substrate.entities.get(unit_id) else {
+        let Some((unit, unit_status)) = self.substrate.entities.get_with_status(unit_id) else {
             return;
         };
         let frame = self.session.binary_frame();
         let unit_owner = unit.owner();
-        let on_bridge = unit.on_bridge();
+        let on_bridge = unit_status.on_bridge();
         let dropped_as_bomb = unit.was_dropped_as_bomb();
         let (rx, ry, unit_z) = (unit.position.rx(), unit.position.ry(), unit.position.z());
         let (sub_x, sub_y) = (unit.position.sub_x(), unit.position.sub_y());
         let location = position_world_coord(&unit.position);
         // `0x007380C5..0x007380E6`: FacingClass::Current (`0x004C93D0`) as a
         // rounded DirType.
-        let facing = unit.body_facing_dir(frame);
+        let Some(facing) = self.substrate.entities.body_facing_dir(unit_id, frame) else {
+            return;
+        };
         let open_topped = self
             .object_type(unit.type_ref(), rules)
             .is_some_and(|object| object.open_topped);
@@ -1101,14 +1127,14 @@ impl Simulation {
                     self.object_placement_scope_depth(),
                     &self.substrate.occupancy,
                     &self.substrate.raw_cell_occupation,
-                    &self.substrate.entities,
+                    &self.substrate.entities, &self.substrate.slave_managers,
                     &self.interner,
                     &self.terrain_objects,
                     &self.session,
                     &self.debug_tools,
                     &self.fog,
                     &self.house_alliances,
-                    &self.team_script_vm,
+                    &*self.team_script_vm,
                     &self.houses,
                     self.map.resolved_terrain.as_ref(),
                     self.map.overlay_grid.as_ref(),
@@ -1129,8 +1155,8 @@ impl Simulation {
             }
         };
         // `0x0073803B`: the unit's OnBridge.
-        if let Some(entity) = self.substrate.entities.get_mut(passenger) {
-            entity.on_bridge.store(on_bridge);
+        if let Some(status) = self.substrate.entities.status_mut(passenger) {
+            status.on_bridge_mut().store(on_bridge);
         }
         // `0x007380A3..0x007380BF`: bomb passengers never escape, even
         // when another hit kills the falling transport without IgnoreDefenses.
@@ -1245,11 +1271,13 @@ impl Simulation {
             if !owner_is_human(&self.session, &self.houses, passenger_owner) {
                 match self.team_script_vm.team_of(unit_id) {
                     Some(team_id) => {
-                        team_add_member(
-                            self.playfield_bounds(),
+                        let playfield_bounds = self.playfield_bounds();
+                        self.team_script_vm.team_add_member(
+                            playfield_bounds,
                             &self.substrate.occupancy,
                             &self.substrate.raw_cell_occupation,
                             &mut self.substrate.entities,
+                            &mut self.substrate.slave_managers,
                             &mut self.substrate.call_follow_ups,
                             &self.substrate.voxel_anims,
                             &self.interner,
@@ -1260,7 +1288,6 @@ impl Simulation {
                             &self.object_placement_scope,
                             &self.fog,
                             &self.house_alliances,
-                            &mut self.team_script_vm,
                             &self.houses,
                             &self.map,
                             &self.ares_firestorm,
@@ -1427,7 +1454,7 @@ fn unlimbo_crew_request(
             ..
         } => (infantry, sub_x, sub_y, on_bridge),
     };
-    if let Some(entity) = substrate.entities.get_mut(id) {
+    if let Some((entity, status)) = substrate.entities.get_mut_with_status(id) {
         if holds_spot {
             entity.seldom.sub_cell.hold_offset(sub_x, sub_y);
         } else {
@@ -1439,14 +1466,9 @@ fn unlimbo_crew_request(
         // `UnitClass::ReceiveDamage` (passenger `0x00738041`, crew
         // `0x007382B7`). A floor placement comes only from an object off
         // any deck.
-        entity.on_bridge.store(on_bridge);
+        status.on_bridge_mut().store(on_bridge);
     }
-    let facing = facing.or_else(|| {
-        substrate
-            .entities
-            .get(id)
-            .map(|entity| entity.body_facing_dir(binary_frame))
-    });
+    let facing = facing.or_else(|| substrate.entities.body_facing_dir(id, binary_frame));
     Some((
         RevealRequest {
             position: RevealPosition::new(rx, ry, z, requested_z, sub_x, sub_y),
@@ -1799,14 +1821,15 @@ impl crate::sim::world::ObjectSubstrate {
     /// `0x00443214`, a dying unit's crew (`UnitClass::ReceiveDamage`) at
     /// `0x0073830F`.
     fn set_crew_health(&mut self, id: u64, health: i32) {
-        if let Some(entity) = self.entities.get_mut(id) {
-            entity.health.set(health);
+        if let Some(current) = self.entities.health_mut(id) {
+            current.set(health);
         }
     }
     fn queue_crew_mission(&mut self, id: u64, mission: MissionType) {
-        if let Some(entity) = self.entities.get_mut(id) {
+        if let Some((entity, entity_mission)) = self.entities.get_mut_with_mission(id) {
             crate::sim::mission::authority::queue_entity_mission_deferred(
                 entity,
+                entity_mission,
                 MissionId::from_known(mission),
             );
         }

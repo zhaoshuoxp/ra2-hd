@@ -76,7 +76,7 @@ fn write_line(log: &mut TriggerLog, line: &serde_json::Value) {
 }
 
 /// Arm the trace on each new mission and drain it every [`DRAIN_FRAMES`].
-pub(crate) fn service(state: &mut AppState) {
+pub fn service(state: &mut AppState) {
     if let Some(log) = trigger_log() {
         drain(state, log, false);
     }
@@ -140,7 +140,7 @@ fn drain(state: &mut AppState, log: &Mutex<TriggerLog>, force: bool) {
 
 /// With `VERA20K_RA2HD_EXIT_AT_OUTCOME=1`, end the launch at the local
 /// house's outcome; true while that exit runs, so the score route waits.
-pub(crate) fn end_at_outcome(state: &mut AppState, victory: bool) -> bool {
+pub fn end_at_outcome(state: &mut AppState, victory: bool) -> bool {
     if !exit_at_outcome() || !state.external_launch.is_external() {
         return false;
     }
@@ -168,8 +168,8 @@ pub(crate) fn end_at_outcome(state: &mut AppState, victory: bool) -> bool {
         }
     }
     let rules_source = crate::app::shell_rules::RulesSource::of(
-        state.frontend.shell_route,
-        &state.frontend.screen,
+        state.frontend.chrome.shell_route(),
+        state.frontend.chrome.screen(),
     );
     crate::app::App::start_quit_cascade(
         &state.platform,

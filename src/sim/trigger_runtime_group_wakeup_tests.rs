@@ -25,7 +25,7 @@ fn authored_signed_group_queues_guard_across_houses() {
     // The clear arena and registered Houses are scene priors. Group, missions,
     // object construction and the live elapsed Trigger use production readers.
     crate::sim::arena_fixture::flat_arena(&mut sim, rules);
-    *sim.map.overlay_grid = Some(crate::sim::overlay_grid::OverlayGrid::new(32, 32));
+    sim.map.overlay_grid = Some(crate::sim::overlay_grid::OverlayGrid::new(32, 32));
     sim.session.set_game_mode(ScenarioGameMode::Skirmish);
     // This unit-only scene uses the normal non-short-game defeat policy.
     sim.session.game_options_mut_for_test().short_game = false;
@@ -87,7 +87,7 @@ fn authored_signed_group_queues_guard_across_houses() {
     }
     assert_ne!(sim.entities().get(ids[1]).unwrap().owner(), human);
 
-    let before = ids.map(|id| sim.entities().get(id).unwrap().mission.clone());
+    let before = ids.map(|id| sim.entities().mission(id).unwrap());
     assert_eq!(before[0].current().known(), Some(MissionType::Sleep));
     assert_eq!(before[1].current().known(), Some(MissionType::Harmless));
     let rng = rng_state(&sim.scenario_rng, &sim.main_rng, &sim.mapgen_rng);
@@ -100,7 +100,7 @@ fn authored_signed_group_queues_guard_across_houses() {
         &mut FrameEffects::default(),
     );
     for (index, id) in ids.into_iter().enumerate() {
-        let mission = sim.entities().get(id).unwrap().mission.clone();
+        let mission = sim.entities().mission(id).unwrap();
         if index < 2 {
             assert_eq!(mission.queued().known(), Some(MissionType::Guard));
             assert_eq!(mission.current(), before[index].current());

@@ -316,6 +316,18 @@ nothing without one. Without the file nothing changes: no other file is read
 and every image is what it was. An invalid `PictureSize=` is reported and
 read as none.
 
+### Client module pictures: `Art=NAME.png`
+
+Not picture art: a Wasm client module's node, a map's `[VeraUI]` part, a
+decoration, a marker or a status template whose `Art` names a `.png` or
+`.webp` (RFC 0001 appendix 7.10 `Art`) shows that file as the file shows it,
+through `render::ui_pictures`. It is found by the same name lookup and
+decoded by the same reader (`picture_file::FrameStream`, the WebP twin
+included), but none of the rules above apply: no SHP, frame count,
+`PictureSize=`, mask, palette light, A plane or half-coverage rule. Its
+straight RGBA is the texture, partly covered pixels stay partly covered, and
+an animation plays by its own frame times. Presentation only.
+
 ### Model: `NAME.glb`
 
 - Nodes by name: `body`, `turret` / `turretN`, `barrel` / `barrelN`, `shadow`.
@@ -599,8 +611,14 @@ so it sorts, shades and shadows by the same rules:
   the `body` length is `ModelSize=` leptons in voxel units (one voxel is one
   screen pixel). The origin is the point the object stands on. A turret turns
   about the vertical through the origin moved forward by `TurretOffset=`, and
-  a barrel pitches about the turret's pivot, as `TUR.VXL` and `BARL.VXL` do,
-  so turret and barrel meshes are placed as those files place their voxels.
+  a barrel pitches about the turret's pivot, as `TUR.VXL` and `BARL.VXL` do:
+  the turret's draw matrix is the body's moved by `TurretOffset=` and turned
+  by the relative facing (Unit `0x0073BA4C..0x0073BC11`), applied to the
+  turret's model-space vertices with no pivot taken off. So `turret` and
+  `barrel` are modelled as those files are, with the turret's vertical axis
+  on the origin horizontally, and `TurretOffset=` gives the distance forward
+  (leptons, at `ModelSize=`'s scale); a turret modelled in its place on the
+  hull is moved forward twice and swings around the axis.
 - **Overlays, terrain objects, smudges, bridges.** The overlay atlas, whose
   pages are already RGBA with an index plane (rubble uses it), takes a
   declared picture's frame for each key an SHP frame would fill: the

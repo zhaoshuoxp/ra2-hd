@@ -1,8 +1,20 @@
+---
+layout: default
+title: "Optional Phobos superweapon sidebar"
+lang: en
+support:
+  - extension: Phobos
+    state: implemented
+    optional: true
+---
+
 # Optional Phobos superweapon sidebar
 
-This Phobos feature is not ported yet, so no build has it. Once ported, setting
-`[Sidebar] SuperWeaponSidebar=yes` in `uimd.ini` will put superweapon cameos in
-a left-edge column like C&C3. Default is `no`.
+Every VERA20K build has this Phobos feature; it stays dormant until the game
+plays Phobos. Phobos plays when the rules carry `[General] Phobos=yes` or any
+Phobos-only rules key, including the sidebar keys below. Then
+`[Sidebar] SuperWeaponSidebar=yes` in `uimd.ini` puts superweapon cameos in a
+left-edge column like C&C3. Default is `no`.
 
 ```ini
 [Sidebar]
@@ -16,8 +28,13 @@ SuperWeaponSidebar.MaxColumns=      ; column cap, default unlimited
 ```
 
 `Interval` adds to the fixed 60-pixel cameo width to form the column background
-width. `CameoHeight - 48` is the gap between cameos. `Max` is clamped to
-`(screen height - 96) / CameoHeight`, the source's 96-pixel vertical reserve.
+width, and separates one column from the next. `CameoHeight - 48` is the gap
+between cameos, and `LeftOffset` is clamped to `Interval`. `Pyramid=yes`
+shortens each later column by one cameo: the first column holds the capacity,
+the next one cameo fewer, and so on; `no` gives every column the first column's
+capacity. A positive `Max` is clamped to `(screen height - 96) / CameoHeight`,
+the source's 96-pixel vertical reserve; `Max=0` derives that capacity, and
+`MaxColumns` stops column creation (default unlimited).
 
 In `rulesmd.ini`:
 
@@ -42,13 +59,14 @@ SuperWeaponSidebar.PriorityHouses=      ; owners in the list sort first
 SuperWeaponSidebar.RequiredHouses=      ; empty means every owner
 SuperWeaponSidebar.Significance=0       ; integer, default 0
 SW.ShowCameo=true                       ; boolean, left-sidebar membership gate
-SW.UseAITargeting=false                 ; boolean, Ares constraint gate
-SidebarPCX=                             ; Ares PCX cameo, wins over the SHP
+SW.UseAITargeting=false                 ; boolean, manual-selection gate
+SidebarPCX=                             ; PCX cameo, wins over the SHP
 SW.AITargeting=                         ; Ares mode, default from the Type's handler
 SW.AITargeting.Constraints=             ; overrides the mode's default gate
 ```
 
-In `RA2MD.INI` (VERA reads it through its imported client settings):
+In `RA2MD.INI`, imported once into `VERA.INI` by the profile loader (`VERA.INI`
+is what the game reads afterwards):
 
 ```ini
 [Phobos]
@@ -65,18 +83,36 @@ text on the cameo. Localize them with `TXT_FIRE_TACTICAL_SW_XX` and
 Superweapons the columns cannot hold keep their ordinary right-sidebar cameo.
 Clicking a left cameo uses the same launch/selection path and sounds as the
 right one; right-click clears the selected superweapon. Clicking the toggle
-collapses or expands the columns and plays the GUI main-button sound, and the
-collapsed state rides the local sidebar envelope in a save. Hovering a cameo
+collapses or expands the columns and plays the GUI main-button sound. The
+toggle is stored with the local sidebar order: a load restores the collapsed
+state, and an older save without it starts expanded. Hovering a cameo
 draws the tooltip-coloured one-pixel outline and the same name/cost tooltip as
-the right cameo. When the game plays Ares ([Ares](ares.md)), a `SidebarPCX=` image replaces the SHP
-cameo, and a superweapon with `SW.UseAITargeting=yes` whose
-`SW.AITargeting.Constraints` fail darkens and refuses to launch, on the left
-and, once it can fire, on the right.
+the right cameo.
+
+When Ares is absent, Phobos reads its own `SidebarPCX`, `Money.Amount` and
+`SW.UseAITargeting`: a `SidebarPCX=` image replaces the SHP cameo, a negative
+`Money.Amount` is that launch's credit cost, so the cameo darkens and refuses
+to launch while the owner cannot cover it (a positive amount pays credits out
+instead), and `SW.UseAITargeting=yes` makes a click enter manual target
+selection. When the game plays Ares ([Ares](ares.md)), those three fields keep
+Ares's reads, and a superweapon with `SW.UseAITargeting=yes` whose
+`SW.AITargeting.Constraints` fail darkens and refuses to launch, on the left and,
+once it can fire, on the right.
 
 The left sidebar lays out in native screen pixels, so the client's Sidebar size
-does not scale or resize it. The keyboard settings page lists
-`FireTacticalSW1..10` only while `SuperWeaponSidebarKeysEnabled=yes`, and the
-toggle command only while `ToggleSuperWeaponSidebarKeyEnabled=yes`.
+does not scale or resize it. While Phobos plays, the keyboard settings page
+lists `FireTacticalSW1..10` only while `SuperWeaponSidebarKeysEnabled=yes`, and
+the toggle command only while `ToggleSuperWeaponSidebarKeyEnabled=yes`; with
+Phobos off it still lists them and they do nothing.
+
+VERA's own `LeftSupportPowerBar` option (Options, behind its experimental master
+switch) takes the left edge while it is on: the Phobos column then draws
+nothing, so the two bars never overlap.
+
+The two `[GlobalControls]` switches come from each scenario's layered Rules,
+not once from `RULESMD.INI`: VERA reads rules per scenario, mode and map, so a
+map or mode can set them as it can set any other rules key. This is VERA's
+rules layering, not a behavior difference in the sidebar.
 
 Source: `SWSidebarClass::AddButton`/`AddColumn`/`SortButtons`
 (`src/Ext/Sidebar/SWSidebar/SWSidebarClass.cpp`),
@@ -88,43 +124,53 @@ Source: `SWSidebarClass::AddButton`/`AddColumn`/`SortButtons`
 `[Sidebar]` reads in `src/Phobos.INI.cpp`, `RulesExt`/`SWTypeExt` body reads,
 and `src/Commands/FireTacticalSW.h`.
 
+## Test map
+
+`tests/maps/sw-sidebar.map` is the committed scene: a human MCV and six
+engineers beside four neutral superweapons and two power plants. Capturing the
+four buildings gives the column four ready cameos. Its layout, the `UIMD.INI`
+switch it cannot set and the regenerate command are in
+`tests/maps/sw-sidebar.md`.
+
+```powershell
+python -m tools.run_test_map sw-sidebar --interactive
+```
+
+`python -m tools.run_test_map list` shows it beside the other test maps, and
+`--ticks 1` is the headless load check. The map keeps the short handle
+`sw-sidebar`; this page's `phobos-superweapon-sidebar` name is its documentation
+URL, not a test map handle.
+
 ## Where VERA20K owns it
 
 - `rules/phobos_sw_sidebar.rs` — `uimd.ini`, global switches and side artwork
   names.
-- `rules/superweapon_type.rs` — per-type Allow, house lists, Significance and
-  `SW.ShowCameo`.
+- `rules/superweapon_type.rs` — per-type Allow, house lists, Significance,
+  `SW.ShowCameo`, and Phobos's own `SidebarPCX`/`Money.Amount`/
+  `SW.UseAITargeting` copies when Ares is absent.
 - `ui/sw_sidebar.rs` — `AddColumn` capacity and `SortButtons` geometry.
 - `app/presentation/sw_sidebar.rs` — membership, ordering, toggle state,
   per-frame draw state and hit testing.
 - `app/presentation/sw_sidebar_build.rs` and `render/sw_sidebar_art.rs` — the
-  PCX atlas and the five draw layers.
-- `app/input/sw_sidebar.rs` and `app/input/dispatch.rs` — pointer input and the
-  positional/toggle commands.
+  PCX atlas and its draw layers.
+- `app/input/chrome_input.rs`, `app/input/dispatch.rs` and
+  `app/input/tooltips.rs` — pointer input, the sidebar action and the hover
+  tooltips.
+- `app/in_game_dispatch.rs` and `app/in_game_dispatch/hotkeys.rs` — the press
+  path and the positional/toggle commands.
+- `app/persistence/phobos_settings.rs` — `[Phobos]
+  SuperWeaponSidebar.RequiredSignificance`, seeded from `RA2MD.INI`.
+
+## Residuals
+
+VERA centres the column on the interface frame's height (the battlefield's
+height in a moved layout) and anchors it at the Powers field's corner plus the
+layout's offset; Phobos centres on `DSurface::ViewBounds.Height` and anchors at
+the desktop's left edge. Pitch, gap, capacity, ordering and the art layers are
+the source's.
 
 ## Original project and authors
 
 Phobos's "Exclusive SuperWeapon Sidebar" is credited to **NetsuNegi** and
 **CrimRecya** in Phobos's `CREDITS.md`. VERA20K implements the behavior in Rust
 and does not load or redistribute the Phobos DLL.
-
-## Residuals
-
-- An Ares constraint refusal plays the cameo click sound but shows no
-  `Message.CannotFire` line; only the launch is withheld.
-- A permitted click on a `SW.UseAITargeting=yes` type selects it for manual
-  targeting, on either sidebar. Phobos's `LaunchSuper` and Ares's right-sidebar
-  click hook (10034EB7..10034EE4) instead fire it at once at the cell Ares's AI
-  targeting picks.
-- Phobos darkens a cameo with `DARKEN.SHP` and the Darken blitter; the left
-  sidebar halves the cameo's colour instead.
-- VERA never writes the House's second defensive cell (+0x54F8), so
-  `defensive_cell_set` always refuses and `defensive_cell_clear` never does.
-- In a game without Ares, a Phobos build does not read Phobos's own copies of
-  `SidebarPCX`, `Money.Amount` and `SW.UseAITargeting`: the left sidebar draws
-  the SHP cameo, never darkens for money, and launches `SW.UseAITargeting`
-  types that Phobos without Ares refuses.
-- Phobos reads the two `[GlobalControls]` switches once from `RULESMD.INI`;
-  VERA reads them from each scenario's layered Rules.
-- The left sidebar hovers over a cameo with no artwork still show a tooltip and
-  outline, matching the native button's existence without art.

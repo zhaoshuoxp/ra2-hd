@@ -164,10 +164,10 @@ fn grant_percentage_hold_release_and_ai_match_original_histories() {
         // Admit the harness's incoming stream states after the supplied
         // Building fixture; construction draws are outside this history.
         let seeds = &data["rng_seed_states"];
-        *sim.main_rng = SimRng::from_native_state_hex_for_test(seeds["main"].as_str().unwrap());
-        *sim.scenario_rng =
+        sim.main_rng = SimRng::from_native_state_hex_for_test(seeds["main"].as_str().unwrap());
+        sim.scenario_rng =
             SimRng::from_native_state_hex_for_test(seeds["scenario"].as_str().unwrap());
-        *sim.mapgen_rng = SimRng::from_native_state_hex_for_test(seeds["mapgen"].as_str().unwrap());
+        sim.mapgen_rng = SimRng::from_native_state_hex_for_test(seeds["mapgen"].as_str().unwrap());
         let rng_before = (
             sim.main_rng.native_state_hex(),
             sim.scenario_rng.native_state_hex(),
@@ -282,10 +282,10 @@ fn house_hold_pass_matches_original_retained_power_histories() {
             .or_default()
             .insert(type_id, instance);
         let seeds = &data["rng_seed_states"];
-        *sim.main_rng = SimRng::from_native_state_hex_for_test(seeds["main"].as_str().unwrap());
-        *sim.scenario_rng =
+        sim.main_rng = SimRng::from_native_state_hex_for_test(seeds["main"].as_str().unwrap());
+        sim.scenario_rng =
             SimRng::from_native_state_hex_for_test(seeds["scenario"].as_str().unwrap());
-        *sim.mapgen_rng = SimRng::from_native_state_hex_for_test(seeds["mapgen"].as_str().unwrap());
+        sim.mapgen_rng = SimRng::from_native_state_hex_for_test(seeds["mapgen"].as_str().unwrap());
         let rng_before = (
             sim.main_rng.native_state_hex(),
             sim.scenario_rng.native_state_hex(),
@@ -395,9 +395,8 @@ fn house_power_edge_holds_after_reactor_sample_in_the_same_frame() {
         .unwrap();
     sim.substrate
         .entities
-        .get_mut(reactor)
+        .health_mut_for_test(reactor)
         .unwrap()
-        .health
         .set_for_test(health_before);
     sim.advance_tick(&[], Some(&rules), None, None, 67);
     assert_eq!(
@@ -422,9 +421,8 @@ fn house_power_edge_holds_after_reactor_sample_in_the_same_frame() {
     // health is an admitted input to the live Building sample -> House rung.
     sim.substrate
         .entities
-        .get_mut(reactor)
+        .health_mut_for_test(reactor)
         .unwrap()
-        .health
         .set_for_test(health_after);
     assert_eq!(
         sim.power_states[&owner].total_output(),

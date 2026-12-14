@@ -25,12 +25,12 @@ const EFFECTS_BUFFER_SIZE: u64 = (EFFECTS_WORD_COUNT * std::mem::size_of::<u32>(
 /// Native 16-bit surface operations applied in the RGB565 unit domain, after
 /// quantization and before the presentation codebook.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct SurfaceEffects {
+pub struct SurfaceEffects {
     /// Output rows at each edge covered by Show_Credits' `0x004C3E30`
     /// native 32-row fade. Output rows map back to logical row `r`, which
     /// keeps `floor(v * f / 256)` per channel with
     /// `f = 255 - min(256 - 8r, 255)`. Zero disables the fade.
-    pub(crate) fade_rows: u32,
+    pub fade_rows: u32,
 }
 
 impl SurfaceEffects {
@@ -40,7 +40,7 @@ impl SurfaceEffects {
 }
 
 /// GPU resources for the active-retail shell presentation boundary.
-pub(crate) struct ShellSurfacePresenter {
+pub struct ShellSurfacePresenter {
     source_texture: wgpu::Texture,
     source_render_view: wgpu::TextureView,
     _source_encoded_view: wgpu::TextureView,
@@ -55,6 +55,8 @@ pub(crate) struct ShellSurfacePresenter {
     bind_group: wgpu::BindGroup,
     effects_bind_group: wgpu::BindGroup,
     pipeline: wgpu::RenderPipeline,
+    /// The same presentation that reads `effects` (`fs_effects`).
+    effects_pipeline: wgpu::RenderPipeline,
     /// RA2 HD fork, phase 2: the menus' HD presentation (`render::hd_ui`).
     hd_menus: bool,
     surface_format: wgpu::TextureFormat,
@@ -65,7 +67,7 @@ pub(crate) struct ShellSurfacePresenter {
 
 impl ShellSurfacePresenter {
     /// Build the byte-domain presenter for the configured swapchain format.
-    pub(crate) fn new(gpu: &GpuContext) -> Result<Self> {
+    pub fn new(gpu: &GpuContext) -> Result<Self> {
         if gpu.config().width == 0 || gpu.config().height == 0 {
             bail!(
                 "exact stock-shell presentation requires a non-zero surface, \
@@ -112,7 +114,13 @@ impl ShellSurfacePresenter {
             usage: effects_usage,
             mapped_at_creation: false,
         });
-        let pipeline = create_pipeline(gpu.device(), &bind_group_layout, encoded_format);
+        let pipeline = create_pipeline(gpu.device(), &bind_group_layout, encoded_format, "fs_main");
+        let effects_pipeline = create_pipeline(
+            gpu.device(),
+            &bind_group_layout,
+            encoded_format,
+            "fs_effects",
+        );
         let targets = create_targets(
             gpu.device(),
             &bind_group_layout,
@@ -137,6 +145,7 @@ impl ShellSurfacePresenter {
             bind_group: targets.bind_group,
             effects_bind_group: targets.effects_bind_group,
             pipeline,
+            effects_pipeline,
             hd_menus: false,
             surface_format,
             encoded_format,
@@ -147,12 +156,12 @@ impl ShellSurfacePresenter {
 
     /// RA2 HD fork, phase 2: switch the menus' HD presentation
     /// (`render::hd_ui`) for the frames that follow.
-    pub(crate) fn set_hd_menus(&mut self, on: bool) {
+    pub fn set_hd_menus(&mut self, on: bool) {
         self.hd_menus = on;
     }
 
     /// Clone the sRGB offscreen view used by the existing shell painters.
-    pub(crate) fn source_render_view(&self) -> wgpu::TextureView {
+    pub fn source_render_view(&self) -> wgpu::TextureView {
         self.source_render_view.clone()
     }
 
@@ -160,7 +169,7 @@ impl ShellSurfacePresenter {
     /// tactical rendering. The app's ordinary present commit publishes it.
     /// `frame` is the composed top-left corner: a zoomed match frame's source
     /// size, else the whole source.
-    pub(crate) fn stage_cursor_free_composition(
+    pub fn stage_cursor_free_composition(
         &self,
         cache: &super::screenshot::PresentedFrameCache,
         device: &wgpu::Device,
@@ -182,7 +191,7 @@ impl ShellSurfacePresenter {
     /// Load the shared last-presented backing for an overlay-only modal
     /// painting a `frame`-sized corner. This also projects a tactical source
     /// through its existing upscale owner when the frame is the whole source.
-    pub(crate) fn restore_cursor_free_composition(
+    pub fn restore_cursor_free_composition(
         &self,
         cache: &super::screenshot::PresentedFrameCache,
         device: &wgpu::Device,
@@ -194,7 +203,7 @@ impl ShellSurfacePresenter {
     }
 
     /// Recreate only surface-sized resources after a swapchain resize.
-    pub(crate) fn resize(&mut self, gpu: &GpuContext) {
+    pub fn resize(&mut self, gpu: &GpuContext) {
         if self.width == gpu.config().width && self.height == gpu.config().height {
             return;
         }
@@ -227,22 +236,18 @@ impl ShellSurfacePresenter {
 
     /// Quantize the completed shell and copy its encoded bytes to the surface,
     /// or to a smaller target (a zoomed match frame) from the top-left corner.
-    pub(crate) fn encode_present(
-        &self,
-        encoder: &mut wgpu::CommandEncoder,
-        destination: &wgpu::Texture,
-    ) {
+    pub fn encode_present(&self, encoder: &mut wgpu::CommandEncoder, destination: &wgpu::Texture) {
         // RA2 HD fork, phase 2: the HD menus skip the RGB565 codebook.
         if self.hd_menus {
             return super::hd_ui::copy_full_color(encoder, &self.source_texture, destination);
         }
-        self.encode_present_with_group(encoder, destination, &self.bind_group);
+        self.encode_present_with_group(encoder, destination, &self.pipeline, &self.bind_group);
     }
 
     /// Present with native 16-bit surface effects. The effects buffer is
     /// written through the queue, so it applies to the next submission; only
     /// one effects presentation may be encoded per submitted frame.
-    pub(crate) fn encode_present_with_effects(
+    pub fn encode_present_with_effects(
         &self,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
@@ -253,13 +258,19 @@ impl ShellSurfacePresenter {
         // RA2 HD fork, phase 2: the HD menus keep their 8-bit channels.
         words[2] = u32::from(self.hd_menus);
         queue.write_buffer(&self.effects_buffer, 0, bytemuck::cast_slice(&words));
-        self.encode_present_with_group(encoder, destination, &self.effects_bind_group);
+        self.encode_present_with_group(
+            encoder,
+            destination,
+            &self.effects_pipeline,
+            &self.effects_bind_group,
+        );
     }
 
     fn encode_present_with_group(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         destination: &wgpu::Texture,
+        pipeline: &wgpu::RenderPipeline,
         bind_group: &wgpu::BindGroup,
     ) {
         debug_assert!(destination.width() <= self.width);
@@ -287,7 +298,7 @@ impl ShellSurfacePresenter {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&self.pipeline);
+            pass.set_pipeline(pipeline);
             pass.set_bind_group(0, bind_group, &[]);
             pass.draw(0..3, 0..1);
         }
@@ -495,7 +506,7 @@ fn create_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
 
 /// The WebGL2 fallback reads the codebook from a data texture and the
 /// composition through its sRGB view (see `render::webgl`).
-pub(crate) fn shader_source(webgl: bool) -> String {
+pub fn shader_source(webgl: bool) -> String {
     if webgl {
         let source = super::webgl::encoded_shader(
             SHADER_SOURCE,
@@ -511,6 +522,16 @@ pub(crate) fn shader_source(webgl: bool) -> String {
                 (
                     "return vec4f(presented) / 255.0;",
                     "return fallback_store_encoded(vec4f(presented) / 255.0);",
+                ),
+                // RA2 HD fork, phase 2: the full-colour path's own load and
+                // store (`fs_effects`, `full_color`).
+                (
+                    "let stored = textureLoad(source, pixel, 0);",
+                    "let stored = fallback_load_encoded(textureLoad(source, pixel, 0));",
+                ),
+                (
+                    "return vec4f(full) / 255.0;",
+                    "return fallback_store_encoded(vec4f(full) / 255.0);",
                 ),
             ],
         );
@@ -528,6 +549,7 @@ fn create_pipeline(
     device: &wgpu::Device,
     bind_group_layout: &wgpu::BindGroupLayout,
     encoded_format: wgpu::TextureFormat,
+    fragment_entry: &str,
 ) -> wgpu::RenderPipeline {
     let source = shader_source(super::gpu::webgl_fallback(device));
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -551,7 +573,7 @@ fn create_pipeline(
         },
         fragment: Some(wgpu::FragmentState {
             module: &shader,
-            entry_point: Some("fs_main"),
+            entry_point: Some(fragment_entry),
             targets: &[Some(wgpu::ColorTargetState {
                 format: encoded_format,
                 blend: None,
@@ -586,6 +608,34 @@ mod tests {
         );
         assert!(encoded_surface_format(wgpu::TextureFormat::Bgra8Unorm).is_err());
         assert!(encoded_surface_format(wgpu::TextureFormat::Rgba16Float).is_err());
+    }
+
+    /// Ordinary presentation never reads the effects uniform: on an Adreno
+    /// 540 that read returned a nonzero fade and every shell page went black.
+    #[test]
+    fn only_the_effects_entry_point_reads_the_effects_uniform() {
+        let module = naga::front::wgsl::parse_str(SHADER_SOURCE).expect("the shader parses");
+        let info = naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .expect("the shader validates");
+        let (effects, _) = module
+            .global_variables
+            .iter()
+            .find(|(_, global)| global.name.as_deref() == Some("effects"))
+            .expect("the effects uniform");
+        let reads = |name: &str| {
+            let index = module
+                .entry_points
+                .iter()
+                .position(|entry| entry.name == name)
+                .expect("entry point");
+            !info.get_entry_point(index)[effects].is_empty()
+        };
+        assert!(!reads("fs_main"));
+        assert!(reads("fs_effects"));
     }
 
     #[test]
@@ -639,7 +689,7 @@ mod tests {
             1,
             HEIGHT,
         );
-        let pipeline = create_pipeline(&device, &layout, format);
+        let pipeline = create_pipeline(&device, &layout, format, "fs_effects");
         queue.write_texture(
             targets.source_texture.as_image_copy(),
             &[255; HEIGHT as usize * 4],

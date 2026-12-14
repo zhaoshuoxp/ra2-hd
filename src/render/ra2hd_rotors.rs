@@ -27,19 +27,19 @@ const KEY_BASE: i32 = -0x5248_0000;
 const MAX_SECTIONS: usize = 64;
 
 /// The turret index of section `section`'s rotor key.
-pub(crate) fn key_index(section: usize) -> i32 {
+pub fn key_index(section: usize) -> i32 {
     KEY_BASE - section as i32
 }
 
 /// The section a rotor key's turret index names, else None.
-pub(crate) fn section_of_key(turret_index: i32) -> Option<usize> {
+pub fn section_of_key(turret_index: i32) -> Option<usize> {
     let section = usize::try_from(KEY_BASE.checked_sub(turret_index)?).ok()?;
     (section < MAX_SECTIONS).then_some(section)
 }
 
 /// The sections of `vxl` that its HVA moves between frames: the rotors.
 /// Empty for a still model.
-pub(crate) fn rotor_sections(vxl: &VxlFile, hva: Option<&HvaFile>) -> Vec<usize> {
+pub fn rotor_sections(vxl: &VxlFile, hva: Option<&HvaFile>) -> Vec<usize> {
     let Some(hva) = hva.filter(|hva| hva.frame_count > 1) else {
         return Vec::new();
     };
@@ -55,7 +55,7 @@ pub(crate) fn rotor_sections(vxl: &VxlFile, hva: Option<&HvaFile>) -> Vec<usize>
 
 /// The rotor keys `type_id` draws: each rotor section's turret index, and the
 /// body's HVA frame count. Empty for a type without rotors.
-pub(crate) fn rotor_keys(
+pub fn rotor_keys(
     assets: &AssetManager,
     type_id: &str,
     rules: Option<&RuleSet>,
@@ -74,7 +74,7 @@ pub(crate) fn rotor_keys(
         .collect()
 }
 
-#[cfg(test)]
+#[cfg(all(test, tests_render_a_r))]
 mod tests {
     use super::{key_index, section_of_key};
 

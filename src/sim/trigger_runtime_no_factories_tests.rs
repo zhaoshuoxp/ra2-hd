@@ -66,9 +66,9 @@ fn seed_native(sim: &mut Simulation, state: &Value) {
             SimRng::from_native_state_hex_for_test(record)
         }
     };
-    *sim.scenario_rng = restore("scenario");
-    *sim.main_rng = restore("main");
-    *sim.mapgen_rng = restore("mapgen");
+    sim.scenario_rng = restore("scenario");
+    sim.main_rng = restore("main");
+    sim.mapgen_rng = restore("mapgen");
     assert_rng_state(sim, state);
 }
 
@@ -132,7 +132,7 @@ fn no_factories_event_matches_original_incoming_house_list_and_raw_class() {
                     .interner
                     .get(&format!("F{}", int(&building["factory_rtti"])))
                     .unwrap();
-                let mut entity = GameEntity::new_at_frame_zero_for_test(
+                let (entity, mut hot) = GameEntity::new_at_frame_zero_for_test(
                     id,
                     10,
                     10,
@@ -146,13 +146,14 @@ fn no_factories_event_matches_original_incoming_house_list_and_raw_class() {
                     0,
                     false,
                 );
-                entity
-                    .lifecycle
+                let status = hot.status_mut_for_test();
+                status
+                    .lifecycle_mut_for_test()
                     .set_in_limbo_for_test(building["limbo"].as_bool().unwrap());
-                entity
-                    .lifecycle
+                status
+                    .lifecycle_mut_for_test()
                     .set_object_alive_for_test(building["ai_alive"].as_bool().unwrap());
-                sim.substrate.entities.insert(entity);
+                sim.substrate.entities.insert_pair((entity, hot));
                 append_house_base_building_for_test(&sim.substrate, &mut sim.houses, id);
             }
             sim.houses
@@ -189,7 +190,7 @@ fn no_factories_event_matches_original_incoming_house_list_and_raw_class() {
             let typ = sim.interner.get("ACTOR").unwrap();
             sim.substrate
                 .entities
-                .insert(GameEntity::new_at_frame_zero_for_test(
+                .insert_pair(GameEntity::new_at_frame_zero_for_test(
                     id,
                     10,
                     10,
@@ -213,7 +214,7 @@ fn no_factories_event_matches_original_incoming_house_list_and_raw_class() {
                 &sim.substrate.entities,
                 &sim.interner,
                 &sim.session,
-                &sim.team_script_vm,
+                &*sim.team_script_vm,
                 &sim.houses,
                 sim.map.resolved_terrain.as_ref(),
                 &sim.power_states,
@@ -503,11 +504,10 @@ fn no_factories_retail_sov02_delay_reaches_existing_sale_and_hunt_after_restore(
         sim.advance_triggers(&rules, None, &mut FrameEffects::default());
         assert_eq!(sim.houses[&house].strategy_emergency().mode(), mode);
         assert_eq!(*sim.houses[&house].strategy_timer(), timer);
-        assert!(
-            plain
-                .iter()
-                .all(|&id| !sim.substrate.entities.get(id).unwrap().building_down())
-        );
+        assert!(plain.iter().all(|&id| {
+            let (e, hot) = sim.substrate.entities.get_with_hot(id).unwrap();
+            !e.building_down(hot.mission())
+        }));
     }
     let native = &corpus["strategy"]["genuine_rng_strategy"];
     seed_native(&mut sim, &native["native_rng"]["before"]);
@@ -541,17 +541,15 @@ fn no_factories_retail_sov02_delay_reaches_existing_sale_and_hunt_after_restore(
         CdTimer::started(1109, int(&native["delay"]))
     );
     assert!(sim.houses[&house].strategy_emergency().all_to_hunt_bias());
-    assert!(
-        plain
-            .iter()
-            .all(|&id| sim.substrate.entities.get(id).unwrap().building_down())
-    );
+    assert!(plain.iter().all(|&id| {
+        let (e, hot) = sim.substrate.entities.get_with_hot(id).unwrap();
+        e.building_down(hot.mission())
+    }));
     assert_eq!(
         sim.substrate
             .entities
-            .get(foot)
+            .mission(foot)
             .unwrap()
-            .mission
             .queued()
             .known(),
         Some(crate::sim::mission::MissionType::Hunt)

@@ -16,7 +16,7 @@ use crate::sim::world::sim_map_services::map_size_diamond;
 impl LivePublication<'_> {
     /// Already-admitted57BAA0/57CCF0 receiver. The area-damage caller owns strength RNG
     /// and detaches the original impact cell only when this driver returns true.
-    pub(crate) fn damage_ordinary(
+    pub fn damage_ordinary(
         mut self,
         input: CellCoord,
         family: Family,
@@ -37,7 +37,7 @@ impl LivePublication<'_> {
 }
 
 /// The caller has admitted Infantry PerCell2's live engineer/hut receiver.
-pub(crate) fn repair_from_engineer(
+pub fn repair_from_engineer(
     sim: &mut Simulation,
     rules: &RuleSet,
     engineer: u64,
@@ -110,9 +110,9 @@ fn engineer_repair_family(
 #[path = "bridge_engineer_family_tests.rs"]
 mod engineer_family_tests;
 
-struct LiveOrdinary<'a, 'world> {
-    live: &'a mut LivePublication<'world>,
-    changed: bool,
+pub struct LiveOrdinary<'a, 'world> {
+    pub live: &'a mut LivePublication<'world>,
+    pub changed: bool,
 }
 
 impl LiveOrdinary<'_, '_> {
@@ -170,7 +170,7 @@ impl RepairHost for LiveOrdinary<'_, '_> {
         let sim = &*self.live.sim;
         match family {
             Family::High => {
-                NativeStartBounds::from_session(sim.session(), self.live.terrain()).contains(p)
+                crate::sim::cell_rect::native_start_bounds_from_session(sim.session(), self.live.terrain()).contains(p)
             }
             Family::Low => {
                 let Some((w, h)) =
@@ -287,6 +287,10 @@ impl OrdinaryRepairHost for LiveOrdinary<'_, '_> {
 }
 
 impl OrdinaryDamageHost for LiveOrdinary<'_, '_> {
+    fn collapse_detached_spans(&self) -> bool {
+        self.live.rules.general.collapse_detached_bridges
+    }
+
     fn notify_span(&mut self, first: CellCoord, end: CellCoord) -> Result<(), String> {
         crate::sim::bridge_state::rim::visit_span_cells(first, end, |point| {
             let cell = self.live.lookup(point);
@@ -303,18 +307,6 @@ impl OrdinaryDamageHost for LiveOrdinary<'_, '_> {
         Ok(())
     }
 }
-
-#[cfg(all(test, tests_sim_world_a_b))]
-#[path = "bridge_concrete_damage_tests.rs"]
-mod concrete_tests;
-
-#[cfg(all(test, tests_sim_world_a_b))]
-#[path = "bridge_fv_pursuit_tests.rs"]
-mod fv_pursuit_tests;
-
-#[cfg(all(test, tests_sim_world_a_b))]
-#[path = "bridge_wood_damage_tests.rs"]
-mod wood_tests;
 
 #[cfg(test)] // shared by test groups
 #[path = "bridge_repair_publication_tests.rs"]
@@ -333,6 +325,3 @@ mod walk_failed_path_tests;
 #[path = "walk_prehead_response_tests.rs"]
 mod walk_prehead_response_tests;
 
-#[cfg(all(test, tests_sim_world_a_b))]
-#[path = "bridge_wood_occupant_tests.rs"]
-mod wood_occupant_tests;

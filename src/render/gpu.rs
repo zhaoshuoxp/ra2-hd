@@ -31,7 +31,7 @@ mod web_present;
 /// many pre-rendered sprites fit. 16384 is what current desktop GPUs offer; asking for
 /// more would fail on hardware that could otherwise run the game, and the request is
 /// clamped to the adapter's own maximum anyway.
-pub(crate) const MAX_USEFUL_TEXTURE_DIM: u32 = 16_384;
+pub const MAX_USEFUL_TEXTURE_DIM: u32 = 16_384;
 
 /// The edge asked for instead on a Windows or Linux GPU that draws from the
 /// system's memory (`DeviceType::IntegratedGpu`, and the processor itself).
@@ -43,23 +43,24 @@ pub(crate) const MAX_USEFUL_TEXTURE_DIM: u32 = 16_384;
 /// where the view no longer fits one page (`camera::constrain_zoom_to_texture`), at
 /// 0.42 on a 3440 px screen instead of 0.25. Apple's unified memory is the
 /// GPU's own, so Metal keeps [`MAX_USEFUL_TEXTURE_DIM`].
-pub(crate) const SHARED_MEMORY_TEXTURE_DIM: u32 = 8_192;
+pub const SHARED_MEMORY_TEXTURE_DIM: u32 = 8_192;
 
 /// A shader module built without naga's loop counter. naga wraps every loop
 /// in a countdown from `u32::MAX` so a driver never meets an endless loop,
 /// at a cost in every iteration; the shaders built here loop only over
 /// counts the CPU already caps. A combat light replays at most `PASS_LIGHTS`
 /// earlier lights (`combat_light`), a terrain edit at most one window of
-/// commands and as many shadow halves (`terrain_batch::WINDOW`), and a scaled
-/// copy covers at most the frame pixels one window pixel spans, bounded by
-/// the zoom range (`scaled_copy`). The bounds and integer-division checks
-/// stay on. Unmeasured on the integrated GPUs it is for; this Mac draws no
-/// scene with lights and edits in the background.
+/// commands and as many shadow halves (`terrain_batch::WINDOW`), a translucent
+/// SHP shifts four 32-bit earlier masks down to zero (`terrain_translucent`),
+/// and a scaled copy covers at most the frame pixels one window pixel spans,
+/// bounded by the zoom range (`scaled_copy`). The bounds and integer-division
+/// checks stay on. Unmeasured on the integrated GPUs it is for; this Mac draws
+/// no scene with lights and edits in the background.
 ///
 /// # Safety
 ///
 /// Every loop in `desc` terminates for every input the CPU sends.
-pub(crate) fn bounded_loop_module(
+pub fn bounded_loop_module(
     device: &wgpu::Device,
     desc: wgpu::ShaderModuleDescriptor<'_>,
 ) -> wgpu::ShaderModule {
@@ -78,7 +79,7 @@ pub(crate) fn bounded_loop_module(
 /// validation on a larger one, and this game treats that as fatal, so an
 /// atlas sized from a map's, mod's or theater's data asks here first and
 /// refuses, clamps or leaves pieces out with a word in the log.
-pub(crate) fn texture_fits(device: &wgpu::Device, size: [u32; 2]) -> bool {
+pub fn texture_fits(device: &wgpu::Device, size: [u32; 2]) -> bool {
     let limit = device.limits().max_texture_dimension_2d;
     size[0] <= limit && size[1] <= limit
 }
@@ -87,10 +88,7 @@ pub(crate) fn texture_fits(device: &wgpu::Device, size: [u32; 2]) -> bool {
 /// Linux integrated chip, or the processor itself. Its texture pages are
 /// smaller ([`requested_texture_dim`]), its command buffers shorter
 /// (`terrain_submission`), and its first match frames are timed for the log.
-pub(crate) fn shared_memory_graphics(
-    backend: wgpu::Backend,
-    device_type: wgpu::DeviceType,
-) -> bool {
+pub fn shared_memory_graphics(backend: wgpu::Backend, device_type: wgpu::DeviceType) -> bool {
     matches!(
         device_type,
         wgpu::DeviceType::IntegratedGpu | wgpu::DeviceType::Cpu
@@ -100,7 +98,7 @@ pub(crate) fn shared_memory_graphics(
 /// The 2D texture edge this device is asked for: what the adapter offers, up
 /// to [`MAX_USEFUL_TEXTURE_DIM`], or [`SHARED_MEMORY_TEXTURE_DIM`] on a GPU
 /// that draws from the system's memory outside Metal.
-pub(crate) fn requested_texture_dim(
+pub fn requested_texture_dim(
     backend: wgpu::Backend,
     device_type: wgpu::DeviceType,
     adapter_max: u32,
@@ -120,7 +118,7 @@ pub(crate) fn requested_texture_dim(
 /// the same way (`storage_array_refusal`). Renderers that use those select
 /// render-target equivalents there; every other device, whose limits include
 /// storage buffers, keeps its ordinary path.
-pub(crate) fn webgl_fallback(device: &wgpu::Device) -> bool {
+pub fn webgl_fallback(device: &wgpu::Device) -> bool {
     // Tests can run the fallback's passes on a native device, where the GPU
     // goldens check them against the storage/compute paths they replace.
     #[cfg(all(
@@ -213,7 +211,7 @@ impl CaptureTarget {
 /// context. This is observation only: it mirrors the immutable `AdapterInfo`
 /// captured during adapter selection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct GpuAdapterObservation<'a> {
+pub struct GpuAdapterObservation<'a> {
     pub name: &'a str,
     pub vendor: u32,
     pub device: u32,
@@ -266,6 +264,11 @@ pub struct GpuContext {
     /// Exact identity returned by the adapter that backs this context.
     adapter_info: wgpu::AdapterInfo,
     capture_target: Option<CaptureTarget>,
+    /// Frames drawn while the window is minimised or hidden (a dashboard
+    /// streaming a spectator), so its picture keeps coming. Created on first
+    /// use and sized with the window.
+    #[cfg(feature = "telemetry-dashboard")]
+    offscreen_frame: Mutex<Option<CaptureTarget>>,
     /// The GPU time of each frame, while the Performance Stats panel shows.
     timer: super::gpu_timer::GpuTimer,
     /// VERA's whole-viewport colour-vision filter. Every present path shares
@@ -290,10 +293,7 @@ impl std::fmt::Display for GraphicsUnavailable {
 
 impl GpuContext {
     #[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
-    pub(crate) async fn new_browser(
-        window: Arc<Window>,
-        display: OwnedDisplayHandle,
-    ) -> Result<Self> {
+    pub async fn new_browser(window: Arc<Window>, display: OwnedDisplayHandle) -> Result<Self> {
         // The browser picks its one API itself; there is no start record to name the adapter in.
         Self::new_async(window, display, false, wgpu::Backends::empty(), |_| {}).await
     }
@@ -328,7 +328,7 @@ impl GpuContext {
     /// activity. `CaptureTarget` already provides that texture for a hidden
     /// capture window; here it is the only frame source.
     #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
-    pub(crate) fn new_offscreen(size: (u32, u32), backends: wgpu::Backends) -> Result<Self> {
+    pub fn new_offscreen(size: (u32, u32), backends: wgpu::Backends) -> Result<Self> {
         block_on(Self::new_offscreen_async(size, backends)).context(GraphicsUnavailable)
     }
 
@@ -397,6 +397,8 @@ impl GpuContext {
             surface_format: format,
             adapter_info,
             capture_target: Some(capture_target),
+            #[cfg(feature = "telemetry-dashboard")]
+            offscreen_frame: Mutex::new(None),
             timer: super::gpu_timer::GpuTimer::default(),
             color_vision: super::color_vision::ColorVisionFilter::new(),
             web_present: None,
@@ -578,7 +580,7 @@ impl GpuContext {
         #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
         watch_device_loss(&device);
         #[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
-        crate::web::graphics_loss::watch(&device);
+        crate::render::graphics_loss::watch(&device);
 
         // Pick the best texture format for the surface.
         // This is usually Bgra8UnormSrgb on Windows, Bgra8Unorm on some other platforms.
@@ -742,6 +744,8 @@ impl GpuContext {
             surface_format,
             adapter_info,
             capture_target,
+            #[cfg(feature = "telemetry-dashboard")]
+            offscreen_frame: Mutex::new(None),
             timer,
             color_vision: super::color_vision::ColorVisionFilter::new(),
             web_present,
@@ -772,23 +776,19 @@ impl GpuContext {
     }
 
     /// The GPU time of each frame, while the Performance Stats panel shows.
-    pub(crate) fn timer(&self) -> &super::gpu_timer::GpuTimer {
+    pub fn timer(&self) -> &super::gpu_timer::GpuTimer {
         &self.timer
     }
 
     /// Publish this frame's colour-vision correction; `None` means `Off`.
     /// The frame loop calls this once per frame, so the synchronous loading
     /// repaints (which present outside the frame loop) use the same value.
-    pub(crate) fn set_color_vision_matrix(&self, matrix: Option<super::color_vision::Mat3>) {
+    pub fn set_color_vision_matrix(&self, matrix: Option<super::color_vision::Mat3>) {
         self.color_vision.set_matrix(matrix);
     }
 
     /// Apply the published correction as the last draw before `present`.
-    pub(crate) fn encode_color_vision(
-        &self,
-        encoder: &mut wgpu::CommandEncoder,
-        target: &wgpu::Texture,
-    ) {
+    pub fn encode_color_vision(&self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::Texture) {
         self.color_vision
             .encode(&self.device, &self.queue, encoder, target);
     }
@@ -796,7 +796,7 @@ impl GpuContext {
     /// Finish and submit `encoder`, then present `frame`, on the hand-off
     /// thread (`frame_handoff`). Bounded submissions the frame already made
     /// stay ahead of this one, as they went through the queue on this thread.
-    pub(crate) fn hand_off_frame(
+    pub fn hand_off_frame(
         &self,
         encoder: wgpu::CommandEncoder,
         frame: GpuFrame,
@@ -813,12 +813,12 @@ impl GpuContext {
 
     /// The time this thread spent blocked on a frame on its way to the driver
     /// since the last call.
-    pub(crate) fn take_handoff_wait(&self) -> crate::util::time::Duration {
+    pub fn take_handoff_wait(&self) -> crate::util::time::Duration {
         self.handoff.waiter().take_waited()
     }
 
     /// Return a borrowed capture-only view of the selected adapter identity.
-    pub(crate) fn capture_adapter_observation(&self) -> GpuAdapterObservation<'_> {
+    pub fn capture_adapter_observation(&self) -> GpuAdapterObservation<'_> {
         GpuAdapterObservation::from(&self.adapter_info)
     }
 
@@ -828,14 +828,14 @@ impl GpuContext {
     /// and driver qualify (`request_adapter` sorts `DeviceType::Cpu` last
     /// instead of leaving it out); Metal never offers one.
     #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
-    pub(crate) fn software_renderer(&self) -> Option<&str> {
+    pub fn software_renderer(&self) -> Option<&str> {
         (self.adapter_info.device_type == wgpu::DeviceType::Cpu)
             .then_some(self.adapter_info.name.as_str())
     }
 
     /// The graphics API the device draws through.
     #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
-    pub(crate) fn graphics_api(&self) -> wgpu::Backend {
+    pub fn graphics_api(&self) -> wgpu::Backend {
         self.adapter_info.backend
     }
 
@@ -844,14 +844,14 @@ impl GpuContext {
     /// of memory. Nothing reaches the screen after that, while the game would
     /// run on behind a black window. `None` while the device works.
     #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
-    pub(crate) fn device_lost(&self) -> Option<&str> {
+    pub fn device_lost(&self) -> Option<&str> {
         lost_device()
     }
 
     /// The window the canvas belongs to, for the device that replaces a
     /// lost WebGL context (`App::recover_graphics`).
     #[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
-    pub(crate) fn window(&self) -> Arc<Window> {
+    pub fn window(&self) -> Arc<Window> {
         self.window
             .clone()
             .expect("a browser context draws on its canvas's window")
@@ -860,13 +860,13 @@ impl GpuContext {
     /// What happened once the browser has lost the canvas's WebGL context
     /// (`web::graphics_loss`); `None` while it works.
     #[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
-    pub(crate) fn device_lost(&self) -> Option<&str> {
-        crate::web::graphics_loss::lost()
+    pub fn device_lost(&self) -> Option<&str> {
+        crate::render::graphics_loss::lost()
     }
 
     /// Whether this device draws from the system's memory
     /// ([`shared_memory_graphics`]).
-    pub(crate) fn shared_memory_graphics(&self) -> bool {
+    pub fn shared_memory_graphics(&self) -> bool {
         shared_memory_graphics(self.adapter_info.backend, self.adapter_info.device_type)
     }
 
@@ -877,7 +877,7 @@ impl GpuContext {
     /// the raw device, which DirectX defines for exactly this state. `None` on
     /// other APIs and platforms.
     #[cfg(windows)]
-    pub(crate) fn device_removed_reason(&self) -> Option<String> {
+    pub fn device_removed_reason(&self) -> Option<String> {
         use windows::Win32::Graphics::Dxgi;
         if self.adapter_info.backend != wgpu::Backend::Dx12 {
             return None;
@@ -910,13 +910,13 @@ impl GpuContext {
     }
 
     #[cfg(not(windows))]
-    pub(crate) fn device_removed_reason(&self) -> Option<String> {
+    pub fn device_removed_reason(&self) -> Option<String> {
         None
     }
 
     /// Whether the window currently owns a render surface.
     #[cfg(target_os = "android")]
-    pub(crate) fn has_surface(&self) -> bool {
+    pub fn has_surface(&self) -> bool {
         self.surface
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -928,7 +928,7 @@ impl GpuContext {
     /// the next resumed callback explicitly restores it.
     /// https://docs.rs/winit/0.30.13/winit/application/trait.ApplicationHandler.html#method.suspended
     #[cfg(target_os = "android")]
-    pub(crate) fn suspend_surface(&mut self) {
+    pub fn suspend_surface(&mut self) {
         self.handoff.waiter().wait();
         drop(
             self.surface
@@ -948,7 +948,7 @@ impl GpuContext {
     /// Retain the configured dimensions here: the app's existing resize owner
     /// updates the depth and offscreen targets together with the surface.
     #[cfg(target_os = "android")]
-    pub(crate) fn restore_surface(&mut self) -> anyhow::Result<()> {
+    pub fn restore_surface(&mut self) -> anyhow::Result<()> {
         self.handoff.waiter().wait();
         let slot = self
             .surface
@@ -995,6 +995,16 @@ impl GpuContext {
             surface.configure(&self.device, &self.config);
         }
         if let Some(target) = &mut self.capture_target {
+            target.resize(&self.device, &self.config);
+        }
+        // The offscreen target a hidden window draws into follows the window.
+        #[cfg(feature = "telemetry-dashboard")]
+        if let Some(target) = self
+            .offscreen_frame
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_mut()
+        {
             target.resize(&self.device, &self.config);
         }
         if self.web_present.is_some() {
@@ -1056,6 +1066,20 @@ impl GpuContext {
         let Some(surface) = surface.as_mut() else {
             return Ok(None);
         };
+        // A minimised window has no surface to acquire, but the whole-map
+        // viewer reads its picture from the frame this pass draws. Draw it
+        // offscreen so a hidden match keeps streaming to the dashboard.
+        #[cfg(feature = "telemetry-dashboard")]
+        if self.window.as_ref().is_some_and(|window| {
+            window.is_minimized().unwrap_or(false) || !window.is_visible().unwrap_or(true)
+        }) {
+            let mut slot = self
+                .offscreen_frame
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let target = slot.get_or_insert_with(|| CaptureTarget::new(&self.device, &self.config));
+            return Ok(Some(target.frame()));
+        }
         acquire_with_recovery(|recovery| {
             if let Some(recovery) = recovery {
                 log::warn!(
@@ -1097,12 +1121,18 @@ impl GpuContext {
     /// Must be recreated whenever the window is resized (surface dimensions change).
     /// Uses Depth32Float format matching the batch pipeline's depth_stencil state.
     pub fn create_depth_texture(&self) -> wgpu::TextureView {
+        self.create_depth_texture_of((self.config.width, self.config.height))
+    }
+
+    /// A depth texture of `size`, for a frame that draws at a resolution other
+    /// than the window's (the telemetry spectator's whole-map picture).
+    pub fn create_depth_texture_of(&self, size: (u32, u32)) -> wgpu::TextureView {
         let texture: wgpu::Texture = self.device.create_texture(&wgpu::TextureDescriptor {
             texture_binding_view_dimension: None,
             label: Some("Depth Texture"),
             size: wgpu::Extent3d {
-                width: self.config.width.max(1),
-                height: self.config.height.max(1),
+                width: size.0.max(1),
+                height: size.1.max(1),
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
@@ -1134,12 +1164,12 @@ static LOST_DEVICE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 /// before startup finishes, which the panic hook reports too.
 #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
 #[derive(Clone)]
-pub(crate) struct DeviceIdentity {
-    pub(crate) backend: wgpu::Backend,
+pub struct DeviceIdentity {
+    pub backend: wgpu::Backend,
     /// PCI vendor and device ids, the same on every API.
-    pub(crate) vendor: u32,
-    pub(crate) device: u32,
-    pub(crate) name: String,
+    pub vendor: u32,
+    pub device: u32,
+    pub name: String,
 }
 
 /// The last adapter chosen wins: a start whose first API could not start goes
@@ -1152,7 +1182,7 @@ static DEVICE_IDENTITY: Mutex<Option<DeviceIdentity>> = Mutex::new(None);
 
 /// The device the game runs on, once `GpuContext::new` chose it.
 #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
-pub(crate) fn device_identity() -> Option<DeviceIdentity> {
+pub fn device_identity() -> Option<DeviceIdentity> {
     DEVICE_IDENTITY
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -1162,7 +1192,7 @@ pub(crate) fn device_identity() -> Option<DeviceIdentity> {
 /// The driver's message once the graphics device is lost; `None` while it
 /// works. See [`GpuContext::device_lost`].
 #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
-pub(crate) fn lost_device() -> Option<&'static str> {
+pub fn lost_device() -> Option<&'static str> {
     LOST_DEVICE.get().map(String::as_str)
 }
 
@@ -1337,7 +1367,10 @@ fn format_shader_refusal(error: &str, messages: &[wgpu::CompilationMessage]) -> 
             };
             let text = message.message.trim();
             match message.location {
-                Some(loc) => format!("{kind} at {}:{}: {text}", loc.line_number, loc.line_position),
+                Some(loc) => format!(
+                    "{kind} at {}:{}: {text}",
+                    loc.line_number, loc.line_position
+                ),
                 None => format!("{kind}: {text}"),
             }
         })
@@ -1851,10 +1884,15 @@ async fn log_adapters(instance: &wgpu::Instance, backends: wgpu::Backends) {
 
 #[cfg(all(test, tests_render_a_r))]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::task::Poll;
+
     use wgpu::CurrentSurfaceTexture::{Occluded, Outdated, Timeout};
 
     use super::{
-        SurfaceRecovery, acquire_with_recovery, block_on, present_settings, requested_texture_dim,
+        CaptureTarget, SurfaceRecovery, acquire_with_recovery, block_on, present_settings,
+        requested_texture_dim,
     };
 
     /// With VSync a picture over one refresh must not wait a whole refresh
@@ -1956,7 +1994,10 @@ mod tests {
             "wgpu 31 must report WGSL diagnostics via get_compilation_info"
         );
         let formatted = super::format_shader_refusal(&error.to_string(), &info.messages);
-        assert!(formatted.contains("shader compilation info:"), "{formatted}");
+        assert!(
+            formatted.contains("shader compilation info:"),
+            "{formatted}"
+        );
     }
 
     #[test]
@@ -2002,8 +2043,7 @@ mod tests {
             wgpu::Dx12Compiler::DynamicDxc { .. }
         ));
 
-        let overridden =
-            super::apply_dx12_compiler_override(base, Some(wgpu::Dx12Compiler::Fxc));
+        let overridden = super::apply_dx12_compiler_override(base, Some(wgpu::Dx12Compiler::Fxc));
         assert_eq!(
             overridden.vulkan.swapchain_kind,
             wgpu::VulkanSwapchainKind::DxgiFromHwnd
@@ -2146,5 +2186,111 @@ mod tests {
         // The adapter's own limit still bounds every request.
         assert_eq!(requested_texture_dim(Dx12, IntegratedGpu, 4_096), 4_096);
         assert_eq!(requested_texture_dim(Dx12, DiscreteGpu, 32_768), 16_384);
+    }
+
+    #[test]
+    #[ignore = "requires a wgpu adapter for hidden capture frame readback"]
+    fn hidden_capture_frame_renders_reads_back_and_resizes_without_a_swapchain() {
+        use crate::render::frame_readback::PendingTextureReadback;
+
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::PRIMARY,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            compatible_surface: None,
+            ..Default::default()
+        }))
+        .expect("hidden capture regression requires a GPU adapter");
+        let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+            .expect("request hidden capture regression device");
+        let mut config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::COPY_DST,
+            format: wgpu::TextureFormat::Bgra8UnormSrgb,
+            width: 2,
+            height: 1,
+            present_mode: wgpu::PresentMode::Fifo,
+            alpha_mode: wgpu::CompositeAlphaMode::Opaque,
+            view_formats: vec![],
+            desired_maximum_frame_latency: 2,
+            color_space: wgpu::SurfaceColorSpace::Auto,
+        };
+        let mut target = CaptureTarget::new(&device, &config);
+        let render =
+            |target: &CaptureTarget, config: &wgpu::SurfaceConfiguration, color: wgpu::Color| {
+                let frame = target.frame();
+                assert!(frame.surface.is_none());
+                assert_eq!(frame.texture.format(), config.format);
+                assert_eq!(frame.texture.usage(), config.usage);
+                assert_eq!(frame.texture.width(), config.width);
+                assert_eq!(frame.texture.height(), config.height);
+                let view = frame.texture.create_view(&Default::default());
+                let mut encoder = device.create_command_encoder(&Default::default());
+                {
+                    let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("Hidden capture production frame regression"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &view,
+                            resolve_target: None,
+                            depth_slice: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(color),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                }
+                let pending = PendingTextureReadback::encode(
+                    &device,
+                    &mut encoder,
+                    &frame.texture,
+                    config.format,
+                    config.width,
+                    config.height,
+                )
+                .expect("read back the actual capture frame");
+                let submission = queue.submit([encoder.finish()]);
+                frame.present(&queue);
+                pending
+                    .finish(&device, submission, std::time::Duration::from_secs(10))
+                    .expect("finish hidden frame readback")
+            };
+        assert_eq!(
+            render(&target, &config, wgpu::Color::RED),
+            [0, 0, 255, 255, 0, 0, 255, 255]
+        );
+        (config.width, config.height) = (1, 2);
+        target.resize(&device, &config);
+        assert_eq!(
+            render(&target, &config, wgpu::Color::BLUE),
+            [255, 0, 0, 255, 255, 0, 0, 255]
+        );
+    }
+    #[test]
+    fn block_on_sleeps_until_another_thread_wakes_the_future() {
+        let ready = Arc::new(AtomicBool::new(false));
+        let mut spawned = false;
+        let output = block_on(std::future::poll_fn(|context| {
+            if ready.load(Ordering::Acquire) {
+                return Poll::Ready(7);
+            }
+            if !spawned {
+                spawned = true;
+                let (ready, waker) = (Arc::clone(&ready), context.waker().clone());
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    ready.store(true, Ordering::Release);
+                    waker.wake();
+                });
+            }
+            Poll::Pending
+        }));
+        assert_eq!(output, 7);
     }
 }

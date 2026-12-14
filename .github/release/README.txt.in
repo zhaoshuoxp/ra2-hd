@@ -5,24 +5,27 @@ Revenge. You need your own copy of Yuri's Revenge 1.001, for example from
 The Ultimate Collection on Steam or the EA app.
 
 GETTING STARTED
-On Windows, the installer sets everything up: it wrote config.toml in the
+On Windows, the installer records the game folder in VERA.INI in the
 install folder, where VERA20k also keeps its settings, logs, saves and
 replays. To use another game folder, run the installer again.
 
 On macOS, drag VERA20k from the disk image into Applications and open it.
 It looks for Yuri's Revenge in Porting Kit,
 Wineskin and CrossOver installs and offers the one it finds, or asks you to
-choose the folder. It keeps config.toml, its settings, logs, saves and replays
+choose the folder. It keeps VERA.INI, logs, saves and replays
 in ~/Library/Application Support/VERA20k (in Finder, choose Go > Go to
-Folder). To use another game folder, change ra2_dir in that config.toml.
+Folder). To use another game folder, change [Paths] GameDir in that VERA.INI.
 
 On Linux, make the AppImage executable (chmod +x, or Properties in your file
-manager) and open it. It looks for Yuri's Revenge in Steam libraries and in
-Wine prefixes (~/.wine, Lutris's ~/Games, Bottles, PlayOnLinux and CrossOver)
-and offers the one it finds, or asks you to choose the folder; it asks with
-zenity or kdialog. It keeps config.toml, its settings, logs, saves and
-replays in ~/.local/share/VERA20k. To use another game folder, change ra2_dir
-in that config.toml.
+manager) and open it. It looks for Yuri's Revenge beside the AppImage, in
+Steam libraries, in Wine prefixes (~/.wine, Lutris's ~/Games, Bottles,
+PlayOnLinux and CrossOver), and in folders you copied it to in your home
+folder or on a USB drive. It offers the one it finds, or asks you to choose
+the folder; it asks with zenity or kdialog, and without either it uses the
+one it finds. If it finds none, copy the game into
+~/.local/share/VERA20k/ra2 and press Try Again. It keeps VERA.INI, its
+settings, logs, saves and replays in ~/.local/share/VERA20k. To use another
+game folder, change [Paths] GameDir in that VERA.INI.
 
 SNOW MAPS
 Map makers can copy vera_ice.mix and vera_ice_tiles.ini from the Terrain
@@ -44,20 +47,27 @@ REQUIREMENTS
     Silicon Macs, the macos-x64 one for Intel Macs. Published Mac builds are
     signed with Developer ID and notarized by Apple.
   Linux: needs ALSA (libasound2), a Vulkan driver, and libxkbcommon-x11-0
-    for X11 keyboard support. The AppImage mounts itself with FUSE (fusermount, from the fuse3 or fuse package), which most
+    for X11 keyboard support. The linux-x64 AppImage is for most PCs, the
+    linux-arm64 one for 64-bit ARM systems, such as a Raspberry Pi 5 with
+    64-bit Raspberry Pi OS (the 32-bit one cannot run it).
+    The AppImage mounts itself with FUSE (fusermount, from the fuse3 or fuse package), which most
     desktops have; without it, start it with --appimage-extract-and-run.
 
 This is early software: expect missing features and differences from the
 original game. Report them at https://github.com/YuriPlanet/vera20k/issues
 
-Official downloads come only from
-https://github.com/YuriPlanet/vera20k/releases. To check that an installer was
-built there, run: gh attestation verify <installer> --repo YuriPlanet/vera20k
+Official downloads are at https://vera20k.org and
+https://github.com/YuriPlanet/vera20k/releases. To verify an installer's
+build provenance, run: gh attestation verify <installer> --repo YuriPlanet/vera20k
 
 Copyright 2026 Halvor Nikolai Rusten and VERA20k contributors.
-VERA20k is licensed under the GNU General Public License version 3
-(LICENSE-GPL). The source of this build is at
-https://github.com/YuriPlanet/vera20k/tree/@COMMIT@
+VERA20k's source code is licensed under the GNU General Public License version 3
+(LICENSE-GPL) with additional terms where applicable (see LEGAL.md in the source).
+The source of this build is at https://github.com/YuriPlanet/vera20k/tree/@COMMIT@
+VERA20k's standalone branding artwork is All Rights Reserved (not licensed under
+the GPLv3), and the GPLv3 grants no trademark or branding rights; forks and
+modified builds must replace VERA20k's branding artwork before distributing (see
+LEGAL.md in the source).
 Its Bink video decoder and its sidebar's xBR scaler are ported from FFmpeg and,
 as section 3 of FFmpeg's LGPL 2.1 allows, licensed under the GNU General Public
 License version 3 or later (LICENSE-GPL). The decoder is copyright 2007-2011

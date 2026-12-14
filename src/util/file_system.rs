@@ -22,7 +22,7 @@ pub fn try_exists(path: impl AsRef<std::path::Path>) -> std::io::Result<bool> {
 }
 
 #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
-pub(crate) fn is_link(metadata: &std::fs::Metadata) -> bool {
+pub fn is_link(metadata: &std::fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -35,7 +35,7 @@ pub(crate) fn is_link(metadata: &std::fs::Metadata) -> bool {
 
 /// Open a regular file from its directory entry and recheck the opened handle.
 #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
-pub(crate) fn regular_file(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+pub fn regular_file(path: &std::path::Path) -> std::io::Result<std::fs::File> {
     use std::{fs::OpenOptions, io};
     let invalid = || {
         io::Error::new(
@@ -49,7 +49,9 @@ pub(crate) fn regular_file(path: &std::path::Path) -> std::io::Result<std::fs::F
     }
     let mut options = OpenOptions::new();
     options.read(true);
-    #[cfg(unix)]
+    // The Switch SD filesystem has no symbolic links or O_NOFOLLOW.
+    // Keep the regular-file checks on both the entry and the open handle.
+    #[cfg(all(unix, not(target_os = "horizon")))]
     {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
@@ -130,14 +132,20 @@ pub fn persist_noclobber(
 #[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
 pub use memory::*;
 
-// Visible to the crate so the host tests of the MIX reader reach external
-// files; on the host only those tests call it.
+// Visible to other crates' tests so the host tests of the MIX reader reach
+// external files; on the host only those tests call it.
 #[cfg(any(
-    all(test, feature = "wasm"),
+    all(any(test, feature = "test-support"), feature = "wasm"),
     all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")
 ))]
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-pub(crate) mod memory {
+#[cfg_attr(
+    not(target_arch = "wasm32"),
+    allow(
+        dead_code,
+        reason = "only host wasm tests call the in-memory file system"
+    )
+)]
+pub mod memory {
     #[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
     use crate::util::time::SystemTime;
     #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
@@ -281,8 +289,8 @@ pub(crate) mod memory {
     }
 
     /// The host tests' stand-in for the page's reader: files held here, by id.
-    #[cfg(all(test, any(tests_util, tests_assets)))]
-    pub(crate) mod fake {
+    #[cfg(any(test, feature = "test-support"))]
+    pub mod fake {
         use super::{ExternalFile, io, set_external_reader};
         use std::sync::{Mutex, PoisonError};
         struct Fake {
@@ -309,7 +317,7 @@ pub(crate) mod memory {
             Ok(())
         }
         /// A new external file holding `bytes`.
-        pub(crate) fn file(bytes: Vec<u8>) -> ExternalFile {
+        pub fn file(bytes: Vec<u8>) -> ExternalFile {
             set_external_reader(read);
             let mut fakes = FAKES.lock().unwrap_or_else(PoisonError::into_inner);
             let len = bytes.len() as u64;
@@ -321,11 +329,11 @@ pub(crate) mod memory {
             ExternalFile::new(fakes.len() as u32 - 1, len)
         }
         /// How many bytes were read of `file` so far.
-        pub(crate) fn bytes_read(file: ExternalFile) -> usize {
+        pub fn bytes_read(file: ExternalFile) -> usize {
             FAKES.lock().unwrap_or_else(PoisonError::into_inner)[file.id as usize].read
         }
         /// Every later read of `file` fails.
-        pub(crate) fn break_file(file: ExternalFile) {
+        pub fn break_file(file: ExternalFile) {
             FAKES.lock().unwrap_or_else(PoisonError::into_inner)[file.id as usize].broken = true;
         }
     }

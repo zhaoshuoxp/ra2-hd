@@ -23,7 +23,7 @@
 /// zoomed frame, from the top-left corner) without the RGB565 codebook.
 /// Both have the surface's format, as the quantized path's copy already
 /// requires.
-pub(crate) fn copy_full_color(
+pub fn copy_full_color(
     encoder: &mut wgpu::CommandEncoder,
     source: &wgpu::Texture,
     destination: &wgpu::Texture,

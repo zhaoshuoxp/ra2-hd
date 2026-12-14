@@ -49,9 +49,13 @@ fn fixture() -> (Simulation, RuleSet) {
         mover.set_owner_for_test(owner);
         mover.set_type_ref_for_test(sim.intern(name));
         mover.set_category_for_test(category);
-        mover.set_in_playfield(true);
         mover.locomotor = Some(LocomotorState::for_test_kind(kind));
         sim.substrate.entities.insert(mover);
+        sim.substrate
+            .entities
+            .status_mut_for_test(id)
+            .unwrap()
+            .set_in_playfield_for_test(true);
     }
     (sim, rules)
 }
@@ -93,7 +97,7 @@ fn tube_at(sim: &mut Simulation, at: (i16, i16)) {
         path_steps: Vec::new(),
         source: TubeSource::ExplicitMap,
     };
-    *sim.map.resolved_terrain = Some(ResolvedTerrainGrid::from_cells_with_tubes(
+    sim.map.resolved_terrain = Some(ResolvedTerrainGrid::from_cells_with_tubes(
         33,
         33,
         cells,
@@ -117,13 +121,14 @@ fn step_to(
         &sim.substrate.occupancy,
         &sim.substrate.raw_cell_occupation,
         &sim.substrate.entities,
+        &sim.substrate.slave_managers,
         &sim.interner,
         &sim.terrain_objects,
         &sim.session,
         &sim.debug_tools,
         &sim.fog,
         &sim.house_alliances,
-        &sim.team_script_vm,
+        &*sim.team_script_vm,
         &sim.houses,
         sim.map.resolved_terrain.as_ref(),
         sim.map.overlay_grid.as_ref(),
@@ -139,13 +144,14 @@ fn step_to(
         &sim.substrate.occupancy,
         &sim.substrate.raw_cell_occupation,
         &sim.substrate.entities,
+        &sim.substrate.slave_managers,
         &sim.interner,
         &sim.terrain_objects,
         &sim.session,
         &sim.debug_tools,
         &sim.fog,
         &sim.house_alliances,
-        &sim.team_script_vm,
+        &*sim.team_script_vm,
         &sim.houses,
         sim.map.resolved_terrain.as_ref(),
         sim.map.overlay_grid.as_ref(),
@@ -157,8 +163,8 @@ fn step_to(
     .unwrap();
     let target = cell(sim, target);
     (
-        plain_entry(&batched.live, &batched.mover, target, args),
-        full_foot_entry(&world.live, &world.mover, target, args),
+        plain_entry(&batched.live, &batched.mover, target, args, false),
+        full_foot_entry(&world.live, &world.mover, target, args, false),
     )
 }
 
@@ -178,6 +184,92 @@ fn east(sim: &Simulation, height: i32) -> InfantryEntryArgs {
         height,
         previous_cell: Some(cell(sim, SOURCE)),
     }
+}
+
+#[test]
+fn shared_traffic_matches_raw_claims_and_friendly_groups() {
+    let (mut sim, rules) = fixture();
+    let fresh = InfantryEntryArgs {
+        previous_cell: None,
+        ..east(&sim, 0)
+    };
+    let check = |sim: &Simulation| {
+        for id in [ENGINEER, TRUCK] {
+            let (fast, full) = step(sim, &rules, id, fresh);
+            assert_eq!(fast.map(Ok), Some(full), "mover {id}");
+        }
+    };
+    sim.substrate.raw_cell_occupation.mark_ground(16, 15, 0x20);
+    check(&sim);
+    for id in 100..=102 {
+        let mut unit = GameEntity::test_default(id, "ENGINEER", "Americans", 16, 15);
+        unit.set_owner_for_test(sim.intern("Americans"));
+        unit.set_type_ref_for_test(sim.intern("ENGINEER"));
+        unit.set_category_for_test(EntityCategory::Infantry);
+        sim.substrate.entities.insert(unit);
+        sim.substrate.occupancy.add(
+            16,
+            15,
+            id,
+            MovementLayer::Ground,
+            None,
+            CellListInsertion::from_category(EntityCategory::Infantry),
+        );
+        check(&sim);
+    }
+    // With both houses represented the original list ordering matters.
+    let mut enemy = GameEntity::test_default(103, "TRUCK", "Russians", 16, 15);
+    enemy.set_owner_for_test(sim.intern("Russians"));
+    enemy.set_type_ref_for_test(sim.intern("TRUCK"));
+    enemy.set_category_for_test(EntityCategory::Unit);
+    sim.substrate.entities.insert(enemy);
+    sim.substrate.occupancy.add(
+        16,
+        15,
+        103,
+        MovementLayer::Ground,
+        None,
+        CellListInsertion::from_category(EntityCategory::Unit),
+    );
+    assert!(step(&sim, &rules, TRUCK, fresh).0.is_none());
+}
+
+#[test]
+fn fresh_steps_infer_the_backstep_only_on_safe_interior_ground() {
+    let (mut sim, rules) = fixture();
+    let fresh = InfantryEntryArgs {
+        previous_cell: None,
+        ..east(&sim, 0)
+    };
+    for direction in 0..8 {
+        for id in [ENGINEER, TRUCK] {
+            let args = InfantryEntryArgs { direction, ..fresh };
+            let (fast, full) = step(&sim, &rules, id, args);
+            assert_eq!(
+                fast.map(Ok),
+                Some(full),
+                "mover {id}, direction {direction}"
+            );
+        }
+    }
+    let mut blocker = GameEntity::test_default(92, "TRUCK", "Russians", 16, 15);
+    blocker.set_owner_for_test(sim.intern("Russians"));
+    blocker.set_type_ref_for_test(sim.intern("TRUCK"));
+    blocker.set_category_for_test(EntityCategory::Unit);
+    sim.substrate.entities.insert(blocker);
+    sim.substrate.occupancy.add(
+        16,
+        15,
+        92,
+        MovementLayer::Ground,
+        None,
+        CellListInsertion::from_category(EntityCategory::Unit),
+    );
+    let (fast, full) = step(&sim, &rules, TRUCK, fresh);
+    assert_eq!(fast.map(Ok), Some(full));
+    terrain_cell(&mut sim, SOURCE).bridge_facts.raw_flags = 0x100;
+    assert_eq!(step(&sim, &rules, TRUCK, fresh).0, None);
+    assert_eq!(step_to(&sim, &rules, TRUCK, (0, 15), fresh).0, None);
 }
 
 /// Open ground, a plain overlay, a zero land row (which a tethered Infantry
@@ -336,7 +428,7 @@ fn a_boundary_a_restricted_unit_or_an_unknown_speed_takes_the_full_body() {
         .find(|&target| {
             !crate::sim::cell_rect::retained_cell_is_in_playfield(
                 cell(&sim, target),
-                *sim.playfield_bounds,
+                sim.playfield_bounds,
                 &query,
             )
         })
@@ -353,4 +445,263 @@ fn a_boundary_a_restricted_unit_or_an_unknown_speed_takes_the_full_body() {
     let (plain, full) = step(&sim, &rules, ODD, east(&sim, 0));
     assert_eq!(plain, None);
     assert!(full.is_err(), "{full:?}");
+}
+
+/// Verified-backstep (`backstep_verified = true`) matches the un-shortcutted
+/// full body on both interior-to-interior and interior-to-border steps, and
+/// `plain_entry` answers without populating `EntryFacts::cells`.
+#[test]
+fn verified_backstep_matches_unverified_full_body_without_filling_cell_facts() {
+    let (sim, rules) = fixture();
+    let facts = EntryFacts::fitted(&sim.substrate.entities, sim.map.resolved_terrain.as_ref());
+    let ctx = foot_entry_receiver(
+        sim.playfield_bounds(),
+        sim.object_placement_scope_depth(),
+        &sim.substrate.occupancy,
+        &sim.substrate.raw_cell_occupation,
+        &sim.substrate.entities,
+        &sim.substrate.slave_managers,
+        &sim.interner,
+        &sim.terrain_objects,
+        &sim.session,
+        &sim.debug_tools,
+        &sim.fog,
+        &sim.house_alliances,
+        &*sim.team_script_vm,
+        &sim.houses,
+        sim.map.resolved_terrain.as_ref(),
+        sim.map.overlay_grid.as_ref(),
+        &sim.ares_firestorm,
+        ENGINEER,
+        &rules,
+        Some(&facts),
+    )
+    .unwrap();
+    let target = cell(&sim, TARGET);
+    let args = east(&sim, 0);
+    let verified_plain = plain_entry(&ctx.live, &ctx.mover, target, args, true);
+    let verified_full = full_foot_entry(&ctx.live, &ctx.mover, target, args, true);
+    let unverified_full = full_foot_entry(&ctx.live, &ctx.mover, target, args, false);
+    assert_eq!(verified_plain, Some(0));
+    assert_eq!(verified_full, Ok(0));
+    assert_eq!(unverified_full, Ok(0));
+
+    // Also verify interior-to-border step parity when `backstep_verified = true`.
+    let border_from = (1, 15);
+    let border_target = (0, 15);
+    let border_args = InfantryEntryArgs {
+        direction: 6, // West
+        previous_cell: Some(cell(&sim, border_from)),
+        ..east(&sim, 0)
+    };
+    let border_cell = cell(&sim, border_target);
+    assert_eq!(
+        full_foot_entry(&ctx.live, &ctx.mover, border_cell, border_args, true),
+        full_foot_entry(&ctx.live, &ctx.mover, border_cell, border_args, false),
+    );
+}
+
+/// Kept [`CellFacts`] inline single-occupant fast path and multi-occupant
+/// fallback must yield the exact same `(id, kind)` sequence as live
+/// [`OccupancyGrid`] walks across empty, single non-building + terrain, single
+/// building + multiple terrain, bridge, Air/Underground, and multi-occupant
+/// cells.
+#[test]
+fn entry_cell_kept_objects_order_matches_live_across_inline_and_multi_cases() {
+    use crate::sim::occupancy::CellListInsertion;
+    use crate::sim::terrain_object::TerrainObjectState;
+
+    let (mut sim, rules) = fixture();
+    let tree_type = sim.intern("TREE01");
+    let slot_eng = sim.substrate.entities.slot_of(ENGINEER);
+    let slot_truck = sim.substrate.entities.slot_of(TRUCK);
+
+    // Case A: empty cell (10, 10)
+    // Case B: single ground non-building + 1 terrain object at (11, 10)
+    //         -> non-building BEFORE terrain
+    sim.substrate.occupancy.add_with_slot(
+        11,
+        10,
+        ENGINEER,
+        slot_eng,
+        MovementLayer::Ground,
+        None,
+        CellListInsertion::PrependNonBuilding,
+    );
+    let tree_b = TerrainObjectState::for_test(501, tree_type, 11, 10);
+    sim.terrain_objects.insert_constructed(tree_b, false);
+    sim.terrain_objects.add_to_cell(501, (11, 10));
+
+    // Case C: single ground building + 2 chained terrain objects at (12, 10)
+    //         -> both terrain objects BEFORE building
+    sim.substrate.occupancy.add_with_slot(
+        12,
+        10,
+        700,
+        None,
+        MovementLayer::Ground,
+        None,
+        CellListInsertion::AppendBuilding,
+    );
+    let tree_c1 = TerrainObjectState::for_test(502, tree_type, 12, 10);
+    let tree_c2 = TerrainObjectState::for_test(503, tree_type, 12, 10);
+    sim.terrain_objects.insert_constructed(tree_c1, false);
+    sim.terrain_objects.insert_constructed(tree_c2, false);
+    sim.terrain_objects.add_to_cell(502, (12, 10));
+    sim.terrain_objects.add_to_cell(503, (12, 10));
+
+    // Case D: single bridge occupant at (13, 10)
+    sim.substrate.occupancy.add_with_slot(
+        13,
+        10,
+        TRUCK,
+        slot_truck,
+        MovementLayer::Bridge,
+        None,
+        CellListInsertion::PrependNonBuilding,
+    );
+
+    // Case E: single Air occupant at (14, 10) -> Ground & Bridge both empty
+    sim.substrate.occupancy.add_with_slot(
+        14,
+        10,
+        800,
+        None,
+        MovementLayer::Air,
+        None,
+        CellListInsertion::PrependNonBuilding,
+    );
+
+    // Case F: multi-occupant (non-building + building + terrain) at (15, 10)
+    sim.substrate.occupancy.add_with_slot(
+        15,
+        10,
+        ENGINEER,
+        slot_eng,
+        MovementLayer::Ground,
+        None,
+        CellListInsertion::PrependNonBuilding,
+    );
+    sim.substrate.occupancy.add_with_slot(
+        15,
+        10,
+        701,
+        None,
+        MovementLayer::Ground,
+        None,
+        CellListInsertion::AppendBuilding,
+    );
+    let tree_f = TerrainObjectState::for_test(504, tree_type, 15, 10);
+    sim.terrain_objects.insert_constructed(tree_f, false);
+    sim.terrain_objects.add_to_cell(504, (15, 10));
+
+    let kept = EntryFacts::fitted(&sim.substrate.entities, sim.map.resolved_terrain.as_ref());
+    let ctx = foot_entry_receiver(
+        sim.playfield_bounds(),
+        sim.object_placement_scope_depth(),
+        &sim.substrate.occupancy,
+        &sim.substrate.raw_cell_occupation,
+        &sim.substrate.entities,
+        &sim.substrate.slave_managers,
+        &sim.interner,
+        &sim.terrain_objects,
+        &sim.session,
+        &sim.debug_tools,
+        &sim.fog,
+        &sim.house_alliances,
+        &*sim.team_script_vm,
+        &sim.houses,
+        sim.map.resolved_terrain.as_ref(),
+        sim.map.overlay_grid.as_ref(),
+        &sim.ares_firestorm,
+        ENGINEER,
+        &rules,
+        Some(&kept),
+    )
+    .unwrap();
+
+    for coord in [(10, 10), (11, 10), (12, 10), (13, 10), (14, 10), (15, 10)] {
+        let cell_id = cell(&sim, coord);
+        let kept_cell = ctx.live.entry_cell(cell_id);
+        assert!(matches!(kept_cell, EntryCell::Kept(_)));
+        let live_cell = EntryCell::Live(cell_id);
+        for layer in [MovementLayer::Ground, MovementLayer::Bridge] {
+            let kept_items: Vec<_> = kept_cell.objects(&ctx.live, coord, layer).collect();
+            let live_items: Vec<_> = live_cell.objects(&ctx.live, coord, layer).collect();
+            assert_eq!(
+                kept_items, live_items,
+                "mismatch at coord={coord:?} layer={layer:?}"
+            );
+        }
+    }
+    // Sanity-check exact ordering on the tricky single-building + 2-terrain cell.
+    let c_items: Vec<_> = ctx
+        .live
+        .entry_cell(cell(&sim, (12, 10)))
+        .objects(&ctx.live, (12, 10), MovementLayer::Ground)
+        .collect();
+    assert_eq!(
+        c_items,
+        vec![
+            CellObjectMemberSlot::Terrain(503),
+            CellObjectMemberSlot::Terrain(502),
+            CellObjectMemberSlot::Entity {
+                id: 700,
+                slot: None,
+            },
+        ]
+    );
+}
+
+#[test]
+fn shared_prices_match_entry_for_subcell_and_vehicle_reservations() {
+    use crate::sim::occupancy::RawCellKey;
+    let (mut sim, rules) = fixture();
+    let friendly = sim.intern("Americans");
+    let hostile = sim.intern("Russians");
+    let key = RawCellKey::Real(16, 15);
+    let args = InfantryEntryArgs {
+        previous_cell: None,
+        ..east(&sim, 0)
+    };
+    for count in 0..=4 {
+        if count > 0 {
+            let id = 100 + count;
+            let mut u = GameEntity::test_default(id, "ENGINEER", "Americans", 16, 15);
+            u.set_owner_for_test(friendly);
+            u.set_type_ref_for_test(sim.intern("ENGINEER"));
+            u.set_category_for_test(EntityCategory::Infantry);
+            sim.substrate.entities.insert(u);
+            sim.substrate.occupancy.add(
+                16,
+                15,
+                id,
+                MovementLayer::Ground,
+                None,
+                CellListInsertion::from_category(EntityCategory::Infantry),
+            );
+        }
+        for owner in [None, Some(friendly), Some(hostile)] {
+            for bits in [0, 4, 8, 16, 12, 20, 24, 28, 32, 36, 60] {
+                let raw = &mut sim.substrate.raw_cell_occupation;
+                raw.write_occupant(key, MovementLayer::Ground, 0x3f, None, false);
+                raw.write_occupant(key, MovementLayer::Ground, bits, owner, true);
+                for id in [ENGINEER, TRUCK] {
+                    let (fast, full) = step(&sim, &rules, id, args);
+                    if let Some(price) = fast {
+                        assert_eq!(
+                            Ok(price),
+                            full,
+                            "count={count} bits={bits} owner={owner:?} mover={id}"
+                        );
+                    } else {
+                        assert!(
+                            count > 1 && owner == Some(hostile),
+                            "expected a price for count={count} bits={bits} owner={owner:?} mover={id}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }

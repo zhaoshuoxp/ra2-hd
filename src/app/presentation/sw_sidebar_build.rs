@@ -4,14 +4,17 @@
 //! `SWButtonClass::Draw`) and `ToggleSWButtonClass::Draw`. Each lane is a
 //! retained tree ([`PictureHud`] for the column art, the cameos and the
 //! clocks, [`TextHud`] for the hover outlines and for the labels' strips and
-//! words), whose nodes are the pieces in drawing order. Screen-fixed
-//! coordinates, so callers draw these in the full-window pass.
+//! words), whose nodes are the pieces in drawing order. The nodes keep the
+//! column's screen-fixed frame pixels; each drawn piece adds back the world
+//! camera the UI shader subtracts, so callers draw these in the full-window
+//! pass with the UI camera.
 
-use crate::app::match_runtime::state::MatchState;
+use crate::app::presentation::world::PresentationMatch;
 use crate::app::presentation::picture_hud::{PictureHud, covering};
 use crate::app::presentation::sidebar_build::{
-    CameoStatusLabels, OUTLINE_DEPTH, READY_PAD_X, READY_PAD_Y, build_gclock_stage_instance,
-    place_canvas_crop_in_slot, rect_outline_edges, status_label_fit, superweapon_status_label,
+    CameoStatusLabels, OUTLINE_DEPTH, READY_PAD_X, READY_PAD_Y, build_darken_instance,
+    build_gclock_stage_instance, place_canvas_crop_in_slot, rect_outline_edges, status_label_fit,
+    superweapon_status_label,
 };
 use crate::app::presentation::text_hud::{TextHud, rgb, rounded};
 use crate::app::renderer_state::RendererState;
@@ -24,6 +27,7 @@ use crate::ui::sidebar::Rect;
 pub(crate) struct SwSidebarInstances {
     pub(crate) chrome: Vec<SpriteInstance>,
     pub(crate) cameo: Vec<SpriteInstance>,
+    pub(crate) darken: Vec<SpriteInstance>,
     pub(crate) gclock: Vec<SpriteInstance>,
     pub(crate) hover: Vec<SpriteInstance>,
     pub(crate) overlay: Vec<SpriteInstance>,
@@ -37,6 +41,8 @@ pub(crate) struct SwSidebarHuds {
     chrome: PictureHud,
     /// The buttons' cameos, from the cameo atlas.
     cameo: PictureHud,
+    /// DARKEN.SHP over a cameo whose launch is refused.
+    darken: PictureHud,
     /// Their progress clocks, from the chrome atlas.
     gclock: PictureHud,
     /// The hovered toggle's and button's outlines.
@@ -46,32 +52,51 @@ pub(crate) struct SwSidebarHuds {
 }
 
 // Fixed-UI depths (smaller draws in front): text 0.00041, strip 0.00042,
-// progress clock 0.00040, cameo 0.00045, column art 0.00048 — the same layers
-// and order as the right sidebar, with `SWButtonClass::Draw`'s progress last.
+// progress clock 0.00040, darken 0.00044, cameo 0.00045, column art 0.00048 —
+// the same layers as the right sidebar; `draw_passes` renders these lanes via
+// `draw_pooled_ui_passthrough` in painter's order so translucent darken and
+// gclock layers blend without writing depth.
 const DEPTH_ART: f32 = 0.00048;
 const DEPTH_CAMEO: f32 = 0.00045;
+const DEPTH_DARKEN: f32 = 0.00044;
 const DEPTH_CLOCK: f32 = 0.00040;
 const DEPTH_STRIP: f32 = 0.00042;
 const DEPTH_TEXT: f32 = 0.00041;
 
 /// The column this frame, through `huds`: nothing while `shown` is false
 /// (no sidebar). The labels' text draws at the font's raster of now.
+/// `camera` is the UI camera's position, which the UI shader subtracts; every
+/// drawn piece adds it back, as the left support powers bar's pieces do.
 pub(crate) fn build(
     renderer: &RendererState,
-    match_state: &MatchState,
+    match_state: PresentationMatch<'_>,
     rules: Option<&crate::rules::ruleset::RuleSet>,
     huds: &mut SwSidebarHuds,
     shown: bool,
     labels: CameoStatusLabels<'_>,
     ready_tint: [f32; 3],
+    camera: [f32; 2],
 ) -> SwSidebarInstances {
-    for pictures in [&mut huds.chrome, &mut huds.cameo, &mut huds.gclock] {
+    for pictures in [
+        &mut huds.chrome,
+        &mut huds.cameo,
+        &mut huds.darken,
+        &mut huds.gclock,
+    ] {
         pictures.begin();
     }
     huds.hover.begin();
     huds.labels.begin();
     if shown {
-        draw(renderer, match_state, rules, huds, labels, ready_tint);
+        draw(
+            renderer,
+            match_state,
+            rules,
+            huds,
+            labels,
+            ready_tint,
+            camera,
+        );
     }
     let font = &renderer.bit_font;
     huds.hover.finish(font);
@@ -79,6 +104,7 @@ pub(crate) fn build(
     SwSidebarInstances {
         chrome: huds.chrome.finish().to_vec(),
         cameo: huds.cameo.finish().to_vec(),
+        darken: huds.darken.finish().to_vec(),
         gclock: huds.gclock.finish().to_vec(),
         hover: huds.hover.boxes().copied().collect(),
         overlay: huds.labels.boxes().copied().collect(),
@@ -86,20 +112,23 @@ pub(crate) fn build(
     }
 }
 
-/// The frame's next picture of `pictures`: `instance`, its node over the
-/// whole pixels it covers.
-fn picture(pictures: &mut PictureHud, instance: SpriteInstance) {
+/// The frame's next picture of `pictures`: `instance`, laid out in screen
+/// pixels, its node over the whole screen pixels it covers. The drawn
+/// instance adds back `camera`, which the UI shader subtracts.
+fn picture(pictures: &mut PictureHud, mut instance: SpriteInstance, camera: [f32; 2]) {
     let ([x, y], [w, h]) = (instance.position, instance.size);
+    instance.position = [x + camera[0], y + camera[1]];
     pictures.picture(covering(x, y, w, h), instance);
 }
 
 /// The hover outline of `rect` in `tint` as the frame's next boxes of `hud`,
-/// as [`crate::app::presentation::sidebar_build::push_rect_outline`] draws it.
-fn outline(hud: &mut TextHud, rect: Rect, tint: [f32; 3]) {
+/// as [`crate::app::presentation::sidebar_build::push_rect_outline`] draws it,
+/// drawn at `camera` like [`picture`].
+fn outline(hud: &mut TextHud, rect: Rect, tint: [f32; 3], camera: [f32; 2]) {
     for [x, y, w, h] in rect_outline_edges(rect) {
         hud.fill_tinted(
             covering(x, y, w, h),
-            [x, y],
+            [x + camera[0], y + camera[1]],
             [w, h],
             rounded(tint),
             OUTLINE_DEPTH,
@@ -110,22 +139,23 @@ fn outline(hud: &mut TextHud, rect: Rect, tint: [f32; 3]) {
 
 fn draw(
     renderer: &RendererState,
-    match_state: &MatchState,
+    match_state: PresentationMatch<'_>,
     rules: Option<&crate::rules::ruleset::RuleSet>,
     huds: &mut SwSidebarHuds,
     labels: CameoStatusLabels<'_>,
     ready_tint: [f32; 3],
+    camera: [f32; 2],
 ) {
-    let sw = &match_state.match_presentation.sw_sidebar;
+    let sw = match_state.match_presentation.sidebar().sw_sidebar();
     if !sw.ui.enabled {
         return;
     }
-    let art = match_state.match_presentation.sw_sidebar_art.as_ref();
+    let art = match_state.match_presentation.atlases().sw_sidebar_art();
     // The cameo labels' colour of the layout (`[Cameos] LabelColor=`).
     let hover_tint = crate::render::sidebar_text::side_text_tint(
         match_state
             .match_presentation
-            .sidebar_layout_spec
+            .sidebar_layout_spec()
             .label_text,
     );
     let (cursor_x, cursor_y) = match_state.input.cursor_px();
@@ -133,10 +163,14 @@ fn draw(
         crate::app::presentation::sw_sidebar::toggle_art(&match_state.match_presentation),
         sw.layout.toggle,
     ) {
-        picture(&mut huds.chrome, sprite_art(entry, toggle, DEPTH_ART));
+        picture(
+            &mut huds.chrome,
+            sprite_art(entry, toggle, DEPTH_ART),
+            camera,
+        );
         // `ToggleSWButtonClass::Draw` outlines the hovered toggle too.
         if toggle.contains(cursor_x as f32, cursor_y as f32) {
-            outline(&mut huds.hover, toggle, hover_tint);
+            outline(&mut huds.hover, toggle, hover_tint, camera);
         }
     }
     if !crate::app::presentation::sw_sidebar::expanded(&match_state.match_presentation) {
@@ -145,7 +179,7 @@ fn draw(
     if let Some(rect) =
         crate::app::presentation::sw_sidebar::hovered_entry_rect(&match_state.match_presentation)
     {
-        outline(&mut huds.hover, rect, hover_tint);
+        outline(&mut huds.hover, rect, hover_tint, camera);
     }
     if let Some(art) = art {
         let center_height = sw.ui.cameo_height.max(48) as f32;
@@ -169,6 +203,7 @@ fn draw(
                         },
                         DEPTH_ART,
                     ),
+                    camera,
                 );
             }
             if let Some(entry) = art.entry(SwSidebarArtKind::Bottom) {
@@ -184,6 +219,7 @@ fn draw(
                         },
                         DEPTH_ART,
                     ),
+                    camera,
                 );
             }
             if let Some(entry) = art.entry(SwSidebarArtKind::Center) {
@@ -204,13 +240,14 @@ fn draw(
                             },
                             DEPTH_ART,
                         ),
+                        camera,
                     );
                 }
             }
         }
     }
 
-    let atlas = match_state.match_presentation.sidebar_cameo_atlas.as_ref();
+    let atlas = match_state.match_presentation.atlases().sidebar_cameo_atlas();
     let chrome =
         crate::app::presentation::sidebar_render::current_sidebar_chrome(match_state, rules);
     let gclock_frames: &[SidebarChromeEntry] = chrome
@@ -233,15 +270,18 @@ fn draw(
         ) else {
             continue;
         };
-        let mut instance = sprite_cameo(cameo, rect, DEPTH_CAMEO);
+        let instance = sprite_cameo(cameo, rect, DEPTH_CAMEO);
         // `SWButtonClass::Draw` darkens a ready superweapon its owner cannot
         // pay for, or one whose Ares targeting constraints refuse manual fire.
-        // RESIDUAL: Phobos blits DARKEN.SHP with `BlitterFlags::Darken`; VERA
-        // halves the cameo instead.
-        if (entry.view.is_ready && !entry.view.can_afford) || entry.view.constraints_blocked {
-            instance.tint = [0.5, 0.5, 0.5];
+        // Phobos blits DARKEN.SHP with `BlitterFlags::Darken`; on the main UI
+        // pass, tint the mask black at 50% alpha with a non-zero layer depth.
+        if ((entry.view.is_ready && !entry.view.can_afford) || entry.view.constraints_blocked)
+            && let Some(mask) = chrome.and_then(|atlas| atlas.darken.as_ref())
+            && let Some(instance) = build_darken_instance(mask, slot, [0.0, 0.0], 1)
+        {
+            picture(&mut huds.darken, darken_overlay(instance), camera);
         }
-        picture(&mut huds.cameo, instance);
+        picture(&mut huds.cameo, instance, camera);
         if entry.view.display.draw_progress
             && let Some(mut clock) = build_gclock_stage_instance(
                 gclock_frames,
@@ -253,7 +293,7 @@ fn draw(
             // `SWButtonClass::Draw` blits the progress clock after the ready
             // text, so it covers it.
             clock.depth = DEPTH_CLOCK;
-            picture(&mut huds.gclock, clock);
+            picture(&mut huds.gclock, clock, camera);
         }
 
         let readiness = readiness_text(&entry.view, labels);
@@ -267,11 +307,11 @@ fn draw(
             .then(|| {
                 match_state
                     .input
-                    .hotkey_bindings
+                    .hotkey_bindings()
                     .first_key(crate::app::input::hotkeys::HotkeyCommand::FireTacticalSw(
                         entry.column_button,
                     ))
-                    .map(crate::app::input::keyboard::key_name)
+                    .map(crate::app::input::hotkeys::key_name)
             })
             .flatten()
             .filter(|name| !name.is_empty());
@@ -290,7 +330,7 @@ fn draw(
             // The label's strip, in white as its lane draws it.
             huds.labels.fill(
                 covering(strip[0], strip[1], strip_size[0], strip_size[1]),
-                strip,
+                [strip[0] + camera[0], strip[1] + camera[1]],
                 strip_size,
                 rgb([255; 3]),
                 DEPTH_STRIP,
@@ -300,7 +340,7 @@ fn draw(
             huds.labels.fitted_text(
                 covering(text_x, text_y, text_w, font.cell_height()),
                 text,
-                [text_x, text_y],
+                [text_x + camera[0], text_y + camera[1]],
                 ready_tint,
                 DEPTH_TEXT,
                 fit,
@@ -348,5 +388,108 @@ fn sprite_art(
         tint: [1.0, 1.0, 1.0],
         alpha: 1.0,
         ..Default::default()
+    }
+}
+
+/// Convert a `DARKEN.SHP` mask instance built for the packed sidebar surface
+/// into a 50% black translucent darken quad for the main UI passthrough pass.
+fn darken_overlay(mut instance: SpriteInstance) -> SpriteInstance {
+    instance.depth = DEPTH_DARKEN;
+    instance.tint = [0.0, 0.0, 0.0];
+    instance.alpha = 0.5;
+    instance.draw_state = crate::render::draw_state::DrawState::default();
+    instance
+}
+
+#[cfg(all(test, tests_app_presentation))]
+mod tests {
+    use super::*;
+
+    /// A camera far from the world origin, where every real game's view is.
+    const CAMERA: [f32; 2] = [2730.0, 1185.0];
+    /// A button's slot in the column's screen pixels.
+    const SLOT: Rect = Rect {
+        x: 6.0,
+        y: 312.0,
+        w: 60.0,
+        h: 48.0,
+    };
+
+    /// Where a UI-camera quad lands on screen: `batch_shader.wgsl` draws it at
+    /// `position - camera_pos`, and the UI camera's `camera_pos` is the world
+    /// camera.
+    fn on_screen(instance: &SpriteInstance) -> [f32; 2] {
+        [
+            instance.position[0] - CAMERA[0],
+            instance.position[1] - CAMERA[1],
+        ]
+    }
+
+    #[test]
+    fn a_column_picture_lands_on_its_screen_slot_under_a_scrolled_camera() {
+        let mut hud = PictureHud::default();
+        hud.begin();
+        let instance = SpriteInstance {
+            position: [SLOT.x, SLOT.y],
+            size: [SLOT.w, SLOT.h],
+            ..Default::default()
+        };
+        picture(&mut hud, instance, CAMERA);
+        let drawn = hud.finish();
+        assert_eq!(drawn.len(), 1);
+        assert_eq!(on_screen(&drawn[0]), [SLOT.x, SLOT.y]);
+        assert_eq!(drawn[0].size, [SLOT.w, SLOT.h]);
+    }
+
+    #[test]
+    fn a_hover_outline_frames_its_screen_slot_under_a_scrolled_camera() {
+        let font = crate::render::bit_font::tests::make_test_font(&[(u16::from(b'a'), 6)], 4);
+        let mut hud = TextHud::default();
+        hud.begin();
+        outline(&mut hud, SLOT, [1.0; 3], CAMERA);
+        hud.finish(&font);
+        let edges: Vec<_> = hud.boxes().collect();
+        assert_eq!(edges.len(), 4);
+        let left = edges
+            .iter()
+            .map(|edge| on_screen(edge)[0])
+            .fold(f32::INFINITY, f32::min);
+        let top = edges
+            .iter()
+            .map(|edge| on_screen(edge)[1])
+            .fold(f32::INFINITY, f32::min);
+        let right = edges
+            .iter()
+            .map(|edge| on_screen(edge)[0] + edge.size[0])
+            .fold(f32::NEG_INFINITY, f32::max);
+        let bottom = edges
+            .iter()
+            .map(|edge| on_screen(edge)[1] + edge.size[1])
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert_eq!(
+            [left, top, right, bottom],
+            [SLOT.x, SLOT.y, SLOT.x + SLOT.w, SLOT.y + SLOT.h]
+        );
+    }
+
+    #[test]
+    fn darken_overlay_uses_translucent_black_at_non_zero_depth() {
+        let raw = SpriteInstance {
+            position: [SLOT.x, SLOT.y],
+            size: [SLOT.w, SLOT.h],
+            tint: [1.0, 1.0, 1.0],
+            alpha: 1.0,
+            draw_state: crate::render::draw_state::DrawState::from_native_selector(0, 1),
+            ..Default::default()
+        };
+        let shaded = darken_overlay(raw);
+        assert_eq!(shaded.depth, DEPTH_DARKEN);
+        assert!(shaded.depth > 0.0 && shaded.depth < DEPTH_CAMEO);
+        assert_eq!(shaded.tint, [0.0, 0.0, 0.0]);
+        assert_eq!(shaded.alpha, 0.5);
+        assert_eq!(
+            shaded.draw_state,
+            crate::render::draw_state::DrawState::default()
+        );
     }
 }

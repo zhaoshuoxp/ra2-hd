@@ -8,7 +8,7 @@
 //! Phase, catch-up and gadget state belong to `SidebarGadgetState`.
 
 use crate::app::input::commands::preferred_local_owner_name;
-use crate::app::match_runtime::state::MatchState;
+use crate::app::presentation::world::{PresentationMatch, PresentationMatchMut};
 use crate::sim::intern::InternedId;
 use crate::sim::world::Simulation;
 use crate::ui::sidebar::gadget_flash::SidebarGadgetState;
@@ -31,7 +31,7 @@ use crate::ui::sidebar::gadget_flash::SidebarGadgetState;
 /// drops sell mode a frame early (invisible); gaining one after that turn, in
 /// the frame the last one went, keeps it on. Both need the count to change
 /// after the House rung; the second needs a loss and a gain in one frame.
-pub(crate) fn exit_sell_mode_without_buildings(
+pub fn exit_sell_mode_without_buildings(
     gadgets: &mut SidebarGadgetState,
     sim: &Simulation,
     local_house: Option<InternedId>,
@@ -79,7 +79,10 @@ pub(crate) fn sidebar_action_visits(
 }
 
 /// [`sidebar_action_visits`] for the running match's current pass.
-pub(crate) fn current_sidebar_action_visits(match_state: &MatchState, sidebar_action: bool) -> u64 {
+pub fn current_sidebar_action_visits(
+    match_state: PresentationMatch<'_>,
+    sidebar_action: bool,
+) -> u64 {
     let tick = match_state
         .sim_runtime
         .presentation()
@@ -90,7 +93,7 @@ pub(crate) fn current_sidebar_action_visits(match_state: &MatchState, sidebar_ac
         tick,
         match_state
             .match_presentation
-            .sidebar_gadget_state
+            .sidebar().gadgets()
             .last_sim_tick,
     )
 }
@@ -103,24 +106,30 @@ pub(crate) fn current_sidebar_action_visits(match_state: &MatchState, sidebar_ac
 /// The scroll roll moves one row per Sidebar Action visit
 /// ([`sidebar_action_visits`]); the view is rebuilt from the moved row by the
 /// pass's republish that follows.
-pub(crate) fn update_sidebar_gadget_state(
-    match_state: &mut MatchState,
+pub fn update_sidebar_gadget_state(
+    match_state: &mut PresentationMatchMut<'_>,
     rules_source: crate::app::shell_rules::RulesSource,
     shell_rules: &crate::app::shell_rules::ShellRules,
     visits: u64,
+    suppress_superweapon_tab_flash: bool,
 ) {
     // TabClass::ReceiveNotice @ 0x006D1770 (the planning notice sink) turns the
     // PlanningMode button on for Planning__StartMode's 0x11C7 and off for
     // EndMode's 0x11C8, so its look follows the PlanMgr owner's mode every
     // frame, whatever ended or started it (hotkey, committed plan, focus loss).
-    let planning = match_state.input.planning.active();
+    let planning = match_state.input.planning().active();
     match_state
         .match_presentation
-        .sidebar_gadget_state
+        .sidebar_mut().gadgets_mut()
         .command_pressed[9] = planning;
     // A ready tab's completed object is the frame's (`presentation::frame`).
-    match_state.sim_runtime.ensure_frame();
-    let Some(frame) = match_state.sim_runtime.frame() else {
+    match_state
+        .match_presentation
+        .ensure_frame(match_state.sim_runtime);
+    let Some(frame) = match_state
+        .match_presentation
+        .frame(&match_state.sim_runtime)
+    else {
         return;
     };
     let Some(sim) = match_state
@@ -131,44 +140,76 @@ pub(crate) fn update_sidebar_gadget_state(
         return;
     };
     let Some(rules) =
-        crate::app::shell_rules::active_rules(rules_source, shell_rules, &match_state.sim_runtime)
+        crate::app::shell_rules::active_rules(rules_source, shell_rules, match_state.sim_runtime.rules())
     else {
         return;
     };
-    let Some(owner) = preferred_local_owner_name(match_state) else {
+    let Some(owner) = preferred_local_owner_name(&match_state.sim_runtime) else {
         return;
     };
     let owner_iid = sim.interner().get(&owner).unwrap_or_default();
-    let superweapon_views =
-        crate::sim::superweapon::superweapon_views_for_owner(sim, rules, &owner_iid);
+    let superweapon_views = if suppress_superweapon_tab_flash {
+        Vec::new()
+    } else {
+        filter_right_tab_superweapons(
+            crate::sim::superweapon::superweapon_views_for_owner(sim, rules, &owner_iid),
+            false,
+            |type_id| {
+                match_state
+                    .match_presentation
+                    .sidebar()
+                    .left_sw_bar()
+                    .claims_type(sim.interner().resolve(type_id))
+            },
+        )
+    };
     let ready = sim.interner().get(&owner).map_or([false; 2], |owner| {
         match_state
             .match_presentation
-            .sidebar_projection
+            .sidebar_mut().projection_mut()
             .model
-            .ready_building_tabs(sim, frame, owner)
+            .ready_building_tabs(sim, &frame, owner)
     });
     let (tick, frame) = (sim.session().tick(), sim.session().binary_frame() as i32);
     let presentation = &mut match_state.match_presentation;
     // StripClass::AI scrolls before its tab poll, once per Sidebar Action.
     if let Some(rows) = presentation
-        .sidebar_projection
+        .sidebar().projection()
         .view()
         .map(|view| view.layout.side2_tile_count)
     {
         presentation
-            .sidebar_projection
+            .sidebar_mut().projection_mut()
             .model
             .step_pending_scroll(rows, visits);
     }
     update_tab_flashes_for_owner(
-        &mut presentation.sidebar_gadget_state,
+        presentation.sidebar_mut().gadgets_mut(),
         ready,
         &superweapon_views,
         visits,
         frame,
     );
-    presentation.sidebar_gadget_state.last_sim_tick = tick;
+    presentation.sidebar_mut().gadgets_mut().last_sim_tick = tick;
+}
+
+/// Retain only superweapon views still owned by right Tab 1 (Defense).
+/// When the experimental Left Support Powers bar is enabled (`suppress_all`) or
+/// claims a superweapon type, ready superweapons and support powers must not
+/// flash right Tab 1; only completed Defense structures (`ready_building_tabs[1]`)
+/// may flash it.
+fn filter_right_tab_superweapons(
+    views: Vec<crate::sim::superweapon::SuperWeaponView>,
+    suppress_all: bool,
+    is_claimed_by_left_bar: impl Fn(InternedId) -> bool,
+) -> Vec<crate::sim::superweapon::SuperWeaponView> {
+    if suppress_all {
+        return Vec::new();
+    }
+    views
+        .into_iter()
+        .filter(|view| !is_claimed_by_left_bar(view.type_id))
+        .collect()
 }
 
 /// StripClass::AI @ 0x006A8B30 calls SuperClass::ShouldFlashTab @

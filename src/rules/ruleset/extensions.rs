@@ -18,6 +18,37 @@ impl RuleSet {
         type_id
     }
 
+    /// Phobos `TechnoTypeExt::GetGunnerID`: the extra type-select group a
+    /// `Gunner` vehicle contributes for its current weapon mode. `None` for
+    /// non-Gunners, outside Ares, and when the Phobos switch is off.
+    ///
+    /// An authored `WeaponGroupAsN` wins even when the two switches are off.
+    /// Otherwise the mode number (1-based) is the group when both
+    /// `[General] TypeSelectUseIFVMode` and the player's
+    /// `[Phobos] TypeSelectUseIFVMode` are on; every mode shares `0` when
+    /// either is off.
+    pub fn ifv_selection_group(
+        &self,
+        category: ObjectCategory,
+        type_id: &str,
+        weapon_number: i32,
+        client_switch: bool,
+    ) -> Option<std::borrow::Cow<'_, str>> {
+        if !self.ares || !self.phobos {
+            return None;
+        }
+        let object = self.object_in_category(category, type_id)?;
+        if !object.gunner_turrets.is_gunner() {
+            return None;
+        }
+        let enabled = self.phobos_globals.type_select_use_ifv_mode && client_switch;
+        Some(
+            object
+                .gunner_turrets
+                .selection_group(weapon_number, enabled),
+        )
+    }
+
     /// CollectSelectedIDs732D47 -> Ares10041990/10041A3F gates the
     /// DeploysInto/UndeploysInto seeds. A stock game keeps retail behavior.
     ///
@@ -35,8 +66,14 @@ impl RuleSet {
 
     /// `[General] PrismSupportModifier=`, the percent each supporter adds:
     /// native's compounded value, or NPATCH's retained one (issue #2928).
+    /// VERA's Fix Original Gameplay Bugs ([`Self::fixes_original_bugs`])
+    /// takes NPATCH's value too, except in a game whose Rules were read the
+    /// Ares way: Ares's own fix already made [`PrismSupportRules::modifier`]
+    /// right there, and it stays that game's answer.
+    ///
+    /// [`PrismSupportRules::modifier`]: super::sections::PrismSupportRules::modifier
     pub fn prism_support_modifier(&self) -> i32 {
-        if self.npatch_fixes() {
+        if self.npatch_fixes() || (self.fixes_original_bugs() && !self.reads_ares_way()) {
             self.general.prism_support.npatch_modifier
         } else {
             self.general.prism_support.modifier
@@ -45,13 +82,13 @@ impl RuleSet {
 
     /// RulesExt `[General] ChronoInfantryCrush` (constructor true): whether
     /// warping infantry may land on a cell holding anything but infantry.
-    pub(crate) fn ares_chrono_infantry_crush(&self) -> bool {
+    pub fn ares_chrono_infantry_crush(&self) -> bool {
         self.ares_global_controls.chrono_infantry_crush()
     }
 
     /// RulesExt `[General]`/`[AudioVisual]` keys of the team, starting-unit,
     /// wrench, disk-laser and electric-death hooks.
-    pub(crate) fn ares_general(&self) -> &crate::rules::native_processing::AresGeneralRules {
+    pub fn ares_general(&self) -> &crate::rules::native_processing::AresGeneralRules {
         self.ares_global_controls.general()
     }
 
@@ -68,17 +105,17 @@ impl RuleSet {
     }
 
     /// RulesExt `[CrateRules] RandomCrateMoney` (constructor 900).
-    pub(crate) fn ares_random_crate_money(&self) -> i32 {
+    pub fn ares_random_crate_money(&self) -> i32 {
         self.ares_global_controls.random_crate_money()
     }
 
     /// RulesExt `[General] RepairStopOnInsufficientFunds` (constructor true).
-    pub(crate) fn ares_repair_stop_on_insufficient_funds(&self) -> bool {
+    pub fn ares_repair_stop_on_insufficient_funds(&self) -> bool {
         self.ares_global_controls
             .repair_stop_on_insufficient_funds()
     }
 
-    pub(crate) fn bounty_rules(&self) -> &crate::rules::ares_bounty::BountyGlobalRules {
+    pub fn bounty_rules(&self) -> &crate::rules::ares_bounty::BountyGlobalRules {
         self.ares_global_controls.bounty()
     }
 
@@ -88,7 +125,7 @@ impl RuleSet {
     }
 
     /// RulesExt `[AudioVisual] VeteranFlashTimer` (`rules::ares_veterancy`).
-    pub(crate) fn ares_veterancy(&self) -> &crate::rules::ares_veterancy::VeterancyGlobalRules {
+    pub fn ares_veterancy(&self) -> &crate::rules::ares_veterancy::VeterancyGlobalRules {
         self.ares_global_controls.veterancy()
     }
 
@@ -128,53 +165,45 @@ impl RuleSet {
     }
 
     /// RulesExt BerserkROFMultiplier, AutoRepel and PlayerAutoRepel.
-    pub(crate) fn ares_techno_combat(
-        &self,
-    ) -> &crate::rules::ares_techno_type::TechnoCombatGlobalRules {
+    pub fn ares_techno_combat(&self) -> &crate::rules::ares_techno_type::TechnoCombatGlobalRules {
         self.ares_global_controls.techno_combat()
     }
 
     /// RulesExt EngineerDamage and EngineerAlwaysCaptureTech.
-    pub(crate) fn ares_building_globals(
-        &self,
-    ) -> &crate::rules::ares_building_type::BuildingGlobalRules {
+    pub fn ares_building_globals(&self) -> &crate::rules::ares_building_type::BuildingGlobalRules {
         self.ares_global_controls.building()
     }
 
     /// RulesExt DamageAirConsiderBridges and IronCurtainFlash.
-    pub(crate) fn ares_warhead_globals(&self) -> &crate::rules::ares_warhead::WarheadGlobalRules {
+    pub fn ares_warhead_globals(&self) -> &crate::rules::ares_warhead::WarheadGlobalRules {
         self.ares_global_controls.warhead()
     }
 
     /// RulesExt TiberiumDamageEnabled, TiberiumHealEnabled, the explosive
     /// warhead and anim, and OverlayExplodeThreshold.
-    pub(crate) fn ares_tiberium_globals(
-        &self,
-    ) -> &crate::rules::ares_tiberium::TiberiumGlobalRules {
+    pub fn ares_tiberium_globals(&self) -> &crate::rules::ares_tiberium::TiberiumGlobalRules {
         self.ares_global_controls.tiberium()
     }
 
     /// RulesExt's firestorm anims, warhead and damage coefficient
     /// (`+0xF0..+0x108`, `sim::ares_firestorm`).
-    pub(crate) fn ares_firestorm_globals(
-        &self,
-    ) -> &crate::rules::ares_firestorm::FirestormGlobalRules {
+    pub fn ares_firestorm_globals(&self) -> &crate::rules::ares_firestorm::FirestormGlobalRules {
         self.ares_global_controls.firestorm()
     }
 
     /// Ares RulesExt+70, used by SW_HunterSeeker::Activate100728EB.
-    pub(crate) fn hunter_seeker_buildings(&self) -> &[String] {
+    pub fn hunter_seeker_buildings(&self) -> &[String] {
         self.ares_global_controls.hunter_seeker_buildings()
     }
 
     /// Ares RulesExt's DropPod globals with the stock locomotor keys, used by
     /// SW_DropPod::Activate (10070E40) and the DropPod locomotor.
-    pub(crate) fn ares_drop_pod(&self) -> &crate::rules::superweapon_type::AresDropPodGlobalRules {
+    pub fn ares_drop_pod(&self) -> &crate::rules::superweapon_type::AresDropPodGlobalRules {
         self.ares_global_controls.drop_pod()
     }
 
     /// `TreeFire=` and `TreeFlammability=`, read by the Ares terrain fire.
-    pub(crate) fn forest_fire(&self) -> &crate::rules::terrain_object_type::ForestFireRules {
+    pub fn forest_fire(&self) -> &crate::rules::terrain_object_type::ForestFireRules {
         self.ares_global_controls.forest_fire()
     }
 
@@ -191,9 +220,7 @@ impl RuleSet {
 
     /// RulesExt+160/+164 retained nullable named mission. A stock game
     /// neither reads this extension key nor supplies an AI EMP recovery producer.
-    pub(crate) fn ares_emp_ai_recover_mission(
-        &self,
-    ) -> Option<crate::rules::mission_data::MissionType> {
+    pub fn ares_emp_ai_recover_mission(&self) -> Option<crate::rules::mission_data::MissionType> {
         if self.ares {
             self.ares_global_controls.emp_ai_recover_mission()
         } else {
@@ -204,15 +231,16 @@ impl RuleSet {
     pub(crate) fn bind_emp_sparkles(&mut self, name: Option<String>) {
         self.emp_sparkles = name;
     }
-    pub(crate) fn emp_sparkles(&self) -> Option<&str> {
+    pub fn emp_sparkles(&self) -> Option<&str> {
         self.emp_sparkles.as_deref()
     }
 
-    pub(crate) fn reveal_trigger_radius(&self) -> i32 {
+    pub fn reveal_trigger_radius(&self) -> i32 {
         self.reveal_trigger_radius
     }
 
     /// The immutable Overlay projection from this same processed Rules owner.
+    #[inline]
     pub fn overlay_registry(&self) -> &crate::rules::overlay_types::OverlayTypeRegistry {
         &self.overlay_registry
     }
@@ -228,26 +256,30 @@ impl RuleSet {
 
 impl RuleSet {
     /// Phobos `[InsigniaTypes]` catalog.
-    #[cfg(feature = "phobos")]
     pub fn insignia_types(&self) -> &crate::rules::insignia_type::InsigniaTypeCatalog {
         &self.insignia_types
     }
 
     /// Phobos `[General]`/`[AudioVisual]` insignia settings.
-    #[cfg(feature = "phobos")]
     pub fn phobos_draw_globals(&self) -> &crate::rules::insignia_type::PhobosDrawGlobals {
         &self.phobos_draw_globals
     }
 
     /// Phobos `[ShieldTypes]` entry by name (case-insensitive, first spelling
-    /// retained). No entry in a build without the capability.
-    #[cfg(feature = "phobos")]
+    /// retained). No entry while Phobos is off, so a stock or switched-off game
+    /// never constructs a shield.
     pub fn shield_type(&self, name: &str) -> Option<&crate::rules::phobos_shields::ShieldType> {
-        self.shield_types.entry(name)
+        self.phobos.then(|| self.shield_types.entry(name)).flatten()
+    }
+
+    /// Every `[ShieldTypes]` spelling, in catalog order; empty while Phobos is
+    /// off.
+    pub fn shield_type_names(&self) -> impl Iterator<Item = &str> {
+        let enabled = self.phobos;
+        self.shield_types.names().filter(move |_| enabled)
     }
 
     /// Phobos shield globals (`[CombatDamage]`/`[AudioVisual]`).
-    #[cfg(feature = "phobos")]
     pub fn shield_globals(&self) -> &crate::rules::phobos_shields::ShieldGlobals {
         &self.shield_globals
     }
@@ -261,13 +293,11 @@ impl RuleSet {
     }
 
     /// Phobos crit defaults (`[CombatDamage]`/`[General]`).
-    #[cfg(feature = "phobos")]
     pub fn crit_globals(&self) -> &crate::rules::phobos_crit::CritGlobals {
         &self.crit_globals
     }
 
     /// Phobos `[DigitalDisplayTypes]` catalog.
-    #[cfg(feature = "phobos")]
     pub fn digital_display_types(
         &self,
     ) -> &crate::rules::digital_display::DigitalDisplayTypeCatalog {
@@ -275,26 +305,55 @@ impl RuleSet {
     }
 
     /// Phobos `[AttachEffectTypes]` catalog.
-    #[cfg(feature = "phobos")]
     pub fn attach_effect_types(&self) -> &crate::rules::attach_effect::AttachEffectTypeCatalog {
         &self.attach_effect_types
     }
 
     /// Phobos AttachEffect `[General]` switches.
-    #[cfg(feature = "phobos")]
     pub fn attach_effect_globals(&self) -> &crate::rules::attach_effect::AttachEffectGlobals {
         &self.attach_effect_globals
     }
 
     /// Phobos `AttachEffect.AttachTypes` authored on a country/house type.
-    #[cfg(feature = "phobos")]
     pub fn country_attach_effect_types(&self, id: &str) -> &[String] {
         self.country_rules(id)
             .map_or(&[], |country| country.attach_effect_attach_types.as_slice())
     }
 
+    /// Phobos `AttachEffect.DurationOverrides` authored on a country.
+    pub fn country_attach_effect_duration_overrides(&self, id: &str) -> &[i32] {
+        self.country_rules(id).map_or(&[], |country| {
+            country.attach_effect_duration_overrides.as_slice()
+        })
+    }
+
+    /// Phobos `AttachEffect.Delays` authored on a country.
+    pub fn country_attach_effect_delays(&self, id: &str) -> &[i32] {
+        self.country_rules(id)
+            .map_or(&[], |country| country.attach_effect_delays.as_slice())
+    }
+
+    /// Phobos `AttachEffect.InitialDelays` authored on a country.
+    pub fn country_attach_effect_initial_delays(&self, id: &str) -> &[i32] {
+        self.country_rules(id).map_or(&[], |country| {
+            country.attach_effect_initial_delays.as_slice()
+        })
+    }
+
+    /// Phobos `AttachEffect.RecreationDelays` authored on a country.
+    pub fn country_attach_effect_recreation_delays(&self, id: &str) -> &[i32] {
+        self.country_rules(id).map_or(&[], |country| {
+            country.attach_effect_recreation_delays.as_slice()
+        })
+    }
+
+    /// Phobos `AttachEffect.AttachOnOwnerChange` authored on a country.
+    pub fn country_attach_effect_attach_on_owner_change(&self, id: &str) -> Option<bool> {
+        self.country_rules(id)
+            .and_then(|country| country.attach_effect_attach_on_owner_change)
+    }
+
     /// Phobos DigitalDisplay globals (`[AudioVisual]`).
-    #[cfg(feature = "phobos")]
     pub fn digital_display_globals(&self) -> &crate::rules::digital_display::DigitalDisplayGlobals {
         &self.digital_display_globals
     }
@@ -303,7 +362,6 @@ impl RuleSet {
     /// `DigitalDisplayTypes=` wins; unknown names are skipped; otherwise the
     /// category's `[AudioVisual]` default list applies. Yields catalog
     /// indices in list order without allocating.
-    #[cfg(feature = "phobos")]
     pub fn digital_display_indices<'a>(
         &'a self,
         object: &'a crate::rules::object_type::ObjectType,
@@ -333,7 +391,6 @@ impl RuleSet {
     }
 
     /// Phobos placement preview globals (`[AudioVisual]`).
-    #[cfg(feature = "phobos")]
     pub fn placement_preview_globals(
         &self,
     ) -> &crate::rules::phobos_placement_preview::PlacementPreviewGlobals {

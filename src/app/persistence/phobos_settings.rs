@@ -11,20 +11,28 @@ use crate::rules::ini_parser::IniFile;
 
 /// The `[Phobos]` client switches this build reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct PhobosClientSettings {
+pub struct PhobosClientSettings {
     /// `[Phobos] ShowPlacementPreview=`, source default `yes` (b36 key; the
     /// old `ShowBuildingPlacementPreview` is not read).
-    pub(crate) show_placement_preview: bool,
+    pub show_placement_preview: bool,
     /// `[Phobos] DigitalDisplay.Enable=`, default `no`.
-    pub(crate) digital_display_enabled: bool,
+    pub digital_display_enabled: bool,
     /// `[Phobos] SuperWeaponSidebar.RequiredSignificance=`, default `0`.
-    pub(crate) superweapon_sidebar_required_significance: i32,
+    pub superweapon_sidebar_required_significance: i32,
     /// `[Phobos] ShowFlashOnSelecting=`, default `no`: the client switch for
     /// `[AudioVisual] SelectionFlashDuration`.
-    pub(crate) show_flash_on_selecting: bool,
+    pub show_flash_on_selecting: bool,
     /// `[Phobos] ShowPowerPlantEnhancerRange=`, default `no`: the client switch
     /// for the placement-time enhancer rings; the rules switch must also be on.
-    pub(crate) show_power_plant_enhancer_range: bool,
+    pub show_power_plant_enhancer_range: bool,
+    /// `[Phobos] ShowWeedsCounter=`, default `yes` (`Phobos.INI.cpp:110` reads
+    /// with `true`; the static initializer at `:71` is overwritten): the
+    /// client half of the sidebar weed total.
+    pub show_weeds_counter: bool,
+    /// `[Phobos] TypeSelectUseIFVMode=`, default `yes`: the client half of the
+    /// per-mode IFV type selection. `[General] TypeSelectUseIFVMode` must also
+    /// be on for an unlabelled mode to become its own group.
+    pub type_select_use_ifv_mode: bool,
 }
 
 impl Default for PhobosClientSettings {
@@ -37,12 +45,14 @@ impl Default for PhobosClientSettings {
             superweapon_sidebar_required_significance: 0,
             show_flash_on_selecting: false,
             show_power_plant_enhancer_range: false,
+            show_weeds_counter: true,
+            type_select_use_ifv_mode: true,
         }
     }
 }
 
 /// Read the switches from the profile in `settings_dir`.
-pub(crate) fn read(settings_dir: &Path) -> PhobosClientSettings {
+pub fn read(settings_dir: &Path) -> PhobosClientSettings {
     let defaults = PhobosClientSettings::default();
     let path = super::profile_file::path(settings_dir);
     let Ok(bytes) = std::fs::read(&path) else {
@@ -70,10 +80,13 @@ pub(crate) fn read(settings_dir: &Path) -> PhobosClientSettings {
             "ShowPowerPlantEnhancerRange",
             defaults.show_power_plant_enhancer_range,
         ),
+        show_weeds_counter: section.read_bool("ShowWeedsCounter", defaults.show_weeds_counter),
+        type_select_use_ifv_mode: section
+            .read_bool("TypeSelectUseIFVMode", defaults.type_select_use_ifv_mode),
     }
 }
 
-#[cfg(all(test, tests_app))]
+#[cfg(all(test, tests_app_leaf))]
 mod tests {
     use super::*;
 
@@ -96,6 +109,17 @@ mod tests {
         assert_eq!(read(&missing), PhobosClientSettings::default());
         let dir = profile_with("[Options]\nGameSpeed=1\n");
         assert_eq!(read(&dir), PhobosClientSettings::default());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn type_select_use_ifv_mode_defaults_yes_and_reads_both_values() {
+        let dir = profile_with("[Phobos]\nTypeSelectUseIFVMode=no\n");
+        assert!(!read(&dir).type_select_use_ifv_mode);
+        std::fs::remove_dir_all(dir).unwrap();
+
+        let dir = profile_with("[Phobos]\nTypeSelectUseIFVMode=yes\n");
+        assert!(read(&dir).type_select_use_ifv_mode);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

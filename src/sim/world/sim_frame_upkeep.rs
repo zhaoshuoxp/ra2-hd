@@ -88,14 +88,16 @@ fn house_has_spy_sat_provider(
     let house = &houses[&owner];
     let require_discovery = building_services_require_discovery(session, house);
     for &stable_id in house.base_projection().buildings() {
-        let Some(entity) = entities.get(stable_id) else {
+        let Some((entity, hot)) = entities.get_with_hot(stable_id) else {
             continue;
         };
-        let coarse_candidate = !entity.lifecycle.in_limbo()
-            && entity.lifecycle.cell_marked()
+        let status = hot.status();
+        let mission = hot.mission();
+        let coarse_candidate = !status.in_limbo()
+            && status.cell_marked()
             && (!require_discovery || entity.seldom.discovery.discovered_by_current_house())
-            && entity.mission.current() != selling
-            && entity.mission.queued() != selling
+            && mission.current() != selling
+            && mission.queued() != selling
             && interner
                 .object_type(entity.type_ref(), rules)
                 .is_some_and(|object| object.spy_sat);
@@ -110,7 +112,7 @@ fn house_has_spy_sat_provider(
         }
         // The first coarse candidate decides the house. Warp-out is a
         // blocking result, not a reason to continue to a later uplink.
-        return !entity.is_warped_out();
+        return !status.is_warped_out();
     }
     false
 }
@@ -421,9 +423,9 @@ pub(crate) fn announce_super_weapon_building_complete(
     stable_id: u64,
     rules: &RuleSet,
 ) {
-    let Some(building) = entities
-        .get(stable_id)
-        .filter(|e| e.category() == EntityCategory::Structure && !e.death.is_dying())
+    let Some((building, _)) = entities
+        .get_with_status(stable_id)
+        .filter(|(e, status)| e.category() == EntityCategory::Structure && !status.is_dying())
     else {
         return;
     };
@@ -474,27 +476,29 @@ impl Simulation {
         use crate::sim::building_construction::PackUpFrame;
         let now = self.session.binary_frame() as i32;
         let visit = {
-            let Some(entity) = self.substrate.entities.get(sid) else {
+            let Some((entity, hot)) = self.substrate.entities.get_with_hot(sid) else {
                 return;
             };
+            let hot_status = hot.status();
+            let hot_mission = hot.mission();
             // The visit is the Selling mission's handler; Assign_Mission
             // (which Selling does not refuse) can end it early.
-            if !entity.building_down()
-                || entity.mission.current().known()
+            if !entity.building_down(hot_mission)
+                || hot_mission.current().known()
                     != Some(crate::sim::mission::MissionType::Selling)
-                || entity.ai_frozen()
-                || !entity.is_ai_alive()
-                || entity.lifecycle.in_limbo()
+                || entity.ai_frozen(hot_status)
+                || !entity.is_ai_alive_with(hot_status, hot.health())
+                || hot_status.in_limbo()
             {
                 return;
             }
-            let Some(entity) = self.substrate.entities.get_mut(sid) else {
+            let Some((entity, mission)) = self.substrate.entities.get_mut_with_mission(sid) else {
                 return;
             };
-            let mut status = entity.mission.handler_state();
+            let mut status = mission.handler_state();
             let visit = entity.advance_building_down(&mut status);
-            entity.mission.set_handler_state(status);
-            entity.mission.write_dispatch_epilogue(now, 1);
+            mission.set_handler_state(status);
+            mission.write_dispatch_epilogue(now, 1);
             visit
         };
         // Every visit stops a repair first (`ToggleRepair(0)`, `0x00449C41`).
@@ -522,7 +526,7 @@ impl Simulation {
             PackUpFrame::Waiting => false,
         };
         if spawned {
-            *self.mission_spawned_entities = true;
+            self.mission_spawned_entities = true;
         }
     }
 }
@@ -573,22 +577,51 @@ pub(crate) fn spawn_wakes_for_frame(
     if !session.binary_frame().is_multiple_of(10) && !session.binary_frame().is_multiple_of(8) {
         return;
     }
+    let Some(terrain) = resolved_terrain.as_ref() else {
+        return;
+    };
     let binary_frame = session.binary_frame();
-    let terrain = resolved_terrain.as_ref();
     let rules_context = crate::sim::movement::SpeedRules::new(rules, &*interner, houses);
-    let wake_positions: Vec<crate::sim::anim_class::AnimWorldCoord> = substrate
+    let water_land = crate::rules::terrain_rules::LandType::Water.as_index();
+    let wake_positions: Vec<(crate::sim::anim_class::AnimWorldCoord, String)> = substrate
         .entities
-        .values()
-        .filter_map(|entity| {
+        .live_slots()
+        .filter(|slot| {
+            matches!(
+                slot.category(),
+                EntityCategory::Unit | EntityCategory::Infantry
+            ) && !slot.status().on_bridge()
+        })
+        .filter_map(|slot| {
+            let entity = slot.entity()?;
+            // Check cell water and bridge before loading ObjectType or
+            // evaluating locomotor speed: 99%+ of ground units are on land.
+            if entity.sinking.is_active()
+                || terrain
+                    .cell(entity.position.rx(), entity.position.ry())
+                    .is_none_or(|cell| cell.land_type != water_land)
+            {
+                return None;
+            }
             // Unit AI 7363A4 and Infantry AI 51BAB8 took TubeMovement
             // in place of their locomotor, even on the exit turn.
             if tube_turns.contains(&entity.stable_id()) {
                 return None;
             }
-            let underwater = interner
-                .object_type(entity.type_ref(), rules)
-                .is_some_and(|object| object.underwater);
-            wake_anchor_for(entity, rules_context, underwater, terrain, binary_frame)
+            let object = interner.object_type(entity.type_ref(), rules)?;
+            let underwater = object.underwater;
+            let (world, name) = wake_anchor_for(
+                entity,
+                slot.body_facing(),
+                false,
+                object,
+                rules,
+                rules_context,
+                underwater,
+                Some(terrain),
+                binary_frame,
+            )?;
+            Some((world, name.to_owned()))
         })
         .collect();
     if wake_positions.is_empty() {
@@ -599,8 +632,8 @@ pub(crate) fn spawn_wakes_for_frame(
     // AnimClass constructor puts the wake on the sorted ground layer with
     // its art `YSortAdjust=-288`, so it sorts under the hull instead of
     // over it.
-    let wake_name = interner.intern(&rules.general.wake.name);
-    for world in wake_positions {
+    for (world, name) in wake_positions {
+        let wake_name = interner.intern(&name);
         let (rx, ry, sub_x, sub_y, level) = world.to_cell_sub_z();
         let descriptor = AnimClassSpawnDescriptor {
             loop_count: 1,
@@ -631,10 +664,7 @@ pub(crate) fn spawn_wakes_for_frame(
             descriptor,
             world,
         ) {
-            log::debug!(
-                "wake [{}] did not construct: {error}",
-                rules.general.wake.name
-            );
+            log::debug!("wake [{name}] did not construct: {error}");
         }
     }
 }
@@ -644,7 +674,7 @@ impl Simulation {
     /// grid beside the simulation seeds it here once; after that the installed
     /// grid (and any republish of it) wins over the fixture's copy.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn install_fixture_path_grid(&mut self, path_grid: Option<&PathGrid>) {
+    pub fn install_fixture_path_grid(&mut self, path_grid: Option<&PathGrid>) {
         install_fixture_path_grid(&mut self.map.path_grid, path_grid)
     }
 }
@@ -653,7 +683,7 @@ impl Simulation {
 /// grid beside the simulation seeds it here once; after that the installed
 /// grid (and any republish of it) wins over the fixture's copy.
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn install_fixture_path_grid(
+pub fn install_fixture_path_grid(
     path_grid_slot: &mut Option<std::sync::Arc<crate::sim::pathfinding::PathGrid>>,
     path_grid: Option<&PathGrid>,
 ) {

@@ -1,10 +1,15 @@
 # Website downloads
 
-The release workflow builds and verifies four installers: Windows, Linux and a
-Mac disk image each for Apple Silicon and Intel Macs (`macos-x64`, which
-releases before 0.2.4 lack). After a stable release is published,
+The release workflow builds and verifies the game's five installers: Windows,
+a Linux AppImage each for x64 and ARM64 PCs (`linux-arm64`, which older
+releases lack) and a Mac disk image each for Apple Silicon and Intel Macs
+(`macos-x64`, which releases before 0.2.4 lack). After a stable release is published,
 `downloads.yml` runs `publish-r2.sh` to mirror those exact files to Cloudflare
-R2. It never rebuilds or uploads game data.
+R2. It never rebuilds or uploads game data. The desktop launcher's three
+installers (`vera20k-launcher-*`), from the first release built with them (all
+three or none), are attested and mirrored to immutable R2 keys beside the game's
+and listed under `launcher_files` in `manifest.json`, keeping `files` unchanged
+for every game client and website route.
 
 The publisher verifies the release tag, GitHub size/SHA-256 and the build
 attestation. It uploads immutable `releases/v<version>/<filename>` objects,

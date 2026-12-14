@@ -11,7 +11,7 @@ use super::{CTRL_BIT, HotkeyCommand, SHIFT_BIT};
 
 /// One trainer function: a bar button and a keyboard command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum TrainerItem {
+pub enum TrainerItem {
     AddCredits,
     SetCredits,
     KeepMinimum,
@@ -38,7 +38,7 @@ pub(crate) enum TrainerItem {
 }
 
 /// Every function, in keyboard-page order.
-pub(crate) const ITEMS: [TrainerItem; 23] = {
+pub const ITEMS: [TrainerItem; 23] = {
     use TrainerItem::*;
     [
         AddCredits,
@@ -69,7 +69,7 @@ pub(crate) const ITEMS: [TrainerItem; 23] = {
 
 /// A page of the bar's trainer strip.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TrainerGroup {
+pub enum TrainerGroup {
     Economy,
     Units,
     Build,
@@ -77,7 +77,7 @@ pub(crate) enum TrainerGroup {
     Game,
 }
 
-pub(crate) const GROUPS: [TrainerGroup; 5] = [
+pub const GROUPS: [TrainerGroup; 5] = [
     TrainerGroup::Economy,
     TrainerGroup::Units,
     TrainerGroup::Build,
@@ -86,7 +86,7 @@ pub(crate) const GROUPS: [TrainerGroup; 5] = [
 ];
 
 impl TrainerGroup {
-    pub(crate) const fn items(self) -> &'static [TrainerItem] {
+    pub const fn items(self) -> &'static [TrainerItem] {
         use TrainerItem::*;
         match self {
             Self::Economy => &[AddCredits, SetCredits, KeepMinimum, FullPower],
@@ -108,7 +108,7 @@ impl TrainerGroup {
     }
 
     /// The group's tab icon (`hd_art/ui/trainer/<side>/<name>.png`).
-    pub(crate) const fn icon(self) -> &'static str {
+    pub const fn icon(self) -> &'static str {
         match self {
             Self::Economy => "group_economy",
             Self::Units => "group_units",
@@ -118,7 +118,7 @@ impl TrainerGroup {
         }
     }
 
-    pub(crate) const fn label_key(self) -> &'static str {
+    pub const fn label_key(self) -> &'static str {
         match self {
             Self::Economy => "VERA:RA2HDTrainerGroupEconomy",
             Self::Units => "VERA:RA2HDTrainerGroupUnits",
@@ -131,7 +131,7 @@ impl TrainerGroup {
 
 impl TrainerItem {
     /// Whether the function is a switch that stays on: its button shows it.
-    pub(crate) const fn is_toggle(self) -> bool {
+    pub const fn is_toggle(self) -> bool {
         use TrainerItem::*;
         matches!(
             self,
@@ -150,7 +150,7 @@ impl TrainerItem {
     }
 
     /// The button's icon (`hd_art/ui/trainer/<side>/<name>.png`).
-    pub(crate) const fn icon(self) -> &'static str {
+    pub const fn icon(self) -> &'static str {
         use TrainerItem::*;
         match self {
             AddCredits => "add_credits",
@@ -180,7 +180,7 @@ impl TrainerItem {
     }
 
     /// Its name: the bar's tooltip and the keyboard page's command.
-    pub(crate) const fn label_key(self) -> &'static str {
+    pub const fn label_key(self) -> &'static str {
         METADATA[self as usize].name_key
     }
 }
@@ -227,15 +227,15 @@ const METADATA: [CommandMetadata; 23] = {
 };
 
 /// The keyboard page's trainer category.
-pub(crate) const CATEGORY_KEY: &str = "VERA:RA2HDTrainerCategory";
+pub const CATEGORY_KEY: &str = "VERA:RA2HDTrainerCategory";
 
 /// The keyboard commands, in keyboard-page order.
-pub(crate) fn commands() -> impl Iterator<Item = CommandMetadata> {
+pub fn commands() -> impl Iterator<Item = CommandMetadata> {
     ITEMS.into_iter().map(|item| METADATA[item as usize])
 }
 
 /// The Electron trainer's Ctrl+Shift+1..0 for the first ten functions.
-pub(crate) fn default_keys() -> impl Iterator<Item = (HotkeyCommand, u16)> {
+pub fn default_keys() -> impl Iterator<Item = (HotkeyCommand, u16)> {
     const DIGITS: [u16; 10] = [0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x30];
     ITEMS.into_iter().zip(DIGITS).map(|(item, digit)| {
         (
@@ -245,7 +245,7 @@ pub(crate) fn default_keys() -> impl Iterator<Item = (HotkeyCommand, u16)> {
     })
 }
 
-#[cfg(all(test, tests_app_input_d_z))]
+#[cfg(all(test, tests_app_leaf))]
 mod tests {
     use super::*;
 

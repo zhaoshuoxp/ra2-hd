@@ -52,38 +52,53 @@ impl ConversionHealth {
     /// as a double before calling ObjectClass::SetHealthFraction5F5C80.
     /// Keep that setter with Health; deploy conversions have another clamp.
     pub(crate) fn capture_in_place(
-        source: &GameEntity,
+        source_health: crate::sim::combat::Health,
         source_type: &ObjectType,
         destination_type: &ObjectType,
     ) -> Self {
         let fraction = crate::util::native_x87::MaskedX87Chop53::store_f64_masked_chop(
-            source.health.ratio(source_type.strength),
+            source_health.ratio(source_type.strength),
         );
-        let mut health = source.health;
+        let mut health = source_health;
         health.set_fraction(fraction, destination_type.strength);
         Self(health.current())
     }
 
     pub(crate) fn capture(
-        source: &GameEntity,
+        source_health: crate::sim::combat::Health,
         source_type: &ObjectType,
         destination_type: &ObjectType,
         kind: ConversionKind,
     ) -> Self {
         Self(native_health(
-            source.health.current(),
+            source_health.current(),
             source_type.strength,
             destination_type.strength,
             kind,
         ))
     }
 
-    /// Health and EstimatedHealth on the converted object: `UnitClass::Deploy`
-    /// stores them at `0x00739946..0x00739953`, `BuildingClass::Mission_Selling`
-    /// (undeploy) at `0x0044A02C..0x0044A039`.
-    pub(crate) fn apply(self, destination: &mut GameEntity) {
-        destination.health.set(self.0);
-        destination.estimated_health.reset(self.0);
+    /// Health on a newly constructed, not-yet-inserted object: updates the
+    /// constructed row's health and seeds `EstimatedHealth` from it.
+    pub(crate) fn apply_before_store(self, destination_hot: &mut crate::sim::entity_store::HotRow) {
+        destination_hot.health_mut().set(self.0);
+        destination_hot.sync_constructed_estimated_health(self.0);
+    }
+
+    /// Health and EstimatedHealth on an already-stored converted object:
+    /// `UnitClass::Deploy` stores them at `0x00739946..0x00739953`,
+    /// `BuildingClass::Mission_Selling` (undeploy) at `0x0044A02C..0x0044A039`.
+    pub(crate) fn apply_in_store(
+        self,
+        entities: &mut crate::sim::entity_store::EntityStore,
+        id: u64,
+    ) {
+        if let Some(health) = entities.health_mut(id) {
+            health.set(self.0);
+        }
+        if let Some(estimated) = entities.estimated_health_mut(id) {
+            estimated.reset(self.0);
+        }
     }
 }
 

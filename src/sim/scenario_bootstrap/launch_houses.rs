@@ -3,10 +3,10 @@
 //! shroud option and the AI opening credit grant.
 
 use super::{
-    NativeStartAssignment, NativeStartBounds, PreFillScenarioPrefixPlanError,
-    StockOfflinePrefixProjection, ares_place_starting_construction_yard,
-    ares_settle_starting_construction_yards, launch_mcv_type_for_country, place_starting_mcv,
-    place_unholy_base_units, seed_starting_extra_units_with_overlay_registry,
+    NativeStartAssignment, PreFillScenarioPrefixPlanError, StockOfflinePrefixProjection,
+    ares_place_starting_construction_yard, ares_settle_starting_construction_yards,
+    launch_mcv_type_for_country, place_starting_mcv, place_unholy_base_units,
+    seed_starting_extra_units_with_overlay_registry,
 };
 use crate::map::houses::{HouseRoster, normalize_house_name};
 use crate::map::map_file::MapFile;
@@ -17,7 +17,7 @@ use crate::rules::rule_policy::RulePolicy;
 use crate::rules::ruleset::RuleSet;
 use crate::sim::cell_rect::PlayfieldBounds;
 use crate::sim::dirty_cells::DirtyCells;
-use crate::sim::ext_modules::seat_mod_ai_houses;
+use crate::sim::ext_modules::{seat_bot_houses, seat_mod_ai_houses};
 use crate::sim::house_diplomacy::HouseAlliances;
 use crate::sim::house_diplomacy::install_house_alliances;
 use crate::sim::house_state::{HouseDifficulty, HouseState};
@@ -53,10 +53,10 @@ pub struct SkirmishLaunchApplyResult {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NormalizedSkirmishSlot {
     pub owner_name: String,
-    pub(crate) country: LaunchCountry,
+    pub country: LaunchCountry,
     pub color_index: u8,
-    pub(crate) start_position: LaunchStartPosition,
-    pub(crate) team: LaunchTeam,
+    pub start_position: LaunchStartPosition,
+    pub team: LaunchTeam,
     pub is_human: bool,
     pub observer: bool,
     /// The humans who control this House, its leader first; empty for AI.
@@ -64,7 +64,7 @@ pub struct NormalizedSkirmishSlot {
     pub controllers: Vec<LaunchController>,
     /// A human node's handle, CreateHouses' source for House+0x1602A.
     pub handle: Option<String>,
-    pub(crate) difficulty: HouseDifficulty,
+    pub difficulty: HouseDifficulty,
     /// The commander this house must get, if any.
     ///
     /// Reserved seam: no UI offers it yet, so every launch path passes `None`
@@ -73,13 +73,10 @@ pub struct NormalizedSkirmishSlot {
     /// (native behaviour, no clips) or to `none`, and
     /// [`crate::rules::personality::personality_for_house`] does the rest.
     pub commander: Option<String>,
-    /// VERA AI: a computer slot the launch seats as Original AI
-    /// ([`crate::skirmish_launch::SkirmishLaunchSession::original_ai_slots`]);
-    /// every other computer slot plays the match's choice
-    /// (`[General] VeraAI=`). Always false for a human.
-    pub original_ai: bool,
+    /// Requested profile before applying global, campaign and map restrictions.
+    pub ai_profile: crate::rules::vera_ai::AiProfile,
     /// A replay or comparison may seat the earlier VERA team AI.
-    pub(crate) previous_vera: bool,
+    pub previous_vera: bool,
 }
 
 /// One human controlling a launch House.
@@ -365,10 +362,30 @@ pub fn initialize_skirmish_launch_houses(
     // before the houses existed, so their claims are given here.
     seat_mod_ai_houses(
         &sim.interner,
-        &sim.houses,
+        &mut sim.houses,
         &mut sim.ext_modules,
         &session.mod_ai_house_names(),
     );
+    // VERA: bot seats (RFC 0001 6j), each played by its own bot module.
+    let bot_houses: Vec<(u8, String)> = session
+        .bot_houses()
+        .into_iter()
+        .map(|(seat, house)| (seat.raw_slot_index, house))
+        .collect();
+    let notices = seat_bot_houses(
+        &sim.interner,
+        &mut sim.houses,
+        &mut sim.ext_modules,
+        &bot_houses,
+    );
+    sim.publish_trigger_effects(
+        notices
+            .into_iter()
+            .map(|text| crate::sim::trigger_runtime::TriggerEffect::ExtModuleNotice { text }),
+    );
+    // Each seat keeps its sight map from here on (RFC 0001 6i "Seat
+    // sight"): no object exists yet, so its objects reveal on it as they
+    // unlimbo, and the scenario's first sight walk visits it.
 }
 
 /// VERA shared control: when players share Houses, record which House each
@@ -553,7 +570,10 @@ fn apply_resolved_skirmish_launch_session(
         );
     }
 
-    let bounds = NativeStartBounds::from_session(sim.session(), resolved_terrain);
+    let bounds = crate::sim::scenario_bootstrap::native_start_bounds_from_session(
+        sim.session(),
+        resolved_terrain,
+    );
     let (_starts, start_assignment) = match start_resolution {
         LaunchStartResolution::Prefix(plan) => {
             // The same immutable table already drove the first loading markers.
@@ -610,12 +630,19 @@ fn apply_resolved_skirmish_launch_session(
             (starts, assignment)
         }
     };
+    let cooperative_human_spots =
+        (session.mode.class == crate::skirmish_modes::MpModeClass::Cooperative).then(|| {
+            let mut header = crate::map::preview::ScenarioStartHeader::default();
+            header.read_ini(&map_data.ini);
+            header.coop_human_start_spots().max(0) as usize
+        });
     project_pre_fill_start_assignment(
         &mut sim.interner,
         &mut sim.session,
         &mut sim.houses,
         &slots,
         &start_assignment,
+        cooperative_human_spots,
     );
     let assignments = &start_assignment.placements;
     let mut spawned_mcvs = 0;
@@ -745,6 +772,7 @@ fn apply_resolved_skirmish_launch_session(
                     sim.buildup_bypass_active(),
                     &sim.substrate.occupancy,
                     &mut sim.substrate.entities,
+                    &sim.substrate.miners,
                     &sim.interner,
                     &mut sim.object_placement_scope,
                     &mut sim.houses,
@@ -795,12 +823,14 @@ fn apply_resolved_skirmish_launch_session(
 /// Project the already-resolved start table and base centers. This boundary is
 /// intentionally incapable of drawing: the selected-mode chooser completed in
 /// the pre-Fill plan, while starting Technos and the force tail remain later.
+/// `cooperative_human_spots` is a Cooperative map's NumCoopHumanStartSpots.
 pub(super) fn project_pre_fill_start_assignment(
     interner: &mut StringInterner,
     session: &mut ScenarioSession,
     houses: &mut crate::sim::houses::Houses,
     slots: &[NormalizedSkirmishSlot],
     start_assignment: &NativeStartAssignment,
+    cooperative_human_spots: Option<usize>,
 ) {
     // Session start-slot -> house table: filled after the random-assignment
     // draws, before tick 0 — lockstep state (hashed + serialized).
@@ -813,6 +843,19 @@ pub(super) fn project_pre_fill_start_assignment(
             continue;
         };
         table.push((start_idx as u32, interner.intern(&slot.owner_name)));
+    }
+    // VERA shared control: Cooperative partners who share a House play each
+    // of their human roles. Each partner past its leader takes the lowest
+    // human start spot nobody holds, so the map's `<Player @X>` gifts and
+    // reinforcements for that spot reach their House.
+    if let Some(spots) = cooperative_human_spots {
+        let held: Vec<u32> = table.iter().map(|(start, _)| *start).collect();
+        let mut free = (0..spots as u32).filter(|spot| !held.contains(spot));
+        for slot in slots.iter().filter(|slot| slot.is_human && !slot.observer) {
+            let roles = slot.controllers.len().saturating_sub(1);
+            let owner = interner.intern(&slot.owner_name);
+            table.extend(free.by_ref().take(roles).map(|spot| (spot, owner)));
+        }
     }
     session.install_start_slot_houses(table);
     assign_launch_base_centers(&*interner, houses, slots, &start_assignment.placements);
@@ -920,7 +963,7 @@ pub fn normalized_launch_slots(session: &SkirmishLaunchSession) -> Vec<Normalize
             handle: Some(human.name.clone()),
             difficulty: HouseDifficulty::Normal,
             commander: None,
-            original_ai: false,
+            ai_profile: crate::rules::vera_ai::AiProfile::Original,
             previous_vera: false,
         });
     }
@@ -946,7 +989,7 @@ pub fn normalized_launch_slots(session: &SkirmishLaunchSession) -> Vec<Normalize
             difficulty: HouseDifficulty::from_native(opponent.difficulty.as_i32())
                 .expect("native AI difficulty"),
             commander: None,
-            original_ai: session.original_ai_slots.contains(&opponent.raw_slot_index),
+            ai_profile: session.computer_profile(opponent),
             previous_vera: session
                 .previous_vera_slots
                 .contains(&opponent.raw_slot_index),
@@ -1116,17 +1159,12 @@ pub fn populate_launch_houses(
         // the constructor value zero and stamps generated computer slots with
         // Rules.MaxIQLevels in non-campaign sessions.
         if !slot.is_human {
-            // VERA improvement (docs/en/vera-ai.md): a computer slot plays VERA
-            // AI unless the match turns it off (`[General] VeraAI=no`), the
-            // launch seats it as Original AI or the slots build a campaign
-            // world. Humans keep Original AI.
-            let profile = if slot.original_ai
-                || !rules.general.vera_ai
-                || sim.session.uses_campaign_world()
-            {
+            // The chosen seat determines the controller unless the match
+            // requires Original AI for everyone. Humans keep Original AI.
+            let profile = if !rules.general.vera_ai || sim.session.uses_campaign_world() {
                 crate::rules::vera_ai::AiProfile::Original
             } else {
-                crate::rules::vera_ai::AiProfile::Vera
+                slot.ai_profile
             };
             house.play_ai_profile(
                 profile,

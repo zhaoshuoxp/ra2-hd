@@ -1,7 +1,8 @@
 //! Selling44A16B's refused Unit Unlimbo and the ShortGame defeat gate
-//! under NPatch (issue #2965): a synthetic Track-on-Water refusal whose
-//! never-placed MCV npatch removes, so the emptied house can be defeated. The
-//! stock retention is pinned by `failed_yard_repack_tests`.
+//! under NPatch or Fix Original Gameplay Bugs (issue #2965): a synthetic
+//! Track-on-Water refusal whose never-placed MCV the fix removes, so the
+//! emptied house can be defeated; under Ares the switch keeps Ares's forced
+//! Put. The stock retention is pinned by `failed_yard_repack_tests`.
 
 use super::*;
 use crate::map::resolved_terrain::{ResolvedTerrainGrid, test_clear_cell};
@@ -53,6 +54,10 @@ fn terrain() -> ResolvedTerrainGrid {
 fn scene() -> (RuleSet, Simulation, InternedId, u64, i32) {
     let mut rules = rules();
     rules.set_npatch_for_test(true);
+    scene_with(rules)
+}
+
+fn scene_with(mut rules: RuleSet) -> (RuleSet, Simulation, InternedId, u64, i32) {
     let mut sim = Simulation::with_seed(0x2965);
     sim.session.set_binary_frame_for_test(100);
     sim.session
@@ -64,7 +69,7 @@ fn scene() -> (RuleSet, Simulation, InternedId, u64, i32) {
     sim.houses
         .register(HouseState::new(owner, 0, Some(country), true, 0, 10));
     sim.session.set_current_house_for_test(Some(owner));
-    *sim.map.resolved_terrain = Some(terrain());
+    sim.map.resolved_terrain = Some(terrain());
     intern_rule_type_ids(&mut sim.interner, &rules);
     resolve_type_handles(&mut sim.interner, &mut sim.rule_handles, &rules);
     // The conversion runs through the Selling mission, which needs the
@@ -73,7 +78,7 @@ fn scene() -> (RuleSet, Simulation, InternedId, u64, i32) {
     let yard = sim
         .spawn_object_at_height("YARD", "house0", 10, 10, 0, 0, &rules)
         .expect("the PlaceAnywhere yard stands on its clear origin");
-    assert!(sim.entities().get(yard).unwrap().lifecycle.cell_marked());
+    assert!(sim.entities().status(yard).unwrap().cell_marked());
     let refund = production::techno_refund(
         &sim.substrate.entities,
         &sim.interner,
@@ -114,7 +119,22 @@ fn base_units<'a>(sim: &'a Simulation, rules: &'a RuleSet) -> Vec<Option<Interne
 /// house is defeated. The refund is untouched.
 #[test]
 fn npatch_refused_repack_stops_counting_the_phantom_and_the_house_falls() {
-    let (rules, mut sim, owner, yard, refund) = scene();
+    refused_repack_stops_counting_the_phantom(scene());
+}
+
+/// Fix Original Gameplay Bugs plays NPatch's half without NPatch: the
+/// refund stays, and the phantom goes.
+#[test]
+fn fix_original_bugs_refused_repack_stops_counting_the_phantom_and_the_house_falls() {
+    let mut rules = rules();
+    rules.general.fix_original_bugs = true;
+    assert!(!rules.npatch_fixes() && !rules.ares());
+    refused_repack_stops_counting_the_phantom(scene_with(rules));
+}
+
+fn refused_repack_stops_counting_the_phantom(
+    (rules, mut sim, owner, yard, refund): (RuleSet, Simulation, InternedId, u64, i32),
+) {
     let initial = i32::MAX - 1000;
     sim.houses
         .get_mut(&owner)
@@ -147,4 +167,44 @@ fn npatch_refused_repack_stops_counting_the_phantom_and_the_house_falls() {
         sim.houses.get(&owner).unwrap().is_defeated(),
         "the emptied house is no longer immortal"
     );
+}
+
+/// Under Ares the switch keeps Ares's own path for the repack, on or off:
+/// the forced Put (`1005C5D0`, hook `0x449FF8`) places the MCV on the
+/// refused cell and nothing is refunded. Without Ares the switch never
+/// forces the Put (the test above).
+#[test]
+fn fix_original_bugs_keeps_the_ares_forced_repack_put_under_ares() {
+    for fix in [false, true] {
+        ares_forced_repack_put(fix);
+    }
+}
+
+fn ares_forced_repack_put(fix: bool) {
+    let mut rules = rules();
+    rules.general.fix_original_bugs = fix;
+    rules.set_ares_for_test(true);
+    let (rules, mut sim, owner, yard, _refund) = scene_with(rules);
+    let initial = i32::MAX - 1000;
+    sim.houses
+        .get_mut(&owner)
+        .unwrap()
+        .economy_mut()
+        .set_credits_for_test(initial);
+    run_repack(&mut sim, &rules, yard);
+    assert_eq!(
+        sim.houses.get(&owner).unwrap().economy().credits(),
+        initial,
+        "Ares refunds nothing"
+    );
+    let (mcv, mcv_status) = sim
+        .entities()
+        .values_with_status()
+        .find(|(entity, _)| sim.interner().resolve(entity.type_ref()) == "MCV")
+        .expect("Ares's forced Put places the MCV");
+    let _ = mcv;
+    assert!(!mcv_status.in_limbo(), "the forced Put placed it");
+    assert!(sim.entities().get(yard).is_none(), "the yard is gone");
+    sim.check_defeat(Some(&rules), None);
+    assert!(!sim.houses.get(&owner).unwrap().is_defeated());
 }

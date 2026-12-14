@@ -4,12 +4,14 @@
 //! a native whole-world startup comparison.
 
 use super::*;
+use crate::map::resolved_terrain::{ResolvedTerrainGrid, SharedCellDummy};
 use crate::map::source::{LoadedMap, test_support::TestDirectory};
 use crate::rules::ini_parser::IniFile;
 use crate::rules::retail_ini_fixture::{retail_assets, retail_rules_owner};
 use crate::sim::rng::SimRng;
 use crate::sim::snapshot::saved_local_view::{SavedLocalView, SavedLocalViewError, SavedPowerBar};
 use crate::sim::snapshot::scenario_resources::SavedScenarioResourcesRef;
+use crate::sim::snapshot::{GameSnapshot, SnapshotError};
 use crate::util::save_codec;
 
 const LOAD_CLOCK_MS: u64 = 16_000;
@@ -33,7 +35,7 @@ fn external_player_save_resumes_and_saves_again() {
         let (_, mut assets) = retail_assets().expect("set RA2_DIR to the matching assets");
         let mut owner = retail_rules_owner(&assets);
         let player = std::cell::Cell::new(None);
-        super::release_save_tests::resume_player_file(
+        resume_client_player_file(
             &repository,
             &copy,
             &mut assets,
@@ -56,6 +58,263 @@ fn external_player_save_resumes_and_saves_again() {
                 assert_eq!(sim.session().current_house(), player.get());
             },
         );
+    });
+}
+
+#[cfg(not(any(feature = "phobos", feature = "verax")))]
+fn resume_client_player_file(
+    repository: &SaveRepository,
+    source: &std::path::Path,
+    assets: &mut AssetManager,
+    owner: &mut NativeRulesProcessOwner,
+    main: &MainRng,
+    advance: impl FnOnce(&mut SimRuntime),
+    verify: impl Fn(&Simulation),
+) {
+    let original = repository.read(source).unwrap();
+    let header = GameSnapshot::read_metadata(&original).unwrap();
+    let path = if header.is_compatible() {
+        source.to_owned()
+    } else {
+        repository
+            .migrate_to_slot(source, " 战役 / 续玩? ", None)
+            .unwrap()
+    };
+    let prepare_one =
+        |path: &std::path::Path, assets: &mut AssetManager, owner: &NativeRulesProcessOwner| {
+            let bytes = repository.read(path).unwrap();
+            let view = SavedGamePreparationView {
+                repository,
+                current_simulation: None,
+                frontend_main: main,
+                rules_owner: owner,
+                tile_cache: &TileVariantSelectorCache::default(),
+                lighting: &crate::app::presentation::lighting::MatchLighting::default(),
+                load_clock: &|| 1000,
+            };
+            assets
+                .prepare_saved_load(|assets| {
+                    PreparedSavedGame::prepare_resources(&bytes, &view, assets)
+                })
+                .unwrap_or_else(|error| panic!("restoring {}: {error}", path.display()))
+        };
+    let mut loaded = prepare_one(&path, assets, owner);
+    let dummy = SharedCellDummy::fresh();
+    let selector = loaded.tile_cache.selector();
+    let (mut simulation, presented) = loaded.world.into_committed(dummy.clone(), main);
+    simulation.bind_tile_variant_selector(selector.clone());
+    let template = loaded.resources.terrain_template.as_mut().unwrap();
+    template.bind_shared_cell_dummy(dummy);
+    template.bind_tile_variant_selector(selector);
+    let mut runtime = SimRuntime {
+        simulation,
+        resources: loaded.resources.into(),
+    };
+    let mut input = crate::app::input::state::MatchInputState::new(Default::default());
+    let mut gadgets = Default::default();
+    loaded.local_view.commit_into(&mut input, &mut gadgets);
+    let tab = crate::app::sidebar_projection::loaded_active_tab(presented.sidebar_order.as_ref());
+    let mut sidebar = crate::app::sidebar_projection::SidebarProjectionState::default();
+    sidebar.model.restore_order(presented.sidebar_order);
+    let terrain = runtime.simulation.resolved_terrain().unwrap();
+    let mut grid = crate::app::presentation::lighting::rebuild_lighting_grid_from_sim(
+        terrain,
+        loaded.map.lighting(),
+        Some(&runtime.simulation),
+        2,
+    );
+    grid.stage_saved_local_lighting(&loaded.lighting, loaded.scheme_normal_rgb);
+    let mut lighting = crate::app::presentation::lighting::MatchLighting::default();
+    lighting.install(
+        grid,
+        loaded.map.lighting().clone(),
+        2,
+        Some((terrain, &runtime.simulation)),
+        None,
+    );
+    lighting.restore_anim_intensities(presented.anim_intensities);
+    advance(&mut runtime);
+    let sim = &runtime.simulation;
+    let mut view = input
+        .capture_saved_local_view(sim, &runtime.resources.rules, &gadgets)
+        .unwrap();
+    view.set_power_bar(loaded.power_bar_anim.saved());
+    view.set_credits_counter(loaded.credits_counter);
+    view.set_radar_housing(loaded.radar_housing);
+    view.set_radar_events(loaded.radar_events.saved());
+    let (cell_lighting, anim_intensities) = lighting.saved_at(sim);
+    view.set_lighting(cell_lighting);
+    let terrain = runtime
+        .resources
+        .terrain_template
+        .as_ref()
+        .unwrap()
+        .capture_user_saved_template(sim.resolved_terrain().unwrap())
+        .unwrap();
+    let resources = SavedScenarioResourcesRef::capture(
+        &runtime.resources,
+        &loaded.processed_rules,
+        owner.fixed_art().content_hash(),
+        terrain,
+        loaded.map,
+    );
+    let order = sidebar
+        .model
+        .saved_order()
+        .map(|saved| saved.with_active_tab(tab.tab_index() as u8));
+    let bytes = GameSnapshot::save_validated_with_presentation(
+        sim,
+        header.map_hash,
+        runtime.resources.rules.simulation_config_hash(),
+        "resumed",
+        123,
+        &presented.sinking_waterlines,
+        &anim_intensities,
+        order.as_ref(),
+        presented.tactical_view.as_ref(),
+        Some(&view),
+        Some(&resources),
+    )
+    .unwrap();
+    assert!(GameSnapshot::read_header(&bytes).unwrap().is_compatible());
+    let path = repository.write_named("resumed.sav", &bytes).unwrap();
+    owner.install_saved_scenario_rules(loaded.processed_rules);
+    verify(&prepare_one(&path, assets, owner).world.simulation);
+}
+
+/// Retail-free smoke test exercising `PreparedSavedGame::prepare_resources`
+/// and client local-view/sidebar/lighting/power-bar/radar-events round-trip
+/// through the shared engine restore owner on the frozen Milestone 2 epoch-3
+/// player save.
+#[cfg(not(any(feature = "phobos", feature = "verax")))]
+#[test]
+fn client_prepare_resources_resumes_epoch3_player_save() {
+    crate::test_fixture::on_game_stack(|| {
+        let fixture_path = crate::test_fixture::checkout_root()
+            .join("tools/save_compatibility/fixtures/m2-epoch3-skirmish.sav");
+        let bytes = std::fs::read(&fixture_path)
+            .unwrap_or_else(|error| panic!("{}: {error}", fixture_path.display()));
+        let directory = TestDirectory::new("client-restore-epoch3");
+        directory.write(
+            "COMPATGLOW.SHP",
+            crate::test_fixture::bytes("tools/save_compatibility/writer/COMPATGLOW.SHP"),
+        );
+        directory.write(
+            "temperatmd.ini",
+            b"[TileSet0000]\nFileName=clear\nTilesInSet=1\n",
+        );
+        for palette in ["isotem.pal", "unittem.pal", "temperat.pal"] {
+            directory.write(palette, &[0; 768]);
+        }
+        let mut tile = Vec::new();
+        for word in [1u32, 1, 8, 4, 20] {
+            tile.extend_from_slice(&word.to_le_bytes());
+        }
+        tile.resize(20 + 52 + 16, 0);
+        directory.write("clear01.tem", &tile);
+        let mut assets = AssetManager::from_loose_root_for_test(directory.path());
+        let mut owner = NativeRulesProcessOwner::from_cold_start_sources(
+            IniFile::from_str(
+                "[Clear]\nBuildable=yes\nFoot=100%\nTrack=100%\nWheel=100%\n\
+                 [VehicleTypes]\n0=APC\n[APC]\nStrength=100\nSpeed=8\nROT=32\nSight=4\n\
+                 Locomotor={4A582741-9839-11d1-B709-00A024DDAFD1}\n\
+                 MovementZone=Normal\nSpeedType=Track\n\
+                 [BuildingTypes]\n0=POST\n[POST]\nStrength=200\n",
+            ),
+            None,
+            IniFile::from_str(""),
+            Default::default(),
+            Default::default(),
+        )
+        .unwrap();
+        let repository = SaveRepository::at(directory.path().join("saves"));
+        let source = repository.write_named("epoch3.sav", &bytes).unwrap();
+        let initial_tick = GameSnapshot::read_metadata(&bytes).unwrap().tick;
+        resume_client_player_file(
+            &repository,
+            &source,
+            &mut assets,
+            &mut owner,
+            &MainRng::new(1),
+            |runtime| {
+                let due = runtime.simulation.take_due_commands();
+                runtime
+                    .advance_frame_for_tooling(&due, 67)
+                    .expect("advance client-resumed epoch3 save");
+                assert_eq!(runtime.simulation.session().tick(), initial_tick + 1);
+                assert_eq!(runtime.simulation.session().game_options().game_speed, 4);
+            },
+            |sim| {
+                assert_eq!(sim.session().tick(), initial_tick + 1);
+                assert_eq!(sim.session().game_options().game_speed, 4);
+            },
+        );
+    });
+}
+
+/// Retail-free smoke test exercising `PreparedSavedGame::prepare_resources`
+/// and client local-view/sidebar/lighting/power-bar/radar-events round-trip
+/// through the shared engine restore owner on both a migrated historical save
+/// and a current-layout frozen save.
+#[cfg(not(any(feature = "phobos", feature = "verax")))]
+#[test]
+fn client_prepare_resources_resumes_latest_and_migrated_frozen_saves() {
+    crate::test_fixture::on_game_stack(|| {
+        for release in ["v0.3.8", "main-5c39b4800"] {
+            let file_name = format!("{release}.sav");
+            let fixture_path = crate::test_fixture::checkout_root()
+                .join("tools/save_compatibility/fixtures")
+                .join(&file_name);
+            let bytes = std::fs::read(&fixture_path)
+                .unwrap_or_else(|error| panic!("{}: {error}", fixture_path.display()));
+            let directory = TestDirectory::new(&format!("client-restore-{release}"));
+            directory.write(
+                "COMPATGLOW.SHP",
+                crate::test_fixture::bytes("tools/save_compatibility/writer/COMPATGLOW.SHP"),
+            );
+            directory.write(
+                "temperatmd.ini",
+                b"[TileSet0000]\nFileName=clear\nTilesInSet=1\n",
+            );
+            for palette in ["isotem.pal", "unittem.pal", "temperat.pal"] {
+                directory.write(palette, &[0; 768]);
+            }
+            let mut tile = Vec::new();
+            for word in [1u32, 1, 8, 4, 20] {
+                tile.extend_from_slice(&word.to_le_bytes());
+            }
+            tile.resize(20 + 52 + 16, 0);
+            directory.write("clear01.tem", &tile);
+            let mut assets = AssetManager::from_loose_root_for_test(directory.path());
+            let mut owner = NativeRulesProcessOwner::from_cold_start_sources(
+                IniFile::from_str("[VehicleTypes]\n0=APC\n[APC]\nStrength=100\nSpeed=4\n"),
+                None,
+                IniFile::from_str(""),
+                Default::default(),
+                Default::default(),
+            )
+            .unwrap();
+            let repository = SaveRepository::at(directory.path().join("saves"));
+            let source = repository.write_named("old.sav", &bytes).unwrap();
+            let initial_tick = GameSnapshot::read_metadata(&bytes).unwrap().tick;
+            resume_client_player_file(
+                &repository,
+                &source,
+                &mut assets,
+                &mut owner,
+                &MainRng::new(1),
+                |runtime| {
+                    let due = runtime.simulation.take_due_commands();
+                    runtime
+                        .advance_frame_for_tooling(&due, 67)
+                        .expect("advance client-resumed frozen save");
+                    assert_eq!(runtime.simulation.session().tick(), initial_tick + 1);
+                },
+                |sim| {
+                    assert_eq!(sim.session().tick(), initial_tick + 1);
+                },
+            );
+        }
     });
 }
 
@@ -249,6 +508,56 @@ fn bundled_ice_map_restores_its_tiles_without_the_source_file() {
                 .ice_atlas_tiles()
                 .contains(&4112)
         );
+    });
+}
+
+/// A save of a match that runs a simulation module loads through the real
+/// Load Saved Game route: `StagedPlayerSave::load` takes the drivers, so the
+/// restore re-creates the module instead of refusing the save.
+#[test]
+#[ignore = "slow; CI runs it"]
+fn a_saved_simulation_module_restores_through_the_load_route() {
+    crate::test_fixture::on_game_stack(|| {
+        use crate::sim::ext_state::ModuleSource;
+        use vera20k_core::sim_ext::SimExtModulesExt;
+        // `(module (memory (export "memory") 1))`: a module with no handlers.
+        const MODULE: &[u8] = b"\0asm\x01\0\0\0\x05\x03\x01\x00\x01\x07\x0a\x01\x06memory\x02\x00";
+        let Some((root, mut assets)) = retail_assets() else {
+            return;
+        };
+        let directory = TestDirectory::new("module-save");
+        let stock =
+            crate::map::source::load_map_by_name_or_path_with_assets(&root, "XMP03T4.MAP", &assets)
+                .unwrap();
+        let mut owner = retail_rules_owner(&assets);
+        let mode = crate::rules::retail_sources::select_ini(&assets, "MPBattleMD.ini")
+            .unwrap()
+            .ini;
+        let mut cache = TileVariantSelectorCache::default();
+        let (mut runtime, map, _) = bound_saved_world(
+            stock,
+            "XMP03T4.MAP",
+            &mut assets,
+            &mut owner,
+            &mode,
+            &mut cache,
+        );
+        assert!(
+            runtime
+                .simulation
+                .rebuild_dynamic_navigation(&runtime.resources.rules)
+        );
+        runtime
+            .simulation
+            .install_ext_module(&runtime.resources.rules, ModuleSource::Map, MODULE)
+            .unwrap();
+        assert!(!runtime.simulation.ext_modules().is_empty());
+        let hash = runtime.resources.rules.simulation_config_hash();
+        let bytes = snapshot_bytes(&runtime, &owner, &map, None, hash);
+
+        let repository = SaveRepository::at(directory.path().join("saves"));
+        let restored = restore_map_save(&bytes, &repository, &mut assets, &owner, &cache);
+        assert!(!restored.world.simulation.ext_modules().is_empty());
     });
 }
 
@@ -637,15 +946,16 @@ fn assert_incoming_resources(
         "asset rebinding preserves baseline metadata plus saved effective Land",
     );
     let live = sim.resolved_terrain().unwrap();
-    // CellLoad4839F0 clears literal crates and+4C, keeping saved Land and the
-    // separate Map+68 plane. XMP25MW's WCRATE/Rough combination motivates this
-    // small materialized fixture; no native/full retail map load is simulated.
+    // CellLoad4839F0 clears +4C, keeping saved Land and the separate Map+68
+    // plane. Its literal crate clear (and Map no-init's slot reset) is a save
+    // bug every VERA game skips, as Ares does: the crates and slots stay.
+    // XMP25MW's WCRATE/Rough combination motivates this small materialized
+    // fixture; no native/full retail map load is simulated.
     let cell = live.cell(8, 8).unwrap();
     assert_eq!(
         (cell.land_type, cell.base_land_type, cell.zone_type),
         (2, 7, 0)
     );
-    assert!(!cell.overlay_blocks);
     assert_eq!(
         cell.speed_costs.track,
         Some(crate::util::native_x87::NativeF32Bits::POSITIVE_ZERO)
@@ -658,34 +968,40 @@ fn assert_incoming_resources(
         cell.speed_costs.float,
         Some(crate::util::native_x87::NativeF32Bits::ONE)
     );
-    assert!(sim.path_grid().unwrap().is_walkable(8, 8));
-    assert_eq!(sim.overlay_grid().unwrap().cell(8, 8).overlay_id, None);
-    assert_eq!(sim.overlay_grid().unwrap().cell(7, 8).overlay_id, None);
-    assert_eq!(sim.overlay_grid().unwrap().cell(8, 8).overlay_data, 0);
-    assert!(
-        !prepared
-            .world
-            .map_restore
-            .occupied_overlays
-            .iter()
-            .any(|cell| (cell.rx, cell.ry) == (8, 8) || (cell.rx, cell.ry) == (7, 8))
+    // The kept WCRATE blocks its cell as it did in the saved game.
+    let saved = incoming
+        .simulation
+        .resolved_terrain()
+        .unwrap()
+        .cell(8, 8)
+        .unwrap();
+    assert!(saved.overlay_blocks);
+    assert_eq!(cell.overlay_blocks, saved.overlay_blocks);
+    assert_eq!(
+        sim.path_grid().unwrap().is_walkable(8, 8),
+        incoming.simulation.path_grid().unwrap().is_walkable(8, 8)
     );
+    for (rx, ry, overlay, data) in [(8, 8, 242, 10), (7, 8, 179, 255)] {
+        let cell = sim.overlay_grid().unwrap().cell(rx, ry);
+        assert_eq!((cell.overlay_id, cell.overlay_data), (Some(overlay), data));
+        assert!(
+            prepared
+                .world
+                .map_restore
+                .occupied_overlays
+                .iter()
+                .any(|cell| (cell.rx, cell.ry) == (rx, ry))
+        );
+    }
     assert_eq!(
         serde_json::to_value(sim.zone_grid()).unwrap(),
         serde_json::to_value(incoming.simulation.zone_grid()).unwrap()
     );
-    for (loaded, saved) in sim
-        .crate_authority()
-        .slots()
-        .iter()
-        .zip(incoming.simulation.crate_authority().slots())
-    {
-        assert_eq!((loaded.cell_x, loaded.cell_y), (0, 0));
-        assert_eq!(
-            (loaded.start_frame, loaded.aux, loaded.duration),
-            (saved.start_frame, saved.aux, saved.duration)
-        );
-    }
+    assert_eq!(
+        sim.crate_authority(),
+        incoming.simulation.crate_authority(),
+        "every crate slot, coordinate and timer, as saved"
+    );
     assert!(
         live.native_tmp_file_count(i32::from(prepared.theater.rmg_tiles.clear_tile.unwrap()))
             .is_some(),

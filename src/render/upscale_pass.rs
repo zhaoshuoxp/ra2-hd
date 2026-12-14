@@ -41,7 +41,7 @@ use crate::ui::main_menu_dialogs::options::ZoomGeometry;
 /// world camera's zoom is whole: `scale` composition pixels per frame pixel,
 /// `size` the composition. [`UpscalePass::resample`] takes it to the window.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct WholeZoom {
+pub struct WholeZoom {
     pub size: (u32, u32),
     pub scale: f32,
 }
@@ -61,7 +61,7 @@ impl WholeZoom {
     /// scale) is already whole. The camera zoom rounds up, so the resample
     /// shrinks and keeps the HD art's detail, unless that would grow the
     /// composition past [`WHOLE_ZOOM_MAX_GROWTH`]; then it rounds down.
-    pub(crate) fn choose(geometry: ZoomGeometry, wheel_zoom: f32) -> Option<Self> {
+    pub fn choose(geometry: ZoomGeometry, wheel_zoom: f32) -> Option<Self> {
         let zoom = wheel_zoom * geometry.scale();
         if !zoom.is_finite() || zoom <= 0.0 || (zoom - zoom.round()).abs() < 1e-3 {
             return None;
@@ -171,7 +171,7 @@ impl UpscalePass {
 
     /// Draw the next match frame at `whole`'s zoom, or straight at the
     /// window's pixels with `None`.
-    pub(crate) fn set_whole_zoom(&mut self, gpu: &GpuContext, whole: Option<WholeZoom>) {
+    pub fn set_whole_zoom(&mut self, gpu: &GpuContext, whole: Option<WholeZoom>) {
         if whole == self.whole {
             return;
         }
@@ -207,27 +207,27 @@ impl UpscalePass {
 
     /// The match composition's size: the frame's rect in the window, or the
     /// whole zoom's.
-    pub(crate) fn composition_size(&self) -> (u32, u32) {
+    pub fn composition_size(&self) -> (u32, u32) {
         self.whole
             .map_or_else(|| self.geometry.frame_size(), |whole| whole.size)
     }
 
     /// Composition pixels per frame pixel.
-    pub(crate) fn composition_scale(&self) -> f32 {
+    pub fn composition_scale(&self) -> f32 {
         self.whole
             .map_or_else(|| self.geometry.scale(), |whole| whole.scale)
     }
 
     /// The finished frame at the window's pixels, while a whole zoom draws:
     /// what [`Self::resample`] made.
-    pub(crate) fn presented_texture(&self) -> Option<&wgpu::Texture> {
+    pub fn presented_texture(&self) -> Option<&wgpu::Texture> {
         self.presented.as_ref().map(|(texture, _)| texture)
     }
 
     /// Integrate `source`, the finished whole-zoom composition, down to the
     /// frame's rect in the window ([`Self::presented_texture`]). Nothing
     /// without a whole zoom.
-    pub(crate) fn resample(
+    pub fn resample(
         &self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
@@ -298,7 +298,7 @@ impl UpscalePass {
     /// cursor-free composition) the same way. Used only for a requested
     /// screenshot or a modal over it; ordinary frames keep the persistent
     /// bind group.
-    pub(crate) fn draw_texture(
+    pub fn draw_texture(
         &self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
@@ -312,7 +312,7 @@ impl UpscalePass {
     /// Put `source`, a match composition at the window's pixels (the frame's
     /// rect there), into the window-sized `destination` at the frame's
     /// origin, with black outside it. A whole-pixel copy: nothing resamples.
-    pub(crate) fn present(
+    pub fn present(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         source: &wgpu::Texture,
@@ -346,7 +346,7 @@ impl UpscalePass {
     /// (`screenshot::PresentedFrameCache::encode_previous_composition`). The
     /// copy integrates the window pixels each frame pixel covers; the rest of
     /// `destination` is left as it is.
-    pub(crate) fn shrink(
+    pub fn shrink(
         &self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
@@ -430,6 +430,21 @@ fn clear_pass<'e>(
         occlusion_query_set: None,
         multiview_mask: None,
     })
+}
+
+/// A frame rect at `scale` composition pixels per frame pixel, cut to
+/// `target` (the app's `RendererState::frame_to_composition`).
+pub fn scale_frame_rect(
+    scale: f32,
+    (target_width, target_height): (u32, u32),
+    (x, y, width, height): (u32, u32, u32, u32),
+) -> [u32; 4] {
+    let edge = |v: u32, limit: u32| ((v as f32 * scale).round() as u32).min(limit);
+    let left = edge(x, target_width);
+    let top = edge(y, target_height);
+    let right = edge(x.saturating_add(width), target_width);
+    let bottom = edge(y.saturating_add(height), target_height);
+    [left, top, right - left, bottom - top]
 }
 
 #[cfg(all(test, tests_render_s_z))]

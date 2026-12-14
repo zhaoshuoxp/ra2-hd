@@ -18,7 +18,7 @@ thread_local! {
 
 /// Observe the shared area's actual caller inputs without replacing receivers,
 /// return values, RNG or world state. Each thread retains only its own trace.
-pub(crate) fn trace_area_visits<T>(run: impl FnOnce() -> T) -> (T, Vec<serde_json::Value>) {
+pub fn trace_area_visits<T>(run: impl FnOnce() -> T) -> (T, Vec<serde_json::Value>) {
     AREA_VISIT_TRACE.with_borrow_mut(|trace| {
         assert!(trace.is_none(), "nested area damage traces");
         *trace = Some(Vec::new());
@@ -60,8 +60,8 @@ pub(crate) fn observe_area_visit(
                     "scenario": world.scenario_rng.native_state_hex(),
                     "mapgen": world.mapgen_rng.native_state_hex(),
                 },
-                "health_before": world.substrate.entities.values()
-                    .map(|entity| (entity.stable_id(), entity.health.current()))
+                "health_before": world.substrate.entities.iter_with_core()
+                    .map(|(id, _, core)| (id, core.health().current()))
                     .collect::<Vec<_>>(),
             }));
         }
@@ -76,7 +76,7 @@ struct BuildingFireStub {
     calls: Vec<(u64, BuildingShot, i32)>,
 }
 
-pub(crate) fn with_building_fire_stub<T>(
+pub fn with_building_fire_stub<T>(
     rearm: Option<i32>,
     run: impl FnOnce() -> T,
 ) -> (T, Vec<(u64, BuildingShot, i32)>) {
@@ -119,10 +119,8 @@ pub(crate) fn substitute_building_fire(
         if let Some(rof) = stub.rearm {
             substrate
                 .entities
-                .get_mut(id)
+                .rearm_timer_mut(id)
                 .unwrap()
-                .seldom
-                .rearm_timer
                 .start(session.binary_frame() as i32, rof);
         }
         stub.calls.push((id, shot, multiplier));
@@ -150,15 +148,35 @@ pub(crate) fn trace_fire_visits<T>(run: impl FnOnce() -> T) -> (T, Vec<serde_jso
     (result, trace)
 }
 
+/// Whether a test comparison currently has a fire-visit trace observer installed.
+pub(crate) fn is_observing_fire_visit() -> bool {
+    FIRE_VISIT_TRACE.with_borrow(|trace| trace.is_some())
+}
+
 /// Snapshot only when a comparison installed the observer. Ordinary tests and
 /// the production build pay no actor-serialization or RNG-copy cost.
 pub(crate) fn observe_fire_visit(world: &Simulation, id: u64, phase: &str) {
     FIRE_VISIT_TRACE.with_borrow_mut(|trace| {
         if let Some(observations) = trace {
+            let actor = world.substrate.entities.get(id).cloned();
+            let mission = world.substrate.entities.mission(id).map(|mut mission| {
+                let owed = world.substrate.entities.owed_visits(id);
+                if owed != 0 {
+                    mission.add_owed_ai_visits(owed);
+                }
+                mission
+            });
             observations.push(serde_json::json!({
                 "phase": phase,
                 "id": id,
-                "actor": world.substrate.entities.get(id),
+                "actor": actor,
+                "health": world.substrate.entities.health(id),
+                "mission": mission,
+                "passive_scan": world.substrate.entities.passive_scan(id),
+                "stage": world.substrate.entities.stage(id),
+                "rearm_timer": world.substrate.entities.rearm_timer(id),
+                "body_facing": world.substrate.entities.body_facing(id),
+                "attack_target": world.substrate.entities.attack_target(id),
                 "rng_streams": {
                     "main": world.main_rng.native_state_hex(),
                     "scenario": world.scenario_rng.native_state_hex(),
@@ -175,7 +193,7 @@ pub(crate) fn observe_fire_visit(world: &Simulation, id: u64, phase: &str) {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct BaseDefenseResponseTraceEntry {
+pub struct BaseDefenseResponseTraceEntry {
     pub(crate) site: BaseDefenseResponseCallSite,
     pub(crate) victim_id: u64,
     pub(crate) health: i32,
@@ -183,7 +201,7 @@ pub(crate) struct BaseDefenseResponseTraceEntry {
 }
 
 #[derive(Default)]
-pub(crate) struct FixtureTrace {
+pub struct FixtureTrace {
     pub(crate) entries: Vec<BaseDefenseResponseTraceEntry>,
     pub(crate) constructed_anims: Vec<ConstructedAnimObservation>,
 }
@@ -209,7 +227,7 @@ fn constructed_anims(world: &Simulation) -> Vec<ConstructedAnimObservation> {
 }
 
 /// Fixture omissions, never serialized or installed on a returned world.
-pub(crate) struct FixturePolicy {
+pub struct FixturePolicy {
     pub(crate) current_tick: u64,
     pub(crate) require_playfield_membership: bool,
     pub(crate) fog_enabled: bool,
@@ -263,7 +281,7 @@ fn with_world<R>(
     configure_and_run: impl FnOnce(&mut Simulation, &mut world_receiver::ReceiverRun) -> R,
 ) -> R {
     let mut world = Simulation::new();
-    *world.substrate.entities = std::mem::take(entities);
+    world.substrate.entities = std::mem::take(entities);
     // A hand-placed fixture object out of limbo stands on the map: native
     // Unlimbo marks it (`ObjectClass::Mark 0x005F58F7`, `+0x74`), which
     // `Apply_area_damage`'s dispatch reads. Mark such objects for the phase
@@ -271,16 +289,16 @@ fn with_world<R>(
     let unmarked: Vec<u64> = world
         .substrate
         .entities
-        .values()
-        .filter(|entity| !entity.lifecycle.in_limbo() && !entity.lifecycle.cell_marked())
-        .map(|entity| entity.stable_id())
+        .values_with_status()
+        .filter(|(_, status)| !status.in_limbo() && !status.cell_marked())
+        .map(|(entity, _)| entity.stable_id())
         .collect();
     for &id in &unmarked {
-        if let Some(entity) = world.substrate.entities.get_mut(id) {
-            entity.lifecycle.set_cell_marked_for_test(true);
+        if let Some(status) = world.substrate.entities.status_mut_for_test(id) {
+            status.lifecycle_mut_for_test().set_cell_marked_for_test(true);
         }
     }
-    *world.substrate.occupancy = std::mem::take(occupancy);
+    world.substrate.occupancy = std::mem::take(occupancy);
     // Bullets and anims a fixture shot creates take ids past its hand-placed
     // objects, as `ScenarioClass::NextUniqueID` would give them.
     let next_stable_object_id = world
@@ -294,16 +312,16 @@ fn with_world<R>(
         &mut world.substrate.next_stable_object_id,
         next_stable_object_id,
     );
-    *world.interner = std::mem::take(interner);
+    world.interner = std::mem::take(interner);
     if let Some(houses) = houses.as_deref_mut() {
-        *world.houses = std::mem::take(houses);
+        world.houses = std::mem::take(houses);
     }
     if let Some(rng) = main_rng.as_deref() {
-        *world.main_rng = rng.clone();
+        world.main_rng = rng.clone();
     }
-    *world.scenario_rng = scenario_rng.clone();
-    *world.map.overlay_grid = overlay_grid.as_deref().cloned();
-    *world.map.resolved_terrain = terrain.as_deref().cloned();
+    world.scenario_rng = scenario_rng.clone();
+    world.map.overlay_grid = overlay_grid.as_deref().cloned();
+    world.map.resolved_terrain = terrain.as_deref().cloned();
     if let Some(events) = sound_sink.as_deref_mut() {
         world.sound_events.emit_all(std::mem::take(events));
     }
@@ -318,7 +336,7 @@ fn with_world<R>(
         );
         (run.navigation_changed_cells, run.finalizing_terrain) = area.take_fixture_progress();
     }
-    *world.receiver_fixture = Some(FixturePolicy {
+    world.receiver_fixture = Some(FixturePolicy {
         current_tick: 0,
         require_playfield_membership: false,
         fog_enabled: false,
@@ -356,32 +374,29 @@ fn with_world<R>(
         *handled = run.handled_deaths;
     }
     for id in unmarked {
-        if let Some(entity) = world.substrate.entities.get_mut(id) {
-            entity.lifecycle.set_cell_marked_for_test(false);
+        if let Some(status) = world.substrate.entities.status_mut_for_test(id) {
+            status
+                .lifecycle_mut_for_test()
+                .set_cell_marked_for_test(false);
         }
     }
-    *entities = world.substrate.entities.into_inner();
-    *occupancy = world.substrate.occupancy.into_inner();
-    *interner = world.interner.into_inner();
+    *entities = world.substrate.entities;
+    *occupancy = world.substrate.occupancy;
+    *interner = world.interner;
     if let Some(houses) = houses {
-        *houses = world.houses.into_inner();
+        *houses = world.houses;
     }
     if let Some(rng) = main_rng {
-        *rng = world.main_rng.into_inner();
+        *rng = world.main_rng;
     }
-    *scenario_rng = world.scenario_rng.into_inner();
+    *scenario_rng = world.scenario_rng;
     if let Some(grid) = overlay_grid {
-        *grid = world
-            .map
-            .overlay_grid
-            .into_inner()
-            .expect("supplied overlay retained");
+        *grid = world.map.overlay_grid.expect("supplied overlay retained");
     }
     if let Some(grid) = terrain {
         *grid = world
             .map
             .resolved_terrain
-            .into_inner()
             .expect("supplied terrain retained");
     }
     if let Some(events) = sound_sink {
@@ -415,7 +430,7 @@ impl combat_aoe::AoECellPrelude for DeferredCellPrelude<'_> {
     }
 }
 
-pub(crate) fn tick_combat(
+pub fn tick_combat(
     entities: &mut EntityStore,
     occupancy: &mut OccupancyGrid,
     rules: &RuleSet,
@@ -447,7 +462,7 @@ pub(crate) fn tick_combat(
     )
 }
 
-pub(crate) fn tick_combat_with_fog(
+pub fn tick_combat_with_fog(
     entities: &mut EntityStore,
     occupancy: &mut OccupancyGrid,
     rules: &RuleSet,
@@ -497,7 +512,7 @@ pub(crate) fn tick_combat_with_fog(
     )
 }
 
-pub(crate) fn tick_combat_with_fog_and_main_rng(
+pub fn tick_combat_with_fog_and_main_rng(
     entities: &mut EntityStore,
     occupancy: &mut OccupancyGrid,
     rules: &RuleSet,
@@ -553,7 +568,7 @@ pub(crate) fn tick_combat_with_fog_and_main_rng(
     )
 }
 
-pub(crate) fn commit_damage_events(
+pub fn commit_damage_events(
     damage_events: &[EntityDamageEvent],
     entities: &mut EntityStore,
     occupancy: &mut OccupancyGrid,
@@ -607,7 +622,7 @@ pub(crate) fn commit_damage_events(
     )
 }
 
-pub(crate) fn commit_area_damage_receivers(
+pub fn commit_area_damage_receivers(
     receivers: &[combat_aoe::AreaDamageReceiver],
     entities: &mut EntityStore,
     occupancy: &mut OccupancyGrid,
@@ -661,7 +676,7 @@ pub(crate) fn commit_area_damage_receivers(
     )
 }
 
-pub(crate) fn handle_entity_deaths(
+pub fn handle_entity_deaths(
     entities: &mut EntityStore,
     occupancy: &mut OccupancyGrid,
     rules: &RuleSet,
@@ -715,7 +730,7 @@ pub(crate) fn handle_entity_deaths(
     )
 }
 
-pub(crate) fn emit_projectile_detonations(
+pub fn emit_projectile_detonations(
     detonations: &[ProjectileDetonation],
     entities: &mut EntityStore,
     occupancy: &OccupancyGrid,
@@ -754,10 +769,10 @@ pub(crate) fn emit_projectile_detonations(
             world.session.set_no_damage_for_test(scenario_no_damage);
             world.receiver_fixture.as_mut().unwrap().terrain_collection = terrain_objects.is_some();
             if let Some(view) = terrain_objects {
-                *world.terrain_objects = view.store.clone();
+                world.terrain_objects = view.store.clone();
             }
             *world.house_alliances_mut_for_test() = house_alliances.clone();
-            *world.map.bridge_state = bridge_state.cloned();
+            world.map.bridge_state = bridge_state.cloned();
             world_receiver::commit_projectile_detonations_inline(
                 world,
                 run,
@@ -771,7 +786,7 @@ pub(crate) fn emit_projectile_detonations(
     )
 }
 
-pub(crate) fn resolve_attacker_fire(
+pub fn resolve_attacker_fire(
     snap: &AttackerSnapshot,
     entities: &mut EntityStore,
     rules: &RuleSet,
@@ -813,12 +828,12 @@ pub(crate) fn resolve_attacker_fire(
             world.session.set_no_damage_for_test(scenario_no_damage);
             world.receiver_fixture.as_mut().unwrap().terrain_collection = terrain_objects.is_some();
             if let Some(view) = terrain_objects {
-                *world.terrain_objects = view.store.clone();
+                world.terrain_objects = view.store.clone();
             }
             world.session.set_binary_frame_for_test(binary_frame);
             world.receiver_fixture.as_mut().unwrap().current_tick = u64::from(binary_frame);
             if let Some(fog) = fog {
-                *world.fog = fog.clone();
+                world.fog = fog.clone();
             }
             world_fire::resolve_attacker_fire(
                 world,
@@ -885,9 +900,9 @@ pub(crate) fn tick_combat_with_fog_and_main_rng_with_terrain_area(
             world.session.set_no_damage_for_test(scenario_no_damage);
             world.session.set_binary_frame_for_test(binary_frame);
             *world.power_states.map_mut_for_test() = power_states.clone();
-            *world.map.bridge_state = bridge_state.cloned();
+            world.map.bridge_state = bridge_state.cloned();
             if let Some(fog) = fog {
-                *world.fog = fog.clone();
+                world.fog = fog.clone();
             }
             world.receiver_fixture.as_mut().unwrap().fog_enabled = fog.is_some();
             world.receiver_fixture.as_mut().unwrap().radiation_enabled = radiation.is_some();
@@ -900,7 +915,7 @@ pub(crate) fn tick_combat_with_fog_and_main_rng_with_terrain_area(
                 world.active_wave_links.link(owner, 0);
             }
             if let Some(radiation) = radiation.as_deref() {
-                *world.radiation = radiation.clone();
+                world.radiation = radiation.clone();
             }
             // No object pass runs here: a building takes its Update's
             // Mission_Attack and ProcessDelayedFire before the receiver.
@@ -910,11 +925,15 @@ pub(crate) fn tick_combat_with_fog_and_main_rng_with_terrain_area(
                 .keys_sorted()
                 .into_iter()
                 .filter(|&id| {
-                    world.substrate.entities.get(id).is_some_and(|entity| {
-                        entity.category() == EntityCategory::Structure
-                            && entity.health.current() > 0
-                            && !entity.lifecycle.in_limbo()
-                    })
+                    world
+                        .substrate
+                        .entities
+                        .get_with_core(id)
+                        .is_some_and(|(entity, core)| {
+                            entity.category() == EntityCategory::Structure
+                                && core.is_alive()
+                                && !core.status().in_limbo()
+                        })
                 })
                 .collect();
             let first_tail_id = world.next_stable_object_id();
@@ -967,6 +986,7 @@ pub(crate) fn tick_combat_with_fog_and_main_rng_with_terrain_area(
                 // The world's consequence commit arms the tail's radiation
                 // sites; the fixture keeps its field here.
                 if world.receiver_fixture.as_ref().unwrap().radiation_enabled {
+                    let mut light_deltas = Vec::new();
                     for detonation in effects.rad_detonations.drain(..) {
                         world.radiation.apply_detonation(
                             detonation,
@@ -974,9 +994,10 @@ pub(crate) fn tick_combat_with_fog_and_main_rng_with_terrain_area(
                             &world.session.theater(),
                             rules,
                             world.map.resolved_terrain.as_ref(),
-                            &mut world.lighting_sources,
+                            &mut light_deltas,
                         );
                     }
+                    world.lighting_sources.apply_radiation_deltas(light_deltas);
                 }
                 result
                     .consequences
@@ -998,7 +1019,7 @@ pub(crate) fn tick_combat_with_fog_and_main_rng_with_terrain_area(
                     .map(|(_, _, spawn)| spawn),
             );
             if let Some(radiation) = radiation {
-                *radiation = std::mem::take(&mut *world.radiation);
+                *radiation = std::mem::take(&mut world.radiation);
             }
             result.fixture_anims = constructed_anims(world);
             result

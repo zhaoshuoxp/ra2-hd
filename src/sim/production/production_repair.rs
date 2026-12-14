@@ -52,7 +52,7 @@ use crate::sim::intern::InternedId;
 use crate::sim::world::{SimSoundEvent, Simulation};
 use crate::util::native_x87::{MaskedX87Chop53 as X87, MaskedX87Ordering, NativeF64Bits};
 
-use super::production_sell::{SellOrder, leave_sell_back, undeploys};
+use super::production_sell::{SellOrder, leave_sell_back};
 use crate::map::resolved_terrain::ResolvedTerrainGrid;
 use crate::map::resolved_terrain::SharedCellDummy;
 use crate::sim::building_art::refresh_building_damage_state;
@@ -93,112 +93,7 @@ use crate::sim::world::lifecycle::ObjectPlacementScope;
 /// `BuildingClass::ChangeOwner` stops it without a sound (`0x00448CE8`,
 /// [`Self::stop_on_capture`]). The other reader is the wrench
 /// `TechnoClass::DrawExtras` draws over a repairing building.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(transparent)]
-pub struct RepairByte {
-    on: bool,
-}
-
-impl RepairByte {
-    /// The building is repairing.
-    pub const fn is_on(self) -> bool {
-        self.on
-    }
-
-    /// `BuildingClass::ChangeOwner`'s silent stop (`0x00448CE8`).
-    pub(crate) fn stop_on_capture(&mut self) {
-        self.on = false;
-    }
-
-    /// Install a fixture's byte.
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn set_for_test(&mut self, on: bool) {
-        self.on = on;
-    }
-}
-
-/// The computer's building sale and repair inputs, which
-/// [`update_repair_and_power`] reads:
-/// - `TechnoClass+0x3D1`, hit by an enemy: the constructor clears it
-///   (`0x006F2F43`) and `TechnoClass::ReceiveDamage` sets it after a hostile
-///   hit the object survives (`0x00702812`, [`Self::hit_by_enemy`]). It is
-///   independent of retaliation's transient attacker pointer; the
-///   low-credit sale reads it.
-/// - `BuildingClass+0x6DC`, AI sellable, which the computer's low-credit sale
-///   requires in a campaign (`0x00450781`). The constructor sets it
-///   (`0x0043B93D`) and Init_Managers clears it for a type without a Buildup
-///   (`0x00442CBC`, [`Self::construct`]); the map's `[Structures]` reader then
-///   writes its AI Sellable field (`0x0044FB5B`, [`Self::read_map_line`]).
-/// - `BuildingClass+0x6CB`, AI repairable, which lets the computer's
-///   auto-repair start repair it (`0x004506DE`). The constructor clears it
-///   (`0x0043B91F`); the map's `[Structures]` reader writes its AI Repairable
-///   field (`0x0044FB70`), then the building's Unlimbo sets it outside a
-///   campaign for a house no human controls (`0x00440B7A`), and so does an
-///   MCV deploy for a computer house (`0x007397F4`, [`Self::make_repairable`]).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct AiSellRepair {
-    was_attacked_by_enemy: bool,
-    ai_sellable: bool,
-    ai_repairable: bool,
-}
-
-impl AiSellRepair {
-    /// `+0x3D1`: a hostile hit landed and the object survived.
-    pub(crate) const fn was_attacked_by_enemy(self) -> bool {
-        self.was_attacked_by_enemy
-    }
-
-    /// `+0x6DC`: the computer may sell the building for credits.
-    pub(crate) const fn ai_sellable(self) -> bool {
-        self.ai_sellable
-    }
-
-    /// `+0x6CB`: the computer's auto-repair may start on the building.
-    pub(crate) const fn ai_repairable(self) -> bool {
-        self.ai_repairable
-    }
-
-    /// `TechnoClass::ReceiveDamage`'s latch (`0x00702812`).
-    pub(crate) fn hit_by_enemy(&mut self) {
-        self.was_attacked_by_enemy = true;
-    }
-
-    /// The constructor's sale byte after Init_Managers: set for a building
-    /// whose type has a Buildup (`0x0043B93D`, `0x00442CBC`).
-    pub(crate) fn construct(&mut self, sellable: bool) {
-        self.ai_sellable = sellable;
-    }
-
-    /// The map line's AI Sellable and AI Repairable (`0x0044FB5B`,
-    /// `0x0044FB70`).
-    pub(crate) fn read_map_line(&mut self, sellable: bool, repairable: bool) {
-        self.ai_sellable = sellable;
-        self.ai_repairable = repairable;
-    }
-
-    /// Unlimbo's (`0x00440B7A`) and an MCV deploy's (`0x007397F4`) grant.
-    pub(crate) fn make_repairable(&mut self) {
-        self.ai_repairable = true;
-    }
-
-    /// Install a fixture's `+0x3D1`.
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn set_was_attacked_by_enemy_for_test(&mut self, value: bool) {
-        self.was_attacked_by_enemy = value;
-    }
-
-    /// Install a fixture's `+0x6DC`.
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn set_ai_sellable_for_test(&mut self, value: bool) {
-        self.ai_sellable = value;
-    }
-
-    /// Install a fixture's `+0x6CB`.
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn set_ai_repairable_for_test(&mut self, value: bool) {
-        self.ai_repairable = value;
-    }
-}
+pub use vera20k_sim_world::sim::production::{AiSellRepair, RepairByte};
 
 /// ToggleRepair's control argument. No caller passes any other value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -242,28 +137,28 @@ pub(crate) fn toggle_repair(
     }) else {
         return false;
     };
-    let Some(entity) = substrate.entities.get_mut(id) else {
+    let Some((entity, health)) = substrate.entities.get_mut_with_health(id) else {
         return false;
     };
     if entity.category() != EntityCategory::Structure {
         return false;
     }
     match control {
-        RepairControl::Toggle => entity.building.repairing.on = !entity.building.repairing.on,
-        RepairControl::Stop if !entity.building.repairing.on => return true,
-        RepairControl::Stop => entity.building.repairing.on = false,
-        RepairControl::Start if entity.building.repairing.on => return true,
-        RepairControl::Start => entity.building.repairing.on = true,
+        RepairControl::Toggle => entity.building.repairing.toggle(),
+        RepairControl::Stop if !entity.building.repairing.is_on() => return true,
+        RepairControl::Stop => entity.building.repairing.stop(),
+        RepairControl::Start if entity.building.repairing.is_on() => return true,
+        RepairControl::Start => entity.building.repairing.start(),
     }
     let owner = entity.owner();
     // The building being repaired is already resolved here; carry its type
     // out so the EVA line can name it without a second lookup.
     let type_id = entity.type_ref();
     let position = entity.position;
-    let sound = if entity.building.repairing.on && entity.health.current() == strength {
+    let sound = if entity.building.repairing.is_on() && health.current() == strength {
         rules.general.scold_sound.as_deref()
     } else {
-        if entity.building.repairing.on {
+        if entity.building.repairing.is_on() {
             // ToggleRepair447082..447091: House50B6F0 admits Building
             // vt+148 Flash(7), before EVA/GenericClick. Reuse the shared
             // disguise/countdown owner, not a separate repair flash timer.
@@ -330,12 +225,15 @@ pub(crate) fn engineer_repair(
     else {
         return false;
     };
-    let Some(entity) = substrate.entities.get_mut(id) else {
+    let Some((entity, health)) = substrate.entities.get_mut_with_health(id) else {
         return false;
     };
-    entity.health.set(strength);
-    entity.estimated_health.reset(strength);
-    if entity.category() != EntityCategory::Structure {
+    health.set(strength);
+    let is_structure = entity.category() == EntityCategory::Structure;
+    if let Some(est) = substrate.entities.estimated_health_mut(id) {
+        est.reset(strength);
+    }
+    if !is_structure {
         return true;
     }
     toggle_repair(
@@ -376,10 +274,13 @@ pub(crate) fn engineer_repair(
         rules,
     );
     if let Some(sound) = rules.general.building_repaired_sound.as_deref()
-        && let Some(entity) = substrate.entities.get(id)
+        && let Some((entity, status)) = substrate.entities.get_with_status(id)
     {
-        let coord =
-            crate::sim::movement::ground_pose::object_get_coords(entity, resolved_terrain.as_ref());
+        let coord = crate::sim::movement::ground_pose::object_get_coords(
+            entity,
+            status.on_bridge(),
+            resolved_terrain.as_ref(),
+        );
         let mut position = entity.position;
         position.put_world_xy([coord.x, coord.y]);
         position.put_z(coord.z);
@@ -391,6 +292,8 @@ pub(crate) fn engineer_repair(
 /// The wrench's type permission. `BuildingClass::Can_Repair @ 0x00452630`
 /// tests ClickRepairable (+0x157A) and the one-cell undeploy restriction
 /// (0x00465D40); its TechnoClass base (0x00701140) tests Repairable (+0xCCC).
+/// Phobos `ConsideredVehicle=` replaces the `0x00465D40` answer, so the
+/// restriction reads [`ObjectType::is_1x1_with_undeploy`].
 fn wrench_admits(
     entities: &EntityStore,
     interner: &StringInterner,
@@ -398,10 +301,10 @@ fn wrench_admits(
     id: u64,
     require_damage: bool,
 ) -> bool {
-    let Some(entity) = entities.get(id) else {
+    let Some((entity, core)) = entities.get_with_core(id) else {
         return false;
     };
-    if entity.category() != EntityCategory::Structure || entity.health.current() == 0 {
+    if entity.category() != EntityCategory::Structure || core.health().current() == 0 {
         return false;
     }
     let Some(object) = entity_object_type(interner, entity, rules) else {
@@ -409,8 +312,8 @@ fn wrench_admits(
     };
     object.click_repairable
         && object.repairable
-        && (!require_damage || entity.health.current() != object.strength)
-        && !(object.foundation.dimensions() == (1, 1) && undeploys(rules, object))
+        && (!require_damage || core.health().current() != object.strength)
+        && !object.is_1x1_with_undeploy()
 }
 
 /// VERA checks the wrench's static permission at the REPAIR receiver. The
@@ -464,7 +367,7 @@ pub fn buildings_wanting_repair(
         .filter(|&&id| {
             entities
                 .get(id)
-                .is_some_and(|entity| entity.building.repairing.on)
+                .is_some_and(|entity| entity.building.repairing.is_on())
         })
         .filter_map(|&id| step_cost(id))
         .sum();
@@ -473,11 +376,11 @@ pub fn buildings_wanting_repair(
         .iter()
         .copied()
         .filter(|&id| {
-            let Some(entity) = entities.get(id) else {
+            let Some((entity, hot)) = entities.get_with_hot(id) else {
                 return false;
             };
-            if entity.building.repairing.on
-                || entity.constructing_or_selling()
+            if entity.building.repairing.is_on()
+                || hot.mission().is_constructing_or_selling()
                 || !can_repair_building(entity_store, interner, rules, id)
             {
                 return false;
@@ -498,14 +401,38 @@ pub fn buildings_wanting_repair(
 /// `Strength / RepairStep` steps (both IDIV), times `RepairPercent=` under the
 /// ambient PC53/chop x87 word, through `ftol`, and at least 1. Retail 15% is
 /// just below .15, so per-step shares of 20, 40 and 100 cost 2, 5 and 14.
+///
+/// Phobos `[General] FixRepairStepCost` replaces that step division with the
+/// floating-point one its `0x007120DD` hook writes: the cost is shared over
+/// `max(Strength / (double)RepairStep, 1.0)` steps, so a type whose Strength
+/// is not a multiple of RepairStep stops paying for whole steps it never
+/// repairs. The hook takes the body over even with the key off, and its
+/// integer branch still multiplies `RepairPercent=` in Phobos's binary64
+/// build, so a Phobos game without the key can differ from retail's x87 word
+/// by one credit on a share that lands on a rounding boundary.
 pub fn repair_step_cost(rules: &RuleSet, object: &ObjectType) -> i32 {
     let step = rules.general.repair_step;
     // gamemd traps at 0x007120EC on `RepairStep=0`; VERA carries on with the
     // floor of 1 below: no step count exists to share the cost over.
+    if step == 0 {
+        return 1;
+    }
+    let cost = rules.type_cost(object);
+    if rules.fix_repair_step_cost() {
+        let steps = (f64::from(object.strength) / f64::from(step)).max(1.0);
+        let share = f64::from(cost) / steps;
+        return ((share * rules.general.repair_percent) as i32).max(1);
+    }
+    if rules.phobos() {
+        // The hook's off branch: the integer share, then the binary64 build's
+        // `RepairPercent=` multiply, not retail's x87 word.
+        let steps = object.strength.checked_div(step).unwrap_or(0).max(1);
+        let share = cost.checked_div(steps).unwrap_or(cost);
+        return ((f64::from(share) * rules.general.repair_percent) as i32).max(1);
+    }
     let Some(steps) = object.strength.checked_div(step) else {
         return 1;
     };
-    let cost = rules.type_cost(object);
     // gamemd traps at 0x007120F7 when Strength is below RepairStep (no whole
     // step); VERA carries on: the one step that repairs it bears the cost.
     let share = cost.checked_div(steps).unwrap_or(cost);
@@ -526,6 +453,7 @@ pub fn repair_step_cost(rules: &RuleSet, object: &ObjectType) -> i32 {
 /// under Ares, waits) sooner. Read only; the draw shows it.
 pub fn repair_remaining(
     entity: &crate::sim::game_entity::GameEntity,
+    health: crate::sim::combat::Health,
     object: &ObjectType,
     rules: &RuleSet,
     frame: u32,
@@ -533,8 +461,8 @@ pub fn repair_remaining(
     let step = rules.general.repair_step;
     let period =
         crate::sim::combat::veterancy::self_heal_interval_frames(rules.general.repair_rate_minutes);
-    let missing = object.strength.saturating_sub(entity.health.current());
-    if !entity.building.repairing.on || step <= 0 || period <= 0 || missing <= 0 {
+    let missing = object.strength.saturating_sub(health.current());
+    if !entity.building.repairing.is_on() || step <= 0 || period <= 0 || missing <= 0 {
         return None;
     }
     let steps = (missing - 1) / step + 1;
@@ -584,14 +512,14 @@ pub(crate) fn update_repair_and_power(
     id: u64,
     registry: Option<&crate::rules::overlay_types::OverlayTypeRegistry>,
 ) {
-    let Some(entity) = substrate.entities.get(id) else {
+    let Some((entity, hot)) = substrate.entities.get_with_hot(id) else {
         return;
     };
     let owner = entity.owner();
     let admitted = houses
         .get(&owner)
         .is_some_and(|house| house.current_iq() >= rules.general.iq_repair_sell)
-        && !entity.constructing_or_selling()
+        && !hot.mission().is_constructing_or_selling()
         && can_repair_building(&substrate.entities, &*interner, rules, id);
     if admitted {
         if available_money(&*houses, owner) < rules.general.credit_reserve {
@@ -720,7 +648,7 @@ fn low_credit_sale(
     id: u64,
     registry: Option<&crate::rules::overlay_types::OverlayTypeRegistry>,
 ) -> bool {
-    let Some(entity) = entities.get(id) else {
+    let Some((entity, core)) = entities.get_with_core(id) else {
         return false;
     };
     let Some(house) = houses.get(&entity.owner()) else {
@@ -739,8 +667,7 @@ fn low_credit_sale(
     let yard = object.factory_type() == Some(FactoryType::BuildingType);
     // 4507F7..450805 tests x87 C0: less and unordered both sell.
     let below_red = matches!(
-        entity
-            .health
+        core.health()
             .compare_ratio(object.strength, rules.general.condition_red),
         MaskedX87Ordering::Less | MaskedX87Ordering::Unordered
     );
@@ -789,7 +716,7 @@ fn auto_repair_start(
     let Some(house) = houses.get(&owner) else {
         return;
     };
-    if house.repair_start_latch() || entity.building.repairing.on {
+    if house.repair_start_latch() || entity.building.repairing.is_on() {
         return;
     }
     let controlled = house.is_controlled_by_human(session.rule_policy());
@@ -871,7 +798,7 @@ pub(crate) fn repair_step(
     let Some(entity) = substrate.entities.get(id) else {
         return;
     };
-    if !entity.building.repairing.on {
+    if !entity.building.repairing.is_on() {
         return;
     }
     let period =
@@ -890,7 +817,7 @@ pub(crate) fn repair_step(
     // no health would drain the house.
     if rules.general.repair_step == 0 {
         if let Some(entity) = substrate.entities.get_mut(id) {
-            entity.building.repairing.on = false;
+            entity.building.repairing.stop();
         }
         return;
     }
@@ -906,21 +833,26 @@ pub(crate) fn repair_step(
                 .get(&owner)
                 .is_some_and(|house| house.uses_player_rules(session.rule_policy()));
         if !keeps_repairing && let Some(entity) = substrate.entities.get_mut(id) {
-            entity.building.repairing.on = false;
+            entity.building.repairing.stop();
         }
         return;
     }
     spend_money(&mut *houses, owner, cost);
     let step = rules.general.repair_step;
-    let Some(entity) = substrate.entities.get_mut(id) else {
+    let Some((entity, health)) = substrate.entities.get_mut_with_health(id) else {
         return;
     };
-    entity.health.heal(step);
-    entity.estimated_health.add_repair(step);
-    if entity.health.current() >= strength {
-        entity.health.set(strength);
-        entity.estimated_health.reset(strength);
-        entity.building.repairing.on = false;
+    health.heal(step);
+    let full = health.current() >= strength;
+    if full {
+        health.set(strength);
+        entity.building.repairing.stop();
+    }
+    if let Some(est) = substrate.entities.estimated_health_mut(id) {
+        est.add_repair(step);
+        if full {
+            est.reset(strength);
+        }
     }
     refresh_building_damage_state(
         object_placement_scope_depth,
@@ -973,14 +905,84 @@ mod invalid_rule_tests {
         assert_eq!(cost("RepairStep=8\n"), 14);
     }
 
+    fn cost_for(general: &str, strength: i32, cost: i32) -> i32 {
+        let rules = RuleSet::from_ini(&IniFile::from_str(&format!(
+            "[General]\nRepairPercent=15%\n{general}[BuildingTypes]\n0=B\n[B]\nStrength={strength}\nCost={cost}\n"
+        )))
+        .unwrap();
+        repair_step_cost(&rules, rules.object("B").unwrap())
+    }
+
+    /// Phobos 0x007120DD divides Strength by RepairStep in floating point, so
+    /// 29 health over 10-health steps bears 2.9 steps of the cost, not 2:
+    /// retail 100/2 = 50 -> 7, fixed 100/2.9 -> 5. The key alone turns Phobos
+    /// on; `[General] Phobos=no` keeps the retail IDIV.
+    #[test]
+    fn fix_repair_step_cost_shares_the_cost_over_the_fractional_step_count() {
+        let base = "RepairStep=10\n";
+        assert_eq!(cost_for(base, 29, 100), 7);
+        assert_eq!(
+            cost_for(&format!("FixRepairStepCost=yes\n{base}"), 29, 100),
+            5
+        );
+        assert_eq!(
+            cost_for(
+                &format!("Phobos=yes\nFixRepairStepCost=yes\n{base}"),
+                29,
+                100
+            ),
+            5
+        );
+        assert_eq!(
+            cost_for(
+                &format!("Phobos=no\nFixRepairStepCost=yes\n{base}"),
+                29,
+                100
+            ),
+            7
+        );
+    }
+
+    /// The hook's `max(..., 1.0)` keeps the one-step floor when Strength is
+    /// below RepairStep, and `RepairStep=0` still charges the floor of 1.
+    /// The fixed branch's binary64 multiply rounds 100 x 15% to 15.0 (the
+    /// retail x87 word chops the same share to 14), so this sub-step case
+    /// charges the exact 15% share Phobos computes.
+    #[test]
+    fn fix_repair_step_cost_keeps_the_one_step_floor() {
+        assert_eq!(
+            cost_for("Phobos=yes\nFixRepairStepCost=yes\nRepairStep=8\n", 5, 100),
+            15
+        );
+        assert_eq!(
+            cost_for("Phobos=yes\nFixRepairStepCost=yes\nRepairStep=0\n", 5, 100),
+            1
+        );
+    }
+
+    /// The hook replaces the body even with the key off, and its SSE2 build
+    /// multiplies `RepairPercent=` in binary64: 20 x 15% is 3 there but 2 in
+    /// retail's x87 word. `Phobos=no` keeps retail.
+    #[test]
+    fn phobos_without_the_fix_uses_the_hooks_integer_share() {
+        let base = "RepairStep=8\n";
+        assert_eq!(cost_for(base, 40, 100), 2);
+        assert_eq!(cost_for(&format!("Phobos=yes\n{base}"), 40, 100), 3);
+        assert_eq!(
+            cost_for(&format!("Phobos=no\n{base}"), 40, 100),
+            2,
+            "Phobos=no keeps retail"
+        );
+    }
+
     /// `RepairRate` below 1/900 minute is a zero period: gamemd traps at
     /// 0x0045083F, VERA's repair is never due.
     #[test]
     fn a_zero_repair_period_is_never_due() {
         let (mut sim, mut rules, id) = crate::sim::building_art::slot_test_fixture_with("");
         rules.general.repair_rate_minutes = 0.001;
-        let entity = sim.substrate.entities.get_mut(id).unwrap();
-        entity.health.set_for_test(50);
+        let (entity, health) = sim.substrate.entities.get_mut_with_health(id).unwrap();
+        health.set_for_test(50);
         entity.building.repairing.set_for_test(true);
         repair_step(
             sim.object_placement_scope_depth(),
@@ -1010,8 +1012,8 @@ mod invalid_rule_tests {
             &rules,
             id,
         );
-        let entity = sim.substrate.entities.get(id).unwrap();
-        assert_eq!(entity.health.current(), 50);
+        let (entity, core) = sim.substrate.entities.get_with_core(id).unwrap();
+        assert_eq!(core.health().current(), 50);
         assert!(entity.building.repairing.is_on());
     }
 
@@ -1024,21 +1026,22 @@ mod invalid_rule_tests {
         let period = crate::sim::combat::veterancy::self_heal_interval_frames(
             rules.general.repair_rate_minutes,
         );
-        let entity = sim.substrate.entities.get_mut(id).unwrap();
+        let (entity, health) = sim.substrate.entities.get_mut_with_health(id).unwrap();
         let object = sim.interner.object_type(entity.type_ref(), &rules).unwrap();
-        entity.health.set_for_test(object.strength - 25);
-        let estimate = |entity: &crate::sim::game_entity::GameEntity, frame| {
-            repair_remaining(entity, object, &rules, frame)
-        };
-        assert_eq!(estimate(entity, 0), None, "not repairing");
+        health.set_for_test(object.strength - 25);
+        let estimate =
+            |entity: &crate::sim::game_entity::GameEntity,
+             health: crate::sim::combat::Health,
+             frame| repair_remaining(entity, health, object, &rules, frame);
+        assert_eq!(estimate(entity, *health, 0), None, "not repairing");
         entity.building.repairing.set_for_test(true);
         let cost = repair_step_cost(&rules, object);
         assert_eq!(
-            estimate(entity, period as u32 - 1),
+            estimate(entity, *health, period as u32 - 1),
             Some((1 + 2 * period, 3 * cost))
         );
-        entity.health.set_for_test(object.strength);
-        assert_eq!(estimate(entity, 0), None, "at Strength");
+        health.set_for_test(object.strength);
+        assert_eq!(estimate(entity, *health, 0), None, "at Strength");
     }
 
     /// `RepairStep=0` can never finish a repair, so the step switches it off
@@ -1049,8 +1052,8 @@ mod invalid_rule_tests {
         rules.general.repair_step = 0;
         let owner = sim.substrate.entities.get(id).unwrap().owner();
         let money = available_money(&sim.houses, owner);
-        let entity = sim.substrate.entities.get_mut(id).unwrap();
-        entity.health.set_for_test(50);
+        let (entity, health) = sim.substrate.entities.get_mut_with_health(id).unwrap();
+        health.set_for_test(50);
         entity.building.repairing.set_for_test(true);
         repair_step(
             sim.object_placement_scope_depth(),
@@ -1080,9 +1083,68 @@ mod invalid_rule_tests {
             &rules,
             id,
         );
-        let entity = sim.substrate.entities.get(id).unwrap();
-        assert_eq!(entity.health.current(), 50);
+        let (entity, core) = sim.substrate.entities.get_with_core(id).unwrap();
+        assert_eq!(core.health().current(), 50);
         assert!(!entity.building.repairing.is_on());
         assert_eq!(available_money(&sim.houses, owner), money);
+    }
+}
+
+#[cfg(all(test, tests_sim_production))]
+mod considered_vehicle_repair_tests {
+    use super::player_repair_type_admits;
+    use crate::map::entities::EntityCategory;
+    use crate::rules::ini_parser::IniFile;
+    use crate::rules::ruleset::RuleSet;
+    use crate::sim::game_entity::GameEntity;
+    use crate::sim::world::Simulation;
+
+    fn rules() -> RuleSet {
+        let ini = IniFile::from_str(
+            "[General]\nPhobos=yes\n\
+             [BuildingTypes]\n0=YESBLD\n1=NOBLD\n\
+             [VehicleTypes]\n0=TANK\n\
+             [YESBLD]\nStrength=750\nClickRepairable=yes\nRepairable=yes\n\
+             ConsideredVehicle=yes\n\
+             [NOBLD]\nStrength=750\nClickRepairable=yes\nRepairable=yes\n\
+             UndeploysInto=TANK\nConsideredVehicle=no\n\
+             [TANK]\nStrength=100\n",
+        );
+        let art = IniFile::from_str("[YESBLD]\nFoundation=2x2\n[NOBLD]\nFoundation=1x1\n");
+        RuleSet::from_ini_with_fixed_art_for_test(&ini, &art).expect("rules read")
+    }
+
+    fn insert(sim: &mut Simulation, id: u64, type_id: &str) {
+        let owner = sim.intern("me");
+        let mut entity = GameEntity::test_default_of_category(
+            id,
+            type_id,
+            "me",
+            10,
+            10,
+            EntityCategory::Structure,
+        );
+        entity.set_owner_for_test(owner);
+        entity.set_type_ref_for_test(sim.intern(type_id));
+        sim.substrate.entities.insert(entity);
+    }
+
+    /// `BuildingClass::Can_Repair @ 0x00452630` asks `0x00465D40`; Phobos'
+    /// `ConsideredVehicle=` must decide both directions through that one query.
+    #[test]
+    fn considered_vehicle_controls_the_wrench() {
+        let rules = rules();
+        let mut sim = Simulation::new();
+        insert(&mut sim, 1, "YESBLD");
+        insert(&mut sim, 2, "NOBLD");
+
+        assert!(
+            !player_repair_type_admits(&sim.substrate.entities, &sim.interner, &rules, 1),
+            "a 2x2 ConsideredVehicle=yes building is a vehicle for the wrench"
+        );
+        assert!(
+            player_repair_type_admits(&sim.substrate.entities, &sim.interner, &rules, 2),
+            "ConsideredVehicle=no restores the stock 1x1 UndeploysInto answer"
+        );
     }
 }

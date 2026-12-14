@@ -66,8 +66,7 @@ use crate::sim::rng::SimRng;
 use crate::sim::scenario_session::ScenarioSession;
 use crate::sim::superweapon::SuperWeapons;
 use crate::sim::superweapon::psychic_dominator::PsychicDominatorState;
-use crate::sim::team_script_vm::TeamScriptVm;
-use crate::sim::team_script_vm::team_leader;
+use crate::sim::teams::TeamRoster;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::vision::FogState;
 use crate::sim::wave::ActiveWaveLinks;
@@ -195,6 +194,23 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+/// Each Fire_SW on this thread while `run` ran, in order: the Super's type
+/// and its target cell.
+#[cfg(any(test, feature = "test-support"))]
+pub fn ai_fires_during_for_test<R>(run: impl FnOnce() -> R) -> Vec<(InternedId, (u16, u16))> {
+    AI_FIRE_LOG.set(Some(Vec::new()));
+    let _ = run();
+    AI_FIRE_LOG
+        .take()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|event| match event {
+            AiFireEvent::Fire(id, cell) => Some((id, cell)),
+            _ => None,
+        })
+        .collect()
+}
+
 #[cfg(any(test, feature = "test-support"))]
 pub(super) fn observe(event: AiFireEvent) {
     AI_FIRE_LOG.with(|log| {
@@ -228,7 +244,7 @@ pub(crate) fn try_fire(
         &sim.houses,
         &sim.ext_modules,
         owner,
-        vera20k_wasm_ext::DOMAIN_SUPER_WEAPONS,
+        vera20k_wasm_ext_abi::DOMAIN_SUPER_WEAPONS,
     ) {
         return;
     }
@@ -287,6 +303,7 @@ pub(crate) fn try_fire(
                     rules,
                     owner,
                     sw_type_id,
+                    None,
                     registry,
                     frame_effects,
                     false,
@@ -318,7 +335,7 @@ pub(crate) fn try_fire(
                 &sim.fog,
                 &sim.house_alliances,
                 &sim.active_wave_links,
-                &sim.team_script_vm,
+                &*sim.team_script_vm,
                 &sim.houses,
                 sim.map.zone_grid.as_ref(),
                 sim.map.path_grid.as_deref(),
@@ -352,7 +369,7 @@ pub(crate) fn try_fire(
                     &sim.fog,
                     &sim.house_alliances,
                     &sim.active_wave_links,
-                    &sim.team_script_vm,
+                    &*sim.team_script_vm,
                     &sim.houses,
                     sim.map.zone_grid.as_ref(),
                     sim.map.path_grid.as_deref(),
@@ -378,7 +395,7 @@ pub(crate) fn try_fire(
                 &sim.fog,
                 &sim.house_alliances,
                 &sim.active_wave_links,
-                &sim.team_script_vm,
+                &*sim.team_script_vm,
                 &sim.houses,
                 sim.map.zone_grid.as_ref(),
                 sim.map.path_grid.as_deref(),
@@ -522,6 +539,7 @@ pub(super) fn fire_extension_automatic(
     rules: &RuleSet,
     owner: InternedId,
     sw_id: InternedId,
+    preferred_building: Option<u64>,
     registry: Option<&OverlayTypeRegistry>,
     effects: &mut FrameEffects<'_>,
     manual: bool,
@@ -575,7 +593,7 @@ pub(super) fn fire_extension_automatic(
         &sim.fog,
         &sim.house_alliances,
         &sim.active_wave_links,
-        &sim.team_script_vm,
+        &*sim.team_script_vm,
         &sim.houses,
         sim.map.zone_grid.as_ref(),
         sim.map.path_grid.as_deref(),
@@ -595,6 +613,7 @@ pub(super) fn fire_extension_automatic(
         rules,
         owner,
         sw_id,
+        preferred_building,
         cell,
         registry,
         effects,
@@ -623,7 +642,7 @@ fn extension_target(
     fog: &FogState,
     alliances: &HouseAlliances,
     active_wave_links: &ActiveWaveLinks,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &crate::sim::houses::Houses,
     zone_grid: Option<&ZoneGrid>,
     path_grid: Option<&PathGrid>,
@@ -894,7 +913,7 @@ fn extension_target(
             .buildings()
             .iter()
             .find_map(|&id| {
-                let building = substrate.entities.get(id)?;
+                let (building, building_status) = substrate.entities.get_with_status(id)?;
                 if !super::building_has_super_weapon(
                     &substrate.entities,
                     interner,
@@ -915,7 +934,11 @@ fn extension_target(
                 {
                     return None;
                 }
-                let coord = crate::sim::movement::ground_pose::object_get_coords(building, terrain);
+                let coord = crate::sim::movement::ground_pose::object_get_coords(
+                    building,
+                    building_status.on_bridge(),
+                    terrain,
+                );
                 let cell = ((coord.x / 256) as u16, (coord.y / 256) as u16);
                 super::targeting::check_with_data(
                     &substrate.occupancy,
@@ -994,7 +1017,7 @@ fn rally_target(
     fog: &FogState,
     alliances: &HouseAlliances,
     active_wave_links: &ActiveWaveLinks,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &crate::sim::houses::Houses,
     zone_grid: Option<&ZoneGrid>,
     path_grid: Option<&PathGrid>,
@@ -1080,7 +1103,7 @@ fn find_team_target(
     fog: &FogState,
     alliances: &HouseAlliances,
     active_wave_links: &ActiveWaveLinks,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &crate::sim::houses::Houses,
     zone_grid: Option<&ZoneGrid>,
     path_grid: Option<&PathGrid>,
@@ -1099,20 +1122,20 @@ fn find_team_target(
     else {
         return NO_CELL;
     };
-    let Some(leader) = team_leader(
+    let Some(leader) = teams.team_leader(
         object_placement_scope_depth,
         &substrate.entities,
         interner,
-        teams,
         team,
         rules,
     ) else {
         return NO_CELL;
     };
-    let Some(entity) = substrate.entities.get(leader) else {
+    let Some((entity, status)) = substrate.entities.get_with_status(leader) else {
         return NO_CELL;
     };
-    let origin = crate::sim::movement::ground_pose::object_get_coords(entity, terrain);
+    let origin =
+        crate::sim::movement::ground_pose::object_get_coords(entity, status.on_bridge(), terrain);
     let Some(target) = greatest_threat_represented(
         playfield_bounds,
         playfield_size_height,
@@ -1149,10 +1172,11 @@ fn find_team_target(
         crate::sim::combat::TargetKind::Entity(target) => target,
         crate::sim::combat::TargetKind::Cell(x, y) => return (x as i16, y as i16),
     };
-    let Some(entity) = substrate.entities.get(target) else {
+    let Some((entity, status)) = substrate.entities.get_with_status(target) else {
         return NO_CELL;
     };
-    let coord = crate::sim::movement::ground_pose::object_get_coords(entity, terrain);
+    let coord =
+        crate::sim::movement::ground_pose::object_get_coords(entity, status.on_bridge(), terrain);
     (
         crate::util::lepton::lepton_to_cell_packed(coord.x),
         crate::util::lepton::lepton_to_cell_packed(coord.y),
@@ -1334,22 +1358,23 @@ fn ares_spread_target(
     let terrain = resolved_terrain?;
     let entities = entity_store;
     let infantry = |member: &CellObjectMember| {
-        counted(entity_store, member, |entity| {
+        counted(entity_store, member, |entity, _| {
             entity.category() == EntityCategory::Infantry
         })
     };
     let foot = |member: &CellObjectMember| {
-        counted(entity_store, member, |entity| {
+        counted(entity_store, member, |entity, _| {
             entity.category() != EntityCategory::Structure
         })
     };
     let mask = policy.automatic().target;
     let (id, _) = best_spread_center(
+        entity_store,
         terrain,
         potential_targets(entity_store, mask),
         crate::sim::combat::cell_spread::sweep(if genetic { 1 } else { 3 }),
         |entity| {
-            if genetic && entity.on_bridge() {
+            if genetic && entity_store.on_bridge(entity.stable_id()) {
                 MovementLayer::Bridge
             } else {
                 MovementLayer::Ground
@@ -1366,8 +1391,8 @@ fn ares_spread_target(
                     }
                 })
                 .filter(|member| {
-                    counted(entity_store, member, |entity| {
-                        hostile_and_low(interner, alliances, rules, terrain, owner, entity)
+                    counted(entity_store, member, |entity, status| {
+                        hostile_and_low(interner, alliances, rules, terrain, owner, entity, status)
                             && !entity.cloak().is_some_and(|cloak| cloak.is_fully_cloaked())
                             && (genetic
                                 || can_be_perma_mind_controlled(
@@ -1402,7 +1427,12 @@ fn ares_spread_target(
     )?;
     // Convert the chosen object's GetCoords, not its GetCell center; buildings
     // selected through an explicit mask can have different foundation centers.
-    let at = crate::sim::movement::ground_pose::object_get_coords(entities.get(id)?, Some(terrain));
+    let (entity, status) = entities.get_with_status(id)?;
+    let at = crate::sim::movement::ground_pose::object_get_coords(
+        entity,
+        status.on_bridge(),
+        Some(terrain),
+    );
     Some(((at.x / 256) as u16, (at.y / 256) as u16))
 }
 
@@ -1456,26 +1486,35 @@ fn rally_entry(
     ladder: RallyLadder,
 ) -> RallyEntry {
     let id = entity.stable_id();
+    let core = entities.core_of(id);
+    let status = core.map(crate::sim::entity_store::HotCore::status);
     let (candidate, value) = if enemy.is_none_or(|enemy| entity.owner() == enemy) {
         let standing = entity_display_layer(entities, interner, terrain, id, rules)
             == Some(crate::sim::world::display_layers::DisplayLayer::GROUND)
-            && entity.is_object_alive()
-            && !entity.lifecycle.in_limbo();
+            && status.is_some_and(|status| status.is_object_alive() && !status.in_limbo());
         let candidate = standing
             || (house.difficulty() == HouseDifficulty::Hard
                 && production.factories().is_building(id));
         let ty = interner.object_type(entity.type_ref(), rules);
         let value = match ladder {
             RallyLadder::BestRally => rally_value(entity.category(), ty, rules, house),
-            RallyLadder::IonCannon => {
-                ion_cannon_value(entity.category(), ty, entity.health.current(), rules, house)
-            }
+            RallyLadder::IonCannon => ion_cannon_value(
+                entity.category(),
+                ty,
+                core.map_or(0, |c| c.health().current()),
+                rules,
+                house,
+            ),
         };
         (candidate, value)
     } else {
         (false, 0)
     };
-    let coords = crate::sim::movement::ground_pose::object_get_coords(entity, terrain);
+    let coords = crate::sim::movement::ground_pose::object_get_coords(
+        entity,
+        status.is_some_and(|status| status.on_bridge()),
+        terrain,
+    );
     let cell = (
         lepton_to_cell_packed(coords.x),
         lepton_to_cell_packed(coords.y),
@@ -1691,7 +1730,7 @@ fn ground_rally_point(
     fog: &FogState,
     alliances: &HouseAlliances,
     active_wave_links: &ActiveWaveLinks,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &crate::sim::houses::Houses,
     zone_grid: Option<&ZoneGrid>,
     path_grid: Option<&PathGrid>,
@@ -1827,11 +1866,12 @@ fn genetic_mutator_target(
         .filter_map(|id| entities.get(id));
     densest_spread_cell(
         playfield_bounds,
+        entities,
         terrain,
         centres,
         GENETIC_MUTATOR_SPREAD_BAND,
         |infantry| {
-            if infantry.on_bridge() {
+            if entities.on_bridge(infantry.stable_id()) {
                 MovementLayer::Bridge
             } else {
                 MovementLayer::Ground
@@ -1842,8 +1882,8 @@ fn genetic_mutator_target(
                 .skip_while(|member| !is_infantry(member))
                 .take_while(is_infantry)
                 .filter(|member| {
-                    counted(entity_store, member, |object| {
-                        hostile_and_low(interner, alliances, rules, terrain, owner, object)
+                    counted(entity_store, member, |object, status| {
+                        hostile_and_low(interner, alliances, rules, terrain, owner, object, status)
                     })
                 })
                 .count()
@@ -1897,6 +1937,7 @@ fn psychic_dominator_target(
         .collect();
     densest_spread_cell(
         playfield_bounds,
+        entities,
         terrain,
         feet.into_iter().rev(),
         PSYCHIC_DOMINATOR_SPREAD_BAND,
@@ -1905,8 +1946,8 @@ fn psychic_dominator_target(
             cell_objects(occupancy, terrain_objects, cell, layer)
                 .take_while(is_foot)
                 .filter(|member| {
-                    counted(entity_store, member, |object| {
-                        hostile_and_low(interner, alliances, rules, terrain, owner, object)
+                    counted(entity_store, member, |object, status| {
+                        hostile_and_low(interner, alliances, rules, terrain, owner, object, status)
                             && can_be_perma_mind_controlled(
                                 entity_store,
                                 interner,
@@ -1937,6 +1978,7 @@ fn psychic_dominator_target(
 /// lookup still runs: a miss stamps the shared dummy's coordinates.
 fn densest_spread_cell<'a>(
     playfield_bounds: Option<PlayfieldBounds>,
+    entities: &EntityStore,
     terrain: &ResolvedTerrainGrid,
     centres: impl Iterator<Item = &'a GameEntity>,
     band: usize,
@@ -1944,6 +1986,7 @@ fn densest_spread_cell<'a>(
     count: impl FnMut((u16, u16), MovementLayer) -> usize,
 ) -> Option<(u16, u16)> {
     let (_, at) = best_spread_center(
+        entities,
         terrain,
         centres,
         crate::sim::combat::cell_spread::inclusive_sweep(band),
@@ -1964,6 +2007,7 @@ fn densest_spread_cell<'a>(
 /// Shared density kernel; callers retain their own registry, spread boundary,
 /// eligibility and final conversion. Counts are read-only per-attempt caches.
 fn best_spread_center<'a>(
+    entities: &EntityStore,
     terrain: &ResolvedTerrainGrid,
     centres: impl Iterator<Item = &'a GameEntity>,
     offsets: &[(i16, i16)],
@@ -1978,7 +2022,7 @@ fn best_spread_center<'a>(
     let mut best_cell = NO_CELL;
     let mut best_id = None;
     for centre in centres {
-        if centre.lifecycle.in_limbo() {
+        if entities.in_limbo(centre.stable_id()) {
             continue;
         }
         let layer = list(centre);
@@ -2008,10 +2052,12 @@ fn best_spread_center<'a>(
 fn counted(
     entities: &EntityStore,
     member: &CellObjectMember,
-    test: impl FnOnce(&GameEntity) -> bool,
+    test: impl FnOnce(&GameEntity, crate::sim::entity_store::HotStatus) -> bool,
 ) -> bool {
     match member {
-        CellObjectMember::Entity(id) => entities.get(*id).is_some_and(test),
+        CellObjectMember::Entity(id) => entities
+            .get_with_status(*id)
+            .is_some_and(|(entity, status)| test(entity, status)),
         CellObjectMember::Terrain(_) => false,
     }
 }
@@ -2026,11 +2072,13 @@ fn hostile_and_low(
     terrain: &ResolvedTerrainGrid,
     owner: InternedId,
     object: &GameEntity,
+    status: crate::sim::entity_store::HotStatus,
 ) -> bool {
     object.owner() != owner
         && !alliances.is_allied(interner, owner, object.owner())
         && !crate::sim::movement::air_movement::is_high_flying(
             object,
+            status,
             Some(terrain),
             Some((rules, interner)),
         )

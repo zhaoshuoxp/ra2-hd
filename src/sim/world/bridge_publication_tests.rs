@@ -12,9 +12,6 @@ use crate::sim::world::sim_state_access::install_resolved_terrain_for_new_map;
 #[path = "bridge_rim_publication_tests.rs"]
 mod rim;
 
-#[path = "bridge_middle_publication_tests.rs"]
-mod middle;
-
 fn rules() -> RuleSet {
     RuleSet::from_ini(&IniFile::from_str(
         "[VehicleTypes]\n0=MTNK\n[MTNK]\nStrength=300\nArmor=heavy\nSpeed=6\n\
@@ -68,8 +65,8 @@ fn family_world(
         &mut sim.map.ice_cracks,
         terrain,
     );
-    *sim.map.bridge_state = Some(state);
-    *sim.map.overlay_grid = Some(grid);
+    sim.map.bridge_state = Some(state);
+    sim.map.overlay_grid = Some(grid);
     sim
 }
 
@@ -84,6 +81,7 @@ fn event(sim: &mut Simulation, cell: (u16, u16)) -> BridgeDamageEvent {
     }
 }
 
+#[cfg(tests_sim_world_a_b)]
 #[test]
 fn bridge_damage_exact_height_runs_body_and_detaches_only_after_collapse() {
     let rules = rules();
@@ -114,9 +112,8 @@ fn bridge_damage_exact_height_runs_body_and_detaches_only_after_collapse() {
     sim.reveal(attacker);
     sim.substrate
         .entities
-        .get_mut(attacker)
+        .attack_target_mut_for_test(attacker)
         .unwrap()
-        .attack_target
         .set_for_test(Some(crate::sim::combat::TargetKind::Cell(4, 4)));
     let mut hit = event(&mut sim, (4, 4));
     let before = sim.scenario_rng.logical_state();
@@ -148,9 +145,8 @@ fn bridge_damage_exact_height_runs_body_and_detaches_only_after_collapse() {
     assert!(
         sim.substrate
             .entities
-            .get(attacker)
+            .attack_target(attacker)
             .unwrap()
-            .attack_target
             .target()
             .is_some()
     );
@@ -159,9 +155,8 @@ fn bridge_damage_exact_height_runs_body_and_detaches_only_after_collapse() {
     assert!(
         sim.substrate
             .entities
-            .get(attacker)
+            .attack_target(attacker)
             .unwrap()
-            .attack_target
             .target()
             .is_none()
     );
@@ -194,9 +189,8 @@ fn bridge_damage_exact_height_runs_body_and_detaches_only_after_collapse() {
         restored
             .substrate
             .entities
-            .get(attacker)
+            .attack_target(attacker)
             .unwrap()
-            .attack_target
             .target()
             .is_none()
     );
@@ -206,6 +200,7 @@ fn bridge_damage_exact_height_runs_body_and_detaches_only_after_collapse() {
 /// switch as its concrete twin: damage writes +11E=15, the next hit
 /// collapses through 47E470 and clears bit100, and a body cell resolves its
 /// +2C anchor.
+#[cfg(tests_sim_world_a_b)]
 #[test]
 fn wooden_body_damage_collapses_through_the_live_publication_host() {
     let rules = rules();
@@ -268,7 +263,7 @@ fn collapse_hits_incoming_tank_on_depressed_side_lane() {
 
     let rules = rules();
     let mut sim = family_world(&rules, 15, 25, BridgeStampFamily::Nesw, 4);
-    *sim.playfield_bounds = Some(crate::map::playfield::PlayfieldBounds {
+    sim.playfield_bounds = Some(crate::map::playfield::PlayfieldBounds {
         base: 0,
         off_fc: -9,
         off_100: -9,
@@ -336,13 +331,10 @@ fn collapse_hits_incoming_tank_on_depressed_side_lane() {
             .corrected_high_bridge_deck_at(lane),
         None
     );
-    assert!(
-        sim.entities()
-            .get(tank)
-            .is_none_or(|actor| !actor.lifecycle.object_alive())
-    );
+    assert!(!sim.entities().is_object_alive(tank));
 }
 
+#[cfg(tests_sim_world_a_b)]
 #[test]
 fn signed_bridge_strength_survives_reader_runtime_dispatch_and_snapshot() {
     let native: serde_json::Value = serde_json::from_str(crate::test_fixture::text(
@@ -357,7 +349,7 @@ fn signed_bridge_strength_survives_reader_runtime_dispatch_and_snapshot() {
         assert_eq!(parsed.bridge_rules.strength, strength);
         let rules = rules();
         let mut sim = world(&rules, 9);
-        *sim.map.bridge_state = Some(BridgeRuntimeState::from_resolved_terrain(
+        sim.map.bridge_state = Some(BridgeRuntimeState::from_resolved_terrain(
             sim.map.resolved_terrain.as_ref().unwrap(),
             true,
             parsed.bridge_rules.strength,
@@ -377,7 +369,7 @@ fn signed_bridge_strength_survives_reader_runtime_dispatch_and_snapshot() {
         );
         // Snapshots restore map resources separately; exercise the restored
         // authoritative bridge state against the same retained terrain.
-        *sim.map.bridge_state = restored.map.bridge_state.into_inner();
+        sim.map.bridge_state = restored.map.bridge_state;
         let mut hit = event(&mut sim, (4, 4));
         hit.damage = i32::MAX;
         assert!(!apply_bridge_damage_events(&mut sim, &rules, &[hit]));
@@ -412,6 +404,7 @@ fn host<'a>(sim: &'a mut Simulation, rules: &'a RuleSet) -> LivePublication<'a> 
     }
 }
 
+#[cfg(tests_sim_world_a_b)]
 #[test]
 fn bridge_publication_production_nonanchor_collapse_keeps_other_overlay_and_runs_c4() {
     let rules = rules();
@@ -472,8 +465,8 @@ fn bridge_publication_production_nonanchor_collapse_keeps_other_overlay_and_runs
     assert!(
         sim.substrate
             .entities
-            .get(tank)
-            .is_none_or(|unit| unit.health.current() == 0)
+            .health(tank)
+            .is_none_or(|health| health.current() == 0)
     );
     assert!(
         before.cell(4, 4).unwrap().bridge_walkable,
@@ -614,6 +607,7 @@ impl BridgePublicationHost for ReenteringHost<'_> {
     }
 }
 
+#[cfg(tests_sim_world_a_b)]
 #[test]
 fn bridge_publication_reentrant_cleared_slot_cannot_reenter_through_old_topology() {
     let rules = rules();

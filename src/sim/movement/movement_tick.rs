@@ -51,7 +51,9 @@ pub(super) fn snapshot_mover(
     entity_id: u64,
     playfield_bounds: Option<crate::sim::cell_rect::PlayfieldBounds>,
 ) -> Option<MoverSnapshot> {
-    let e = entities.get(entity_id)?;
+    let (slot, e) = entities.get_in_hot_slot(entity_id)?;
+    let mover_facts = entities.mover_facts_at(slot);
+    let status = entities.status_at(slot);
     Some(MoverSnapshot {
         category: e.category(),
         speed_type: e.locomotor.as_ref().map(|l| l.speed_type()),
@@ -60,10 +62,10 @@ pub(super) fn snapshot_mover(
             .as_ref()
             .map(|l| l.movement_zone())
             .unwrap_or(MovementZone::Normal),
-        omni_crusher: e.mover_facts.omni_crusher(),
-        regular_crusher: e.mover_facts.regular_crusher(),
+        omni_crusher: mover_facts.omni_crusher(),
+        regular_crusher: mover_facts.regular_crusher(),
         locomotor_kind: e.locomotor.as_ref().map(|l| l.active_kind()),
-        allow_zone_hierarchy: playfield_bounds.is_none() || e.in_playfield(),
+        allow_zone_hierarchy: playfield_bounds.is_none() || status.in_playfield(),
     })
 }
 
@@ -141,7 +143,7 @@ impl WalkAdmissionRequest {
     }
 }
 
-pub(crate) struct FootPathRequest {
+pub struct FootPathRequest {
     pub(crate) entity_id: u64,
     pub(crate) destination: crate::sim::components::DriveCoord,
     /// Find_Path's third argument: 0 for an ordinary request, 1 or 2 from the
@@ -212,7 +214,7 @@ impl FootPathRequest {
     /// A Drive/Ship `Find_Path(cell, append, urgency)` issued inside
     /// Process_Movement (`track_fresh`): the no-queue arm, the code-2 ladder
     /// and the last-word extension.
-    pub(crate) fn track(
+    pub fn track(
         entities: &EntityStore,
         entity_id: u64,
         destination: crate::sim::components::DriveCoord,
@@ -262,6 +264,7 @@ impl FootPathRequest {
     /// allowHS, [`Simulation::foot_search_allows_hierarchy`].
     ///
     /// [`Simulation::foot_search_allows_hierarchy`]: crate::sim::world::Simulation::foot_search_allows_hierarchy
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn search(
         &self,
         goal: crate::sim::components::DriveCoord,
@@ -270,9 +273,23 @@ impl FootPathRequest {
         foot_entry: &dyn crate::sim::pathfinding::SearchFootEntry,
         allow_zone_hierarchy: bool,
     ) -> Result<Vec<i32>, super::movement_path::MovePathFailure> {
+        self.search_with(goal, entities, ctx, foot_entry, allow_zone_hierarchy, None)
+    }
+
+    pub(super) fn search_with<E: crate::sim::pathfinding::SearchFootEntry + ?Sized>(
+        &self,
+        goal: crate::sim::components::DriveCoord,
+        entities: &EntityStore,
+        ctx: PathfindingContext<'_>,
+        foot_entry: &E,
+        allow_zone_hierarchy: bool,
+        threat_memo: Option<&crate::sim::pathfinding::zone_hierarchy::ThreatPrecheckMemo>,
+    ) -> Result<Vec<i32>, super::movement_path::MovePathFailure> {
         use super::movement_path::MovePathFailure;
         let snap = &self.visit.snap;
-        let actor = entities.get(self.entity_id).expect("live suspended mover");
+        let (actor, status) = entities
+            .get_with_status(self.entity_id)
+            .expect("live suspended mover");
         let (mut start, goal) = core_search_cells(actor, goal, ctx.resolved_terrain);
         if self.retain_head {
             // Run_AStar @ 0x004CBBA0 walks Find_Path's retained prefix
@@ -290,7 +307,7 @@ impl FootPathRequest {
         }
         // AStar 0x00429A90 takes the start height from the Foot's OnBridge
         // byte (+0x8C): the cell level, +4 on a bridge. No path layer.
-        let layer = if actor.on_bridge() {
+        let layer = if status.on_bridge() {
             MovementLayer::Bridge
         } else {
             MovementLayer::Ground
@@ -299,7 +316,7 @@ impl FootPathRequest {
             ctx.blocker_neighbor_counts.is_some() == ctx.path_grid.is_some(),
             "path build on a pass that skipped the blocker plane; see pass_may_build_paths"
         );
-        super::movement_path::find_move_path(
+        super::movement_path::find_move_path_with(
             ctx,
             start,
             layer,
@@ -312,6 +329,7 @@ impl FootPathRequest {
             self.urgency,
             allow_zone_hierarchy,
             foot_entry,
+            threat_memo,
         )
     }
 }
@@ -357,6 +375,7 @@ fn advance_ordinary_mover(
     rules: &crate::rules::ruleset::RuleSet,
     houses: &crate::sim::houses::Houses,
     effects: &mut MovementPassEffects,
+    pace: Option<&super::path_batch::PathBatch>,
     entry: VisitEntry,
 ) {
     let PassGrids {
@@ -453,10 +472,7 @@ fn advance_ordinary_mover(
             .filter(|entity| infantry::is_prone_for_damage(entity))
             .and_then(|entity| interner.object_type(entity.type_ref(), rules));
         let prone_crawls = prone_type.map(|obj| obj.crawls);
-        #[cfg(feature = "phobos")]
-        let prone_multiplier = prone_type.map(|obj| rules.prone_speed_for(obj));
-        #[cfg(not(feature = "phobos"))]
-        let prone_multiplier = None;
+        let prone_multiplier = prone_type.and_then(|obj| rules.prone_speed_for(obj));
         OrdinaryMoverVisit {
             snap,
             walk_position_before_step,
@@ -505,9 +521,11 @@ fn advance_ordinary_mover(
         prone_multiplier,
         walk_retry_allowed,
     } = visit;
-    let Some(entity) = entities.get_mut(entity_id) else {
+    let Some((entity, mut hot)) = entities.hot_slot_mut(entity_id) else {
         return;
     };
+    let on_bridge = hot.status().on_bridge();
+    let body_facing = hot.body_facing_mut();
     if entity
         .locomotor
         .as_ref()
@@ -534,7 +552,7 @@ fn advance_ordinary_mover(
     // Steering / rotation: rotate in place, then move. ROT=0 means an
     // instant turn.
     if snap.category != EntityCategory::Infantry {
-        match movement_step::handle_vehicle_rotation(&entity.body_facing, native_frame) {
+        match movement_step::handle_vehicle_rotation(body_facing, native_frame) {
             movement_step::RotationResult::StillRotating => return,
             movement_step::RotationResult::ReadyToMove => {}
         }
@@ -568,7 +586,10 @@ fn advance_ordinary_mover(
         super::foot_speed::adjusted_speed(entity, object, rules.general.veteran_speed, houses);
     super::walk_step::advance(
         entity,
+        on_bridge,
+        body_facing,
         adjusted_speed,
+        super::path_batch::group_pace::walk_limit(pace, entity_id),
         prone_crawls,
         prone_multiplier,
         native_frame,
@@ -605,7 +626,7 @@ fn advance_ordinary_mover(
 /// fixtures without an overlay grid, mobiles).
 /// Debug checks compare against a fresh sum. No cache data is saved or hashed.
 #[derive(Clone, Default)]
-pub(crate) struct MovementPassCache {
+pub struct MovementPassCache {
     blocker: BlockerPlaneCache,
 }
 
@@ -738,9 +759,10 @@ impl MovementPassCache {
                         );
                         continue;
                     }
-                    let now = entities.get(id).and_then(|entity| {
+                    let now = entities.get_with_status(id).and_then(|(entity, status)| {
                         bump_crush::blocker_plane_source(
                             entity,
+                            status,
                             resolved_terrain,
                             interner,
                             rules,
@@ -768,9 +790,10 @@ impl MovementPassCache {
                     overlay_grid,
                 );
                 let mut sources = BTreeMap::new();
-                for entity in entities.values() {
+                for (entity, status) in entities.values_with_status() {
                     if let Some(source) = bump_crush::blocker_plane_source(
                         entity,
+                        status,
                         resolved_terrain,
                         interner,
                         rules,
@@ -824,7 +847,7 @@ impl MovementPassCache {
 /// Walk tail. Returns whether the object still advances as an ordinary
 /// mover.
 fn prepare_movement_visit(entities: &mut EntityStore, entity_id: u64) -> bool {
-    let Some(entity) = entities.get(entity_id) else {
+    let Some((entity, status)) = entities.get_with_status(entity_id) else {
         return false;
     };
     // Walk75AEC0 is the Process of every live Foot (FootClass::AI
@@ -837,7 +860,7 @@ fn prepare_movement_visit(entities: &mut EntityStore, entity_id: u64) -> bool {
             LocomotorKind::Walk | LocomotorKind::Mech
         ) && (loco.step_head().is_some() || loco.walk_destination().is_some())
     });
-    let idle_tail = entity.is_active() && !walk_route;
+    let idle_tail = status.is_active() && !walk_route;
     // A Drive or Ship got here through the outer Process gates
     // (`track_turn`: Drive 0x4B08D1..0x4B0A69 / Ship 0x69FF98..0x6A0131),
     // which admit Process_Movement (0x4B0A79 / 0x6A0142) for a moving class
@@ -880,17 +903,17 @@ pub(crate) fn tick_movement_with_grids(
     // This adapter owns only fixture assembly and result transfer. Runtime
     // state is moved, not mirrored; every entity reaches the production host.
     let mut sim = crate::sim::world::Simulation::new();
-    *sim.substrate.entities = std::mem::take(entities);
-    *sim.substrate.occupancy = std::mem::take(occupancy);
-    *sim.substrate.raw_cell_occupation = std::mem::take(raw_cell_occupation);
-    *sim.interner = std::mem::take(interner);
-    *sim.scenario_rng = rng.clone();
+    sim.substrate.entities = std::mem::take(entities);
+    sim.substrate.occupancy = std::mem::take(occupancy);
+    sim.substrate.raw_cell_occupation = std::mem::take(raw_cell_occupation);
+    sim.interner = std::mem::take(interner);
+    sim.scenario_rng = rng.clone();
     sim.session.set_tick_for_test(sim_tick);
     sim.session.set_binary_frame_for_test(native_frame);
     *sim.house_alliances_mut_for_test() = alliances.clone();
-    *sim.map.path_grid = path_grid.cloned().map(std::sync::Arc::new);
-    *sim.map.zone_grid = zone_grid.cloned().map(Into::into);
-    *sim.map.resolved_terrain = resolved_terrain.cloned();
+    sim.map.path_grid = path_grid.cloned().map(std::sync::Arc::new);
+    sim.map.zone_grid = zone_grid.cloned().map(Into::into);
+    sim.map.resolved_terrain = resolved_terrain.cloned();
     sim.set_playfield_bounds_for_test(playfield_bounds);
     sim.set_terrain_speed_config_for_test(terrain_speed_config.clone());
     let order = live_order
@@ -903,11 +926,11 @@ pub(crate) fn tick_movement_with_grids(
                 .expect("fixture reached an unsupported production movement receiver"),
         );
     }
-    *entities = sim.substrate.entities.into_inner();
-    *occupancy = sim.substrate.occupancy.into_inner();
-    *raw_cell_occupation = sim.substrate.raw_cell_occupation.into_inner();
-    *interner = sim.interner.into_inner();
-    *rng = sim.scenario_rng.into_inner();
+    *entities = sim.substrate.entities;
+    *occupancy = sim.substrate.occupancy;
+    *raw_cell_occupation = sim.substrate.raw_cell_occupation;
+    *interner = sim.interner;
+    *rng = sim.scenario_rng;
     sound_events.extend(sim.sound_events.take_for_test());
     stats
 }
@@ -927,6 +950,23 @@ pub(crate) enum MoverReentry {
 }
 
 impl PendingMovementPass {
+    pub(crate) fn active_track(
+        id: u64,
+        family: super::track_process::TrackFamily,
+        moved: u32,
+    ) -> Self {
+        let mut effects = MovementPassEffects::default();
+        effects.stats.movers_total = 1;
+        effects.stats.moved_steps = moved;
+        effects.native_track = Some(super::track_process::TrackInvocation {
+            entity_id: id,
+            family,
+            active_gate: true,
+            retry: false,
+        });
+        Self { effects }
+    }
+
     pub(crate) fn take_foot_path_request(&mut self) -> Option<FootPathRequest> {
         self.effects.foot_path_request.take()
     }
@@ -968,6 +1008,7 @@ impl PendingMovementPass {
         binary_frame: u32,
         reentry: MoverReentry,
         rules: &crate::rules::ruleset::RuleSet,
+        pace: Option<&super::path_batch::PathBatch>,
     ) {
         let grids = PassGrids {
             path_grid,
@@ -989,6 +1030,7 @@ impl PendingMovementPass {
             rules,
             houses,
             &mut self.effects,
+            pace,
             entry,
         );
     }
@@ -1024,6 +1066,7 @@ pub(crate) fn begin_movement(
     interner: &crate::sim::intern::StringInterner,
     rules: &crate::rules::ruleset::RuleSet,
     houses: &crate::sim::houses::Houses,
+    pace: Option<&super::path_batch::PathBatch>,
 ) -> PendingMovementPass {
     let grids = PassGrids {
         path_grid,
@@ -1041,17 +1084,11 @@ pub(crate) fn begin_movement(
             .as_ref()
             .and_then(|loco| super::track_process::TrackFamily::from_kind(loco.active_kind()))
     {
-        effects.stats.movers_total = effects.stats.movers_total.saturating_add(1);
         if super::track_head::active_track_family(actor).is_some() {
-            effects.native_track = Some(super::track_process::TrackInvocation {
-                entity_id,
-                family,
-                active_gate: true,
-                retry: false,
-            });
-        } else {
-            effects.track_movement = Some((entity_id, family));
+            return PendingMovementPass::active_track(entity_id, family, 0);
         }
+        effects.stats.movers_total = 1;
+        effects.track_movement = Some((entity_id, family));
         return PendingMovementPass { effects };
     }
     let ordinary_mover = prepare_movement_visit(entities, entity_id);
@@ -1065,6 +1102,7 @@ pub(crate) fn begin_movement(
             rules,
             houses,
             &mut effects,
+            pace,
             VisitEntry::Process,
         );
     }
@@ -1100,9 +1138,13 @@ mod pass_cache_tests {
         );
         let mut overlays = crate::sim::overlay_grid::OverlayGrid::new(5, 5);
         let mut entities = EntityStore::new();
-        let mut unit = GameEntity::test_default(7, "MTNK", "Americans", 2, 2);
-        unit.lifecycle.set_cell_marked_for_test(true);
+        let unit = GameEntity::test_default(7, "MTNK", "Americans", 2, 2);
         entities.insert(unit);
+        entities
+            .status_mut_for_test(7)
+            .unwrap()
+            .lifecycle_mut_for_test()
+            .set_cell_marked_for_test(true);
         let interner = test_interner();
         let mut cache = MovementPassCache::default();
         overlays.adjust_foot_neighbor_source(Some(&terrain), (2, 2), true);
@@ -1190,9 +1232,13 @@ mod pass_cache_tests {
         let grid = PathGrid::new(5, 5);
         let mut entities = EntityStore::new();
         let mut occupancy = OccupancyGrid::new();
-        let mut unit = GameEntity::test_default(7, "MTNK", "Americans", 2, 2);
-        unit.lifecycle.set_cell_marked_for_test(true);
+        let unit = GameEntity::test_default(7, "MTNK", "Americans", 2, 2);
         entities.insert(unit);
+        entities
+            .status_mut_for_test(7)
+            .unwrap()
+            .lifecycle_mut_for_test()
+            .set_cell_marked_for_test(true);
         occupancy.add(
             2,
             2,
@@ -1235,7 +1281,11 @@ mod pass_cache_tests {
         assert_eq!(again, before);
 
         // Death sequence: the object stays on the grid.
-        entities.get_mut(7).unwrap().death.set_dying_for_test(true);
+        entities
+            .status_mut_for_test(7)
+            .unwrap()
+            .death_mut_for_test()
+            .set_dying_for_test(true);
         let after = cache
             .blocker_plane(
                 &mut entities,
@@ -1349,20 +1399,30 @@ Foundation=2x2
                         entity
                             .set_category_for_test(crate::map::entities::EntityCategory::Structure);
                     }
-                    entity.lifecycle.set_cell_marked_for_test(true);
                     entities.insert(entity);
+                    entities
+                        .status_mut_for_test(id)
+                        .unwrap()
+                        .lifecycle_mut_for_test()
+                        .set_cell_marked_for_test(true);
                 }
                 edit => {
-                    if let Some(entity) = entities.get_mut(id) {
+                    if let Some((entity, status)) = entities.get_mut_with_status_for_test(id) {
                         match edit {
                             3 => {
                                 entity.position.set_rx_for_test(cell.0);
                                 entity.position.set_ry_for_test(cell.1);
                             }
-                            4 => entity.death.set_dying_for_test(!entity.death.is_dying()),
-                            _ => entity
-                                .lifecycle
-                                .set_cell_marked_for_test(!entity.lifecycle.cell_marked()),
+                            4 => {
+                                let dying = status.is_dying();
+                                status.death_mut_for_test().set_dying_for_test(!dying);
+                            }
+                            _ => {
+                                let marked = status.cell_marked();
+                                status
+                                    .lifecycle_mut_for_test()
+                                    .set_cell_marked_for_test(!marked);
+                            }
                         }
                     }
                 }

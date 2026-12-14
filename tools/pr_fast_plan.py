@@ -20,15 +20,34 @@ from tools import group_tests
 # fall back to clippy + architecture guards + frozen save checks.
 MAX_DIFF_GROUPS = 2
 
+# The client crate: its guard groups always compile in the guard test run.
+CLIENT = 'vera20k'
+
 # Matches `WORKSPACE_CORE_FEATURES` in `tools/cargo_run.py` so `vera20k-core`
 # test builds keep the same dependency feature graph as the workspace build.
 CORE_BASE_FEATURES = ('dev-overlays', 'test-support')
+# Of these, the ones another split crate declares: in the workspace build the
+# crates above it enable them on it, and its focused run builds it alike.
+SPLIT_BASE_FEATURES = ('dev-overlays', 'test-support')
 
-# Client groups always compiled for architecture_guards and release_save_tests.
-CLIENT_GUARD_GROUPS = ('root', 'app')
+
+def base_features(crate: group_tests.Crate) -> tuple[str, ...]:
+    if crate.package == 'vera20k-core':
+        return CORE_BASE_FEATURES
+    return tuple(name for name in SPLIT_BASE_FEATURES if name in crate.features)
+
+# Engine crate and test group that own `release_save_tests` (compiled without `app` or `net`).
+SAVE_GUARD_PACKAGE = 'vera20k-sim-snapshot'
+SAVE_GUARD_GROUP = 'release-save-tests'
 
 SAVE_FIXTURES_PREFIX = 'tools/save_compatibility/fixtures/'
-RELEASE_SAVE_TESTS_FILTER = 'app::persistence::release_save_tests::'
+# libtest matches a filter anywhere in the full test path, so a filter that
+# misses the module path selects nothing and the step still passes.
+RELEASE_SAVE_TESTS_FILTER = 'sim::snapshot::release_save_tests::'
+SAVE_GUARD_FAST_FILTERS = (
+    f'{RELEASE_SAVE_TESTS_FILTER}every_frozen_save_has_a_load_case',
+    f'{RELEASE_SAVE_TESTS_FILTER}current_writer_has_a_frozen_player_save',
+)
 
 RUST_EXACT_PATHS = frozenset({
     'Cargo.toml',
@@ -44,12 +63,11 @@ RUST_EXACT_PATHS = frozenset({
 
 RUST_PREFIXES = (
     'src/',
-    'gui/',
+    'crates/',
     'services/',
-    'wasm-ext/',
     'android/lib_main/',
     'android/lib_mappic/',
-    'Terrain/',
+    'data/Terrain/',
     'tests/',
     SAVE_FIXTURES_PREFIX,
 )
@@ -58,6 +76,10 @@ PYTHON_TOOL_EXACT_PATHS = frozenset({
     'Cargo.toml',
     'Cargo.lock',
     'src/Cargo.toml',
+    'android/lib_main/Cargo.toml',
+    'android/lib_mappic/Cargo.toml',
+    'integrations/launcher/src-tauri/Cargo.toml',
+    'integrations/launcher/src-tauri/Cargo.lock',
     '.github/workflows/pr-fast.yml',
 })
 
@@ -74,7 +96,6 @@ WIDE_RUST_FILES = frozenset({
     'rust-toolchain.toml',
     'src/Cargo.toml',
     'src/core_lib.rs',
-    'src/core_build.rs',
     'src/lib.rs',
     'src/main.rs',
     'src/test_group_cfgs.rs',
@@ -86,25 +107,43 @@ _SKIP_BETWEEN = re.compile(r'\s*(?://[^\n]*|#\[)')
 
 
 @dataclass(frozen=True)
+class CrateRun:
+    """One focused test run of a crate other than the client."""
+    package: str
+    groups: tuple[str, ...]
+    features: str
+    filters: tuple[str, ...]
+
+    def to_dict(self) -> dict[str, object]:
+        return {'package': self.package, 'groups': list(self.groups), 'features': self.features,
+                'filters': list(self.filters)}
+
+
+@dataclass(frozen=True)
 class FastPlan:
     run_rust: bool
     run_python_tools: bool
-    core_groups: tuple[str, ...]
+    crate_runs: tuple[CrateRun, ...]
+    save_guard_package: str
+    save_guard_features: str
+    save_guard_filters: tuple[str, ...]
     client_groups: tuple[str, ...]
-    core_test_features: str
-    core_diff_filters: tuple[str, ...]
     client_guard_features: str
     client_diff_filters: tuple[str, ...]
     notes: tuple[str, ...]
+
+    def run_for(self, package: str) -> CrateRun | None:
+        return next((run for run in self.crate_runs if run.package == package), None)
 
     def to_dict(self) -> dict[str, object]:
         return {
             'run_rust': self.run_rust,
             'run_python_tools': self.run_python_tools,
-            'core_groups': list(self.core_groups),
+            'crate_test_runs': [run.to_dict() for run in self.crate_runs],
+            'save_guard_package': self.save_guard_package,
+            'save_guard_features': self.save_guard_features,
+            'save_guard_filters': list(self.save_guard_filters),
             'client_groups': list(self.client_groups),
-            'core_test_features': self.core_test_features,
-            'core_diff_filters': list(self.core_diff_filters),
             'client_guard_features': self.client_guard_features,
             'client_diff_filters': list(self.client_diff_filters),
             'notes': list(self.notes),
@@ -114,8 +153,10 @@ class FastPlan:
         return {
             'run_rust': 'true' if self.run_rust else 'false',
             'run_python_tools': 'true' if self.run_python_tools else 'false',
-            'core_test_features': self.core_test_features,
-            'core_diff_filters': ' '.join(self.core_diff_filters),
+            'crate_test_runs': json.dumps([run.to_dict() for run in self.crate_runs], separators=(',', ':')),
+            'save_guard_package': self.save_guard_package,
+            'save_guard_features': self.save_guard_features,
+            'save_guard_filters': ' '.join(self.save_guard_filters),
             'client_guard_features': self.client_guard_features,
             'client_diff_filters': ' '.join(self.client_diff_filters),
         }
@@ -133,7 +174,9 @@ def _is_rust_path(path: str) -> bool:
 
 
 def _is_python_tool_path(path: str) -> bool:
-    return path in PYTHON_TOOL_EXACT_PATHS or path.startswith(PYTHON_TOOL_PREFIXES)
+    # A crate manifest under src/ is as relevant to the tool tests as src/Cargo.toml.
+    return (path in PYTHON_TOOL_EXACT_PATHS or path.startswith(PYTHON_TOOL_PREFIXES)
+            or (path.startswith('src/') and path.endswith('/Cargo.toml')))
 
 
 def _path_attr_owners(
@@ -149,22 +192,25 @@ def _path_attr_owners(
     if not src_dir.is_dir():
         return {}
     resolved_root = root.resolve()
-    top_owner = {top: crate for crate in crates.values() for top in crate.top_modules}
-    crate_roots = {crate_root: package for package, (_, crate_root) in group_tests.CRATES.items()}
+    crate_roots = {crate.crate_root: crate.package for crate in crates.values()}
     owners: dict[str, list[tuple[str, str]]] = {}
 
+    scripts = {crate.build_script for crate in crates.values()}
     for path in sorted(src_dir.rglob('*.rs')):
         rel = path.relative_to(root)
         rel_posix = rel.as_posix()
-        top = rel.parts[1].removesuffix('.rs')
-        if rel_posix in crate_roots:
+        if rel_posix in scripts:
+            # A build script's `#[path]` includes are no modules of its crate.
+            continue
+        is_root = rel_posix in crate_roots
+        if is_root:
             crate = crates[crate_roots[rel_posix]]
             base = ''
-        elif top in top_owner:
-            crate = top_owner[top]
-            base = group_tests.module_path(rel)
         else:
-            continue
+            crate = group_tests.file_owner(rel_posix, crates)
+            if crate is None:
+                continue
+            base = group_tests.module_path(rel)
         text = path.read_text(encoding='utf-8')
         if '#[path' not in text:
             continue
@@ -183,12 +229,19 @@ def _path_attr_owners(
             mod_match = _MOD_DECL.match(text, pos)
             if not mod_match:
                 continue
-            target_path = (path.parent / target_rel).resolve()
+            if is_root:
+                enclosing = group_tests._enclosing_inline_mods_with_paths(text, match.start())
+                base_dir = group_tests._inline_base_dir(path.parent, enclosing)
+                target_path = (base_dir / target_rel).resolve()
+                mod_base = '::'.join(name for name, _ in enclosing)
+            else:
+                target_path = (path.parent / target_rel).resolve()
+                mod_base = base
             try:
                 target_posix = target_path.relative_to(resolved_root).as_posix()
             except ValueError:
                 continue
-            full_mod = f'{base}::{mod_match.group(1)}' if base else mod_match.group(1)
+            full_mod = f'{mod_base}::{mod_match.group(1)}' if mod_base else mod_match.group(1)
             group = crate.group_of(full_mod)
             if group is not None:
                 entry = (crate.package, group)
@@ -196,6 +249,50 @@ def _path_attr_owners(
                 if entry not in bucket:
                     bucket.append(entry)
     return owners
+
+
+def _followers(root: Path, crates: dict[str, group_tests.Crate]) -> list[tuple[str, str, tuple[str, ...]]]:
+    """(package, group, leaders) from `[package.metadata.test-groups-follow]`:
+    a group holding tests of another crate's code (e.g. core's `rules-in-core`,
+    or client's `app-input-a-c`) runs whenever a leader matches. A leader entry
+    is either `<package>` (any group of that crate) or `<package>:<group>` (that
+    specific group only)."""
+    found = []
+    try:
+        listed = group_tests.manifests(root)
+    except (OSError, ValueError, KeyError):
+        return found
+    for package, (_, _, data) in listed.items():
+        if package not in crates:
+            continue
+        follows = data.get('package', {}).get('metadata', {}).get('test-groups-follow', {})
+        for group, leaders in follows.items():
+            found.append((package, group, tuple(leaders)))
+    return found
+
+
+def _group_features(root: Path, crates: dict[str, group_tests.Crate]) -> dict[tuple[str, str], tuple[str, ...]]:
+    """Extra Cargo features from `[package.metadata.test-groups-features]`
+    that a focused test group requires to compile (e.g. `app-replay-video = ["video"]`)."""
+    extra: dict[tuple[str, str], tuple[str, ...]] = {}
+    try:
+        listed = group_tests.manifests(root)
+    except (OSError, ValueError, KeyError):
+        return extra
+    for package, (_, _, data) in listed.items():
+        if package not in crates:
+            continue
+        table = data.get('package', {}).get('metadata', {}).get('test-groups-features', {})
+        for group, features in table.items():
+            extra[(package, group)] = tuple(features)
+    return extra
+
+
+def _leader_matched(found: dict[str, set[str]], leader: str) -> bool:
+    if ':' in leader:
+        package, group = leader.split(':', 1)
+        return group in found.get(package, set())
+    return bool(found.get(leader))
 
 
 def _crate_and_groups(
@@ -207,16 +304,12 @@ def _crate_and_groups(
         return []
     if rel_path in path_owners:
         return path_owners[rel_path]
-    parts = Path(rel_path).parts
-    if len(parts) < 2:
+    crate = group_tests.file_owner(rel_path, crates)
+    if crate is None:
         return []
-    top = parts[1].removesuffix('.rs')
-    for crate in crates.values():
-        if top in crate.top_modules:
-            mod = group_tests.module_path(Path(rel_path))
-            group = crate.group_of(mod)
-            return [(crate.package, group)] if group is not None else []
-    return []
+    mod = group_tests.module_path(Path(rel_path))
+    group = crate.group_of(mod)
+    return [(crate.package, group)] if group is not None else []
 
 
 def _libtest_filter(prefix: str, crate: group_tests.Crate) -> str:
@@ -240,6 +333,16 @@ def _filters_for_groups(crate: group_tests.Crate, groups: tuple[str, ...]) -> tu
     return tuple(sorted({_libtest_filter(prefix, crate) for prefix, group in crate.prefixes if group in wanted}))
 
 
+def _save_guard_features(crates: dict[str, group_tests.Crate]) -> str:
+    crate = crates.get(SAVE_GUARD_PACKAGE)
+    base = base_features(crate) if crate is not None else CORE_BASE_FEATURES
+    return ','.join([
+        *base,
+        group_tests.FOCUS_FEATURE,
+        group_tests.feature(SAVE_GUARD_GROUP),
+    ])
+
+
 def plan_for_files(
     root: Path,
     changed_files: list[str] | None,
@@ -254,20 +357,19 @@ def plan_for_files(
     without narrow diff-scoped test groups.
     """
     crates = crates or group_tests.load(root)
-    base_client_features = ','.join([
-        group_tests.FOCUS_FEATURE,
-        *(group_tests.feature(g) for g in CLIENT_GUARD_GROUPS),
-    ])
+    save_guard_features = _save_guard_features(crates)
+    base_client_features = ''
 
     if run_all or changed_files is None:
         reason = 'full fast-gate run requested' if run_all else 'changed file list unavailable; defaulting to full fast gate'
         return FastPlan(
             run_rust=True,
             run_python_tools=True,
-            core_groups=(),
+            crate_runs=(),
+            save_guard_package=SAVE_GUARD_PACKAGE,
+            save_guard_features=save_guard_features,
+            save_guard_filters=SAVE_GUARD_FAST_FILTERS,
             client_groups=(),
-            core_test_features='',
-            core_diff_filters=(),
             client_guard_features=base_client_features,
             client_diff_filters=(),
             notes=(reason,),
@@ -276,7 +378,11 @@ def plan_for_files(
     paths = sorted({_normalize(p) for p in changed_files if p.strip()})
     run_rust = any(_is_rust_path(p) for p in paths)
     run_python_tools = any(_is_python_tool_path(p) for p in paths)
-    save_fixture_changed = any(p.startswith(SAVE_FIXTURES_PREFIX) for p in paths)
+    save_fixture_changed = any(
+        p.startswith(SAVE_FIXTURES_PREFIX) or p == 'src/sim/snapshot/release_save_tests.rs'
+        for p in paths
+    )
+    save_guard_filters = (RELEASE_SAVE_TESTS_FILTER,) if save_fixture_changed else SAVE_GUARD_FAST_FILTERS
     notes: list[str] = []
 
     if not run_rust:
@@ -284,84 +390,104 @@ def plan_for_files(
         return FastPlan(
             run_rust=False,
             run_python_tools=run_python_tools,
-            core_groups=(),
+            crate_runs=(),
+            save_guard_package=SAVE_GUARD_PACKAGE,
+            save_guard_features=save_guard_features,
+            save_guard_filters=save_guard_filters,
             client_groups=(),
-            core_test_features='',
-            core_diff_filters=(),
             client_guard_features=base_client_features,
             client_diff_filters=(),
             notes=tuple(notes),
         )
 
-    wide_touch = sorted(p for p in paths if p in WIDE_RUST_FILES)
+    # Every crate's manifest and library root are as wide as the fixed list.
+    wide = WIDE_RUST_FILES | {path for crate in crates.values()
+                              for path in (crate.manifest, crate.crate_root, crate.build_script) if path}
+    wide_touch = sorted(p for p in paths if p in wide)
     if wide_touch:
         notes.append(f'wide Rust config/root changed ({", ".join(wide_touch)}); skipping diff-scoped test groups')
-        extra_filters = (RELEASE_SAVE_TESTS_FILTER,) if save_fixture_changed else ()
         return FastPlan(
             run_rust=True,
             run_python_tools=run_python_tools,
-            core_groups=(),
+            crate_runs=(),
+            save_guard_package=SAVE_GUARD_PACKAGE,
+            save_guard_features=save_guard_features,
+            save_guard_filters=save_guard_filters,
             client_groups=(),
-            core_test_features='',
-            core_diff_filters=(),
             client_guard_features=base_client_features,
-            client_diff_filters=extra_filters,
+            client_diff_filters=(),
             notes=tuple(notes),
         )
 
     path_owners = _path_attr_owners(root, crates)
-    core_found: set[str] = set()
-    client_found: set[str] = set()
+    found: dict[str, set[str]] = {package: set() for package in crates}
     for rel in paths:
         for package, group in _crate_and_groups(rel, crates, path_owners):
-            if package == 'vera20k-core':
-                core_found.add(group)
-            elif package == 'vera20k':
-                client_found.add(group)
+            found[package].add(group)
+    for package, group, leaders in _followers(root, crates):
+        if any(_leader_matched(found, leader) for leader in leaders):
+            found[package].add(group)
 
-    core_groups: tuple[str, ...] = ()
-    core_test_features = ''
-    core_diff_filters: tuple[str, ...] = ()
-    if 1 <= len(core_found) <= MAX_DIFF_GROUPS:
-        core_groups = tuple(sorted(core_found))
-        core_test_features = ','.join([
-            *CORE_BASE_FEATURES,
-            group_tests.FOCUS_FEATURE,
-            *(group_tests.feature(g) for g in core_groups),
-        ])
-        core_diff_filters = _filters_for_groups(crates['vera20k-core'], core_groups)
-    elif len(core_found) > MAX_DIFF_GROUPS:
-        notes.append(
-            f'PR touches {len(core_found)} vera20k-core test groups (> {MAX_DIFF_GROUPS}); '
-            'skipping diff-scoped core tests to keep PR CI fast'
-        )
+    # `Frozen player save check` owns `SAVE_GUARD_GROUP`, so touching it expands
+    # that step to the full release-save suite rather than counting against
+    # `MAX_DIFF_GROUPS` or compiling and running the same group twice.
+    if SAVE_GUARD_GROUP in found.get(SAVE_GUARD_PACKAGE, set()):
+        save_guard_filters = (RELEASE_SAVE_TESTS_FILTER,)
+        found[SAVE_GUARD_PACKAGE].discard(SAVE_GUARD_GROUP)
 
+    group_features = _group_features(root, crates)
+    crate_runs: list[CrateRun] = []
+    for package, groups in found.items():
+        if package in (CLIENT, 'vera20k-arch-guards') or not groups:
+            continue
+        # A movement run already builds its motion subgroup. Count only
+        # independent groups against the cap, preserving all libtest filters.
+        if len(crates[package].required_groups(groups)) > MAX_DIFF_GROUPS:
+            notes.append(
+                f'PR touches {len(groups)} {package} test groups (> {MAX_DIFF_GROUPS}); '
+                f'skipping diff-scoped {package} tests to keep PR CI fast'
+            )
+            continue
+        ordered = tuple(sorted(groups))
+        features: list[str] = list(base_features(crates[package]))
+        for group in ordered:
+            for extra in group_features.get((package, group), ()):
+                if extra not in features:
+                    features.append(extra)
+        features.append(group_tests.FOCUS_FEATURE)
+        features.extend(group_tests.feature(g) for g in ordered)
+        crate_runs.append(CrateRun(
+            package,
+            ordered,
+            ','.join(features),
+            _filters_for_groups(crates[package], ordered),
+        ))
+
+    client_found = found.get(CLIENT, set())
     client_groups: tuple[str, ...] = ()
     client_guard_features = base_client_features
     client_filters: list[str] = []
     if 1 <= len(client_found) <= MAX_DIFF_GROUPS:
         client_groups = tuple(sorted(client_found))
-        combined_client = list(dict.fromkeys([*CLIENT_GUARD_GROUPS, *client_groups]))
         client_guard_features = ','.join([
             group_tests.FOCUS_FEATURE,
-            *(group_tests.feature(g) for g in combined_client),
+            *(group_tests.feature(g) for g in client_groups),
         ])
-        client_filters.extend(_filters_for_groups(crates['vera20k'], client_groups))
+        client_filters.extend(_filters_for_groups(crates[CLIENT], client_groups))
     elif len(client_found) > MAX_DIFF_GROUPS:
         notes.append(
-            f'PR touches {len(client_found)} vera20k client test groups (> {MAX_DIFF_GROUPS}); '
+            f'PR touches {len(client_found)} {CLIENT} client test groups (> {MAX_DIFF_GROUPS}); '
             'skipping diff-scoped client tests to keep PR CI fast'
         )
-    if save_fixture_changed and RELEASE_SAVE_TESTS_FILTER not in client_filters and 'app::' not in client_filters:
-        client_filters.append(RELEASE_SAVE_TESTS_FILTER)
 
     return FastPlan(
         run_rust=True,
         run_python_tools=run_python_tools,
-        core_groups=core_groups,
+        crate_runs=tuple(crate_runs),
+        save_guard_package=SAVE_GUARD_PACKAGE,
+        save_guard_features=save_guard_features,
+        save_guard_filters=save_guard_filters,
         client_groups=client_groups,
-        core_test_features=core_test_features,
-        core_diff_filters=core_diff_filters,
         client_guard_features=client_guard_features,
         client_diff_filters=tuple(sorted(set(client_filters))),
         notes=tuple(notes),

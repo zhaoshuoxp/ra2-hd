@@ -9,9 +9,9 @@ use crate::app::persistence::options_profile::{RetailOptionsLoad, RetailOptionsP
 use crate::render::cursor_atlas::{build_ra2_shell_cursor, build_software_cursor};
 
 use super::{
-    ActiveEventLoop, App, AppState, Arc, AssetManager, BTreeMap, BasicSection,
-    BitFont, GameConfig, GameScreen, GpuContext, HashMap, HouseRoster, Instant, PhysicalSize,
-    PlatformState, RandomMapGenerationRetention, Result, SidebarChromeLayoutSpec, SidebarTab,
+    ActiveEventLoop, App, AppState, Arc, AssetManager, BasicSection, BitFont, GameConfig,
+    GameScreen, GpuContext, Instant, PhysicalSize, PlatformState,
+    RandomMapGenerationRetention, Result, SidebarChromeLayoutSpec,
     StartupAudioDisposition, Window, WindowAttributes, frontend::startup_splash,
 };
 #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
@@ -204,40 +204,7 @@ fn black_window_background(window: &Window, black: bool) {
     }
 }
 
-/// What the startup error card says about the player's own files.
-#[derive(Debug, Default)]
-pub(crate) struct StartupFiles {
-    /// The config.toml this launch read, or where a new one belongs.
-    pub(crate) config_file: Option<std::path::PathBuf>,
-    /// Why the launch has no game configuration, when it has none.
-    pub(crate) problem: Option<StartupProblem>,
-}
-
-/// Which of the player's own files stopped startup, so the error card does
-/// not send them looking for game files that are fine.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum StartupProblem {
-    /// config.toml could not be read or parsed.
-    ConfigFile,
-    /// The settings folder or VERA.INI could not be prepared;
-    /// the folder, when it is known.
-    Settings(Option<std::path::PathBuf>),
-}
-
-impl StartupProblem {
-    /// Where a failed [`GameConfig::load`] stopped: the file itself, or the
-    /// settings folder it names or defaults to.
-    pub(crate) fn of_config_load(error: &anyhow::Error) -> Self {
-        if error
-            .downcast_ref::<crate::util::config::ConfigFileError>()
-            .is_some()
-        {
-            Self::ConfigFile
-        } else {
-            Self::Settings(None)
-        }
-    }
-}
+pub(crate) use crate::app::startup::{StartupFiles, StartupProblem};
 
 /// Keep the first actionable failure while still constructing the error-screen state.
 fn startup_asset_or_error<T>(result: Result<T>, error: &mut Option<String>) -> Option<T> {
@@ -255,54 +222,7 @@ fn startup_asset_or_error<T>(result: Result<T>, error: &mut Option<String>) -> O
 }
 
 /// A startup failure in the language in use, for the error card.
-///
-/// `std::io::Error`'s own message is in the host's language, which need not
-/// be the player's. This walks the `anyhow` chain and states each I/O link
-/// from the language files, as our own context strings already are.
-pub(super) fn describe_startup_error(err: &anyhow::Error) -> String {
-    use crate::assets::error::AssetError;
-
-    let mut parts: Vec<String> = Vec::new();
-    for cause in err.chain() {
-        let part = if let Some(asset) = cause.downcast_ref::<AssetError>() {
-            match asset {
-                AssetError::Io(io) => describe_io_error(io),
-                other => other.to_string(),
-            }
-        } else if let Some(io) = cause.downcast_ref::<std::io::Error>() {
-            describe_io_error(io)
-        } else {
-            cause.to_string()
-        };
-        // The same I/O failure arrives through several context layers; say it
-        // once.
-        if parts.last() != Some(&part) {
-            parts.push(part);
-        }
-    }
-    parts.join(": ")
-}
-
-/// One I/O failure in the language in use, with the numeric code kept for
-/// the log search.
-fn describe_io_error(err: &std::io::Error) -> String {
-    use std::io::ErrorKind;
-
-    let text = crate::i18n::tr(match err.kind() {
-        ErrorKind::NotFound => "VERA:IoNotFound",
-        ErrorKind::PermissionDenied => "VERA:IoPermissionDenied",
-        ErrorKind::AlreadyExists => "VERA:IoAlreadyExists",
-        ErrorKind::InvalidData => "VERA:IoInvalidData",
-        ErrorKind::InvalidInput => "VERA:IoInvalidInput",
-        ErrorKind::UnexpectedEof => "VERA:IoTruncated",
-        ErrorKind::WouldBlock => "VERA:IoInUse",
-        _ => "VERA:IoUnreadable",
-    });
-    match err.raw_os_error() {
-        Some(code) => crate::i18n::tr_fill("VERA:IoOsError", &[("text", &text), ("code", &code)]),
-        None => text,
-    }
-}
+pub(super) use crate::app::shell_main_menu::describe_startup_error;
 
 fn select_startup_options_load<LoadProfile>(
     capture_dimensions: Option<(u32, u32)>,
@@ -377,6 +297,12 @@ impl App {
         // A `-SPAWN` launch file's `[Settings] Ares=`, which this launch plays
         // instead of VERA.INI's.
         spawn_ares: Option<crate::util::ares_launch::AresSetting>,
+        // An online room's pinned edition (`[Relay] Room`), which this launch
+        // plays instead of `-ra2` or VERA.INI's `[VERA] RA2Mode=`.
+        spawn_ra2: Option<bool>,
+        // The own game folder of a launch from the app bundle or the
+        // AppImage, which set up its game folder (`app_bundle`).
+        own_game_folder: Option<std::path::PathBuf>,
     ) -> Result<InitializationStep> {
         // One parsed retail profile snapshot yields two ordered products: the
         // independent frontend size selected after the early Video read, and the later
@@ -384,8 +310,9 @@ impl App {
         // automation lane, so it uses exact defaults and its explicit
         // dimensions instead of ingesting operator argv/profile screen state.
         let mut main_menu_shell_error = None;
-        let mut personal_rules = crate::rules::personal_rules::PersonalRules::default();
         let mut startup_problem = None;
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+        let mut profile_lock = None;
         let game_config = GameConfig::load()
             .and_then(|config| match replay_retail_directory {
                 Some(directory) => config.with_retail_directory(directory.to_owned()),
@@ -393,7 +320,19 @@ impl App {
             })
             .inspect_err(|error| startup_problem = Some(StartupProblem::of_config_load(error)))
             .and_then(|config| {
-                if capture_dimensions.is_none() {
+                // A missing installation must not consume the one-time import.
+                // Keep the installer's ImportSettings flag until the files exist.
+                if capture_dimensions.is_none()
+                    && crate::assets::asset_manager::holds_master_archives(&config.paths.ra2_dir)
+                {
+                    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+                    {
+                        profile_lock = crate::app::frontend::desktop_options::hold_game_profile(
+                            config.paths.settings_dir(),
+                        )
+                        .inspect_err(|error| log::warn!("Could not reserve the settings profile: {error}"))
+                        .ok();
+                    }
                     let imported =
                         crate::app::persistence::profile_file::import_legacy(&config.paths);
                     if let Err(error) = imported {
@@ -424,15 +363,30 @@ impl App {
                 && let Err(error) =
                     crate::assets::ice_pack::install_editor_files(config.paths.settings_dir())
             {
-                log::warn!("Could not copy the installed terrain files for the map editor: {error}");
+                log::warn!(
+                    "Could not copy the installed terrain files for the map editor: {error}"
+                );
             }
             crate::map::source::set_downloaded_maps_dir(maps_dir);
+            // Bot modules (RFC 0001 6j); the folder need not exist.
+            crate::bot_files::set_bots_dir(Some(config.paths.bots_dir()));
         }
         let startup_files = StartupFiles {
-            config_file: GameConfig::path(),
+            config_file: game_config
+                .as_ref()
+                .map(|config| crate::util::config::profile_path(config.paths.settings_dir()))
+                .or_else(GameConfig::path),
             problem: startup_problem,
+            // Also a copy there that does not load, as one still being made.
+            own_game_folder: own_game_folder.filter(|own| {
+                game_config.as_ref().is_some_and(|config| {
+                    let ra2_dir = &config.paths.ra2_dir;
+                    ra2_dir.starts_with(own)
+                        || !crate::assets::asset_manager::holds_master_archives(ra2_dir)
+                })
+            }),
         };
-        let options_load = select_startup_options_load(
+        let mut options_load = select_startup_options_load(
             capture_dimensions,
             &startup_options,
             game_config
@@ -440,26 +394,50 @@ impl App {
                 .map(|config| config.paths.settings_dir()),
             RetailOptionsLoad::from_settings,
         );
+        if capture_dimensions.is_none()
+            && options_load.apply_lock_cursor_override()
+            && let Some(config) = game_config.as_ref()
+            && let Err(error) = options_load
+                .retained_profile
+                .commit_settings(config.paths.settings_dir())
+        {
+            log::warn!("Failed to persist LockCursorInMatch override to VERA.INI: {error}");
+        }
         let profile_screen = crate::app::persistence::options_profile::player_launch_window_size(
             options_load.startup_shell_screen,
         );
         let options_profile = options_load.retained_profile;
-        // RA2 mode holds for the whole launch, as the mod does: the `-ra2`
-        // switch or the saved edition, before any archive or CSF opens.
+        // RA2 mode holds for the whole launch, as the mod does: an online room's
+        // pinned edition overrides `-ra2` and VERA.INI's saved edition; outside
+        // a room, the `-ra2` switch or saved edition applies before any archive
+        // or CSF opens.
         if let Some(config) = game_config.as_mut() {
-            config.use_ra2_mode(
-                options_profile.ra2_mode()
-                    && !cfg!(all(target_arch = "wasm32", target_os = "unknown")),
-            );
+            if let Some(ra2) = spawn_ra2 {
+                config.force_ra2_mode(
+                    ra2 && !cfg!(all(target_arch = "wasm32", target_os = "unknown")),
+                );
+            } else {
+                config.use_ra2_mode(
+                    options_profile.ra2_mode()
+                        && !cfg!(all(target_arch = "wasm32", target_os = "unknown")),
+                );
+            }
         }
         if crate::util::ra2_launch::enabled() {
             log::info!("RA2 mode for this start");
         }
-        personal_rules.set_terrain_deformation(options_profile.terrain_deformation());
-        personal_rules.set_superweapon_limit(i32::from(options_profile.superweapon_limit()));
-        personal_rules.set_building_production_queue(options_profile.building_production_queue());
-        personal_rules.set_original_ai(options_profile.original_ai());
-        personal_rules.set_wasm_budget(options_profile.wasm_budget());
+        // The launcher's sign-in ticket, if any, is exchanged now in
+        // the background (it lives a minute), for this start's edition.
+        // Captures, `-SPAWN`, and `-REPLAY` runs never consume a launcher ticket.
+        let launcher_sign_in = if capture_dimensions.is_none()
+            && !external_launch
+            && replay_retail_directory.is_none()
+        {
+            crate::app::shell_wol::LauncherSignIn::start()
+        } else {
+            crate::app::shell_wol::LauncherSignIn::default()
+        };
+        let personal_rules = options_profile.personal_rules();
         // The Ares setting holds for the whole launch, as the mod does.
         let ares_setting = spawn_ares.unwrap_or(options_profile.ares());
         if ares_setting != crate::util::ares_launch::AresSetting::Auto {
@@ -503,8 +481,7 @@ impl App {
         // still opens on the texts until the hotkey asks for keys.
         crate::i18n::set_show_string_keys(options_profile.show_string_keys());
         // After the language is known: a mod that cannot be used is refused
-        // in it. A sealed capture takes no mod from config.toml, as it takes
-        // no VERA.INI.
+        // in it. A sealed capture uses only its explicit mod choice.
         let mut mods = game_config
             .as_ref()
             .map(|config| {
@@ -535,7 +512,7 @@ impl App {
         crate::render::hd_art::refresh_pack_available();
         // RA2 HD fork: note the HD art switch (`render::hd_art::switch_on`)
         // for a match loaded before any menu draws (a spawn, a capture).
-        let _ = crate::app::state::hd_art_on(&options_profile);
+        let _ = crate::app::presentation::sidebar_surface::hd_art_on(&options_profile);
         let (window_width, window_height, window_visible) =
             startup_window_projection(profile_screen, capture_dimensions);
         let window_visible = window_visible && !hidden_spawn_window;
@@ -606,10 +583,11 @@ impl App {
             .with_fullscreen(fullscreen)
             .with_visible(window_visible && !show_when_placed)
             .with_active(window_visible);
-        // A player window shrinks no further than gamemd's smallest mode,
-        // 640x480, the view every zoom step keeps.
+        // A player window shrinks no further than VERA's smallest offered
+        // window size, 800x600. Internal retail 640x480 art remains available
+        // to the startup shell and sealed capture paths.
         if !capture {
-            window_attrs = window_attrs.with_min_inner_size(winit::dpi::LogicalSize::new(640, 480));
+            window_attrs = window_attrs.with_min_inner_size(winit::dpi::LogicalSize::new(800, 600));
         }
         // The Wayland app ID and X11 class, which the AppImage's desktop entry
         // names (StartupWMClass), so docks show its icon for the window.
@@ -794,11 +772,14 @@ impl App {
                 gpu,
                 platform_window,
                 game_config,
+                #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+                profile_lock,
                 main_menu_shell_error,
                 startup_files,
                 personal_rules,
                 mods,
                 options_profile,
+                launcher_sign_in,
                 startup_options,
                 startup_audio,
                 capture_dimensions,
@@ -826,18 +807,21 @@ impl App {
         gpu: GpuContext,
         window: super::state::PlatformWindow,
         game_config: Option<GameConfig>,
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+        profile_lock: Option<std::fs::File>,
         mut main_menu_shell_error: Option<String>,
         startup_files: StartupFiles,
         personal_rules: crate::rules::personal_rules::PersonalRules,
         mods: crate::app::mods::Mods,
         options_profile: RetailOptionsProfile,
+        launcher_sign_in: crate::app::shell_wol::LauncherSignIn,
         startup_options: RetailStartupOptions,
         startup_audio: StartupAudioDisposition,
         capture_dimensions: Option<(u32, u32)>,
         launch_window_size: ScreenSize,
         external_launch: bool,
         quickplay_allowed: bool,
-        resources: crate::util::mod_definition::ResourceConfig,
+        resources: crate::assets::mod_definition::ResourceConfig,
         ares_setting: crate::util::ares_launch::AresSetting,
         kratos_setting: crate::util::kratos_launch::KratosSetting,
         npatch_setting: crate::util::npatch_launch::NpatchSetting,
@@ -869,7 +853,7 @@ impl App {
                     &resources.archives,
                 )
                 .and_then(|assets| assets.with_resource_config(&resources))
-                    .with_context(|| crate::i18n::tr("VERA:CannotLoadArchives")),
+                .with_context(|| crate::i18n::tr("VERA:CannotLoadArchives")),
                 &mut main_menu_shell_error,
             )
         });
@@ -909,12 +893,12 @@ impl App {
         let startup_fnt = startup_asset_manager
             .as_ref()
             .and_then(crate::render::shell_ui_style_assets::load_game_font);
-        let bit_font = match startup_fnt.as_ref() {
+        let mut bit_font = match startup_fnt.as_ref() {
             Some(fnt) => BitFont::from_fnt(gpu.device(), gpu.queue(), &batch_renderer, fnt),
             None => BitFont::without_fnt(gpu.device(), gpu.queue(), &batch_renderer),
         };
         let outcome_banner_art = startup_asset_manager.as_ref().and_then(|assets| {
-            crate::app::presentation::outcome_banner::OutcomeBannerArt::build(
+            crate::app::outcome_banner_art::OutcomeBannerArt::build(
                 &gpu,
                 &batch_renderer,
                 assets,
@@ -924,11 +908,18 @@ impl App {
         // returned success (`0x0052C5A1..A3`), and VERA plays nothing for a
         // sealed capture or a client-selected launch. A client-selected game
         // enters scenario loading directly, with no splash either.
-        let process_movies =
-            !external_launch && capture_dimensions.is_none() && main_menu_shell_error.is_none();
+        // `RA2_QUICKPLAY` starts its match as the load ends, so it plays no
+        // movie either: an unfinished logo would stay behind and take every
+        // click or touch on the score page as its skip.
+        let quickplay = quickplay_allowed && std::env::var_os("RA2_QUICKPLAY").is_some();
+        let process_movies = !external_launch
+            && !quickplay
+            && capture_dimensions.is_none()
+            && main_menu_shell_error.is_none();
         // `[VERA] SkipIntro=` starts straight at the main menu: no logo, no
         // splash and no first-run intro, which stays due for a later start.
         // The load then runs behind the black frame presented below.
+        bit_font.set_noto(options_profile.font().uses_noto());
         // RA2 HD fork: the RA2HD app's edition picker skips them too; the
         // game copy it starts plays them (`util::ra2hd_app`).
         let play_startup =
@@ -1004,7 +995,7 @@ impl App {
                 startup_audio.load_audio_indices,
             )
             .with_resources(resources)
-            .with_mod_name(mods.active.as_ref().map(|active| active.folder.clone()))
+            .with_mod_name(mods.active().map(|active| active.folder.clone()))
             .with_personal_rules(personal_rules)
             .with_ares_setting(ares_setting)
             .with_kratos_setting(kratos_setting)
@@ -1110,10 +1101,11 @@ impl App {
                 // shifts the slider extents like gamemd does (it reads them from Rules at
                 // dialog-build time); without assets we keep the stock-default ranges.
                 if let Some(rules_projection) = startup_rules_projection.as_ref() {
-                    skirmish_shell_state.trackbar_bounds =
-                crate::ui::skirmish_shell::SkirmishTrackbarBounds::from_multiplayer_dialog_settings(
-                    rules_projection,
-                );
+                    skirmish_shell_state.set_trackbar_bounds(
+                        crate::ui::skirmish_shell::SkirmishTrackbarBounds::from_multiplayer_dialog_settings(
+                            rules_projection,
+                        ),
+                    );
                     // Seed the per-match option values (Money/UnitCount/TechLevel/
                     // GameSpeed and the checkbox toggles) from the merged rules
                     // [MultiplayerDialogSettings], so a mod that changes a default opens
@@ -1152,8 +1144,9 @@ impl App {
                     .as_ref()
                     .and_then(|config| config.profile.player_name())
                 {
-                    skirmish_shell_state.player_name =
-                        crate::ui::skirmish_shell::player_name_from_profile(profile_name);
+                    skirmish_shell_state.set_player_name(
+                        crate::ui::skirmish_shell::player_name_from_profile(profile_name),
+                    );
                 }
                 crate::ui::skirmish_shell::repair_teams_for_selected_mode(
                     &mut skirmish_shell_state,
@@ -1197,7 +1190,7 @@ impl App {
                 let mut startup_tooltips = crate::ui::tooltips::TooltipService::new();
                 let mut startup_target_lines =
                     crate::app::presentation::target_lines::TargetLineState::default();
-                crate::app::persistence::options::apply_presentation_option_gates(
+                crate::app::presentation::target_lines::apply_presentation_option_gates(
                     &mut startup_target_lines,
                     &mut startup_tooltips,
                     &startup_in_game_options,
@@ -1221,9 +1214,9 @@ impl App {
                 // Player-supplied in-match music: read once at startup from
                 // <settings>/musics/music.ini. Any absence or error keeps the
                 // retail playlist; this is a VERA-only, data-gated extension.
-                let custom_music = game_config
-                    .as_ref()
-                    .and_then(|config| crate::audio::custom_music::load(&config.paths.musics_dir()));
+                let custom_music = game_config.as_ref().and_then(|config| {
+                    crate::audio::custom_music::load(&config.paths.musics_dir())
+                });
                 let mut startup_theme = crate::audio::theme::ThemeRuntime::default();
                 startup_theme.set_custom_music(custom_music);
                 let mut startup_audio_runtime = crate::app::audio_runtime::AppAudioRuntime::new(
@@ -1241,11 +1234,10 @@ impl App {
                     process_assets.return_from_loading(assets);
                 }
                 // Phobos `[Phobos]` client switches (RA2MD.INI, imported into
-                // VERA.INI). The `phobos` build is the capability; the profile keys are
-                // the user's switches. Sealed capture keeps the source defaults, like
-                // the retail options snapshot, so operator profile state cannot change
-                // captured output.
-                #[cfg(feature = "phobos")]
+                // VERA.INI). Every build compiles the capability; the profile
+                // keys are the user's switches. Sealed capture keeps the source
+                // defaults, like the retail options snapshot, so operator
+                // profile state cannot change captured output.
                 let phobos_client = match game_config.as_ref() {
                     Some(config) if capture_dimensions.is_none() => {
                         crate::app::persistence::phobos_settings::read(config.paths.settings_dir())
@@ -1266,6 +1258,8 @@ impl App {
                         crate::app::persistence::intro_play::consume(config.paths.settings_dir())
                     });
                 let config = crate::app::config::Config::new(game_config);
+                #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+                let config = config.with_profile_lock(profile_lock);
                 // RA2 HD fork, phase 2 (Q3): the startup edition page.
                 let ra2hd_edition_page = crate::app::ra2hd_edition_page::EditionPage::at_startup(
                     capture_dimensions.is_some(),
@@ -1277,6 +1271,8 @@ impl App {
                         config.pauses_on_focus_loss(),
                         capture_dimensions.map(|(w, h)| PhysicalSize::new(w, h)),
                         launch_window_size,
+                        env!("CARGO_PKG_VERSION"),
+                        crate::app::network_build_version(),
                     ),
                     config,
                     match_state: crate::app::match_runtime::state::MatchState {
@@ -1284,167 +1280,38 @@ impl App {
                         session: Default::default(),
                         network_wait: Default::default(),
                         network_failure: None,
-                        frame_stopped: false,
                         live_network: None,
                         lan_service: None,
                         startup: Default::default(),
                         sim_runtime: crate::app::match_runtime::sim_host::SimHost::new(
-                            high_terrain_lift,
+                            vera20k_core::sim_drivers(),
                         ),
                         input: crate::app::input::state::MatchInputState::new(hotkey_bindings),
+                        messages: Default::default(),
                         match_presentation:
-                            crate::app::presentation::state::MatchPresentationState {
-                                sinking_waterlines: Default::default(),
-                                voxel_images: Default::default(),
-                                zshape_skips: Default::default(),
-                                building_zshape: None,
-                                power_bar_anim: crate::ui::sidebar::PowerBarAnimState::new(),
-                                sidebar_gadget_state:
-                                    crate::ui::sidebar::gadget_flash::SidebarGadgetState::new(),
-                                in_game_chrome: Default::default(),
-                                sidebar_projection: Default::default(),
-                                active_sidebar_tab: SidebarTab::default_active_tab(),
-                                sidebar_layout_spec,
-                                match_layouts: crate::ui::match_layout::MatchLayoutFile::none(),
-                                mod_layout_ini: None,
-                                player_layout_text: Vec::new(),
-                                layout_edit: None,
-                                added_parts: Default::default(),
-                                stock_parts: Default::default(),
-                                added_part_huds: Default::default(),
-                                chrome_paint: Default::default(),
-                                sidebar_huds: Default::default(),
-                                minimap_hud: Default::default(),
-                                added_grid_scroll: Vec::new(),
-                                tooltips: startup_tooltips,
-                                tooltip_epoch: Instant::now(),
-                                // The Constructor `0x005D39D0` (from Session's static
-                                // constructor `0x00697256`) leaves an empty list that
-                                // nothing posts to before Read_Scenario's Init.
-                                message_list: crate::ui::messages::MessageList::scenario(),
-                                chat: Default::default(),
-                                beacons: Default::default(),
-                                in_game_menu: crate::ui::pause_menu::InGameMenuState::default(),
-                                modal_latch: true,
-                                pause_menu_has_saves: false,
-                                dialog_ui: Default::default(),
-                                connection_ui: Default::default(),
-                                pause_menu_template: Default::default(),
-                                internet_pause: Default::default(),
-                                options_page: None,
-                                options_page_category: None,
-                                abort_secondary: Default::default(),
-                                sound_dialog: None,
-                                diplomacy_page: Default::default(),
-                                restate_text: String::new(),
-                                saved_game_browser: None,
-                                in_game_options: startup_in_game_options,
-                                combat_lights: Default::default(),
-                                screen_shake: Default::default(),
-                                line_trails: Default::default(),
-                                lasers: Default::default(),
-                                flying_credits: Default::default(),
-                                talk_bubble: Default::default(),
-                                electric_bolts: Default::default(),
-                                radiation_beams: Default::default(),
-                                tactical_composite: Default::default(),
-                                unit_motion: Default::default(),
-                                airstrike_shades: Default::default(),
-                                placement_range_pulse: Default::default(),
-                                superweapon_range_pulse: Default::default(),
-                                detail: Default::default(),
-                                ares_fps_counter: false,
-                                pixel_fx: Default::default(),
-                                hidden_super_anims: Default::default(),
-                                super_timer_blinks: Default::default(),
-                                super_timer_next_flip_ms: None,
-                                super_timer_dock: Default::default(),
-                                touch_hud_rects: Default::default(),
-                                super_timer_frame: Default::default(),
-                                super_timer_hud: crate::app::presentation::text_hud::TextHud::named(
-                                    "Timers",
-                                ),
-                                message_hud: crate::app::presentation::text_hud::TextHud::named(
-                                    "Messages",
-                                ),
-                                tooltip_hud: Default::default(),
-                                layout_edit_hud: Default::default(),
-                                outcome_banner_huds: Default::default(),
-                                minimap: None,
-                                radar_anim: None,
-                                radar_movies: Default::default(),
-                                commander_feedback: Default::default(),
-                                chrono_screen: Default::default(),
-                                scenario_pause: Default::default(),
-                                narrative_sync: Default::default(),
-                                radar_animation_source: None,
-                                radar_content_insets: None,
-                                has_radar: false,
-                                loaded_radar_housing: None,
-                                selection_overlay: None,
-                                #[cfg(feature = "phobos")]
-                                digital_display_enabled: phobos_client.digital_display_enabled,
-                                #[cfg(feature = "phobos")]
-                                show_placement_preview: phobos_client.show_placement_preview,
-                                #[cfg(feature = "phobos")]
-                                show_flash_on_selecting: phobos_client.show_flash_on_selecting,
-                                #[cfg(feature = "phobos")]
-                                center_pause_menu_background: false,
-                                #[cfg(feature = "phobos")]
-                                show_power_plant_enhancer_range: phobos_client
-                                    .show_power_plant_enhancer_range,
-                                #[cfg(feature = "phobos")]
-                                placement_preview_art: Default::default(),
-                                #[cfg(feature = "phobos")]
-                                sw_sidebar: crate::app::presentation::sw_sidebar::SwSidebarState {
-                                    required_significance: phobos_client
+                            crate::app::presentation::state::MatchPresentationState::new(
+                                crate::app::presentation::state::MatchPresentationInit {
+                                    high_terrain_lift,
+                                    sidebar_layout_spec,
+                                    tooltips: startup_tooltips,
+                                    in_game_options: startup_in_game_options,
+                                    target_lines: startup_target_lines,
+                                    digital_display_enabled: phobos_client.digital_display_enabled,
+                                    show_placement_preview: phobos_client.show_placement_preview,
+                                    #[cfg(feature = "phobos")]
+                                    show_flash_on_selecting: phobos_client.show_flash_on_selecting,
+                                    show_power_plant_enhancer_range: phobos_client
+                                        .show_power_plant_enhancer_range,
+                                    show_weeds_counter: phobos_client.show_weeds_counter,
+                                    type_select_use_ifv_mode: phobos_client
+                                        .type_select_use_ifv_mode,
+                                    superweapon_sidebar_required_significance: phobos_client
                                         .superweapon_sidebar_required_significance,
-                                    ..Default::default()
+                                    software_cursor,
+                                    ra2_shell_cursor,
                                 },
-                                #[cfg(feature = "phobos")]
-                                sw_sidebar_art: None,
-                                beacon_art: None,
-                                shroud_buffer: None,
-                                theater_name: "TEMPERATE".to_string(),
-                                theater_ext: "tem".to_string(),
-                                target_lines: startup_target_lines,
-                                cached_cell_body_instances: Vec::new(),
-                                cached_terrain_instances: Vec::new(),
-                                terrain_grid: None,
-                                overlays: Default::default(),
-                                terrain_objects: Vec::new(),
-                                overlay_names: BTreeMap::new(),
-                                overlay_radar_colors: HashMap::new(),
-                                house_color_map: HashMap::new(),
-                                house_roster: HouseRoster::default(),
-                                relation_colors: false,
-                                team_colors: false,
-                                team_by_owner: None,
-                                superweapon_building_timers: false,
-                                convenience_help: false,
-                                relation_color_map: None,
-                                relation_color_generation: 0,
-                                lighting: Default::default(),
-                                tile_atlas: None,
-                                unit_atlas: None,
-                                palette_set: None,
-                                surface_palette: Default::default(),
-                                sprite_atlas: None,
-                                atlas_growth: Default::default(),
-                                atlas_check: Default::default(),
-                                atlas_refresh_owed: false,
-                                overlay_atlas: None,
-                                bridge_atlas: None,
-                                sidebar_cameo_atlas: None,
-                                sidebar_chrome: None,
-                                outcome_banner_side_art: None,
-                                ares_status_texts: None,
-                                status_texts: Default::default(),
-                                end_game_banner: None,
-                                outcome_banner_presentation: Default::default(),
-                                software_cursor,
-                                ra2_shell_cursor,
-                            },
+                            ),
+                        menus: Default::default(),
                         match_audio: Default::default(),
                         match_diagnostics: Default::default(),
                         network_quality: Default::default(),
@@ -1456,91 +1323,58 @@ impl App {
                         report_history: Default::default(),
                         #[cfg(feature = "telemetry-dashboard")]
                         telemetry_tick_rate: Default::default(),
-                        map_basic: BasicSection::default(),
-                        map_ranking: crate::map::ranking::RankingSection::default(),
-                        loaded_map_source: None,
-                        loaded_map_hash: None,
+                        map_meta: Default::default(),
+                        control: crate::app::match_runtime::state::MatchControlState::new(
+                            input_delay_ticks,
+                        ),
                         scenario_outcome: None,
                         scenario_exit: None,
-                        scenario_restart_requested: false,
                         scenario_elapsed_clock:
                             crate::app::match_runtime::frame_pacer::ScenarioElapsedClock::new(),
-                        configured_input_delay_ticks: input_delay_ticks,
-                        sandbox_full_visibility: false,
-                        debug_pause: false,
                         ui_modules: None,
+                        cheat_panel: crate::app::cheat_panel::CheatPanelState::new(),
                     },
 
                     frontend: crate::app::frontend::state::FrontendState {
-                        screen: GameScreen::default(),
-                        random_map_generation: None,
-                        random_map_retention: RandomMapGenerationRetention::default(),
-                        preview_zoom: None,
+                        chrome: crate::app::frontend::shell_chrome::ShellChromeOwner::new(
+                            GameScreen::default(),
+                            Default::default(),
+                        ),
+                        main_menu: {
+                            let mut main_menu =
+                                crate::app::frontend::frontend_owners::MainMenuOwner::new(
+                                    main_menu_shell_error,
+                                );
+                            // RA2 HD fork, phase 2 (Q3): the startup edition
+                            // page, over the main menu until a pick.
+                            main_menu.set_ra2hd_edition_page(ra2hd_edition_page);
+                            main_menu
+                        },
+                        campaign_shell: Default::default(),
+                        scores: Default::default(),
+                        skirmish_aux: Default::default(),
                         login_info: Default::default(),
                         mods,
                         #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
                         updater: Default::default(),
                         skirmish_shell_state,
-                        choose_map_last_mode_row: None,
                         multiplayer_shell_runtime,
-                        main_menu_shell_state:
-                            crate::ui::main_menu_shell::MainMenuShellState::default(),
-                        single_player_shell_state:
-                            crate::ui::single_player_shell::SinglePlayerShellState::default(),
-
-                        main_menu_movie: None,
-                        // RA2 HD fork, phase 2.
-                        hd_menu_scene: Default::default(),
-                        ra2hd_edition_page,
-                        main_menu_movie_identity: None,
-                        main_menu_movie_clock: Default::default(),
-                        main_menu_shell_error,
-
-                        shell_first_paint_slide: None,
-                        shell_slide_active_shell: None,
-                        shell_monitor: Default::default(),
-                        shell_page_title:
-                            crate::ui::shell::static_reveal::PresentedKind1Static::new(
-                                crate::ui::shell::static_reveal::HEADING_KIND1,
-                            ),
-                        shell_status_line:
-                            crate::ui::shell::static_reveal::PresentedKind1Static::new(
-                                crate::ui::shell::static_reveal::STATUS_LINE_KIND1,
-                            ),
-                        panel_statics: Default::default(),
                         shell_exit: None,
                         quit_cascade: None,
-                        shell_message_box: None,
-                        options_dialog: None,
-                        options_reopen_at: None,
-                        keyboard_dialog: None,
-                        campaign: None,
-                        campaign_art: None,
                         wol: None,
                         online_cleanup: Default::default(),
+                        launcher_sign_in,
                         wol_account: Default::default(),
-                        wol_test_credentials: Vec::new(),
-                        wol_capture_provider: None,
+                        wol_test: Default::default(),
                         lan: None,
-                        multiplayer_setup: None,
-                        room_limits: Default::default(),
-                        wol_room_name: None,
-                        wol_room_unranked: false,
-                        wol_room_watching: Default::default(),
+                        multiplayer_setup: Default::default(),
+                        room_prefs: Default::default(),
                         network_setup_protocol: None,
-                        wol_art: Vec::new(),
+                        wol_art: Default::default(),
                         wol_buddies: Default::default(),
-                        wol_test_buddies: crate::app::shell_wol::test_service_buddies(),
-                        wol_test_guest: Default::default(),
                         wol_lobby_globals: Default::default(),
                         wol_preferences: Default::default(),
-                        score_page: None,
                         replays: Default::default(),
-                        campaign_score_page: None,
-                        coop_score_page: None,
-                        score_art: None,
-                        campaign_score_art: None,
-                        shell_route: Default::default(),
                     },
                     renderer: crate::app::renderer_state::RendererState::assemble(
                         gpu,
@@ -1613,13 +1447,13 @@ impl App {
                 // `Init_Game` plays the logo through Play_Movie (`0x0052C5E2`),
                 // then presents the splash (`0x0052C5F3`); the frame loop
                 // starts the first-run intro once the splash hold ends.
-                if process_movies && state.frontend.screen == GameScreen::MainMenu {
+                if process_movies && *state.frontend.chrome.screen() == GameScreen::MainMenu {
                     state.startup.queue_intro(play_intro);
                     if play_startup {
                         Self::start_fullscreen_movie(
                             &mut state,
                             crate::app::frontend::fullscreen_movie::STARTUP_LOGO_MOVIE,
-                            crate::app::shell_movies_credits::MovieReturn::StartupLogo,
+                            crate::app::shell_driver::MovieReturn::StartupLogo,
                         );
                     }
                 }
@@ -1648,10 +1482,10 @@ impl App {
                     crate::app::loading::pump::begin_loading(&mut state, request);
                 }
 
-                crate::app::mods::finish_start(
-                    &mut state.frontend,
-                    &state.process_assets,
-                    external_launch,
+                state.frontend.mods.finish_start(
+                    state.frontend.main_menu.shell_error().is_some(),
+                    state.process_assets.has_native_rules(),
+                    external_launch || *state.frontend.chrome.screen() != GameScreen::MainMenu,
                 );
                 Ok(InitializationStep::Ready(Box::new(state), Vec::new()))
             })
@@ -1664,18 +1498,81 @@ impl App {
 /// The mode is the roster's Battle row, as the skirmish shell would select it;
 /// without one the shortcut does not launch. Map pictures load their map with
 /// it too (`map_picture::session`).
+///
+/// `RA2_QUICKPLAY_AI_COUNT=N` turns the shortcut into an AI-only match: N
+/// computer houses build and fight (at least 2, since a seated observer enters
+/// `MPlayer_Defeated` on frame 1), while the single local slot is a
+/// non-playing observer (no base, no starting forces). The fixture path
+/// (count 0) keeps its no-bases, no-forces semantics unchanged.
 pub(crate) fn quickplay_launch_session(
     selected_map: String,
     modes: &[crate::skirmish_modes::SkirmishGameMode],
 ) -> Option<crate::skirmish_launch::SkirmishLaunchSession> {
+    let ai_count = std::env::var("RA2_QUICKPLAY_AI_COUNT")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(0)
+        .min(crate::skirmish_launch::SKIRMISH_AI_SLOT_COUNT);
+    let difficulty = match std::env::var("RA2_QUICKPLAY_AI_DIFFICULTY").as_deref() {
+        Ok("easy") => crate::skirmish_launch::AiDifficulty::Easy,
+        Ok("normal") => crate::skirmish_launch::AiDifficulty::Normal,
+        Ok("vera") => crate::skirmish_launch::AiDifficulty::Vera,
+        _ => crate::skirmish_launch::AiDifficulty::Hard,
+    };
+    quickplay_launch_session_with_ai(selected_map, modes, ai_count, difficulty)
+}
+
+fn quickplay_launch_session_with_ai(
+    selected_map: String,
+    modes: &[crate::skirmish_modes::SkirmishGameMode],
+    ai_count: usize,
+    difficulty: crate::skirmish_launch::AiDifficulty,
+) -> Option<crate::skirmish_launch::SkirmishLaunchSession> {
     use crate::skirmish_launch::{
-        BATTLE_MODE_ID, LaunchCountry, LaunchStartPosition, LaunchTeam, SkirmishLaunchMode,
-        SkirmishLaunchOptions, SkirmishLaunchSession, SkirmishLocalSlot,
+        AiDifficulty, BATTLE_MODE_ID, LaunchCountry, LaunchStartPosition, LaunchTeam,
+        SkirmishLaunchMode, SkirmishLaunchOptions, SkirmishLaunchSession, SkirmishLocalSlot,
     };
     let Some(battle) = crate::skirmish_modes::mode_by_id(modes, BATTLE_MODE_ID) else {
         log::warn!("RA2_QUICKPLAY needs the MPModesMD.ini Battle row; not launching");
         return None;
     };
+    let ai_count = ai_count.min(crate::skirmish_launch::SKIRMISH_AI_SLOT_COUNT);
+    if ai_count > 0 {
+        let ai_count = if ai_count == 1 {
+            log::warn!(
+                "RA2_QUICKPLAY_AI_COUNT=1 leaves only one AI contender for an observer match; using 2"
+            );
+            2
+        } else {
+            ai_count
+        };
+        let countries = [
+            LaunchCountry::Russia,
+            LaunchCountry::Yuri,
+            LaunchCountry::Iraq,
+            LaunchCountry::Korea,
+            LaunchCountry::France,
+            LaunchCountry::Cuba,
+            LaunchCountry::GreatBritain,
+        ];
+        let roster: Vec<(LaunchCountry, AiDifficulty)> = (0..ai_count)
+            .map(|index| (countries[index % countries.len()], difficulty))
+            .collect();
+        // `battle_session` already fills the AI slots and the default options
+        // (bases on, starting units), which the fixture path turns off.
+        let mut session = crate::headless_scenario::battle_session(&selected_map, &roster);
+        session.mode = SkirmishLaunchMode::from_game_mode(battle);
+        // No human takes part: the one local slot is a non-playing observer.
+        // The scenario bootstrap skips observers when handing out bases and
+        // starting forces, so only the computer houses fight. The slot must
+        // stay because `local_player()` is indexed by most of the app.
+        session.humans[0].name = "Observer".to_string();
+        session.humans[0].role = crate::skirmish_launch::LaunchHumanRole::from_observer(true);
+        log::info!(
+            "RA2_QUICKPLAY: {ai_count} {difficulty:?} AI opponents on {selected_map}, local slot is an observer"
+        );
+        return Some(session);
+    }
     Some(SkirmishLaunchSession::from_rows(
         SkirmishLaunchMode::from_game_mode(battle),
         Some(selected_map),
@@ -1800,6 +1697,26 @@ mod tests {
                 .ai_slots()
                 .iter()
                 .all(|slot| !slot.valid)
+        );
+    }
+
+    #[test]
+    fn quickplay_observer_clamps_single_ai_to_two_contenders() {
+        let session = quickplay_launch_session_with_ai(
+            "observer.mmx".into(),
+            &crate::skirmish_modes::stock_skirmish_modes(),
+            1,
+            crate::skirmish_launch::AiDifficulty::Hard,
+        )
+        .unwrap();
+        assert_eq!(
+            session.humans[0].role,
+            crate::skirmish_launch::LaunchHumanRole::Observer
+        );
+        assert_eq!(
+            session.opponents.len(),
+            2,
+            "AI-only observer quickplay needs at least two AI contenders"
         );
     }
 
@@ -2089,17 +2006,33 @@ mod tests {
     }
 }
 
+/// Leave this run's dashboard URL where the machine's user can find it again.
+/// Loopback-only, and the credential is regenerated on every launch.
+#[cfg(feature = "telemetry-dashboard")]
+fn write_dashboard_url(url: &str) -> std::io::Result<()> {
+    let directory = std::path::Path::new("logs");
+    std::fs::create_dir_all(directory)?;
+    std::fs::write(directory.join("dashboard-url.txt"), format!("{url}\n"))
+}
+
 /// The credential is printed only to the local terminal, outside captured logs.
 #[cfg(feature = "telemetry-dashboard")]
 fn attach_dashboard(diag: &mut crate::app::diagnostics::state::DiagnosticsState) {
-    diag.telemetry_server = match crate::app::telemetry_server::start_from_env() {
+    let server = match crate::app::telemetry_server::start_from_env() {
         Some(Ok(server)) => {
             crate::util::logging::enable_telemetry_capture();
             #[cfg(feature = "debug-tools")]
             let description = "Telemetry dashboard (offline debug tools enabled)";
             #[cfg(not(feature = "debug-tools"))]
             let description = "Read-only telemetry dashboard";
-            eprintln!("{description}: {}", server.bootstrap_url());
+            let url = server.bootstrap_url();
+            eprintln!("{description}: {url}");
+            // A double-clicked launch, or a console that scrolled away, leaves
+            // no terminal to read the credential from. Keep the same URL in the
+            // log directory; it is loopback-only and regenerated every run.
+            if let Err(error) = write_dashboard_url(&url) {
+                log::warn!("Dashboard URL file unavailable: {error}");
+            }
             Some(server)
         }
         Some(Err(error)) => {
@@ -2108,4 +2041,10 @@ fn attach_dashboard(diag: &mut crate::app::diagnostics::state::DiagnosticsState)
         }
         None => None,
     };
+    if let Some(server) = server.as_ref() {
+        diag.audio_pump = Some(crate::app::telemetry_audio::AudioPump::spawn(
+            server.audio_sink(),
+        ));
+    }
+    diag.telemetry_server = server;
 }

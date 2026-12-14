@@ -12,10 +12,21 @@ still separate this from a release.
 
 ## Layout
 
-Android's activity, Java/Kotlin bridges and native libraries live in `android/`,
-which is both the `vera20k-android` Cargo package and the Gradle project root.
-The platform-neutral queues they feed (`src/util/android_*`) live in the shared
-crate so desktop builds compile them with no hooks installed.
+The Android port spans two repositories. This one, the engine, holds the Rust
+side: the two native libraries in `android/lib_main/` and `android/lib_mappic/`,
+and the platform-neutral queues they feed (`src/util/android_*`), which live in
+the shared crate so desktop builds compile them with no hooks installed. The
+[Android shell](https://github.com/YuriPlanet/vera20k-shell) holds the Gradle project in its `android/`: the Kotlin
+runtime the native code calls (`android/vera-activity/`), the stand-alone APK
+(`android/app/`), the resources and branding, and the APK's build and release.
+In the table and below, paths under `android/vera-activity/`, `android/app/` and
+`android/tools/` are in the shell repository.
+
+The two halves meet in a contract of names: the native library exports JNI
+methods bound to `org.vera20k.VeraActivity`, `MapPictureService` and
+`VeraHeadless`, and calls named Kotlin methods back. A change to that bridge
+lands here first, then in the shell, and in every other app that embeds its own
+copy of the Kotlin runtime (the VERA20K launcher's Android app does).
 
 | Path | What it is |
 |---|---|
@@ -42,64 +53,67 @@ artifact is `libvera20k_android.so`. GameActivity carries no
 `android.app.lib_name` metadata, so `VeraActivity`'s companion loads that library
 itself, and `MapPictureService` loads `libvera20k_mappic.so` the same way.
 
+## Official release APKs
+
+The Android ARM64 APK for 64-bit ARM phones and tablets is released from the
+[Android shell's releases](https://github.com/YuriPlanet/vera20k-shell/releases), not with this repository's desktop
+installers. Open it to install VERA20K, then choose **Import Game Files** and
+select your retail game folder. To update an official installation, open the
+newer APK on the same device. Android checks the signing certificate and keeps
+the app's files and settings.
+
+The shell's `android-release.yml` packages the tag of a published engine
+release on `main` (a stable `vX.Y.Z` or a dev build's tag) at its exact commit,
+with the shipping native libraries and Gradle's release build; the maintainer
+approves signing in that repository's `android-signing` environment on `main`.
+Dev builds and stable releases use the same signing key and package ID
+(`org.vera20k`). Each tag is packaged on its own: a dev build's APK is a
+pre-release there, and a stable tag's is a draft until it has been tested as
+below and published.
+
+Before promoting a candidate, use an ARM64 device to check a fresh install,
+a game-file import and a match. Then install the candidate over an older
+official build containing imported files and a saved game. For v0.4.8, use
+two successively built, release-signed dev APKs. With the older one installed,
+run `adb install -r <candidate.apk>`, check the version in App info, and
+launch VERA20K. Confirm the game finds the imported files and loads the save.
+Use a spare device if your existing debug installation contains data you
+want to keep.
+
 ## Building
 
-For a test build, run **Android ARM64 APK** in GitHub Actions and download
-`vera20k-android-arm64-debug.apk` from the run's artifacts. Each run uses a fresh
-debug signing key. Switching between these builds requires uninstalling the previous
-copy, which removes its app data, including imported game files.
+This repository builds the two native libraries; the [Android shell](https://github.com/YuriPlanet/vera20k-shell)
+packages them into an APK. Its `android/README.md` has the whole recipe, and its
+**Android ARM64 APK** workflow builds a test APK against any engine branch, tag
+or commit. Its `android/scripts/build-native.sh` runs the two commands below in
+the engine checkout named by `VERA_ENGINE_DIR`.
 
-Prerequisites: `platforms;android-36`, `build-tools;36.1.0`, `ndk;28.2.13676358`,
-`cargo-ndk`, a JDK 17+ that `JAVA_HOME` and `PATH` agree on. The Gradle wrapper
-is committed, so no separate Gradle install is needed — the first `gradlew` run
-downloads the distribution it pins.
+Prerequisites: `ndk;28.2.13676358`, `cargo-ndk`, and the `aarch64-linux-android`
+Rust target. Run from this repository's root, with `ANDROID_NDK_HOME` pointing
+at that NDK and `<jniLibs>` the folder the libraries should land in (the shell's
+`android/vera-activity/src/main/jniLibs`):
 
-Run every command below from the repository root.
-
-```powershell
-# 0. Once per checkout. AGP only auto-generates a debug keystore at
-#    %USERPROFILE%\.android, and build.gradle.kts points it into the checkout
-#    instead, so it has to be created here. android/.android/ is git-ignored.
-New-Item -ItemType Directory -Force android\.android | Out-Null
-keytool -genkeypair -keystore android\.android\debug.keystore `
-  -storepass android -alias androiddebugkey -keypass android `
-  -keyalg RSA -keysize 2048 -validity 10000 `
-  -dname "CN=Android Debug,O=Android,C=US"
-rustup target add aarch64-linux-android
-
-# 1. Native library for one ABI. Shipping strips symbols: an unstripped Rust
-#    .so is commonly 100 MB+.
+```bash
+# 1. The game's library for one ABI. Shipping strips symbols (an unstripped
+#    Rust .so is commonly 100 MB+) and leaves the dev overlays out.
 #    --platform 26 is required, not cosmetic: cpal's AAudio backend links
 #    -laaudio, which only exists in the NDK sysroot from API 26, and
 #    cargo-ndk otherwise links at its default level (21) and fails with
 #    "ld.lld: error: unable to find library -laaudio".
-$env:CARGO_PROFILE_SHIPPING_STRIP = "symbols"
-cargo ndk -t arm64-v8a --platform 26 -o android\vera-activity\src\main\jniLibs build `
-  --profile shipping -p vera20k-android --no-default-features
+CARGO_PROFILE_SHIPPING_STRIP=symbols cargo ndk -t arm64-v8a --platform 26 -o <jniLibs> \
+  build --locked --profile shipping -p vera20k-android --no-default-features
 
-# 1b. The map-picture helper library, in a Cargo run of its own: in one with
-#     the game's library it would get that library's 27 MB of fallback fonts.
-cargo ndk -t arm64-v8a --platform 26 -o android\vera-activity\src\main\jniLibs build `
-  --profile shipping -p vera20k-mappic
-
-# 2. Package. Point android\local.properties at the SDK first:
-#    sdk.dir=D\:\\Programming\\android-sdk
-android\gradlew.bat -p android :app:assembleDebug
+# 2. The map-picture helper library, in a Cargo run of its own: in one with
+#    the game's library it would get that library's 27 MB of fallback fonts.
+cargo ndk -t arm64-v8a --platform 26 -o <jniLibs> \
+  build --locked --profile shipping -p vera20k-mappic
 ```
 
-`For iteration build `--profile fast` and `:app:assembleDebug`; the recipe above
-(shipping plus a symbol strip) is for releases. Remove
-`android/app/build/outputs/apk` and `android/app/build/intermediates/merged_native_libs`
-when a rebuild must repackage the native library: Gradle otherwise keeps the
-previous `.so`. A `cargo check` that prints `Finished` in under a second means
-Cargo did not see the edit — touch the file and check again before trusting a
-device build.
-
-`x86_64` is only for the emulator; install `x86_64-linux-android` with `rustup`
-and add `-t x86_64` when you need it. Drop it for releases. On macOS/Linux, use
-`mkdir -p android/.android`, forward-slash paths, a shell environment assignment
-for `CARGO_PROFILE_SHIPPING_STRIP`, and
-`./android/gradlew -p android :app:assembleDebug`.
+For faster local iteration, use `--profile fast` (and keep the default
+features). A `cargo check` that prints `Finished` in under a second means Cargo
+did not see the edit — touch the file and check again before trusting a device
+build. `x86_64` is only for the emulator; install `x86_64-linux-android` with
+`rustup` and add `-t x86_64` when you need it.
 
 ### Build caches across checkouts
 
@@ -164,7 +178,10 @@ Both routes need the same free space and copy into a new
 `files/ra2-staging-*` folder while the old installation stays selected
 (`AssetImportJob.run`). The card counts the copied megabytes, reported in
 16 MB steps; Cancel waits until the partial copy is removed. Only a complete
-copy is renamed to `files/ra2-import-*` and then named in `config.toml`.
+copy is renamed to `files/ra2-import-*` and then named in `VERA.INI`.
+On success the card asks the player to restart. **Quit** exits
+the app so the next launch reads the new installation. A failed copy
+keeps the picker available for another attempt.
 A process killed mid-import never removes its staging folder, so each import
 first deletes any `ra2-staging-*` folder (`removeAbandoned`), before it
 checks the free space; an installation never has that name. A folder a kill
@@ -176,10 +193,11 @@ activity tells the two answers apart by their URI
 
 ## HD map previews
 
-The map list draws its own thumbnail until a sharper picture of the selected map
-arrives, as on the desktop. On Android the hidden `--map-picture` run cannot be
-started the desktop way: `current_exe()` is `/system/bin/app_process64`, and a
-bare app_process aborts with `Error changing dalvik-cache ownership`. The run
+Until a sharper picture of the selected map arrives, the preview box shows the
+map's own thumbnail, or black where the picture will go for a map without one,
+as on the desktop. On Android the hidden `--map-picture` run cannot be started
+the desktop way: `current_exe()` is `/system/bin/app_process64`, and a bare
+app_process aborts with `Error changing dalvik-cache ownership`. The run
 therefore lives in a process of its own.
 
 1. The menus write `files/tmp/mappic-request`: the arguments a desktop run
@@ -203,10 +221,10 @@ therefore lives in a process of its own.
    frame (`GpuContext::new_offscreen`, `PlatformWindow::headless`) instead of a
    window, and the process is killed when it finishes so the next picture starts
    from a clean map.
-4. The menus poll for the PNG (`app::map_picture::pictures::poll_helper`) and
-   drop the cached thumbnail when it lands. The helper deletes the request once
-   it holds its lock (`map_picture::take_request_file`), so one that ends
-   without a picture is noticed on the next poll
+4. The menus poll for the PNG (`app::map_picture::pictures::poll_helper`), and
+   the picture replaces the thumbnail or the black when it lands. The helper
+   deletes the request once it holds its lock (`map_picture::take_request_file`),
+   so one that ends without a picture is noticed on the next poll
    (`map_picture::helper_done_with_request`), and one that hangs is timed out
    like a desktop run; either way the map is remembered as failed. A helper
    still drawing when a match starts or HD Map Previews is unticked finishes in
@@ -261,7 +279,7 @@ own choice. Its intent carries the `org.vera20k.ENTRY` extra, which the
 activity hands over once (`VeraActivity.takeLaunchEntry`): `mod:<folder>`
 gives the choice `--mod <folder>` gives a desktop launch
 (`app::mods::launch_entry_switch`), so that folder loads for this launch only
-and `config.toml` keeps the player's `[paths] mod`.
+and `VERA.INI` keeps the player's `[Paths] Mod`.
 
 Add Desktop Entry pins `modid:<id>` instead. The id is the hex string in the
 folder's `.vera20k-mod-id`, written when a mod is made, imported or pinned;
@@ -293,6 +311,10 @@ compiled into the package, so Android carries both instead:
 - `res/mipmap-*/ic_launcher_retail*.png` from `.github/release/icon.png`, the red
   star the release packages already ship, which unticking the VERA Icon box
   selects.
+
+The generated `ic_launcher_vera*.png` files and `res/drawable-nodpi/splash_hero.jpg`
+are standalone VERA20K branding assets (All Rights Reserved, not licensed under the
+GPLv3; see [`LEGAL.md`](../../LEGAL.md#vera20k-branding)).
 
 The red star is game art, not ours: Command & Conquer, Red Alert and Yuri's
 Revenge are trademarks of Electronic Arts Inc., and the program icon is Red
@@ -409,7 +431,8 @@ A guest also needs the host's map in its own map library.
   the next import, not at start-up: a sweep at start-up would have to hold
   the import's admission, and an import begun meanwhile would not start.
 
-Run the import regression tests with `./android/gradlew -p android :vera-activity:testDebugUnitTest`
+Run the import regression tests in the Android shell with
+`./android/gradlew -p android :vera-activity:testDebugUnitTest`
 (`android\\gradlew.bat -p android :vera-activity:testDebugUnitTest` on Windows).
 
 ## Launching a match from a launcher
@@ -418,7 +441,7 @@ A launcher that lives in the same APK (an application embedding the
 `:vera-activity` module, see below) starts one match like this. The launcher
 prepares a run directory the way the desktop launcher's `vera_spawn` does: an
 app-private folder holding `spawn.ini`, the scenario or map file it names, and
-optionally a `config.toml` (`[paths] ra2_dir = ...`, optional mod) naming the
+optionally a `VERA.INI` (`[Paths] GameDir = ...`, optional mod) naming the
 game folder. Then it starts:
 
 ```
@@ -431,13 +454,13 @@ Intent(action = "org.vera20k.action.SPAWN")
 - **Same launch as the desktop.** `VeraActivity.takeRunDir` hands the directory
   to `android_main` once, like `org.vera20k.ENTRY`. Rust makes it the working
   directory and parses `-SPAWN` with `parse_launch_args`, the desktop's own
-  parser, so `spawn.ini`, `config.toml` and the scenario are read from it and
+  parser, so `spawn.ini`, `VERA.INI` and the scenario are read from it and
   `spawn_result.json` and the crash report (`except.txt`) are written into it
-  ([External launches](spawn.md)). The settings folder, `VERA.INI` and the
-  logs stay in the app's data directory.
-- **Game folder.** `GameConfig` reads `config.toml` from the working directory
+  ([External launches](spawn.md)). A run with its own `VERA.INI` uses that
+  profile. Otherwise the app keeps its normal settings.
+- **Game folder.** `GameConfig` reads `VERA.INI` from the working directory
   first, then from the app's own data directory, so a run directory with a
-  `config.toml` plays the folder it names (the file must carry `ra2_dir`, as on
+  `VERA.INI` plays the folder it names (the file must carry `GameDir`, as on
   the desktop) and one without plays the folder the app imported.
 - **Accepted directories.** The activity honours the extra only for an
   explicit intent whose action is `org.vera20k.action.SPAWN` and whose
@@ -461,12 +484,16 @@ Intent(action = "org.vera20k.action.SPAWN")
   loop), so every launch is a cold start of `:game`.
 - **Without the extra** nothing changes: the menu, import and mods work as before.
 
-An embedding Gradle project includes the library with
-`include(":vera-activity")` and
-`project(":vera-activity").projectDir = file("<engine>/android/vera-activity")`,
-adds `implementation(project(":vera-activity"))`, sets
-`manifestPlaceholders["veraGameProcess"] = ":game"`, and gets the Rust
-libraries from the same `jniLibs/` directory the cargo-ndk commands above fill.
+An embedding app keeps its own copy of the `vera-activity` module (the
+[Android shell](https://github.com/YuriPlanet/vera20k-shell) has the reference copy; the VERA20K launcher keeps
+another) and must keep it in step with the JNI bridge of the engine commit it
+builds against. Its Gradle settings include the module
+(`include(":vera-activity")` and its `projectDir`) and set
+`gradle.extra["veraEngineDir"]` to the engine checkout as a `File`, from which
+the module packages `data/Maps` and `data/Terrain`. The app adds
+`implementation(project(":vera-activity"))`, sets
+`manifestPlaceholders["veraGameProcess"] = ":game"`, and puts the Rust
+libraries in the module's `jniLibs/` with the cargo-ndk commands above.
 
 ## Headless commands from a launcher
 
@@ -485,7 +512,7 @@ object org.vera20k.VeraHeadless {
   ([External launches](spawn.md)). Anything else throws
   `IllegalArgumentException`.
 - **`workDir`** is an absolute directory, the desktop command's working
-  directory: `config.toml` is read from it and `VERA.INI` lives there. The
+  directory: the engine reads `VERA.INI` there. The
   first `workDir` of a process also becomes its settings folder for good, so
   pass the same directory (the app's files directory) on every call.
 - **Result.** The single JSON line the desktop command prints on stdout. A
@@ -529,10 +556,9 @@ native build, with byte-identical results; the rest is Android only):
 
 | change | estimated saving |
 |---|---|
-| Pages are composed one at a time and their sprites freed with them (`pack_picture_pages` returns an iterator) | about one copy of all picture texels (the composed pages held next to the sprites) |
+| Desktop: pages are composed one at a time and their sprites freed with them (`pack_picture_pages` returns an iterator) | about one copy of all picture texels (the composed pages held next to the sprites) |
 | `mip_chain` reads each level from the chain it builds instead of copying level 0 twice | two page-sized transient copies per page |
-| Android: picture pages are at most 4096 texels a side (`ANDROID_PICTURE_PAGE_SIDE`) | bounds each page's copy, chain and staging to about 100 MiB instead of up to 2 GiB |
-| Android: each page is submitted and waited for, then its CPU copy is dropped and the allocator purged (`retire_page_upload`) | the staging copies, about one more copy of all picture texels |
+| Android: picture frames go onto the browser build's picture budget (`render/sprite_atlas_budget.rs`, 512 MiB of 2048-texel pages) instead of packed pages; the pages drawn longest ago are emptied and their frames read again from their files when drawn; the uploads' staging copies are retired every 32 MiB (`retire_page_upload`) | the picture pages no longer grow with every type and house colour a match shows |
 | Android: picture files decode and draw in groups of at most 192 MiB of decoded frames, each group's decoded pictures released before the next (`PICTURE_DECODE_CHUNK_BYTES`) | the decoded canvases of all but one group |
 | Android: `mallopt(M_PURGE)` after the draw stage, after each page and at the end | resident size follows what is live |
 
@@ -546,16 +572,14 @@ page index, shared with the SHP pages) are not exhausted.
 
 ## What is still open
 
-1. **Release validation.** The recipe uses `--profile shipping` and strips
-   symbols, but the contributor's earlier device results were from a debug APK.
-   Rebuild the current code, inspect ELF/APK alignment and signing, and repeat
-   device testing before treating it as a release.
-2. **Live import progress.** The dialog shows the copy's step and the folder it
-   landed in, and the copy refuses a folder without `ra2md.mix`/`ra2.mix` before
-   touching anything (a ZIP once it is unpacked, before publishing), but the
-   byte counter is wired and unexercised: the copy reports every 16 MB and the
-   card renders `Copying: N MB` only if a frame draws between two reports, which
-   a fast local copy can skip entirely.
+1. **Release validation.** The earlier device results below used a debug APK.
+   Test each signed release candidate on a device as described under
+   [Official release APKs](#official-release-apks).
+2. **Live import progress.** The dialog shows the current step and asks for a
+   restart after a successful copy. The importer checks for `ra2md.mix` or
+   `ra2.mix` before copying a folder or publishing an unpacked ZIP. The byte
+   counter still needs a device test. The copy reports every 16 MB, so a fast
+   local copy may finish before a frame draws the progress text.
 3. **ZIP import on a device.** Choose ZIP's entry paths, archive check and game
    folder have JVM tests, but the route has not run on a device yet, from local
    storage or from Google Drive. Whether Drive stops a fetch when Cancel
@@ -605,7 +629,7 @@ They have not been independently reproduced for the current code.
   again; exiting from the menu then tapping the icon is a cold start.
 - **A successful import was exercised.** With no installation the card offers
   Import Game Files; Choose Folder opens the system picker, the chosen tree is
-  copied into `files/ra2`, `files/config.toml` is written, the card names that
+  copied into `files/ra2`, `files/VERA.INI` is written, the card names that
   copy (`Game files: /data/user/0/org.vera20k/files/ra2`), and the next launch
   plays. A folder without `ra2md.mix`/`ra2.mix` was refused before copying. Failed
   and cancelled copies need device testing with the updated import flow.
@@ -738,7 +762,7 @@ the one edit outside the GUI trees, still paints its own. The library's
 `ImeEvent` (`Preedit`/`Commit`/`Enabled`, `focus_rect`) is specified but not yet
 used by the engine, and replaces this once its owner wires it.
 
-The edits belong to the GUI library (`gui/`, `docs/en/gui-library-api.md`): each shell
+The edits belong to the GUI library (`crates/gui/`, `docs/en/gui-library-api.md`): each shell
 page keeps its `Edit` nodes in a `vera20k_gui` tree — the shell's one
 `DialogController`, the WOL lobby's own tree, the Setups page and the saved-seed
 browser, and the saved-game browsers' — so the
@@ -814,7 +838,7 @@ panel uses the shell scale plus the same insets so one panel reads the same size
 in both places. Everywhere else the hooks stay uninstalled and the insets are
 zero.
 
-With Touch Controls off, a long press elsewhere on the battlefield is the touch mapper's right click
+With the default classic controls, a long press elsewhere on the battlefield is the touch mapper's right click
 (`app::input::touch`, 400 ms), so it cancels whatever a right click cancels —
 including a pending placement. Over the message lane the long press opens the
 chat instead, and in an offline skirmish it opens it as the `ChatTarget::Skirmish`
@@ -850,6 +874,41 @@ Residuals:
   another input method shows a full-width secure keyboard on the tablet, this
   residual can be dropped.
 
+## Classic touch gestures
+
+In **Options → Extensions**, turn off **Touch Controls**, then enable **Classic touch gestures**
+(`[VERA] ClassicTouch=yes` in `VERA.INI`, off by default). This applies only
+to Android matches with the classic sidebar. Tap to click and drag to box-select.
+To chat, clear your selection or exit building placement, then hold the message lane.
+In a match, open **Game Controls → Controls** to switch gestures or adjust and reset
+the offsets.
+
+- Tap with two fingers to right-click. To pause or cancel production, land
+  either finger on the icon. Keep it there and tap elsewhere to repeat.
+  Taps spanning two different icons are ignored.
+- Slide two fingers together and hold to keep scrolling. Move farther from
+  the start to speed up, return to the start or lift a finger to stop. Drag
+  three fingers to move the map directly.
+- With **Pinch Zoom** on, pinch or spread to zoom. Once recognized,
+  scrolling and zooming stay separate until release.
+- With a controllable unit selected, hold still on the battlefield for
+  400 ms, drag the reticle to aim and lift to force fire once. A second
+  finger cancels aiming. You can start or move the reticle anywhere on
+  the map under the message lane and place buildings there too.
+- Drag a ready building from its icon, or tap the icon and touch the map.
+  Move to preview and lift to place. Tap with a second finger to cancel
+  placement and keep the building ready.
+- **Aim & build offset X** and **Aim & build offset Y** move both the reticle
+  and the building preview. The defaults put them 24 dp left and 32 dp above
+  your finger (`PlacementOffsetX=-24`, `PlacementOffsetY=-32`). Each ranges
+  from −64 to 64 dp. Set both to zero to target directly under your finger.
+- While aiming or placing a building, hold your finger near a battlefield
+  edge for 200 ms to scroll slowly. The zone extends 48 dp into the map
+  from the top, left and right (next to the sidebar), and 20 dp up from
+  the bottom command bar. The closer your finger gets to the edge, the
+  faster the map scrolls. Offsets have no effect on scrolling. Move away,
+  lift your finger or touch with a second finger to stop.
+
 ## Touch Controls
 
 The Options page's **Touch Controls** box (`[VERA] TouchControls=` in
@@ -876,16 +935,22 @@ overlay's state, every 40 ms while aiming, and the overlay polls every 33 ms so
 a fast drag keeps up; without a target rectangle the row stays at the bottom
 center.
 
+With **Shift-Click Batch Queue** enabled, eligible unit tabs in **Build**
+offer **×1**, the configured batch size (default **×5**) and **∞**.
+Choose a quantity and tap a unit. In **∞** mode tap the same unit again
+to stop future production without cancelling the queue. Switching tabs
+returns to **×1**. Use **×1** to resume a held build. Long press still
+holds or cancels an order. Turning batch queueing off stops repeats.
+
 Drag one finger across the battlefield to box-select, double-tap one of your
 units to select the visible units of its type, or hold a unit to inspect it.
-Drag two fingers to move the map and pinch to zoom; the pinch zooms whether or
-not Mouse Wheel Zoom is on. The stick in the lower left also moves the camera
+Drag two fingers to move the map and pinch to zoom by default. The stick in the lower left also moves the camera
 without changing the selection. Open **Teams**: hold a team number to assign
 the current selection, then tap to recall it.
 
 **Orders** offers attack move, force fire and the other keyboard orders;
-hold attack move or force fire to leave it armed. Tap **Base** or **Alert**
-to centre the map. The touch controls step aside for the in-game menu, and
+hold attack move or force fire to leave it armed. Tap the **Base** or **Alert**
+icons to centre the map. The touch controls step aside for the in-game menu, and
 mouse and stylus still keep their existing battlefield input.
 
 On wide screens (`smallestScreenWidthDp >= 600`, re-evaluated across foldables
@@ -894,8 +959,8 @@ left (`DockLayout.kt`): holding it for 250 ms drags the dock anchored at the
 grip's centre, and releasing in the upper or lower half snaps it below the top
 row or back to the bottom right (persisted in `SharedPreferences`), moving the
 production drawer below a top-docked row. Phones keep the bottom dock and hide
-the grip; observer and replay modes hide it as well, and aiming, menus or
-cancelled gestures abort a drag. On API 31+, `TouchHud.kt` also queries
+the grip; observer, replay and live-watching modes hide it as well, and aiming,
+menus or cancelled gestures abort a drag. On API 31+, `TouchHud.kt` also queries
 `WindowInsets.getRoundedCorner` alongside `displayCutout`: wide screens clear
 all four corners, while phones keep vertical insets to the cutout alone so
 corner radii do not eat drawer rows. After layout, the overlay reports its
@@ -907,6 +972,96 @@ drawer, above a bottom dock, or in the safe area's bottom right below a
 top-docked row; overlays that do not report rects (such as the browser touch
 HUD) fall back to a 52 dp bottom inset, and compact timer folding limits stay
 the same across platforms.
+
+The top bar, category dock and **Base**/**Alert** controls use 44 dp Material
+Symbols vector drawables, while the Build drawer's production tabs use 44 dp
+RA2-style filled vector drawables (`ic_hud_*.xml`), all tinted with the active
+faction palette while keeping localized accessibility labels
+(`contentDescription` and `tooltipText`). Credits and power sit in separate icon blocks (`ic_hud_money`
+for Allied, `ic_hud_ruble` for Soviet and Yuri, with locale-formatted credits;
+`ic_hud_power` with `out / drain`, switching to the warning colour when low),
+and **Repair** and **Sell** sit on the dock beside the category toggles. During
+replay playback and live watching (`"replay"` / `"watching"`), **Chat**, the dock and
+drawer are hidden, the top-right **Menu** icon
+switches to **Close** (`ic_hud_close`), and only `Menu`, `CloseInfo`, `Pan`, `Base`, `Event`
+and layout rect reports pass the command filter; tapping **Close** queues a
+`LeaveRequest` (`Replay` or `Watching`) in `app::mobile_hud` for `frame.rs` to
+return to Replays (`ReturnToReplays`) or exit live watching
+(`keep_running_for_exit`).
+
+When a structure, defence or online superweapon is ready to place or fire,
+`app::mobile_hud` publishes `"factoryReady"` and `"superReady"`, and
+`TouchHud.kt` blinks the corresponding control between `PanelColor` and
+`ActiveColor` on a fixed 1.33 s cycle (665 ms lit, 665 ms idle, driven by
+`SystemClock.uptimeMillis()` independent of simulation speed). With its drawer closed, the Build (`ic_hud_factory`) or Powers
+(`ic_hud_powers`) dock key blinks; with Build open, a ready Structures or
+Defences row blinks its own background box, or the inactive tab holding it
+blinks; with Powers open, each ready superweapon row blinks.
+
+| Area | Drawable | Function |
+|---|---|---|
+| Top bar | `ic_hud_money.xml` | Allied credits readout (locale-formatted integer). |
+| Top bar | `ic_hud_ruble.xml` | Soviet and Yuri credits readout (locale-formatted integer). |
+| Top bar | `ic_hud_power.xml` | Power readout (`out / drain`, warning colour when low; hidden without power data). |
+| Top bar | `ic_hud_chat.xml` | Opens the in-match chat dialog (hidden during replay playback and live watching). |
+| Top bar | `ic_hud_menu.xml` | Opens the in-game pause menu during normal play (`{"c":"menu"}`). |
+| Top bar | `ic_hud_close.xml` | Replaces `ic_hud_menu.xml` during replay playback and live watching to exit to Replays or leave watching. |
+| Map tools | `ic_hud_base.xml` | Centres the camera on your base (`{"c":"base"}`). |
+| Map tools | `ic_hud_alert.xml` | Centres the camera on the most recent radar alert (`{"c":"event"}`); shown only while the alert exists. |
+| Category dock | `ic_hud_repair.xml` | Toggles building repair mode (`{"c":"repair"}`, highlighted while active). |
+| Category dock | `ic_hud_sell.xml` | Toggles building sell mode (`{"c":"sell"}`, highlighted while active). |
+| Category dock | `ic_hud_factory.xml` | Toggles the **Build** production drawer; blinks while closed if a structure or defence is ready. |
+| Category dock | `ic_hud_orders.xml` | Toggles the **Orders** drawer (attack move, force fire, unit orders, repair/sell and building actions). |
+| Category dock | `ic_hud_teams.xml` | Toggles the **Teams** drawer (hold to assign teams 1–5, tap to recall). |
+| Category dock | `ic_hud_units.xml` | Toggles the **Units** drawer (selected-unit breakdown, select combatants by class, deselect). |
+| Category dock | `ic_hud_powers.xml` | Toggles the **Powers** (superweapons) drawer when available; blinks while closed if a superweapon is ready. |
+| Build tabs | `ic_hud_structures.xml` | Selects the Structures production tab (`tab: 0`); blinks when inactive with a ready structure. |
+| Build tabs | `ic_hud_defences.xml` | Selects the Defences production tab (`tab: 1`); blinks when inactive with a ready defence. |
+| Build tabs | `ic_hud_infantry.xml` | Selects the Infantry production tab (`tab: 2`). |
+| Build tabs | `ic_hud_vehicles.xml` | Selects the Vehicles production tab (`tab: 3`; includes Aircraft & Naval in 4-tab mode, Vehicles only in 6-tab mode). |
+| Build tabs | `ic_hud_aircraft.xml` | Selects the Aircraft production tab (`tab: 4`, shown when 6-tab mode is active). |
+| Build tabs | `ic_hud_naval.xml` | Selects the Naval production tab (`tab: 5`, shown when 6-tab mode is active). |
+
+`DrawerWidth.kt` (`drawerWidthPx`) sizes the drawer from the widest row title
+or detail seen so far in the match, bounded by a minimum of 184 dp in 4-tab
+mode (four 44 dp icon tabs plus padding) or 272 dp in experimental 6-tab mode
+(`[VERA] ExperimentalMaster=` + `[VERA] SidebarSixTabs=`, which switches the
+Build drawer live between 4 and 6 tabs) and a 240 dp soft cap scaled by
+`fontScale` and clamped to the safe width. Under the same Experimental page,
+**Compact non-build drawers (6-tab)** (`[VERA] TouchHudCompactDrawers=`, on by
+default) keeps the Orders, Teams, Units and Powers drawers on the 4-tab width
+rules (`184 dp` min / `240 dp` soft cap with separate monotonic measurement) so
+non-production panels do not reserve extra width for 6 tabs; unticking it keeps
+every drawer at the 6-tab width. The width grows monotonically so paging or
+unlocking items never makes the drawer jump narrower, and resets on match start,
+configuration change, tab-count/compact change or language change; long row
+titles wrap up to two lines with balanced breaks and normal hyphenation instead
+of widening past the soft cap. All 49 touch HUD strings (`touch_hud.xml`)
+ship in 13 locales (`en`, `zh-CN`, `zh-TW`,
+`de`, `es`, `pt-BR`, `ru`, `ko`, `sv`, `tr`, `ar`, `th`, `vi`). Because the
+engine's language can differ from the system locale and change at runtime,
+`app::mobile_hud` publishes `"lang"` (`i18n::selected_language()`), and
+`TouchHud.kt` builds a localized `Context` (`createConfigurationContext`) to
+refresh `layoutDirection` (RTL for Arabic), every label, icon description,
+camera stick label, chat dialog string, credit format and drawer width without
+a restart. On Android, picking a language in Launcher Options also persists the
+options profile immediately (`persist_options_profile`) while shell titles,
+cached Options labels, language choices and in-game Game Speed/Sound captions
+refresh live (with Back/Escape closing an open Launcher Options dropdown
+first).
+
+**Camera Stick** (`TouchCameraStick=yes`) shows the touch HUD joystick.
+Turn it off for more space. **Pinch Zoom** (`PinchZoom=yes`) works with
+either sidebar, independently of Mouse Wheel Zoom. Turning it off keeps
+two-finger panning. Both settings are under Controls and Extensions.
+With [Classic touch gestures](#classic-touch-gestures), two fingers control
+continuous scrolling and three fingers pan directly.
+
+A finger drag on either minimap pans without giving an order on release.
+A tap keeps the normal radar action. A pinch keeps the map under the fingers
+until the map edge or zoom limit stops it. A pan holds zoom steady until the
+spread changes by more than 6%. Gestures starting on a black bar or outside
+the battlefield leave the camera alone.
 
 Residuals:
 
@@ -941,5 +1096,5 @@ built-in HUD is installed as before; nothing of it changed.
 ## TODO
 
 Save/Map files import/export, the rest of the touch UI (the shell pages are still
-pointer-sized for a mouse), audio focus, LAN locks, CI, and the soft-keyboard
+pointer-sized for a mouse), audio focus, LAN locks, and the soft-keyboard
 insets that would lift a page above the keyboard.

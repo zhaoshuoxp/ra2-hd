@@ -21,6 +21,11 @@
 //! on the existing shared Main RNG; it does not introduce another RNG owner.
 //! User-requested YR parity exception: preserve this expanded gameplay playlist
 //! during future parity work unless the user explicitly asks to change it.
+//! A player who picks Original YR Style (`[VERA] YROriginalStyle=yes`, off by
+//! default) hears only the edition's own songs: the appended entries stay in
+//! the catalog, so `From_Name` and trigger operands resolve the same for every
+//! player, but `Is_Allowed` refuses them and shuffle draws over the native
+//! range ([`ThemeRuntime::set_edition_songs_only`]).
 
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -37,8 +42,8 @@ use crate::audio::sfx::upmix_i16_to_f32_stereo;
 use crate::rules::ini_parser::IniFile;
 #[cfg(test)]
 use crate::rules::theme_ini::catalog_from_ini;
-pub(crate) use crate::rules::theme_ini::missing_install_music;
-use crate::rules::theme_ini::{ThemeCatalog, ThemeEntry};
+pub use crate::rules::theme_ini::missing_install_music;
+use crate::rules::theme_ini::{ThemeCatalog, ThemeEntry, theme_files};
 use crate::util::native_x87::X87Chop53;
 
 const MENU_THEME_SECTION: &str = "INTRO";
@@ -50,13 +55,13 @@ const SHUFFLE_TRIES: u32 = 1_000;
 mod saved_tests;
 
 /// Native slot sentinels (`g_Theme+0x0/+0x4/+0x8`).
-pub(crate) const THEME_NONE: i32 = -1;
-pub(crate) const THEME_AUTO: i32 = -2;
-pub(crate) const THEME_HOLD: i32 = -3;
+pub const THEME_NONE: i32 = -1;
+pub const THEME_AUTO: i32 = -2;
+pub const THEME_HOLD: i32 = -3;
 
 /// The physical stream observation supplied to Theme's AI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum MusicOutputState {
+pub enum MusicOutputState {
     /// No music stream object exists (`g_Theme+0x2C == NULL`).
     Unavailable,
     /// A stream object exists but no source is active.
@@ -81,7 +86,7 @@ impl MusicOutputState {
         self != Self::Unavailable
     }
 
-    pub(crate) fn playing(self) -> bool {
+    pub fn playing(self) -> bool {
         matches!(self, Self::Playing | Self::Ramping)
     }
 
@@ -107,13 +112,13 @@ impl MusicOutputState {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ThemeSlots {
+pub struct ThemeSlots {
     /// +0x00 currently playing index.
-    pub(crate) active: i32,
+    pub active: i32,
     /// +0x04 last requested index (`Next_Song`'s "previous").
-    pub(crate) retained: i32,
+    pub retained: i32,
     /// +0x08 pending index or sentinel.
-    pub(crate) pending: i32,
+    pub pending: i32,
 }
 
 impl Default for ThemeSlots {
@@ -127,9 +132,9 @@ impl Default for ThemeSlots {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ThemeGates {
-    pub(crate) launcher_audio_available: bool,
-    pub(crate) startup_suppressed: bool,
+pub struct ThemeGates {
+    pub launcher_audio_available: bool,
+    pub startup_suppressed: bool,
 }
 
 /// A song ready for optional physical submission, pulled as interleaved
@@ -142,9 +147,9 @@ pub(crate) struct ThemeGates {
 /// failure is the whole decode's empty result; the rest decodes as the output
 /// pulls, on the device thread. The VERA-only AUD fallback arrives whole; a
 /// VERA `.opus` override streams one packet at a time like a WAV.
-pub(crate) struct PreparedTrack {
-    pub(crate) stem: String,
-    pub(crate) sample_rate: u32,
+pub struct PreparedTrack {
+    pub stem: String,
+    pub sample_rate: u32,
     /// Decoded samples; those from `pulled` on are still to play.
     pcm: Vec<f32>,
     pulled: usize,
@@ -175,7 +180,7 @@ struct WavStream {
 
 impl PreparedTrack {
     /// A track decoded whole up front.
-    pub(crate) fn decoded(stem: String, samples: Vec<f32>, sample_rate: u32) -> Self {
+    pub fn decoded(stem: String, samples: Vec<f32>, sample_rate: u32) -> Self {
         Self {
             stem,
             sample_rate,
@@ -237,7 +242,7 @@ impl PreparedTrack {
     }
 
     /// Every sample has been pulled.
-    pub(crate) fn exhausted(&self) -> bool {
+    pub fn exhausted(&self) -> bool {
         self.pulled >= self.pcm.len()
     }
 
@@ -295,12 +300,12 @@ impl std::fmt::Debug for PreparedTrack {
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct ThemeAction {
-    pub(crate) stop_output: bool,
-    pub(crate) start: Option<PreparedTrack>,
+pub struct ThemeAction {
+    pub stop_output: bool,
+    pub start: Option<PreparedTrack>,
     /// `Audio__SetStreamPlayerVolumeTargetZero @ 0x004080C0`: glide the
     /// stream's own interp to zero.
-    pub(crate) fade_out: bool,
+    pub fade_out: bool,
 }
 
 impl ThemeAction {
@@ -317,19 +322,19 @@ impl ThemeAction {
 /// `Is_Allowed` player/scenario context (`g_PlayerPtr->HouseType->+0xBC`,
 /// `g_GameMode`, `Scen+0x1254`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) struct ThemeAllowContext {
+pub struct ThemeAllowContext {
     /// Local player's side index; `None` when no player exists (shell).
-    pub(crate) local_side: Option<i32>,
+    pub local_side: Option<i32>,
     /// `Some(scenario number)` only in campaign (`g_GameMode == 0`); skirmish
     /// (`g_GameMode != 0`) skips the `Scenario=` gate.
-    pub(crate) campaign_scenario: Option<i32>,
+    pub campaign_scenario: Option<i32>,
 }
 
 /// Process-lifetime logical Theme owner.
 /// Constructor720960 defaults: ThemeSlots keeps its -1 sentinels; repeat,
 /// fading and shuffle start false.
 #[derive(Debug)]
-pub(crate) struct ThemeRuntime {
+pub struct ThemeRuntime {
     catalog: Option<ThemeCatalog>,
     /// Player-supplied in-match BGM, indexed once from `musics/` at startup.
     /// `None` keeps the retail playlist exactly as gamemd drives it.
@@ -354,6 +359,9 @@ pub(crate) struct ThemeRuntime {
     /// Whether Start_Scenario owns the pending slot (scenario reset cancel).
     scenario_owns_pending: bool,
     allow_context: ThemeAllowContext,
+    /// VERA: leave the appended RA2 songs out of the playlist. Local
+    /// presentation only; set from Original YR Style on every audio pump.
+    edition_songs_only: bool,
 }
 
 impl Default for ThemeRuntime {
@@ -370,6 +378,7 @@ impl Default for ThemeRuntime {
             shuffle: false,
             scenario_owns_pending: false,
             allow_context: ThemeAllowContext::default(),
+            edition_songs_only: false,
         }
     }
 }
@@ -378,7 +387,7 @@ impl ThemeRuntime {
     /// Bind the player's indexed music once, before the first catalog load.
     /// `None` is the retail-default path; callers pass it when `music.ini` is
     /// absent, disabled, or the folder holds no loadable file.
-    pub(crate) fn set_custom_music(&mut self, library: Option<Arc<CustomMusicLibrary>>) {
+    pub fn set_custom_music(&mut self, library: Option<Arc<CustomMusicLibrary>>) {
         self.custom_music = library;
     }
 
@@ -387,7 +396,7 @@ impl ThemeRuntime {
     /// The product is exact in f64 (at most 32 significand bits); reuse
     /// Math::ftol's signed64/low32 and masked-invalid conversion owner.
     /// Executed controls: tools/storage_oracle/sound_theme_metadata.
-    pub(crate) fn set_score_volume(&mut self, stored_volume: f32) {
+    pub fn set_score_volume(&mut self, stored_volume: f32) {
         self.set_volume(X87Chop53::ftol_f64_low_masked(
             f64::from(stored_volume) * 255.0,
         ));
@@ -402,7 +411,7 @@ impl ThemeRuntime {
     /// the requested RA2 gameplay playlist extension appended afterwards.
     /// ReadINI, then Scan `0x007207F0` behind the gate every Theme entry
     /// point shares (an output device and no `-X…Q`).
-    pub(crate) fn initialize_catalog(&mut self, assets: &AssetManager, gates: ThemeGates) {
+    pub fn initialize_catalog(&mut self, assets: &AssetManager, gates: ThemeGates) {
         if self.catalog.is_none() {
             let catalog = ThemeCatalog::select(assets);
             let catalog = if gates.launcher_audio_available && !gates.startup_suppressed {
@@ -415,7 +424,7 @@ impl ThemeRuntime {
         }
     }
 
-    pub(crate) fn catalog(&self) -> Option<&ThemeCatalog> {
+    pub fn catalog(&self) -> Option<&ThemeCatalog> {
         self.catalog.as_ref()
     }
 
@@ -428,8 +437,8 @@ impl ThemeRuntime {
             .unwrap_or_default()
     }
 
-    #[cfg(test)]
-    fn with_entries(entries: Vec<ThemeEntry>) -> Self {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_entries(entries: Vec<ThemeEntry>) -> Self {
         Self {
             resolved_sides: vec![-1; entries.len()],
             catalog: Some(ThemeCatalog::from_entries_for_test(entries)),
@@ -437,18 +446,36 @@ impl ThemeRuntime {
         }
     }
 
-    pub(crate) fn entries(&self) -> &[ThemeEntry] {
+    pub fn entries(&self) -> &[ThemeEntry] {
         self.catalog.as_ref().map_or(&[], ThemeCatalog::entries)
     }
 
-    #[cfg(test)]
-    pub(crate) fn slots(&self) -> ThemeSlots {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn slots(&self) -> ThemeSlots {
         self.slots
+    }
+
+    /// Whether a theme fades out, for tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn fading(&self) -> bool {
+        self.fading
+    }
+
+    /// The state a test starts from: without the score catalog unless
+    /// `scores`, with these slots and score volume.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_state_for_test(&mut self, scores: bool, slots: ThemeSlots, score_volume: i32) {
+        if !scores {
+            self.catalog = None;
+            self.resolved_sides.clear();
+        }
+        self.slots = slots;
+        self.score_volume = score_volume;
     }
 
     /// ThemeSave721010 writes +4 then +8. The active output slot and stream
     /// position are process state, not part of the native eight-byte record.
-    pub(crate) fn saved_slots(&self) -> [i32; 2] {
+    pub fn saved_slots(&self) -> [i32; 2] {
         [self.slots.retained, self.slots.pending]
     }
 
@@ -456,7 +483,7 @@ impl ThemeRuntime {
     /// Play(saved +4) and Queue(saved +8). Reuse those same owners and observe
     /// the physical output after Play before Queue decides whether to fade.
     /// Native controls: tools/storage_oracle/sound_theme_metadata.
-    pub(crate) fn restore_saved_slots(
+    pub fn restore_saved_slots(
         &mut self,
         saved: [i32; 2],
         in_game_music: bool,
@@ -478,7 +505,7 @@ impl ThemeRuntime {
 
     /// Native current query: retained (+4), or pending (+8) when retained is
     /// -1. B8 `6B65CE`, `6B67F8`, `6B6918`; launcher zero-volume `55FBE5`.
-    pub(crate) fn current_song(&self) -> i32 {
+    pub fn current_song(&self) -> i32 {
         if self.slots.retained == THEME_NONE {
             self.slots.pending
         } else {
@@ -486,17 +513,33 @@ impl ThemeRuntime {
         }
     }
 
+    /// Whether only the edition's own songs play (Original YR Style). The
+    /// catalog keeps every entry; this only narrows what may play.
+    pub fn set_edition_songs_only(&mut self, on: bool) {
+        self.edition_songs_only = on;
+    }
+
+    /// An appended RA2 song the player left out with Original YR Style.
+    fn left_out(&self, index: i32) -> bool {
+        self.edition_songs_only
+            && self.catalog.as_ref().is_some_and(|catalog| {
+                usize::try_from(index).is_ok_and(|index| {
+                    index >= catalog.edition_len() && index < catalog.entries().len()
+                })
+            })
+    }
+
     /// `OptionsClass__ReadFromINI @ 0x005FA620` writes `IsScoreRepeat` to
     /// `0x00A83D20` (@ `0x005FAB1C`) and `IsScoreShuffle` to `0x00A83D22`
     /// (@ `0x005FAB5B`).
-    pub(crate) fn set_score_options(&mut self, repeat: bool, shuffle: bool) {
+    pub fn set_score_options(&mut self, repeat: bool, shuffle: bool) {
         self.global_repeat = repeat;
         self.shuffle = shuffle;
     }
 
     /// Start_Scenario-time context: pin the local player's side for
     /// `Is_Allowed`. Main RNG lifetime belongs to the caller, not Theme.
-    pub(crate) fn begin_scenario(
+    pub fn begin_scenario(
         &mut self,
         context: ThemeAllowContext,
         resolve_side: impl Fn(&str) -> Option<i32>,
@@ -522,7 +565,7 @@ impl ThemeRuntime {
 
     /// Delegate every caller to the shared ThemeClass::From_Name721210 owner.
     #[expect(clippy::wrong_self_convention, reason = "native ThemeClass::From_Name")]
-    pub(crate) fn from_name(&self, name: &str) -> i32 {
+    pub fn from_name(&self, name: &str) -> i32 {
         self.catalog
             .as_ref()
             .map_or(THEME_NONE, |catalog| catalog.from_name(name))
@@ -559,7 +602,7 @@ impl ThemeRuntime {
     }
 
     /// `ThemeClass__Is_Allowed @ 0x00721140`.
-    pub(crate) fn is_allowed(&self, index: i32) -> bool {
+    pub fn is_allowed(&self, index: i32) -> bool {
         if index == THEME_HOLD || index == THEME_AUTO {
             return true;
         }
@@ -567,7 +610,7 @@ impl ThemeRuntime {
         let Some(entry) = self.entry(index) else {
             return false;
         };
-        if !entry.available || !entry.normal {
+        if !entry.available || !entry.normal || self.left_out(index) {
             return false;
         }
         // entry() admitted a nonnegative index; custom indices fall outside
@@ -654,6 +697,12 @@ impl ThemeRuntime {
             .as_ref()
             .filter(|_| self.custom_music_in_match)
         else {
+            // With only the edition's songs, draw over native's own range.
+            if self.edition_songs_only
+                && let Some(catalog) = self.catalog.as_ref()
+            {
+                return (0, catalog.edition_len() as i32);
+            }
             return (0, retail_len);
         };
         if custom.exclusive() {
@@ -663,12 +712,21 @@ impl ThemeRuntime {
         }
     }
 
+    /// The Themes list uses the same bounds and eligibility as in-match
+    /// playback. Keep each song's actual index even when rows are filtered.
+    pub fn selectable_tracks(&self) -> impl Iterator<Item = (i32, &ThemeEntry)> {
+        let (lo, hi) = self.in_match_playlist();
+        (lo..hi)
+            .filter(|&index| self.is_allowed(index))
+            .filter_map(|index| self.entry(index).map(|entry| (index, entry)))
+    }
+
     fn next_song(&self, prev: i32, draw_main: &mut impl FnMut(i32, i32) -> i32) -> i32 {
         let (lo, hi) = self.in_match_playlist();
         self.next_song_in(prev, lo, hi, draw_main)
     }
 
-    pub(crate) fn play_track(
+    pub fn play_track(
         &mut self,
         track_name: &str,
         assets: &AssetManager,
@@ -692,7 +750,7 @@ impl ThemeRuntime {
     /// Installed Ares1002FB80/1002FC20: ordered Side then Country, or one
     /// campaign Basic name. Exactly-2 retains retail LOADING; unknown-1 must
     /// reach the same Play_Song owner. Native: rules_oracle/ares_loading_themes.
-    pub(crate) fn play_ares_loading_theme<'a>(
+    pub fn play_ares_loading_theme<'a>(
         &mut self,
         names: impl IntoIterator<Item = Option<&'a str>>,
         assets: &AssetManager,
@@ -714,7 +772,7 @@ impl ThemeRuntime {
     }
 
     /// `Main__PrepareSession @ 0x0052D9A0`: `Play(From_Name("INTRO"))`.
-    pub(crate) fn play_menu_theme(
+    pub fn play_menu_theme(
         &mut self,
         assets: &AssetManager,
         gates: ThemeGates,
@@ -727,7 +785,7 @@ impl ThemeRuntime {
     /// `Scen+0x1C70 == -1` (no resolvable `[Basic] Theme=`) → `Stop(fade=1)`;
     /// else `Queue_Song(index)`. `[Basic] Theme=` resolves through
     /// `0x004758F0` = `From_Name` of the read string.
-    pub(crate) fn request_scenario_theme(
+    pub fn request_scenario_theme(
         &mut self,
         requested_section: Option<&str>,
         assets: &AssetManager,
@@ -749,7 +807,7 @@ impl ThemeRuntime {
     /// `Main_Tick @ 0x0055D360` head while a scenario runs: `cur = retained,
     /// or pending when retained == -1`; `InGameMusic == 0 && cur != -3` →
     /// `Stop(1)` + `Queue(-3)`; else `cur == -1` → `Queue(-2)`.
-    pub(crate) fn main_tick(
+    pub fn main_tick(
         &mut self,
         in_game_music: bool,
         gates: ThemeGates,
@@ -779,7 +837,7 @@ impl ThemeRuntime {
     /// stream plays (`Still_Playing` `0x00720FD0`) or INTRO is still current,
     /// `Stop(0)` and `Queue(-2)` (Theme AI then shuffles the next track);
     /// without it, `Queue(-3)`. Returns the shuffle flag to restore on leaving.
-    pub(crate) fn enter_wol_lobby(
+    pub fn enter_wol_lobby(
         &mut self,
         lobby_music: bool,
         gates: ThemeGates,
@@ -806,7 +864,7 @@ impl ThemeRuntime {
     /// `Queue(-2)` when no stream plays or INTRO (current, else pending) is
     /// still the song; otherwise the current song stays. Without it,
     /// `Queue(-3)`.
-    pub(crate) fn wol_lobby_music_rule(
+    pub fn wol_lobby_music_rule(
         &mut self,
         lobby_music: bool,
         gates: ThemeGates,
@@ -833,7 +891,7 @@ impl ThemeRuntime {
     /// Every `WOL_Main` exit restores the saved shuffle flag
     /// (`0x0077B549`, `0x0077B56D`, `0x0077B59C`, ...); the menu then plays
     /// INTRO again.
-    pub(crate) fn leave_wol_lobby(&mut self, saved_shuffle: bool) {
+    pub fn leave_wol_lobby(&mut self, saved_shuffle: bool) {
         self.shuffle = saved_shuffle;
     }
 
@@ -843,7 +901,7 @@ impl ThemeRuntime {
     /// querying playback and does not clear Theme's fading flag. Play clears
     /// it later at720C6D. Return the resulting observation with the deferred output
     /// action so callers cannot reuse a stale Playing observation after Stop.
-    pub(crate) fn still_playing(&self, physical: MusicOutputState) -> (bool, ThemeAction) {
+    pub fn still_playing(&self, physical: MusicOutputState) -> (bool, ThemeAction) {
         let mut action = ThemeAction::default();
         if physical.stream_exists() && self.fading && physical != MusicOutputState::Ramping {
             action.stop_output = true;
@@ -865,7 +923,7 @@ impl ThemeRuntime {
     }
 
     /// `ThemeClass__Queue_Song @ 0x00720B20`.
-    pub(crate) fn queue_song(
+    pub fn queue_song(
         &mut self,
         index: i32,
         gates: ThemeGates,
@@ -893,7 +951,7 @@ impl ThemeRuntime {
 
     /// Launcher `55FBE5..55FC06` and B8 `6B6918..6B6939` ScoreVolume zero:
     /// `Queue(retained, else pending)` followed immediately by `Stop(0)`.
-    pub(crate) fn queue_then_stop_score_zero(
+    pub fn queue_then_stop_score_zero(
         &mut self,
         gates: ThemeGates,
         physical: MusicOutputState,
@@ -910,7 +968,7 @@ impl ThemeRuntime {
     /// B8 Play `6B67B1..6B6828`: an admitted list identity different from
     /// retained-or-pending requests Stop(1), then Queue(index). The app owns
     /// the preceding Options.IsScore=true write; Theme never owns the profile.
-    pub(crate) fn play_selection(
+    pub fn play_selection(
         &mut self,
         index: i32,
         gates: ThemeGates,
@@ -930,11 +988,7 @@ impl ThemeRuntime {
 
     /// B8 Stop `6B69C8..6B69E5`: fade the stream, then queue the hold sentinel.
     /// The app applies the following Options.IsScore=false write separately.
-    pub(crate) fn stop_selection(
-        &mut self,
-        gates: ThemeGates,
-        physical: MusicOutputState,
-    ) -> ThemeAction {
+    pub fn stop_selection(&mut self, gates: ThemeGates, physical: MusicOutputState) -> ThemeAction {
         let stopped = self.stop(gates, true, physical);
         let physical = physical.after(&stopped);
         stopped.then(self.queue_song(THEME_HOLD, gates, physical))
@@ -946,7 +1000,7 @@ impl ThemeRuntime {
     /// `StreamPlayer__Stop` and leaves `+0x11` as it stands — `Play_Song`
     /// clears it — so a stale flag survives here too; its only later effect is
     /// redundant stop/scale-reset actions from `still_playing`.
-    pub(crate) fn stop(
+    pub fn stop(
         &mut self,
         gates: ThemeGates,
         fade: bool,
@@ -976,14 +1030,14 @@ impl ThemeRuntime {
     /// Active and retained identities remain owned by Theme. VERA-internal
     /// (native has no cancel): a fade in flight runs on in the stream's own
     /// interp and stops the stream when it ends, as it would natively.
-    pub(crate) fn cancel_scenario_theme_request(&mut self) {
+    pub fn cancel_scenario_theme_request(&mut self) {
         if self.scenario_owns_pending {
             self.slots.pending = THEME_NONE;
         }
         self.scenario_owns_pending = false;
     }
 
-    pub(crate) fn update(
+    pub fn update(
         &mut self,
         assets: &AssetManager,
         gates: ThemeGates,
@@ -1133,7 +1187,7 @@ fn prepare_track(
     {
         return Some(track);
     }
-    for filename in [format!("{track_name}.wav"), format!("{track_name}.aud")] {
+    for filename in theme_files(track_name) {
         let Some(file) = assets.get_shared(&filename) else {
             continue;
         };
@@ -1147,12 +1201,16 @@ fn prepare_track(
     None
 }
 
-/// Whether a file's bytes decode through the same path the engine plays
-/// them with ([`prepare_file`]). `custom_music::load` calls this so only
-/// indexed, playable files enter the custom playlist; a non-audio file in
-/// `musics/` is silently skipped.
-pub(crate) fn track_bytes_loadable(bytes: &SharedBytes, opus: bool) -> bool {
-    prepare_file("", bytes, opus).is_some()
+/// Validate a custom track through the playback decoder and read its length
+/// once while indexing. AUD is already decoded to stereo at this point.
+pub(super) fn custom_track_duration(bytes: &SharedBytes, opus: bool) -> Option<u32> {
+    let track = prepare_file("", bytes, opus)?;
+    let seconds = match track.stream {
+        Some(TrackStream::Opus { .. }) => opus_file::duration_seconds(bytes),
+        Some(TrackStream::Wav(_)) => WavFile::parse(bytes)?.native_duration_seconds(),
+        None => u32::try_from((track.pcm.len() / 2).checked_div(track.sample_rate as usize)?).ok(),
+    };
+    Some(seconds.unwrap_or(0))
 }
 
 /// The first piece of a player's music file: Ogg Opus for a `.opus` file
@@ -1237,6 +1295,68 @@ mod tests {
             entry.available = !entry.sound.is_empty();
         }
         ThemeRuntime::with_entries(entries)
+    }
+
+    /// Two YR songs, then two appended RA2 songs, all available and normal.
+    fn edition_and_ra2_runtime() -> ThemeRuntime {
+        let song = |key: &str| ThemeEntry {
+            key: key.into(),
+            sound: key.into(),
+            name_key: String::new(),
+            duration_seconds: 0,
+            scenario: 0,
+            normal: true,
+            repeat: false,
+            side_name: None,
+            available: true,
+        };
+        let catalog = ThemeCatalog::from_edition_and_appended_for_test(
+            vec![song("BrainFreeze"), song("Drok")],
+            vec![song("Grinder"), song("Tension")],
+        );
+        let mut theme = ThemeRuntime {
+            resolved_sides: vec![-1; catalog.entries().len()],
+            catalog: Some(catalog),
+            ..Default::default()
+        };
+        theme.set_score_options(false, true);
+        theme
+    }
+
+    fn shuffle_range(theme: &ThemeRuntime) -> (i32, i32) {
+        let mut range = None;
+        theme.next_song(THEME_NONE, &mut |low, high| {
+            range = Some((low, high));
+            low
+        });
+        range.unwrap()
+    }
+
+    #[test]
+    fn appended_ra2_songs_play_without_original_yr_style() {
+        let theme = edition_and_ra2_runtime();
+        assert_eq!(shuffle_range(&theme), (0, 3));
+        let keys: Vec<_> = theme
+            .selectable_tracks()
+            .map(|(_, e)| e.key.as_str())
+            .collect();
+        assert_eq!(keys, ["BrainFreeze", "Drok", "Grinder", "Tension"]);
+    }
+
+    #[test]
+    fn original_yr_style_plays_only_the_editions_songs() {
+        let mut theme = edition_and_ra2_runtime();
+        theme.set_edition_songs_only(true);
+        // Native's own draw range, and the RA2 songs refused.
+        assert_eq!(shuffle_range(&theme), (0, 1));
+        let keys: Vec<_> = theme
+            .selectable_tracks()
+            .map(|(_, e)| e.key.as_str())
+            .collect();
+        assert_eq!(keys, ["BrainFreeze", "Drok"]);
+        assert!(!theme.is_allowed(2));
+        // Membership is unchanged, so trigger operands resolve alike.
+        assert_eq!(theme.from_name("Tension"), 3);
     }
 
     fn prepared(stem: &str) -> Option<PreparedTrack> {
@@ -1374,6 +1494,88 @@ mod tests {
         theme.initialize_catalog(&assets, gates(true));
         assert!(theme.entries().is_empty());
         std::fs::remove_dir_all(dir).expect("remove theme test assets");
+    }
+
+    #[test]
+    fn aud_only_themes_are_listed_selected_and_played() {
+        let dir = crate::assets::asset_manager::test_support::TestDirectory::new("theme-aud");
+        std::fs::write(
+            dir.path().join("thememd.ini"),
+            "[Themes]\n1=Missing\n2=Song\n3=Broken\n[Missing]\nSound=Absent\n\
+             [Song]\nSound=Track\n[Broken]\nSound=Bad\n",
+        )
+        .unwrap();
+        // Two seconds of mono 8 kHz IMA ADPCM in one chunk.
+        let mut aud = Vec::from(8000u16.to_le_bytes());
+        aud.extend(8008u32.to_le_bytes());
+        aud.extend(32000u32.to_le_bytes());
+        aud.extend([2, 99]);
+        aud.extend(8000u16.to_le_bytes());
+        aud.extend(32000u16.to_le_bytes());
+        aud.extend(0xDEAFu32.to_le_bytes());
+        std::fs::write(dir.path().join("bad.aud"), &aud).unwrap();
+        aud.resize(8020, 0);
+        std::fs::write(dir.path().join("track.aud"), aud).unwrap();
+
+        let assets = AssetManager::from_loose_root_for_test(dir.path());
+        let mut theme = ThemeRuntime::default();
+        theme.initialize_catalog(&assets, gates(true));
+        let listed: Vec<_> = theme
+            .selectable_tracks()
+            .map(|(index, track)| (index, track.duration_seconds))
+            .collect();
+        assert_eq!(listed, [(1, 2)]);
+        assert_eq!(theme.next_song(0, &mut |_, _| 1), 1);
+        assert_eq!(
+            missing_install_music(&assets),
+            [
+                "Absent.wav: music track unavailable",
+                "Bad.wav: music track unavailable"
+            ]
+        );
+        let track = prepare_track("Track", &assets, &theme.opus_sounds()).unwrap();
+        assert_eq!(track.sample_rate, 8000);
+        assert_eq!(track.count(), 32000, "two seconds upmixed to stereo");
+    }
+
+    #[test]
+    fn westwood_aud_themes_need_a_chunk_that_produces_samples() {
+        let dir = crate::assets::asset_manager::test_support::TestDirectory::new("theme-ws");
+        std::fs::write(
+            dir.path().join("thememd.ini"),
+            "[Themes]\n1=Empty\n2=Song\n[Empty]\nSound=NoOutput\n[Song]\nSound=Music\n",
+        )
+        .unwrap();
+        let write_song = |name: &str, chunks: &[u8]| {
+            let mut aud = Vec::from(8000u16.to_le_bytes());
+            aud.extend((9 * chunks.len() as u32).to_le_bytes());
+            aud.extend(1u32.to_le_bytes());
+            aud.extend([0, 1]);
+            for &command in chunks {
+                aud.extend(1u16.to_le_bytes());
+                aud.extend(1u16.to_le_bytes());
+                aud.extend(0xDEAFu32.to_le_bytes());
+                aud.push(command);
+            }
+            std::fs::write(dir.path().join(name), aud).unwrap();
+        };
+        write_song("nooutput.aud", &[0]);
+        write_song("music.aud", &[0, 0xC1]);
+        let assets = AssetManager::from_loose_root_for_test(dir.path());
+        let mut theme = ThemeRuntime::default();
+        theme.initialize_catalog(&assets, gates(true));
+        assert_eq!(theme.entries().len(), 2);
+        for (track, expected) in theme.entries().iter().zip([false, true]) {
+            assert_eq!(track.available, expected, "{}", track.sound);
+            assert_eq!(
+                prepare_track(&track.sound, &assets, &theme.opus_sounds()).is_some(),
+                expected
+            );
+        }
+        assert_eq!(
+            missing_install_music(&assets),
+            ["NoOutput.wav: music track unavailable"]
+        );
     }
 
     /// VERA: with no THEME.MIX, a theme's `<Sound>.opus` makes the entry

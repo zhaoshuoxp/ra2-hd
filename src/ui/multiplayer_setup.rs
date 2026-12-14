@@ -18,73 +18,107 @@ use crate::ui::shell::layout_data;
 use crate::ui::shell::menu_page::{self, MenuPageButtonSpec, MenuPageLayout, MenuPageSpec};
 use crate::ui::shell::page::{self as page_nodes, PageEvent};
 use crate::ui::skirmish_shell::SkirmishStatics;
+use crate::ui::skirmish_shell::game_options;
 use vera20k_gui::shell::combobox::ComboPopup;
 use vera20k_gui::shell::list::{ListMetrics, ListScrollPart, ShellListGeometry};
 use vera20k_gui::shell::trackbar::TrackbarRange;
 
-pub(crate) const VISIBLE_SETUP_ROWS: usize = 8;
+pub const VISIBLE_SETUP_ROWS: usize = 8;
 /// The most rows and headers VERA's roster ([`SetupDialog::modern`]) shows
 /// at once ([`roster_page`]), and the controls it numbers by them.
-pub(crate) const MODERN_SETUP_ROWS: usize = 48;
+pub const MODERN_SETUP_ROWS: usize = 48;
 // VERA-only roster navigation; original dialog/control IDs retain their role.
-pub(crate) const PREVIOUS_ROWS: u16 = 0x7F00;
-pub(crate) const NEXT_ROWS: u16 = 0x7F01;
+pub const PREVIOUS_ROWS: u16 = 0x7F00;
+pub const NEXT_ROWS: u16 = 0x7F01;
 /// VERA-only: the room's Game Options button and its popup's OK.
-pub(crate) const GAME_OPTIONS: u16 = 0x7F02;
-pub(crate) const GAME_OPTIONS_OK: u16 = 0x7F03;
+pub const GAME_OPTIONS: u16 = 0x7F02;
+pub const GAME_OPTIONS_OK: u16 = 0x7F03;
 /// VERA-only: the missing-map offer's Download and Leave.
-pub(crate) const MAP_OFFER_DOWNLOAD: u16 = 0x7F04;
-pub(crate) const MAP_OFFER_LEAVE: u16 = 0x7F05;
+pub const MAP_OFFER_DOWNLOAD: u16 = 0x7F04;
+pub const MAP_OFFER_LEAVE: u16 = 0x7F05;
 /// The offer's text, a static.
-pub(crate) const MAP_OFFER_BODY: u16 = 0x7F34;
+pub const MAP_OFFER_BODY: u16 = 0x7F34;
 /// The offer's download bar under its text, while the map comes.
-pub(crate) const MAP_OFFER_PROGRESS: u16 = 0x7F36;
+pub const MAP_OFFER_PROGRESS: u16 = 0x7F36;
 /// VERA-only, in the team bar under the roster: the Teams count and the
 /// host's Quick Team Setup and Bulk Seat Actions lists
 /// ([`crate::ui::team_tools`]).
-pub(crate) const TEAM_COUNT: u16 = 0x7F0D;
-pub(crate) const TEAM_MENU: u16 = 0x7F0E;
-pub(crate) const SEAT_MENU: u16 = 0x7F0F;
+pub const TEAM_COUNT: u16 = 0x7F0D;
+pub const TEAM_MENU: u16 = 0x7F0E;
+pub const SEAT_MENU: u16 = 0x7F0F;
 /// VERA-only, the host's, in the team bar: Room size, the most people the
 /// room holds, spectators too.
-pub(crate) const ROOM_SIZE: u16 = 0x7F10;
+pub const ROOM_SIZE: u16 = 0x7F10;
+/// VERA-only, the host's, in the team bar: Auto-ready, shown checked and
+/// disabled. Every VERA guest accepts by itself today; the switch that
+/// lets the host turn it off is a planned room option.
+pub const AUTO_READY: u16 = 0x7F1E;
 /// VERA-only, in an online room: Lobby, to the public lobby while the room
 /// goes on hidden (docs/en/lobby-protocol.md "Visiting the lobby").
-pub(crate) const LOBBY: u16 = 0x7F16;
-pub(crate) const CAMPAIGN_SERIES: u16 = 0x7F17;
-pub(crate) const CAMPAIGN_STAGE: u16 = 0x7F18;
+pub const LOBBY: u16 = 0x7F16;
+pub const CAMPAIGN_SERIES: u16 = 0x7F17;
+pub const CAMPAIGN_STAGE: u16 = 0x7F18;
 /// VERA-only combos of the rows past the resource's eight, one block of
 /// 0x40 ids per column.
 const ROOM_ROW_COMBOS: u16 = 0x7000;
 /// VERA's Player list items past gamemd's 0..7: the host moves a seated
 /// guest to the spectators, or a spectator into a free seat.
-pub(crate) const MOVE_TO_SPECTATORS: i32 = 8;
-pub(crate) const GIVE_SEAT: i32 = 9;
+pub const MOVE_TO_SPECTATORS: i32 = 8;
+pub const GIVE_SEAT: i32 = 9;
 /// VERA-only header rows ([`SetupHeader`]): each one's Join (or Watch)
 /// button and the host's Add AI list, by the row on the page.
 const TEAM_JOIN: u16 = 0x7140;
 const TEAM_ADD_AI: u16 = 0x7180;
 
-/// VERA's room ([`SetupDialog::modern`]): the roster's and the chat's
-/// columns side by side, in 800x600 pixels, from past the background's frame
-/// at the window's left edge to the shell's right panel
-/// ([`ShellScale::anchored_right`]), with this gap between them and after
-/// the frame, and this margin before the panel. The chat takes this share
-/// of their width, within these limits.
+/// VERA's room ([`SetupDialog::modern`]): a full-width roster over a bottom
+/// chat drawer, in 800x600 pixels, from past the background's frame at the
+/// window's left edge to the shell's right panel
+/// ([`ShellScale::anchored_right`]). The scrollbar lane sits beside the team
+/// frames. The chat log opens above the full-width editor on a press on the
+/// chat area or Enter, and closes on a press elsewhere.
 const ROOM_MARGIN: i32 = 20;
-const ROOM_GAP: i32 = 8;
+const ROOM_EDGE_GAP: i32 = 8;
+const ROSTER_SCROLL_FRAME_GAP: i32 = 2;
+const ROSTER_SCROLL_FRAME_INSET: i32 = 4;
+const ROSTER_SCROLL_LANE_W: i32 =
+    ROSTER_SCROLL_FRAME_GAP + ROSTER_SCROLL_FRAME_INSET + ListMetrics::RETAIL.scrollbar_w;
 /// The room background's frame down its left edge, in its 800-wide art: the
 /// room keeps it at its own width where it spreads the background.
-pub(crate) const ROOM_FRAME_W: i32 = 9;
+pub const ROOM_FRAME_W: i32 = 9;
 const ROOM_RIGHT_PANEL_W: i32 = 168;
-const CHAT_SHARE: (i32, i32) = (3, 10);
-const CHAT_W: (i32, i32) = (190, 380);
+/// The visible chat panel's resting height: the room reference's 96 px plus a roster row's worth.
+const CHAT_LOG_REST_H: i32 = 120;
+/// VERA: the open chat drawer's height, about twice the resting panel, so
+/// the roster above it stays in view; it never reaches past the roster top.
+const CHAT_LOG_OPEN_H: i32 = 230;
+/// The Host Screen's chat drawer expands and collapses over this duration.
+const CHAT_LOG_EXPANSION_MS: u64 = 240;
+/// VERA: the seconds between the host's Start and the match starting.
+pub const START_COUNTDOWN_SECS: u64 = 5;
+const CHAT_DRAWER_GAP: i32 = 6;
+const CHAT_PANEL_GAP: i32 = 8;
+const CHAT_INPUT_GAP: i32 = 3;
+
+/// Interpolate the chat drawer's height while keeping its lower edge fixed.
+pub fn interpolate_chat_log(rest: RectPx, expanded: RectPx, progress: f32) -> RectPx {
+    let t = progress.clamp(0.0, 1.0);
+    let height = (rest.h as f32 + (expanded.h - rest.h) as f32 * t).round() as i32;
+    RectPx {
+        y: rest.y + rest.h - height,
+        h: height,
+        ..rest
+    }
+}
 /// VERA's roster: the top of its first entry and the bottom of its last,
 /// the heights of a player's row and of a header, and its column labels'
 /// top and height.
 const ROSTER_TOP: i32 = 40;
 const ROSTER_BOTTOM: i32 = 551;
-const ROSTER_ROW_H: i32 = 20;
+const ROSTER_ROW_H: i32 = 26;
+/// A row's list faces stand at the game's own face height, one pixel down in
+/// the row, so the face and its arrow draw at their authored pixel size.
+const ROSTER_ROW_PAD: i32 = 1;
+const ROSTER_FACE_H: i32 = vera20k_gui::shell::combobox::COMBO_FACE_H;
 const ROSTER_HEADER_H: i32 = 23;
 const ROSTER_LABEL_Y: i32 = 14;
 const ROSTER_LABEL_H: i32 = 18;
@@ -93,15 +127,41 @@ const ROSTER_GROUP_GAP: i32 = 14;
 /// A group's box reaches this far past its entries' left and right edges,
 /// and above and below them.
 const ROSTER_BOX_MARGIN: (i32, i32) = (5, 3);
+/// In a roster row's Side cell face, the side picture's box from the face's
+/// left edge, and where the side name starts: the whole emblem-and-flag badge
+/// and a 4 px gap. The badge draws at its whole-pixel size inside the box.
+pub const SIDE_PICTURE_AT: i32 = 3;
+pub const SIDE_PICTURE_W: i32 = 37;
+pub const SIDE_PICTURE_TEXT_INSET: i32 = SIDE_PICTURE_AT + SIDE_PICTURE_W + 4;
+/// The roster row's rank badge, or its status icon while busy, in the 16 px
+/// gutter just left of the Player cell. The ping stands at the Player cell's
+/// right end.
+pub const ROW_ICON_W: i32 = 16;
+/// Where a roster name starts in its Player face: after the rank badge and
+/// the ping.
+const NAME_INSET: i32 = 5;
+pub const ROW_ICON_STEP: i32 = 16;
+/// The status, rank and ping slots stand before the Player face, one
+/// [`ROW_ICON_W`] plus a pixel apart, ending this far left of it.
+const ROW_ICON_PITCH: i32 = ROW_ICON_W + 1;
+/// How long one hourglass frame shows, in milliseconds.
+pub const HOURGLASS_FRAME_MS: u128 = 500;
 /// The roster's entries start this far into its column, which is this much
 /// wider than they are: the groups' boxes and, at its right end, a scrollbar
 /// when they do not all fit.
 const ROSTER_INSET: i32 = 5;
-const ROSTER_SPARE_W: i32 = 34;
+// Leave only a small gutter between Team and the group border. The old
+// 34 px reservation left visible dead space and squeezed Player and Side.
+const ROSTER_SPARE_W: i32 = 8;
+// Keep each team frame two pixels before the reserved scrollbar lane. This
+// offset also sets the right-alignment edge for its Join button.
+const ROSTER_BOX_RIGHT_EXTRA: i32 = 1;
 /// On a window wide enough that each half of the roster's width holds
 /// entries this wide (a 16:9 one, with the chat at its least), its groups
 /// stand two abreast, their boxes [`ROSTER_GROUP_GAP`] apart.
-const ROSTER_PAIR_MIN_W: i32 = 260;
+// A side-by-side team column must retain the tested 800x600 roster width.
+// At smaller widths, keep a single roster and use the full width for it.
+const ROSTER_PAIR_MIN_W: i32 = 400;
 const ROSTER_PAIR_GAP: i32 = 2 * ROSTER_BOX_MARGIN.0 + ROSTER_GROUP_GAP;
 /// The roster's entries at their full width, from their left edge: a row's
 /// Player, Side, Colour, Start and Team cells, as left edge and width; a
@@ -109,10 +169,28 @@ const ROSTER_PAIR_GAP: i32 = 2 * ROSTER_BOX_MARGIN.0 + ROSTER_GROUP_GAP;
 /// text like the rows', no button art. A narrower column narrows them all
 /// ([`RosterColumns`]).
 const ROSTER_W: i32 = 751;
-const ROSTER_CELLS: [(i32, i32); 5] = [(18, 260), (286, 156), (450, 57), (515, 57), (580, 57)];
-const ROSTER_CAPTION_W: i32 = 260;
-const ROSTER_ADD_AI: (i32, i32) = (286, 91);
-const ROSTER_JOIN_W: i32 = 91;
+// Side takes the width a wider gap used to leave after Team, for its badge and name.
+const ROSTER_CELLS: [(i32, i32); 5] = [(52, 202), (258, 244), (506, 74), (584, 74), (662, 74)];
+const ROSTER_CAPTION_W: i32 = 240;
+const ROSTER_ADD_AI: (i32, i32) = (258, 155);
+/// Where a roster row's lists begin: the status, rank and ping slots fill the
+/// row's fixed gutter before it, and only the lists narrow with the column.
+const ROSTER_ROW_LEFT: i32 = 52;
+/// The narrowest list face the game has art for (`combo_face_38`).
+const ROSTER_SMALL_LIST_MIN_W: i32 = 38;
+/// A group header's Join (or Watch) button: its label plus this padding at
+/// each side, at least this wide, this tall, and kept this far inside the
+/// group box's right edge (the box reaches [`ROSTER_BOX_MARGIN`].0 past the
+/// entries). A label's width is estimated from its letters, since the layout
+/// has no font: the button only grows for the longer words.
+const ROSTER_JOIN_PAD: i32 = 11;
+const ROSTER_JOIN_MIN_W: i32 = 60;
+const ROSTER_JOIN_H: i32 = 24;
+const ROSTER_JOIN_INSET: i32 = 4;
+const ROSTER_JOIN_CHAR_W: i32 = 6;
+/// The arrow reserve at a cell's right end, and the gap a roster row keeps
+/// between its ping and it.
+const COMBO_ARROW_RESERVE: i32 = 20;
 /// A list opened from VERA's roster is at least as wide as its widest text,
 /// with this margin at each side, and as a colour swatch this wide.
 const ROSTER_LIST_MARGIN: i32 = 3;
@@ -123,18 +201,21 @@ const ROSTER_SWATCH_LIST_W: i32 = 40;
 const TEAM_BAR_ROW_H: i32 = 25;
 const TEAM_BAR_MENU_ROW_H: i32 = 30;
 const TEAM_BAR_INSET: i32 = 8;
-const TEAM_BAR_GAP: i32 = 12;
-const TEAM_BAR_LABEL: RectPx = RectPx::new(0, 3, 90, 18);
-const TEAM_BAR_TRACKBAR: RectPx = RectPx::new(92, 4, 151, 17);
-/// The team bar's trackbar window: the room's 129x21 half again as wide,
+const TEAM_BAR_GAP: i32 = 8;
+const TEAM_BAR_LABEL: RectPx = RectPx::new(0, 3, 60, 18);
+const TEAM_BAR_TRACKBAR: RectPx = RectPx::new(64, 4, 130, 17);
+/// The team bar's trackbar window: wider than the room's 129x21 control,
 /// its plaque the same, so its rail is longer. It has its own frame
 /// (`render::skirmish_shell_chrome::TRACKBAR_FRAMES`).
-const TEAM_BAR_TRACKBAR_WINDOW: (i32, i32) = (194, 21);
+const TEAM_BAR_TRACKBAR_WINDOW: (i32, i32) = (172, 21);
 /// The host's lists at the shell's own size, on a face the shell has art
 /// for (`combo_face_150`).
-const TEAM_BAR_MENU: RectPx = RectPx::new(0, 3, 150, 24);
+const TEAM_BAR_MENU: RectPx = RectPx::new(0, 3, 132, 24);
+/// The host's Auto-ready checkbox and its label, on its own team bar row,
+/// starting at the sliders' left edge.
+const TEAM_BAR_CHECKBOX: RectPx = RectPx::new(TEAM_BAR_TRACKBAR.x, 4, 130, 17);
 /// The chat's log ends here, its edit line under it.
-const CHAT_LOG_BOTTOM: i32 = 529;
+const CHAT_LOG_BOTTOM: i32 = 526;
 
 /// Where VERA's roster's entries stand across its column, in 800x600
 /// pixels: [`ROSTER_CELLS`] and a header's parts, narrowed with a column
@@ -146,7 +227,6 @@ struct RosterColumns {
     cells: [(i32, i32); 5],
     caption_w: i32,
     add_ai: (i32, i32),
-    join_w: i32,
 }
 impl RosterColumns {
     fn new(column: RectPx) -> Self {
@@ -154,17 +234,39 @@ impl RosterColumns {
     }
     /// Entries `w` wide from `x`.
     fn across(x: i32, w: i32) -> Self {
-        let narrow = |length: i32| length * w.clamp(0, ROSTER_W) / ROSTER_W;
-        let first = ROSTER_CELLS[0].0;
-        let at = |dx: i32| first + narrow(dx - first);
+        // The gutter keeps its width; the lists share what is left.
+        let span = ROSTER_W - ROSTER_ROW_LEFT;
+        let narrow = |length: i32| length * (w - ROSTER_ROW_LEFT).clamp(0, span) / span;
+        let at = |dx: i32| ROSTER_ROW_LEFT + narrow(dx - ROSTER_ROW_LEFT);
         Self {
             x,
             w,
-            cells: ROSTER_CELLS.map(|(dx, width)| (at(dx), narrow(width))),
+            cells: Self::keep_small_lists(ROSTER_CELLS.map(|(dx, width)| (at(dx), narrow(width)))),
             caption_w: narrow(ROSTER_CAPTION_W),
             add_ai: (at(ROSTER_ADD_AI.0), narrow(ROSTER_ADD_AI.1)),
-            join_w: narrow(ROSTER_JOIN_W),
         }
+    }
+    /// Colour, Start and Team keep the narrowest list face the game has art
+    /// for ([ROSTER_SMALL_LIST_MIN_W]); Side gives up the width they need.
+    fn keep_small_lists(mut cells: [(i32, i32); 5]) -> [(i32, i32); 5] {
+        let short = (ROSTER_SMALL_LIST_MIN_W - cells[SetupColumn::Team as usize].1).max(0);
+        for (moved, column) in [SetupColumn::Color, SetupColumn::Start, SetupColumn::Team]
+            .into_iter()
+            .enumerate()
+        {
+            let cell = &mut cells[column as usize];
+            cell.0 -= short * (3 - moved as i32);
+            cell.1 += short;
+        }
+        cells[SetupColumn::Country as usize].1 -= 3 * short;
+        cells
+    }
+    /// A header's Join button: its label plus a pad at each side, at least
+    /// [`ROSTER_JOIN_MIN_W`]. The label estimate does not shrink with the
+    /// column: the word still has to fit the button.
+    fn join_w(self, label: Option<&str>) -> i32 {
+        let text = label.map_or(0, |label| label.chars().count() as i32 * ROSTER_JOIN_CHAR_W);
+        (text + 2 * ROSTER_JOIN_PAD).max(ROSTER_JOIN_MIN_W)
     }
     fn half_w(self) -> i32 {
         (self.w - ROSTER_PAIR_GAP) / 2
@@ -182,11 +284,10 @@ impl RosterColumns {
             RosterSpan::Right => Self::across(self.x + self.w - half, half),
         }
     }
-    /// The column labels over the cells. The narrow cells' (Colour, Start
-    /// and Team) centre on their cell over the step from one to the next,
-    /// so their words still read where the cells are narrower than them.
+    /// The column labels over the cells, each in its own cell's band,
+    /// left-aligned over its field. A word wider than its cell is squeezed
+    /// by the text paint (only as far as it must be).
     fn labels(self, scale: ShellScale) -> impl Iterator<Item = (&'static str, RectPx)> {
-        let step = self.cells[3].0 - self.cells[2].0;
         [
             "GUI:Players",
             "GUI:Side",
@@ -196,35 +297,60 @@ impl RosterColumns {
         ]
         .into_iter()
         .zip(self.cells)
-        .enumerate()
-        .map(move |(index, (key, (dx, w)))| {
-            let wide = if index < 2 { w } else { step.max(w) };
-            let x = self.x + dx - (wide - w) / 2;
-            let label = RectPx::new(x, ROSTER_LABEL_Y, wide, ROSTER_LABEL_H);
+        .map(move |(key, (dx, w))| {
+            let label = RectPx::new(self.x + dx, ROSTER_LABEL_Y, w, ROSTER_LABEL_H);
             (key, scale.scale_rect(label))
         })
     }
 }
 /// The roster's text, as a share of the shell's own size.
-pub(crate) const ROSTER_TEXT_SCALE: f32 = 0.975;
+pub const ROSTER_TEXT_SCALE: f32 = 0.975;
 
 /// Whether a press on an enabled cell of VERA's roster opens its list: it
 /// has something else to choose.
-pub(crate) fn roster_cell_opens(combo: &SetupCombo) -> bool {
+pub fn roster_cell_opens(combo: &SetupCombo) -> bool {
     combo.choices.len() > 1
+}
+
+/// The ping bars' level of a round trip: 4 under 80 ms, 3 under 150, 2 under
+/// 250, 1 slower, and 0 (all grey) when it is unknown.
+pub fn ping_level(ms: Option<u16>) -> u8 {
+    match ms {
+        Some(ms) if ms < 80 => 4,
+        Some(ms) if ms < 150 => 3,
+        Some(ms) if ms < 250 => 2,
+        Some(_) => 1,
+        None => 0,
+    }
+}
+
+/// Whether VERA's roster draws a list face on a cell: one that opens its
+/// list, and the team bar's and a campaign's lists, which always have one.
+pub fn roster_cell_faced(view: &SetupView, combo: &SetupCombo) -> bool {
+    // Roster cells with one available choice stay plain; otherwise the face
+    // communicates that the value can be changed. Disabled lists retain a
+    // face so their disabled state remains visible.
+    (SetupColumn::decode(combo.id).is_some() && roster_cell_opens(combo))
+        || matches!(
+            combo.id,
+            TEAM_MENU | SEAT_MENU | CAMPAIGN_SERIES | CAMPAIGN_STAGE
+        )
+        || (view.enabled(combo.id) && roster_cell_opens(combo))
 }
 
 /// One entry of VERA's roster: a player's row, or a header over a group.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RosterItem {
+pub enum RosterItem {
     Row,
+    /// An unoccupied team-box line: it has a frame but no player badge.
+    Blank,
     Header(SetupGroup),
 }
 
 /// Which part of VERA's roster's width an entry takes: all of it, or where
 /// its groups stand two abreast ([`RosterFrame::pairs`]), one half.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RosterSpan {
+pub enum RosterSpan {
     Full,
     Left,
     Right,
@@ -233,11 +359,26 @@ pub(crate) enum RosterSpan {
 /// Where an entry of VERA's roster stands: which entry, its top at 800x600,
 /// and its part of the roster's width.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct RosterPlace {
-    pub(crate) item: usize,
-    pub(crate) y: i32,
-    pub(crate) header: bool,
-    pub(crate) span: RosterSpan,
+pub struct RosterPlace {
+    pub item: usize,
+    pub y: i32,
+    pub header: bool,
+    pub blank: bool,
+    pub first_in_group: bool,
+    pub last_in_group: bool,
+    pub span: RosterSpan,
+}
+
+/// The framed Side cells have a smaller visible interior than their row
+/// rectangles. Center the emblem's visible art in that interior: outer rows
+/// clear the group's top/bottom frame, while middle rows clear both shared
+/// frame lines. Offsets are in the roster's authored 800x600 coordinates.
+fn side_picture_vertical_offset(place: &RosterPlace) -> i32 {
+    // Every row's Side face is the same list face, so its picture sits the
+    // same 2 px down in each: the first and last row of a group used to sit
+    // 1 px higher and lower, which pushed their pictures over the face's
+    // top and bottom edges.
+    if place.header || place.blank { 0 } else { 1 }
 }
 
 /// Where VERA's roster's entries fit: above `bottom` (800x600 pixels: over
@@ -245,9 +386,9 @@ pub(crate) struct RosterPlace {
 /// for its groups to stand two abreast
 /// ([`MultiplayerSetupLayout::roster_frame`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct RosterFrame {
-    pub(crate) bottom: i32,
-    pub(crate) pairs: bool,
+pub struct RosterFrame {
+    pub bottom: i32,
+    pub pairs: bool,
 }
 
 /// A line of VERA's roster: one entry across it, or, where its groups stand
@@ -270,7 +411,7 @@ impl RosterLine {
     fn first(self) -> Option<usize> {
         self.entries.into_iter().flatten().next()
     }
-    fn places(self, y: i32) -> impl Iterator<Item = RosterPlace> {
+    fn places(self, y: i32, items: &[RosterItem]) -> impl Iterator<Item = RosterPlace> + '_ {
         let spans = if self.paired {
             [RosterSpan::Left, RosterSpan::Right]
         } else {
@@ -280,10 +421,26 @@ impl RosterLine {
             .into_iter()
             .zip(spans)
             .filter_map(move |(item, span)| {
+                let item = item?;
+                let blank = matches!(items[item], RosterItem::Blank);
+                let start = items[..item]
+                    .iter()
+                    .rposition(|item| matches!(item, RosterItem::Header(_)))
+                    .map_or(0, |header| header + 1);
+                let end = items[item + 1..]
+                    .iter()
+                    .position(|item| matches!(item, RosterItem::Header(_)))
+                    .map_or(items.len(), |next| item + 1 + next);
+                let real_rows: Vec<usize> = (start..end)
+                    .filter(|&index| items[index] == RosterItem::Row)
+                    .collect();
                 Some(RosterPlace {
-                    item: item?,
+                    item,
                     y,
                     header: self.header,
+                    blank,
+                    first_in_group: !blank && real_rows.first() == Some(&item),
+                    last_in_group: !blank && real_rows.last() == Some(&item),
                     span,
                 })
             })
@@ -336,19 +493,20 @@ fn roster_lines(items: &[RosterItem], pairs: bool) -> Vec<RosterLine> {
 /// caption and Join. A header under another group leaves
 /// [`ROSTER_GROUP_GAP`] between their boxes, and none stands at the foot
 /// without its first row.
-pub(crate) fn roster_page(
-    items: &[RosterItem],
-    top: usize,
-    frame: RosterFrame,
-) -> Vec<RosterPlace> {
+pub fn roster_page(items: &[RosterItem], top: usize, frame: RosterFrame) -> Vec<RosterPlace> {
     let lines = roster_lines(items, frame.pairs);
     let top = lines
         .iter()
         .position(|line| line.entries.contains(&Some(top)))
         .unwrap_or(lines.len());
-    lines_page(&lines, top, frame.bottom)
+    lines_page(&lines, top, frame.bottom, items)
 }
-fn lines_page(lines: &[RosterLine], top: usize, bottom: i32) -> Vec<RosterPlace> {
+fn lines_page(
+    lines: &[RosterLine],
+    top: usize,
+    bottom: i32,
+    items: &[RosterItem],
+) -> Vec<RosterPlace> {
     let pinned = lines
         .get(top)
         .filter(|line| !line.header)
@@ -369,7 +527,7 @@ fn lines_page(lines: &[RosterLine], top: usize, bottom: i32) -> Vec<RosterPlace>
         if y + line.height() + first_row > bottom || places.len() + count > MODERN_SETUP_ROWS {
             break;
         }
-        places.extend(line.places(y));
+        places.extend(line.places(y, items));
         y += line.height();
     }
     places
@@ -381,11 +539,11 @@ fn lines_page(lines: &[RosterLine], top: usize, bottom: i32) -> Vec<RosterPlace>
 /// only when no row is under it, as it would show the same as its first
 /// row.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct RosterScroll {
-    pub(crate) stops: Vec<usize>,
-    pub(crate) max_top: usize,
+pub struct RosterScroll {
+    pub stops: Vec<usize>,
+    pub max_top: usize,
 }
-pub(crate) fn roster_scroll(items: &[RosterItem], frame: RosterFrame) -> RosterScroll {
+pub fn roster_scroll(items: &[RosterItem], frame: RosterFrame) -> RosterScroll {
     let lines = roster_lines(items, frame.pairs);
     let tops: Vec<usize> = (0..lines.len())
         .filter(|&index| {
@@ -396,7 +554,7 @@ pub(crate) fn roster_scroll(items: &[RosterItem], frame: RosterFrame) -> RosterS
     let max_top = tops
         .iter()
         .position(|&top| {
-            lines_page(&lines, top, frame.bottom)
+            lines_page(&lines, top, frame.bottom, items)
                 .last()
                 .is_some_and(|place| {
                     last.is_some_and(|line| line.entries.contains(&Some(place.item)))
@@ -408,11 +566,11 @@ pub(crate) fn roster_scroll(items: &[RosterItem], frame: RosterFrame) -> RosterS
 }
 
 /// The Join button of the header on page row `row`.
-pub(crate) fn team_join(row: usize) -> u16 {
+pub fn team_join(row: usize) -> u16 {
     TEAM_JOIN + row as u16
 }
 /// The host's Add AI list on the header on page row `row`.
-pub(crate) fn team_add_ai(row: usize) -> u16 {
+pub fn team_add_ai(row: usize) -> u16 {
     TEAM_ADD_AI + row as u16
 }
 fn page_row(id: u16, first: u16) -> Option<usize> {
@@ -421,54 +579,57 @@ fn page_row(id: u16, first: u16) -> Option<usize> {
         .filter(|row| *row < MODERN_SETUP_ROWS)
 }
 /// The page row of a header's Join button.
-pub(crate) fn team_join_row(id: u16) -> Option<usize> {
+pub fn team_join_row(id: u16) -> Option<usize> {
     page_row(id, TEAM_JOIN)
 }
 /// The page row of a header's Add AI list.
-pub(crate) fn team_add_ai_row(id: u16) -> Option<usize> {
+pub fn team_add_ai_row(id: u16) -> Option<usize> {
     page_row(id, TEAM_ADD_AI)
 }
-pub(crate) const START: u16 = 0x588;
-pub(crate) const ACCEPT: u16 = 0x59F;
-pub(crate) const BACK: u16 = 2;
-pub(crate) const CHOOSE_MAP: u16 = 0x5AA;
-pub(crate) const CHAT: u16 = 0x540;
-pub(crate) const CHAT_LOG: u16 = 0x53F;
-pub(crate) const SPEED: u16 = 0x529;
-pub(crate) const CREDITS: u16 = 0x402;
-pub(crate) const UNITS: u16 = 0x54F;
-pub(crate) const DIFFICULTY: u16 = 0x732;
-pub(crate) const CHECKBOXES: [u16; 5] = [0x54E, 0x3E8, 0x54D, 0x69A, 0x69D];
+pub const START: u16 = 0x588;
+pub const ACCEPT: u16 = 0x59F;
+pub const BACK: u16 = 2;
+pub const CHOOSE_MAP: u16 = 0x5AA;
+pub const CHAT: u16 = 0x540;
+pub const CHAT_LOG: u16 = 0x53F;
+pub const SPEED: u16 = 0x529;
+pub const CREDITS: u16 = 0x402;
+pub const UNITS: u16 = 0x54F;
+pub const DIFFICULTY: u16 = 0x732;
+pub const CHECKBOXES: [u16; 5] = [0x54E, 0x3E8, 0x54D, 0x69A, 0x69D];
 /// VERA-only checkboxes its Game Options adds under the native five.
-pub(crate) const BRIDGES: u16 = 0x7F06;
-pub(crate) const ALLYING: u16 = 0x7F07;
-pub(crate) const NO_YURI: u16 = 0x7F08;
-pub(crate) const NO_FRANCE: u16 = 0x7F09;
-pub(crate) const NO_SPY: u16 = 0x7F0A;
-pub(crate) const NO_STOLEN_TECH: u16 = 0x7F0B;
+pub const BRIDGES: u16 = 0x7F06;
+pub const ALLYING: u16 = 0x7F07;
+pub const NO_YURI: u16 = 0x7F08;
+pub const NO_FRANCE: u16 = 0x7F09;
+pub const NO_SPY: u16 = 0x7F0A;
+pub const NO_STOLEN_TECH: u16 = 0x7F0B;
 /// The room's Terrain Deformation ([`HostRules`](crate::skirmish_launch::HostRules)).
-pub(crate) const TERRAIN_DEFORMATION: u16 = 0x7F12;
+pub const TERRAIN_DEFORMATION: u16 = 0x7F12;
 /// The room's Building Production Queue ([`HostRules`](crate::skirmish_launch::HostRules)).
-pub(crate) const BUILDING_QUEUE: u16 = 0x7F13;
+pub const BUILDING_QUEUE: u16 = 0x7F13;
+/// The room's Fix Original Gameplay Bugs ([`HostRules`](crate::skirmish_launch::HostRules)).
+pub const FIX_ORIGINAL_BUGS: u16 = 0x7F1C;
+pub const VERA_PATHFINDING: u16 = 0x7F1D;
 /// The room's Superweapon Limit, a trackbar in VERA's Game Options only
 /// ([`HostRules`](crate::skirmish_launch::HostRules)).
-pub(crate) const SUPERWEAPON_LIMIT: u16 = 0x7F14;
+pub const SUPERWEAPON_LIMIT: u16 = 0x7F14;
 /// The room's Tech Level, a trackbar in VERA's Game Options only; C2's proc
 /// reads no tech level from its dialog.
-pub(crate) const TECH_LEVEL: u16 = 0x7F15;
+pub const TECH_LEVEL: u16 = 0x7F15;
 /// Game Options' button to its other page.
-pub(crate) const GAME_OPTIONS_PAGE: u16 = 0x7F19;
+pub const GAME_OPTIONS_PAGE: u16 = 0x7F19;
 /// Four session checkboxes C2's proc (`Dialog0xC2__DlgProc`, 0x0078F7F0)
 /// handles though YR's room shows none of them: Bases (`0x0078FA51`), Fog of
 /// War (`0x0078FC07`), Multi-Engineer (`0x0078FB2B`) and Harvester Truce
 /// (`0x0078FBBB`). VERA's Game Options shows them beside the native five,
 /// with VERA's own No Harvester Auto-Attack under Harvester Truce.
-pub(crate) const BASES: u16 = 0x54B;
-pub(crate) const FOG_OF_WAR: u16 = 0x599;
-pub(crate) const MULTI_ENGINEER: u16 = 0x551;
-pub(crate) const HARVESTER_TRUCE: u16 = 0x596;
-pub(crate) const NO_HARVESTER_AUTO_ATTACK: u16 = 0x7F11;
-pub(crate) const SESSION_CHECKBOXES: [u16; 5] = [
+pub const BASES: u16 = 0x54B;
+pub const FOG_OF_WAR: u16 = 0x599;
+pub const MULTI_ENGINEER: u16 = 0x551;
+pub const HARVESTER_TRUCE: u16 = 0x596;
+pub const NO_HARVESTER_AUTO_ATTACK: u16 = 0x7F11;
+pub const SESSION_CHECKBOXES: [u16; 5] = [
     BASES,
     FOG_OF_WAR,
     MULTI_ENGINEER,
@@ -476,7 +637,7 @@ pub(crate) const SESSION_CHECKBOXES: [u16; 5] = [
     NO_HARVESTER_AUTO_ATTACK,
 ];
 /// Their labels in VERA's language files, as Skirmish's Game Options has them.
-pub(crate) const SESSION_CHECKBOX_LABELS: [&str; 5] = {
+pub const SESSION_CHECKBOX_LABELS: [&str; 5] = {
     use crate::ui::skirmish_shell::game_options as labels;
     [
         labels::BASES_LABEL,
@@ -486,7 +647,7 @@ pub(crate) const SESSION_CHECKBOX_LABELS: [&str; 5] = {
         labels::NO_HARVESTER_AUTO_ATTACK_LABEL,
     ]
 };
-pub(crate) const ROOM_CHECKBOXES: [u16; 8] = [
+pub const ROOM_CHECKBOXES: [u16; 9] = [
     BRIDGES,
     ALLYING,
     NO_YURI,
@@ -495,10 +656,11 @@ pub(crate) const ROOM_CHECKBOXES: [u16; 8] = [
     NO_STOLEN_TECH,
     TERRAIN_DEFORMATION,
     BUILDING_QUEUE,
+    FIX_ORIGINAL_BUGS,
 ];
 /// Their labels in VERA's language files; the retail string table has none
 /// for them.
-pub(crate) const ROOM_CHECKBOX_LABELS: [&str; 8] = [
+pub const ROOM_CHECKBOX_LABELS: [&str; 9] = [
     "VERA:DestroyableBridges",
     "VERA:InGameAllying",
     "VERA:NoYuri",
@@ -507,14 +669,15 @@ pub(crate) const ROOM_CHECKBOX_LABELS: [&str; 8] = [
     "VERA:NoStolenTech",
     "VERA:TerrainDeformation",
     "VERA:BuildingProductionQueue",
+    crate::ui::skirmish_shell::game_options::FIX_ORIGINAL_BUGS_LABEL,
 ];
 /// The trackbars VERA's room moves into Game Options; Difficulty stays.
-pub(crate) const OPTION_TRACKBARS: [u16; 3] = [SPEED, CREDITS, UNITS];
+pub const OPTION_TRACKBARS: [u16; 3] = [SPEED, CREDITS, UNITS];
 /// The statics captioning [`OPTION_TRACKBARS`], [`SUPERWEAPON_LIMIT`] and
 /// [`TECH_LEVEL`].
-pub(crate) const OPTION_CAPTIONS: [u16; 3] = [0x7F30, 0x7F31, 0x7F32];
-pub(crate) const SUPERWEAPON_LIMIT_CAPTION: u16 = 0x7F33;
-pub(crate) const TECH_LEVEL_CAPTION: u16 = 0x7F35;
+pub const OPTION_CAPTIONS: [u16; 3] = [0x7F30, 0x7F31, 0x7F32];
+pub const SUPERWEAPON_LIMIT_CAPTION: u16 = 0x7F33;
+pub const TECH_LEVEL_CAPTION: u16 = 0x7F35;
 /// [`CHECKBOXES`]' captions.
 const CHECKBOX_LABELS: [&str; 5] = [
     "GUI:ShortGame",
@@ -523,28 +686,28 @@ const CHECKBOX_LABELS: [&str; 5] = [
     "GUI:SuperWeaponsAllowed",
     "GUI:BuildOffAlly",
 ];
-pub(crate) const COUNTRIES: [u16; 8] = [0x6A1, 0x510, 0x513, 0x51E, 0x514, 0x51F, 0x520, 0x521];
-pub(crate) const COLORS: [u16; 8] = [0x6A2, 0x522, 0x523, 0x524, 0x525, 0x526, 0x527, 0x528];
-pub(crate) const STARTS: [u16; 8] = [0x6A3, 0x6A4, 0x6A5, 0x6A6, 0x6A7, 0x6A8, 0x6AA, 0x6AB];
+pub const COUNTRIES: [u16; 8] = [0x6A1, 0x510, 0x513, 0x51E, 0x514, 0x51F, 0x520, 0x521];
+pub const COLORS: [u16; 8] = [0x6A2, 0x522, 0x523, 0x524, 0x525, 0x526, 0x527, 0x528];
+pub const STARTS: [u16; 8] = [0x6A3, 0x6A4, 0x6A5, 0x6A6, 0x6A7, 0x6A8, 0x6AA, 0x6AB];
 /// WOL-only C2/C9 controls: Page (modal 0xCF) and the emote button.
-pub(crate) const PAGE: u16 = 0x5C2;
-pub(crate) const EMOTE: u16 = 0x3ED;
+pub const PAGE: u16 = 0x5C2;
+pub const EMOTE: u16 = 0x3ED;
 /// The map thumbnail.
-pub(crate) const MAP_PREVIEW: u16 = 0x468;
+pub const MAP_PREVIEW: u16 = 0x468;
 
 /// The service whose setup dialog this is. Every shared helper keeps one
 /// code path and branches on GameMode 3/4 like the native helpers do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum SetupFlavor {
+pub enum SetupFlavor {
     Lan,
     Wol,
 }
 
 /// One of the four setup dialogs: BC/BD (LAN) or C2/C9 (WOL).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct SetupDialog {
-    pub(crate) host: bool,
-    pub(crate) flavor: SetupFlavor,
+pub struct SetupDialog {
+    pub host: bool,
+    pub flavor: SetupFlavor,
     /// VERA's game room: a guest's game accepts the host's settings by
     /// itself, so BD and C9 have no Accept button, and C2 and C9 have no
     /// Page (chat's `TXT_PAGE_COMMAND` still pages). Speed, credits, units
@@ -552,10 +715,10 @@ pub(crate) struct SetupDialog {
     /// lists its players as small plain rows in two columns
     /// ([`roster_page`]), each cell opening its list when pressed. Native
     /// diagnostics keep the original dialogs.
-    pub(crate) modern: bool,
+    pub modern: bool,
 }
 impl SetupDialog {
-    pub(crate) const fn page(self) -> &'static MenuPageSpec {
+    pub const fn page(self) -> &'static MenuPageSpec {
         match (self.flavor, self.host) {
             (SetupFlavor::Lan, true) if self.modern => &MODERN_HOST_PAGE,
             (SetupFlavor::Lan, true) => &HOST_PAGE,
@@ -567,21 +730,21 @@ impl SetupDialog {
             (SetupFlavor::Wol, false) => &WOL_GUEST_PAGE,
         }
     }
-    pub(crate) const fn wol(self) -> bool {
+    pub const fn wol(self) -> bool {
         matches!(self.flavor, SetupFlavor::Wol)
     }
     /// VERA's room captions BC's map button "Choose Map": retail's
     /// `GUI:ChooseMap` text, "Customize Battle", reads as the game settings
     /// the room keeps under Game Options. The caption's label in VERA's
     /// language files; `None` keeps the CSF caption.
-    pub(crate) fn button_label(self, id: u16) -> Option<&'static str> {
+    pub fn button_label(self, id: u16) -> Option<&'static str> {
         match id {
             CHOOSE_MAP if self.modern => Some("VERA:ChooseMap"),
             _ => None,
         }
     }
     /// Rows one roster page shows; at most, in VERA's room.
-    pub(crate) const fn rows_per_page(self) -> usize {
+    pub const fn rows_per_page(self) -> usize {
         if self.modern {
             MODERN_SETUP_ROWS
         } else {
@@ -590,7 +753,7 @@ impl SetupDialog {
     }
 }
 
-pub(crate) const HOST_PAGE: MenuPageSpec = MenuPageSpec {
+pub const HOST_PAGE: MenuPageSpec = MenuPageSpec {
     dialog: DialogResourceId(0xBC),
     title_key: "GUI:HostScreen",
     stacked: &[
@@ -599,7 +762,7 @@ pub(crate) const HOST_PAGE: MenuPageSpec = MenuPageSpec {
     ],
     back: MenuPageButtonSpec::new(BACK, 346, "GUI:Back", "STT:HostButtonBack"),
 };
-pub(crate) const GUEST_PAGE: MenuPageSpec = MenuPageSpec {
+pub const GUEST_PAGE: MenuPageSpec = MenuPageSpec {
     dialog: DialogResourceId(0xBD),
     title_key: "GUI:JoinScreen",
     stacked: &[MenuPageButtonSpec::new(
@@ -613,7 +776,7 @@ pub(crate) const GUEST_PAGE: MenuPageSpec = MenuPageSpec {
 
 const WOL_BACK: MenuPageButtonSpec =
     MenuPageButtonSpec::new(BACK, 257, "GUI:Back", "STT:WOLNewGameCancel");
-pub(crate) const WOL_HOST_PAGE: MenuPageSpec = MenuPageSpec {
+pub const WOL_HOST_PAGE: MenuPageSpec = MenuPageSpec {
     dialog: DialogResourceId(0xC2),
     title_key: "GUI:HostScreen",
     stacked: &[
@@ -623,7 +786,7 @@ pub(crate) const WOL_HOST_PAGE: MenuPageSpec = MenuPageSpec {
     ],
     back: WOL_BACK,
 };
-pub(crate) const WOL_GUEST_PAGE: MenuPageSpec = MenuPageSpec {
+pub const WOL_GUEST_PAGE: MenuPageSpec = MenuPageSpec {
     dialog: DialogResourceId(0xC9),
     title_key: "GUI:JoinScreen",
     stacked: &[
@@ -633,15 +796,15 @@ pub(crate) const WOL_GUEST_PAGE: MenuPageSpec = MenuPageSpec {
     back: WOL_BACK,
 };
 /// VERA's game room ([`SetupDialog::modern`]): Game Options takes a guest's
-/// Accept place and a host's Choose Map place, and Choose Map moves down a
-/// place, to C2's Page place on WOL.
+/// Accept place; a host keeps Choose Map under Start Game, and Game Options
+/// takes the place under it, C2's Page place on WOL.
 const GAME_OPTIONS_BUTTON: MenuPageButtonSpec =
     MenuPageButtonSpec::new(GAME_OPTIONS, 0, "GUI:GameOptions", "");
 const MODERN_HOST_PAGE: MenuPageSpec = MenuPageSpec {
     stacked: &[
         HOST_PAGE.stacked[0],
-        GAME_OPTIONS_BUTTON.at(HOST_PAGE.stacked[1].dlu_top),
-        HOST_PAGE.stacked[1].at(2 * HOST_PAGE.stacked[1].dlu_top - HOST_PAGE.stacked[0].dlu_top),
+        HOST_PAGE.stacked[1],
+        GAME_OPTIONS_BUTTON.at(2 * HOST_PAGE.stacked[1].dlu_top - HOST_PAGE.stacked[0].dlu_top),
     ],
     ..HOST_PAGE
 };
@@ -661,15 +824,15 @@ const MODERN_WOL_GUEST_PAGE: MenuPageSpec = MenuPageSpec {
 const MODERN_WOL_HOST_PAGE: MenuPageSpec = MenuPageSpec {
     stacked: &[
         WOL_HOST_PAGE.stacked[0],
-        GAME_OPTIONS_BUTTON.at(WOL_HOST_PAGE.stacked[1].dlu_top),
-        WOL_HOST_PAGE.stacked[1].at(WOL_HOST_PAGE.stacked[2].dlu_top),
+        WOL_HOST_PAGE.stacked[1],
+        GAME_OPTIONS_BUTTON.at(WOL_HOST_PAGE.stacked[2].dlu_top),
         LOBBY_BUTTON.at(2 * WOL_HOST_PAGE.stacked[2].dlu_top - WOL_HOST_PAGE.stacked[1].dlu_top),
     ],
     ..WOL_HOST_PAGE
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SetupColumn {
+pub enum SetupColumn {
     Player,
     Country,
     Color,
@@ -677,14 +840,14 @@ pub(crate) enum SetupColumn {
     Team,
 }
 impl SetupColumn {
-    pub(crate) const ALL: [Self; 5] = [
+    pub const ALL: [Self; 5] = [
         Self::Player,
         Self::Country,
         Self::Color,
         Self::Start,
         Self::Team,
     ];
-    pub(crate) fn control(self, row: usize) -> u16 {
+    pub fn control(self, row: usize) -> u16 {
         if row >= VISIBLE_SETUP_ROWS {
             return ROOM_ROW_COMBOS + self as u16 * 0x40 + row as u16;
         }
@@ -696,7 +859,7 @@ impl SetupColumn {
             Self::Team => 0x76D + row as u16,
         }
     }
-    pub(crate) fn decode(control: u16) -> Option<(Self, usize)> {
+    pub fn decode(control: u16) -> Option<(Self, usize)> {
         Self::ALL.into_iter().find_map(|column| {
             (0..MODERN_SETUP_ROWS)
                 .find(|row| column.control(*row) == control)
@@ -704,7 +867,7 @@ impl SetupColumn {
         })
     }
     /// Explicit 4DE overrides from shared setup initialization4E37D0 etc.
-    pub(crate) fn visible_rows(self) -> usize {
+    pub fn visible_rows(self) -> usize {
         match self {
             Self::Country => 7,
             Self::Color | Self::Start | Self::Team => 9,
@@ -716,31 +879,31 @@ impl SetupColumn {
 /// Read-only control projection, rebuilt from the session; native item-data is
 /// passed back unchanged so the session owner can validate a requested mutation.
 #[derive(Debug, Clone)]
-pub(crate) struct SetupChoice {
-    pub(crate) value: i32,
-    pub(crate) text: String,
-    pub(crate) swatch: Option<usize>,
+pub struct SetupChoice {
+    pub value: i32,
+    pub text: String,
+    pub swatch: Option<usize>,
     /// Listed grey, and picking it does nothing: a team bar menu's item
     /// that cannot be had now.
-    pub(crate) greyed: bool,
+    pub greyed: bool,
 }
 #[derive(Debug, Clone)]
-pub(crate) struct SetupCombo {
-    pub(crate) id: u16,
+pub struct SetupCombo {
+    pub id: u16,
     /// Session row displayed by this resource control, independent of its page.
-    pub(crate) row: u8,
-    pub(crate) enabled: bool,
-    pub(crate) visible: bool,
-    pub(crate) selected: Option<usize>,
-    pub(crate) choices: Vec<SetupChoice>,
+    pub row: u8,
+    pub enabled: bool,
+    pub visible: bool,
+    pub selected: Option<usize>,
+    pub choices: Vec<SetupChoice>,
     /// In VERA's roster, the least width its list opens at, in 800x600
     /// pixels ([`roster_list_width`]).
-    pub(crate) list_w: i32,
+    pub list_w: i32,
 }
 /// The least width, in 800x600 pixels, VERA's roster opens a list of
 /// `choices` at: its widest text at the roster's size, which `width`
 /// measures in the shell font, or its colour swatches.
-pub(crate) fn roster_list_width(choices: &[SetupChoice], width: impl Fn(&str) -> u32) -> i32 {
+pub fn roster_list_width(choices: &[SetupChoice], width: impl Fn(&str) -> u32) -> i32 {
     choices
         .iter()
         .map(|choice| match choice.swatch {
@@ -754,38 +917,75 @@ pub(crate) fn roster_list_width(choices: &[SetupChoice], width: impl Fn(&str) ->
         .unwrap_or(0)
 }
 #[derive(Debug, Clone)]
-pub(crate) struct SetupTrackbar {
-    pub(crate) id: u16,
-    pub(crate) value: i32,
-    pub(crate) range: TrackbarRange,
-    pub(crate) enabled: bool,
-    pub(crate) visible: bool,
+pub struct SetupTrackbar {
+    pub id: u16,
+    pub value: i32,
+    pub range: TrackbarRange,
+    pub enabled: bool,
+    pub visible: bool,
 }
 impl SetupTrackbar {
     /// Its range as its window holds it: Co-op5C21D0 sends7324AC(0), so
     /// Difficulty runs with no value-plaque reserve; ordinary options retain
     /// the49-pixel plaque.
-    pub(crate) fn window_range(&self) -> TrackbarRange {
+    pub fn window_range(&self) -> TrackbarRange {
         self.range.with_plaque(self.id != DIFFICULTY)
     }
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct SetupRowIcon {
-    pub(crate) country: Option<String>,
-    pub(crate) host: bool,
-    pub(crate) accepted: bool,
+pub struct SetupRowIcon {
+    pub country: Option<String>,
+    pub host: bool,
+    pub accepted: bool,
     /// VERA's online room: the player's badge
-    /// ([`crate::ui::wol_lobby::badge`]), drawn in front of their name
-    /// ([`MultiplayerSetupLayout::badge_rect`]).
-    pub(crate) badge: Option<&'static str>,
+    /// ([`crate::ui::wol_lobby::badge`]), drawn in the left gutter beside
+    /// their name ([`MultiplayerSetupLayout::badge_rect`]) unless busy.
+    pub badge: Option<&'static str>,
+    /// What keeps the player away from the room, from the server: the
+    /// hourglass in the shared left-gutter icon slot and the state in the bottom bar. `None`
+    /// when the server sends nothing, and nothing shows.
+    pub busy: Option<RoomBusy>,
+    /// This row belongs to a computer player. Latency bars are for human
+    /// room members only, even if a server supplies a ping value for the slot.
+    pub ai: bool,
+    /// The player's round-trip time in milliseconds, from the server; the
+    /// ping picture and the bottom bar. `None` when unknown.
+    pub ping_ms: Option<u16>,
+    /// The player's WOL locale, for the country flag and its name in the
+    /// bottom bar, when the room shows country flags.
+    pub locale: Option<i32>,
     /// The local player's own row, which VERA's roster marks.
-    pub(crate) local: bool,
+    pub local: bool,
+}
+
+/// Why a room member is not in the room, as the server reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RoomBusy {
+    /// Still on the score screen of the last match.
+    ScoreScreen,
+    /// Coming back into the room.
+    Joining,
+    /// Getting the room's map.
+    MapDownload,
+    /// Playing another match.
+    InMatch,
+}
+impl RoomBusy {
+    /// The VERA text of the state, as the bottom bar words it.
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Self::ScoreScreen => "VERA:RoomBusyScoreScreen",
+            Self::Joining => "VERA:RoomBusyJoining",
+            Self::MapDownload => "VERA:RoomBusyMapDownload",
+            Self::InMatch => "VERA:RoomBusyInMatch",
+        }
+    }
 }
 
 /// The rows a header row of VERA's room starts, in a mode with teams.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SetupGroup {
+pub enum SetupGroup {
     /// The players on one team, by its number (0 is Team A).
     Team(u8),
     /// Every seated player of a room with Teams Off, in one box without a
@@ -802,25 +1002,27 @@ pub(crate) enum SetupGroup {
 /// Join button (Watch on the spectators' header) and, for the host, an Add
 /// AI list among the combos.
 #[derive(Debug, Clone)]
-pub(crate) struct SetupHeader {
-    pub(crate) group: SetupGroup,
+pub struct SetupHeader {
+    pub group: SetupGroup,
     /// Chosen swatches of every player on this team, including rows offscreen.
-    pub(crate) member_colors: Vec<u8>,
-    pub(crate) caption: String,
+    pub member_colors: Vec<u8>,
+    pub caption: String,
     /// The button's caption; `None` shows no button.
-    pub(crate) join: Option<String>,
-    pub(crate) join_enabled: bool,
+    pub join: Option<String>,
+    /// The bottom bar's help while the pointer is on the button.
+    pub join_help: Option<String>,
+    pub join_enabled: bool,
 }
 
 /// A roster row the host of VERA's room may drag to another box: a
 /// person's or an AI's, and the box it stands in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct DragRow {
-    pub(crate) row: u8,
-    pub(crate) group: SetupGroup,
+pub struct DragRow {
+    pub row: u8,
+    pub group: SetupGroup,
     /// Whether it may go to the spectators: a guest's, not the host's own or
     /// an AI's.
-    pub(crate) may_watch: bool,
+    pub may_watch: bool,
 }
 
 /// The host's drag of a roster row, as the room's widgets hold it
@@ -828,11 +1030,11 @@ pub(crate) struct DragRow {
 /// press by [`ROW_DRAG_START`], over the box whose header is page row
 /// `target` when that box takes the row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct RowDrag {
-    pub(crate) row: u8,
-    pub(crate) at: (i32, i32),
-    pub(crate) carrying: bool,
-    pub(crate) target: Option<usize>,
+pub struct RowDrag {
+    pub row: u8,
+    pub at: (i32, i32),
+    pub carrying: bool,
+    pub target: Option<usize>,
 }
 /// How far, in window pixels, the pointer moves before a pressed row is
 /// carried; a shorter press stays a click on its cell (the cells'
@@ -840,56 +1042,61 @@ pub(crate) struct RowDrag {
 const ROW_DRAG_START: i32 = 6;
 /// VERA's roster's group boxes, a row's drop targets: the box whose header
 /// is page row `row` is `GROUP_BOX + row`.
-pub(crate) const GROUP_BOX: u16 = 0x7F40;
+pub const GROUP_BOX: u16 = 0x7F40;
 
 /// The room's own texts, boxes and pictures, statics that take no pointer
 /// ([`page_spec`]), each painted from its node; the per-row ones are
 /// `first + row` of page row `row`. The column labels over the cells
 /// (`COLUMN_LABEL + index` of [`MultiplayerSetupLayout::labels`]).
-pub(crate) const COLUMN_LABEL: u16 = 0x7F80;
+pub const COLUMN_LABEL: u16 = 0x7F80;
 /// "Players 1-8 of 12" between Previous and Next.
-pub(crate) const ROSTER_PAGE_LINE: u16 = 0x7F8A;
+pub const ROSTER_PAGE_LINE: u16 = 0x7F8A;
 /// VERA's team bar's box and its trackbars' captions.
-pub(crate) const TEAM_BAR_BOX: u16 = 0x7F8B;
-pub(crate) const TEAMS_CAPTION: u16 = 0x7F8C;
-pub(crate) const ROOM_SIZE_CAPTION: u16 = 0x7F8D;
+pub const TEAM_BAR_BOX: u16 = 0x7F8B;
+pub const TEAMS_CAPTION: u16 = 0x7F8C;
+pub const ROOM_SIZE_CAPTION: u16 = 0x7F8D;
 /// A cooperative map's description, and the Difficulty trackbar's three
 /// words (`DIFFICULTY_LABEL + 0..3`).
-pub(crate) const COOPERATIVE_TEXT: u16 = 0x7F8E;
-pub(crate) const DIFFICULTY_LABEL: u16 = 0x7F90;
+pub const COOPERATIVE_TEXT: u16 = 0x7F8E;
+pub const DIFFICULTY_LABEL: u16 = 0x7F90;
 /// The panels that hold them, painted whole: the column labels, the
 /// roster's headers (caption and Join per row), the local player's band,
 /// the rows' pictures, and the cooperative texts.
-pub(crate) const ROOM_LABELS: u16 = 0x7F93;
-pub(crate) const ROOM_HEADERS: u16 = 0x7F94;
-pub(crate) const ROOM_BANDS: u16 = 0x7F95;
-pub(crate) const ROOM_ICONS: u16 = 0x7F96;
-pub(crate) const ROOM_NOTES: u16 = 0x7F97;
-pub(crate) const ROOM_BOXES: u16 = 0x7F98;
-pub(crate) const ROOM_TEAM_BAR: u16 = 0x7F99;
+pub const ROOM_LABELS: u16 = 0x7F93;
+pub const ROOM_HEADERS: u16 = 0x7F94;
+pub const ROOM_BANDS: u16 = 0x7F95;
+pub const ROOM_ICONS: u16 = 0x7F96;
+pub const ROOM_NOTES: u16 = 0x7F97;
+pub const ROOM_BOXES: u16 = 0x7F98;
+pub const ROOM_TEAM_BAR: u16 = 0x7F99;
 /// A roster header's caption, over its Player cell.
-pub(crate) const HEADER_CAPTION: u16 = 0x7200;
+pub const HEADER_CAPTION: u16 = 0x7200;
 /// A roster header's Join (or Watch) caption, at its band's right end.
-pub(crate) const JOIN_CAPTION: u16 = 0x7240;
+pub const JOIN_CAPTION: u16 = 0x7240;
 /// The dark band behind the local player's roster row.
-pub(crate) const OWN_ROW: u16 = 0x7280;
+pub const OWN_ROW: u16 = 0x7280;
 /// A player's badge in front of their name (VERA's online room).
-pub(crate) const BADGE: u16 = 0x72C0;
+pub const BADGE: u16 = 0x72C0;
 /// gamemd's rooms: a row's country flag and its host or accepted icon.
-pub(crate) const ROW_FLAG: u16 = 0x7300;
-pub(crate) const ROW_STATUS: u16 = 0x7340;
+pub const ROW_FLAG: u16 = 0x7300;
+pub const ROW_STATUS: u16 = 0x7340;
+/// VERA's roster: a row's ping at the right end of its name.
+pub const ROW_PING: u16 = 0x7380;
+/// VERA's roster: a row's country flag, from the member's locale, in the
+/// flag slot after the rank badge (only while the room shows flags).
+pub const ROW_COUNTRY: u16 = 0x73C0;
 /// The Difficulty trackbar's words and where they stand (800x600).
 const DIFFICULTY_WORDS: [(&str, i32); 3] =
     [("TXT_Easy", 170), ("TXT_Normal", 295), ("TXT_Hard", 430)];
 
 /// The page row of the per-row painted node `id` in the family `first`.
-pub(crate) fn painted_row(id: u16, first: u16) -> Option<usize> {
+pub fn painted_row(id: u16, first: u16) -> Option<usize> {
     page_row(id, first)
 }
 
 /// A page of VERA's Game Options box over the room.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum RoomBox {
+pub enum RoomBox {
     /// Game Options: the match options gamemd's room keeps.
     #[default]
     GameOptions,
@@ -899,14 +1106,14 @@ pub(crate) enum RoomBox {
 
 impl RoomBox {
     /// The Game Options page [`GAME_OPTIONS_PAGE`] turns to.
-    pub(crate) fn other_page(self) -> Self {
+    pub fn other_page(self) -> Self {
         match self {
             Self::GameOptions => Self::MoreOptions,
             Self::MoreOptions => Self::GameOptions,
         }
     }
     /// [`GAME_OPTIONS_PAGE`]'s caption: the page it turns to.
-    pub(crate) fn page_button_label(self) -> &'static str {
+    pub fn page_button_label(self) -> &'static str {
         match self {
             Self::GameOptions => "VERA:MoreOptions",
             Self::MoreOptions => "VERA:MainOptions",
@@ -915,13 +1122,13 @@ impl RoomBox {
 }
 
 /// The options a Game Options page holds, besides its page button and OK.
-pub(crate) fn game_options_controls(page: RoomBox) -> Vec<u16> {
+pub fn game_options_controls(page: RoomBox) -> Vec<u16> {
     match page {
         RoomBox::GameOptions => CHECKBOXES
             .into_iter()
             .chain(SESSION_CHECKBOXES)
             .chain(OPTION_TRACKBARS)
-            .chain([TECH_LEVEL])
+            .chain([TECH_LEVEL, VERA_PATHFINDING])
             .collect(),
         RoomBox::MoreOptions => ROOM_CHECKBOXES
             .into_iter()
@@ -951,71 +1158,80 @@ fn on_game_options_page(view: &SetupView, page: RoomBox, id: u16) -> bool {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct SetupView {
-    pub(crate) campaign: bool,
-    pub(crate) first_row: usize,
-    pub(crate) row_count: usize,
+pub struct SetupView {
+    pub campaign: bool,
+    pub first_row: usize,
+    pub row_count: usize,
     /// The first row of each page.
-    pub(crate) pages: Vec<usize>,
+    pub pages: Vec<usize>,
     /// In VERA's roster, where the entries showing stand ([`roster_page`]).
-    pub(crate) places: Vec<RosterPlace>,
+    pub places: Vec<RosterPlace>,
     /// The rows (headers too) on the page showing.
-    pub(crate) page_len: usize,
+    pub page_len: usize,
+    /// The room shows country flags (the server has each member's locale):
+    /// every roster row reserves the flag slot, so names line up.
+    pub country_flags: bool,
     /// VERA's roster: how many places it scrolls through ([`RosterScroll`])
     /// and the last; [`Self::first_row`] is the place it shows.
-    pub(crate) roster_scroll: (usize, usize),
-    pub(crate) dialog: SetupDialog,
-    pub(crate) locked: bool,
+    pub roster_scroll: (usize, usize),
+    pub dialog: SetupDialog,
+    pub locked: bool,
     /// C2's Short Game and Bases are held on in a tournament or clan room.
-    pub(crate) short_game_locked: bool,
+    pub short_game_locked: bool,
     /// The team header `0x794`; hidden in a clan room.
-    pub(crate) team_header: bool,
-    pub(crate) accept_enabled: bool,
-    pub(crate) start_rules_ready: bool,
-    pub(crate) start_requested: bool,
-    pub(crate) combos: Vec<SetupCombo>,
-    pub(crate) trackbars: Vec<SetupTrackbar>,
-    pub(crate) checks: [bool; 5],
+    pub team_header: bool,
+    pub accept_enabled: bool,
+    pub start_rules_ready: bool,
+    /// VERA's room: every person in it is ready, so its host may start.
+    pub players_ready: bool,
+    /// VERA's room: the Start button's label, Cancel with the seconds left
+    /// while its countdown runs.
+    pub start_label: Option<String>,
+    pub start_requested: bool,
+    pub combos: Vec<SetupCombo>,
+    pub trackbars: Vec<SetupTrackbar>,
+    pub checks: [bool; 5],
     /// [`SESSION_CHECKBOXES`]' states.
-    pub(crate) session_checks: [bool; 5],
+    pub session_checks: [bool; 5],
     /// [`ROOM_CHECKBOXES`]' states.
-    pub(crate) room_checks: [bool; 8],
+    pub room_checks: [bool; 9],
+    pub vera_pathfinding: bool,
     /// Indexed by the row on the page, up to [`SetupDialog::rows_per_page`].
-    pub(crate) row_icons: [Option<SetupRowIcon>; MODERN_SETUP_ROWS],
+    pub row_icons: [Option<SetupRowIcon>; MODERN_SETUP_ROWS],
     /// VERA's header rows, by the row on the page.
-    pub(crate) headers: [Option<SetupHeader>; MODERN_SETUP_ROWS],
+    pub headers: [Option<SetupHeader>; MODERN_SETUP_ROWS],
     /// Online, Lobby: the lobby offers visits to the public lobby.
-    pub(crate) lobby_enabled: bool,
+    pub lobby_enabled: bool,
     /// The rows the host may drag to another box, in a room with teams.
-    pub(crate) drag_rows: Vec<DragRow>,
-    pub(crate) mode_label: String,
-    pub(crate) map_label: String,
-    pub(crate) selected_map_index: Option<usize>,
-    pub(crate) cooperative: bool,
-    pub(crate) cooperative_description: Option<String>,
+    pub drag_rows: Vec<DragRow>,
+    pub mode_label: String,
+    pub map_label: String,
+    pub selected_map_index: Option<usize>,
+    pub cooperative: bool,
+    pub cooperative_description: Option<String>,
 }
 impl SetupView {
     /// Whether VERA's team bar shows: in a room with teams, and for the
     /// host's Room size.
-    pub(crate) fn team_bar(&self) -> bool {
+    pub fn team_bar(&self) -> bool {
         self.trackbars
             .iter()
             .any(|bar| matches!(bar.id, TEAM_COUNT | ROOM_SIZE) && bar.visible)
     }
-    pub(crate) fn page(&self) -> &'static MenuPageSpec {
+    pub fn page(&self) -> &'static MenuPageSpec {
         self.dialog.page()
     }
     /// Whether trackbar `id` shows.
-    pub(crate) fn trackbar_shows(&self, id: u16) -> bool {
+    pub fn trackbar_shows(&self, id: u16) -> bool {
         self.trackbars.iter().any(|bar| bar.id == id && bar.visible)
     }
-    pub(crate) fn combo(&self, id: u16) -> Option<&SetupCombo> {
+    pub fn combo(&self, id: u16) -> Option<&SetupCombo> {
         self.combos.iter().find(|combo| combo.id == id)
     }
     /// The box a dragged `row` lands in when dropped on the box whose
     /// header is page row `header`: a team or the one box of a room with
     /// Teams Off, the spectators for a guest; not the box it is in.
-    pub(crate) fn drop_group(&self, row: u8, header: usize) -> Option<SetupGroup> {
+    pub fn drop_group(&self, row: u8, header: usize) -> Option<SetupGroup> {
         let drag = self.drag_rows.iter().find(|drag| drag.row == row)?;
         let group = self.headers.get(header)?.as_ref()?.group;
         let fits = match group {
@@ -1026,13 +1242,13 @@ impl SetupView {
         (fits && group != drag.group && !self.locked).then_some(group)
     }
     /// The header whose Join button is `id`, while it shows one.
-    pub(crate) fn header_button(&self, id: u16) -> Option<&SetupHeader> {
+    pub fn header_button(&self, id: u16) -> Option<&SetupHeader> {
         self.headers
             .get(team_join_row(id)?)?
             .as_ref()
             .filter(|header| header.join.is_some())
     }
-    pub(crate) fn enabled(&self, id: u16) -> bool {
+    pub fn enabled(&self, id: u16) -> bool {
         if matches!(
             id,
             CHAT | CHAT_LOG | GAME_OPTIONS_OK | MAP_OFFER_DOWNLOAD | MAP_OFFER_LEAVE
@@ -1048,7 +1264,7 @@ impl SetupView {
         match id {
             BACK | CHAT | CHAT_LOG | GAME_OPTIONS => true,
             LOBBY => self.lobby_enabled,
-            START => self.dialog.host && self.start_rules_ready,
+            START => self.dialog.host && self.start_rules_ready && self.players_ready,
             CHOOSE_MAP => self.dialog.host && !self.campaign,
             PAGE => self.dialog.wol(),
             PREVIOUS_ROWS => self.first_row > 0,
@@ -1056,6 +1272,7 @@ impl SetupView {
             ACCEPT => !self.dialog.host && self.accept_enabled,
             0x54E | BASES if self.short_game_locked => false,
             id if CHECKBOXES.contains(&id)
+                || id == VERA_PATHFINDING
                 || SESSION_CHECKBOXES.contains(&id)
                 || ROOM_CHECKBOXES.contains(&id) =>
             {
@@ -1077,7 +1294,7 @@ impl SetupView {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum SetupAction {
+pub enum SetupAction {
     Start,
     Accept,
     Back,
@@ -1124,61 +1341,71 @@ pub(crate) enum SetupAction {
 /// VERA asks a guest before downloading a room map it does not have, then
 /// shows the download's progress until the map arrives.
 #[derive(Debug, Clone)]
-pub(crate) struct MapOffer {
-    pub(crate) name: String,
-    pub(crate) message: String,
+pub struct MapOffer {
+    pub name: String,
+    pub message: String,
     /// The primary button offers Download or Retry.
-    pub(crate) button_key: &'static str,
-    pub(crate) downloading: bool,
+    pub button_key: &'static str,
+    pub downloading: bool,
     /// When it opened: keys typed for the chat just before do not answer it.
-    pub(crate) opened: Instant,
+    pub opened: Instant,
 }
 
 impl MapOffer {
     /// How long after opening the offer ignores Enter and Escape.
-    pub(crate) const KEY_DELAY: crate::util::time::Duration =
+    pub const KEY_DELAY: crate::util::time::Duration =
         crate::util::time::Duration::from_millis(750);
 
     /// Whether a key now answers it.
-    pub(crate) fn takes_keys(&self, now: Instant) -> bool {
+    pub fn takes_keys(&self, now: Instant) -> bool {
         now.saturating_duration_since(self.opened) >= Self::KEY_DELAY
     }
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct MultiplayerSetupState {
+pub struct MultiplayerSetupState {
     /// The first row of a native roster's page showing (Previous / Next).
     /// VERA's roster keeps the place it is scrolled to on its scrollbar
     /// node [`ROSTER_SCROLL`] instead.
     first_visible_row: usize,
     /// VERA's roster's place while the room hides behind the lobby (its
     /// dialog and scrollbar are torn down), for when it shows again.
-    pub(crate) parked_roster_top: Option<usize>,
-    pub(crate) chat: LanChatState,
+    pub parked_roster_top: Option<usize>,
+    pub chat: LanChatState,
+    /// Whether the modern room's bottom transcript drawer is open.
+    pub chat_log_expanded: bool,
+    /// The start and progress at which the current chat-drawer transition began.
+    chat_log_expansion_started: Option<Instant>,
+    chat_log_expansion_from: f32,
     /// The chat's draft and view while the room hides behind the lobby
     /// (its dialog is torn down), for when it shows again.
-    pub(crate) parked_chat: Option<crate::ui::lan_shell::ParkedChat>,
-    pub(crate) notice: Option<crate::ui::shell::modal::ShellBox>,
+    pub parked_chat: Option<crate::ui::lan_shell::ParkedChat>,
+    pub notice: Option<crate::ui::shell::modal::ShellBox>,
     /// The row the open list belongs to. Joins, leaves, moves and paging
     /// put another row under its control, and a list whose row moved away
     /// closes, so a pick never changes whoever took its place.
-    pub(crate) popup_row: Option<u8>,
-    pub(crate) statics: SkirmishStatics,
-    pub(crate) shown: bool,
+    pub popup_row: Option<u8>,
+    pub statics: SkirmishStatics,
+    pub shown: bool,
     accept_flash_started: Option<Instant>,
     /// VERA's Game Options box is open over the room; it takes the room's
     /// input.
-    pub(crate) game_options: bool,
+    pub game_options: bool,
     /// The page the Game Options box shows.
-    pub(crate) game_options_page: RoomBox,
+    pub game_options_page: RoomBox,
     /// VERA's missing-map offer; open until its map arrives, it takes the
     /// room's input.
-    pub(crate) map_offer: Option<MapOffer>,
+    pub map_offer: Option<MapOffer>,
     /// The maps whose briefing VERA's room has looked for, by file name, so
     /// it points each one out once while the room stays open.
     briefings_checked: Vec<String>,
+    /// VERA: when the host's Start began its countdown; the match starts
+    /// when it runs out, and another Start press cancels it.
+    start_countdown: Option<Instant>,
+    /// The last second of the countdown the chat already counted down.
+    countdown_announced: Option<u64>,
     /// The room's painted nodes, found when its page was built.
-    pub(crate) room_nodes: std::cell::Cell<RoomNodes>,
+    pub room_nodes: std::cell::Cell<RoomNodes>,
 }
 impl Default for MultiplayerSetupState {
     fn default() -> Self {
@@ -1186,6 +1413,9 @@ impl Default for MultiplayerSetupState {
             first_visible_row: 0,
             parked_roster_top: None,
             chat: LanChatState::default(),
+            chat_log_expanded: false,
+            chat_log_expansion_started: None,
+            chat_log_expansion_from: 0.0,
             parked_chat: None,
             notice: None,
             popup_row: None,
@@ -1196,11 +1426,96 @@ impl Default for MultiplayerSetupState {
             game_options_page: RoomBox::GameOptions,
             map_offer: None,
             briefings_checked: Vec::new(),
+            start_countdown: None,
+            countdown_announced: None,
             room_nodes: std::cell::Cell::default(),
         }
     }
 }
 impl MultiplayerSetupState {
+    /// Begin (or reverse) the room chat drawer's open animation.
+    pub fn set_chat_log_expanded(&mut self, expanded: bool, now: Instant) {
+        if self.chat_log_expanded == expanded {
+            return;
+        }
+        self.chat_log_expansion_from = self.chat_log_expansion_progress(now);
+        self.chat_log_expanded = expanded;
+        self.chat_log_expansion_started = Some(now);
+    }
+
+    /// The eased open fraction, including smooth reversals while the pointer moves.
+    pub fn chat_log_expansion_progress(&self, now: Instant) -> f32 {
+        let target = if self.chat_log_expanded { 1.0 } else { 0.0 };
+        let Some(started) = self.chat_log_expansion_started else {
+            return target;
+        };
+        let elapsed = now.saturating_duration_since(started).as_millis() as f32;
+        let t = (elapsed / CHAT_LOG_EXPANSION_MS as f32).clamp(0.0, 1.0);
+        let eased = 1.0 - (1.0 - t).powi(3);
+        self.chat_log_expansion_from + (target - self.chat_log_expansion_from) * eased
+    }
+
+    /// Next repaint while the panel is opening or closing.
+    pub fn poll_chat_log_expansion(&mut self, now: Instant) -> Option<Instant> {
+        let started = self.chat_log_expansion_started?;
+        if now.saturating_duration_since(started).as_millis() >= u128::from(CHAT_LOG_EXPANSION_MS) {
+            self.chat_log_expansion_started = None;
+            None
+        } else {
+            Some(now + crate::util::time::Duration::from_millis(16))
+        }
+    }
+
+    /// VERA: begins the host's start countdown, or cancels a running one;
+    /// whether it is running now.
+    pub fn toggle_start_countdown(&mut self, now: Instant) -> bool {
+        self.start_countdown = match self.start_countdown {
+            Some(_) => None,
+            None => Some(now),
+        };
+        self.countdown_announced = None;
+        self.start_countdown.is_some()
+    }
+
+    /// Whether the start countdown is running.
+    pub fn start_counting(&self) -> bool {
+        self.start_countdown.is_some()
+    }
+
+    /// The seconds left, once for each second of the countdown (5, 4 ... 1),
+    /// for the room to count them down in its chat.
+    pub fn countdown_tick(&mut self, now: Instant) -> Option<u64> {
+        let left = self.start_countdown_left(now)?;
+        if left == 0 || self.countdown_announced == Some(left) {
+            return None;
+        }
+        self.countdown_announced = Some(left);
+        Some(left)
+    }
+
+    /// The whole seconds left of the start countdown while it runs.
+    pub fn start_countdown_left(&self, now: Instant) -> Option<u64> {
+        let started = self.start_countdown?;
+        let elapsed = now.saturating_duration_since(started).as_millis() as u64;
+        Some(START_COUNTDOWN_SECS.saturating_sub(elapsed / 1000))
+    }
+
+    /// Ends a countdown that has run out, and says so: the caller starts
+    /// the match. Otherwise the next time its seconds change.
+    pub fn poll_start_countdown(&mut self, now: Instant) -> (bool, Option<Instant>) {
+        let Some(started) = self.start_countdown else {
+            return (false, None);
+        };
+        let elapsed = now.saturating_duration_since(started);
+        let total = crate::util::time::Duration::from_secs(START_COUNTDOWN_SECS);
+        if elapsed >= total {
+            self.start_countdown = None;
+            return (true, None);
+        }
+        let next_second = crate::util::time::Duration::from_millis(1000 - (elapsed.as_millis() % 1000) as u64);
+        (false, Some(now + next_second))
+    }
+
     /// The page showing, of the pages starting at rows `pages`.
     fn page(&self, pages: &[usize]) -> usize {
         pages
@@ -1209,14 +1524,14 @@ impl MultiplayerSetupState {
             .unwrap_or(0)
     }
     /// The first row of the page showing, of the pages starting at `pages`.
-    pub(crate) fn first_row(&self, pages: &[usize]) -> usize {
+    pub fn first_row(&self, pages: &[usize]) -> usize {
         pages.get(self.page(pages)).copied().unwrap_or(0)
     }
     /// Shows the page of `row`, of pages `rows` long.
-    pub(crate) fn show_row(&mut self, row: usize, rows: usize) {
+    pub fn show_row(&mut self, row: usize, rows: usize) {
         self.first_visible_row = row / rows * rows;
     }
-    pub(crate) fn page_rows(&mut self, pages: &[usize], forward: bool) {
+    pub fn page_rows(&mut self, pages: &[usize], forward: bool) {
         let page = self.page(pages);
         let page = if forward {
             (page + 1).min(pages.len().saturating_sub(1))
@@ -1230,11 +1545,12 @@ impl MultiplayerSetupState {
     /// teams again: its scrollbar node `scroll` ([`ROSTER_SCROLL`], one
     /// place a step) moves and reports `Scrolled`, on which the host closes
     /// the open list.
-    pub(crate) fn wheel(
+    pub fn wheel(
         &self,
         gui: &mut Gui,
         area: Option<NodeId>,
         scroll: Option<NodeId>,
+        chat_log: Option<NodeId>,
         view: &SetupView,
         layout: &MultiplayerSetupLayout,
         x: i32,
@@ -1242,9 +1558,6 @@ impl MultiplayerSetupState {
         lines: f32,
         now: u64,
     ) -> bool {
-        if layout.roster_scroll(view).is_none() {
-            return false;
-        }
         if self.game_options || self.map_offer.is_some() || lines == 0.0 {
             return false;
         }
@@ -1258,6 +1571,17 @@ impl MultiplayerSetupState {
         if gui.wheel_popup(-step, x, y, now) {
             return true;
         }
+        // The expanded chat overlays the roster, so it must take wheel input
+        // before the roster area can claim the same point.
+        if layout.chat_log.contains(x, y) {
+            if let Some(log) = chat_log {
+                gui.wheel_list(log, step, now);
+            }
+            return true;
+        }
+        if layout.roster_scroll(view).is_none() {
+            return false;
+        }
         // Over the roster, its cells or the gaps between them.
         if area.is_some_and(|area| gui.hit_at(area, x, y, false).is_some()) {
             if let Some(scroll) = scroll {
@@ -1269,7 +1593,7 @@ impl MultiplayerSetupState {
     }
     /// Whether the room looks for `file`'s briefing now: only the first time
     /// it shows that map.
-    pub(crate) fn first_briefing_check(&mut self, file: &str) -> bool {
+    pub fn first_briefing_check(&mut self, file: &str) -> bool {
         if self
             .briefings_checked
             .iter()
@@ -1282,11 +1606,11 @@ impl MultiplayerSetupState {
     }
     /// Opens the Game Options box on `page`, turns it to `page`, or closes
     /// it (`None`).
-    pub(crate) fn show_game_options(&mut self, page: Option<RoomBox>) {
+    pub fn show_game_options(&mut self, page: Option<RoomBox>) {
         self.game_options = page.is_some();
         self.game_options_page = page.unwrap_or_default();
     }
-    pub(crate) fn accept_highlight(&mut self, enabled: bool, now: Instant) -> bool {
+    pub fn accept_highlight(&mut self, enabled: bool, now: Instant) -> bool {
         if !enabled {
             self.accept_flash_started = None;
             return false;
@@ -1302,11 +1626,12 @@ impl MultiplayerSetupState {
 /// Alert 2's 451x326 box, as the online lobby's popups use, with the room's
 /// own option controls in its right half, clear of the art's Desolator.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct GameOptionsLayout {
-    pub(crate) dialog: RectPx,
-    pub(crate) ok: RectPx,
+pub struct GameOptionsLayout {
+    pub dialog: RectPx,
+    pub pathfinding: RectPx,
+    pub ok: RectPx,
     /// [`GAME_OPTIONS_PAGE`], left of OK.
-    pub(crate) page: RectPx,
+    pub page: RectPx,
 }
 
 /// The roster's column captions (ids `0xFF00..`) and the option trackbars'
@@ -1325,75 +1650,100 @@ const OPTION_LABELS: [(u16, &str); 3] = [
 ];
 
 #[derive(Debug, Clone)]
-pub(crate) struct MultiplayerSetupLayout {
-    pub(crate) page: MenuPageLayout,
+pub struct MultiplayerSetupLayout {
+    pub page: MenuPageLayout,
     /// Whether VERA's send key sits beside the room's chat edit, narrowing
     /// that edit. Off keeps the native room layout.
     touch_send: bool,
     /// VERA's roster ([`SetupDialog::modern`]): plain rows in one column,
     /// placed by [`Self::arrange_roster`].
-    pub(crate) roster: bool,
+    pub roster: bool,
     /// Rows past [`SetupDialog::rows_per_page`] are never shown. On a
     /// header row of VERA's roster, the first is its caption.
-    pub(crate) combos: [[RectPx; 5]; MODERN_SETUP_ROWS],
+    pub combos: [[RectPx; 5]; MODERN_SETUP_ROWS],
     /// A header row's Join button and the host's Add AI list.
-    pub(crate) header_controls: [(RectPx, RectPx); MODERN_SETUP_ROWS],
+    pub header_controls: [(RectPx, RectPx); MODERN_SETUP_ROWS],
     /// In VERA's roster, each row's whole width in its column.
-    pub(crate) roster_rows: [RectPx; MODERN_SETUP_ROWS],
+    pub roster_rows: [RectPx; MODERN_SETUP_ROWS],
     /// In VERA's roster, the box around each header's group, by the
     /// header's row: a press in it joins the group.
-    pub(crate) group_boxes: [Option<RectPx>; MODERN_SETUP_ROWS],
-    pub(crate) roster_navigation: [RectPx; 2],
-    pub(crate) roster_page_label: RectPx,
+    pub group_boxes: [Option<RectPx>; MODERN_SETUP_ROWS],
+    pub roster_navigation: [RectPx; 2],
+    pub roster_page_label: RectPx,
     /// In VERA's roster, the area it scrolls in, its scrollbar at the right.
-    pub(crate) roster_area: RectPx,
+    pub roster_area: RectPx,
     /// In VERA's roster, where its entries' parts stand across it.
     roster_columns: RosterColumns,
     /// In VERA's room, the chat's column at 800x600: its left edge and
     /// width.
     /// Where VERA's roster's entries end, in 800x600 pixels: over the team
     /// bar in a room with one.
-    pub(crate) roster_bottom: i32,
-    pub(crate) flags: [RectPx; MODERN_SETUP_ROWS],
-    pub(crate) acceptance: [RectPx; MODERN_SETUP_ROWS],
+    pub roster_bottom: i32,
+    roster_limit: i32,
+    roster_clip_bottom: i32,
+    pub flags: [RectPx; MODERN_SETUP_ROWS],
+    /// In VERA's roster, the box inside each row's Side cell face where the
+    /// side picture ([`SetupRowIcon::country`]) stands, left of the side name.
+    pub side_picture: [RectPx; MODERN_SETUP_ROWS],
+    /// In VERA's roster, each row's status slot (hourglass), rank badge and
+    /// country flag in its margin, and its ping at the Player cell's right.
+    pub row_status: [RectPx; MODERN_SETUP_ROWS],
+    pub row_rank: [RectPx; MODERN_SETUP_ROWS],
+    pub row_flag: [RectPx; MODERN_SETUP_ROWS],
+    pub row_ping: [RectPx; MODERN_SETUP_ROWS],
+    pub acceptance: [RectPx; MODERN_SETUP_ROWS],
     /// C2/C9 emote button; `None` on BC/BD.
-    pub(crate) emote: Option<RectPx>,
-    pub(crate) chat: RectPx,
-    pub(crate) chat_log: RectPx,
+    pub emote: Option<RectPx>,
+    /// The LAN room's send key, in the online room's emote slot; `None` online.
+    send_key: Option<RectPx>,
+    pub chat: RectPx,
+    pub chat_log: RectPx,
     /// In the room, or in [`Self::game_options`] when it is `Some`, with
     /// the trackbars of [`OPTION_TRACKBARS`] and [`Self::option_labels`].
-    pub(crate) checkboxes: [RectPx; 5],
+    pub checkboxes: [RectPx; 5],
     /// [`SESSION_CHECKBOXES`], on Game Options' first page.
-    pub(crate) session_checkboxes: [RectPx; 5],
+    pub session_checkboxes: [RectPx; 5],
     /// [`ROOM_CHECKBOXES`], on Game Options' second page.
-    pub(crate) room_checkboxes: [RectPx; 8],
+    pub room_checkboxes: [RectPx; 9],
     /// [`TECH_LEVEL`]'s label, on Game Options' first page.
-    pub(crate) tech_level_label: RectPx,
+    pub tech_level_label: RectPx,
     /// [`SUPERWEAPON_LIMIT`]'s label, on Game Options' second page.
-    pub(crate) superweapon_limit_label: RectPx,
+    pub superweapon_limit_label: RectPx,
     /// VERA's team bar under the roster, with the Teams count's label, the
     /// host's Room size's, and the host's Quick Team Setup, in a room with
     /// teams, and Bulk Seat Actions.
-    pub(crate) team_bar: Option<RectPx>,
-    pub(crate) teams_label: RectPx,
-    pub(crate) room_size_label: RectPx,
-    pub(crate) team_menu: Option<RectPx>,
-    pub(crate) seat_menu: Option<RectPx>,
-    pub(crate) trackbars: [(u16, RectPx); 8],
-    pub(crate) labels: Vec<(&'static str, RectPx)>,
-    pub(crate) option_labels: [(&'static str, RectPx); 3],
-    pub(crate) game_options: Option<GameOptionsLayout>,
+    pub team_bar: Option<RectPx>,
+    pub teams_label: RectPx,
+    pub room_size_label: RectPx,
+    pub team_menu: Option<RectPx>,
+    pub seat_menu: Option<RectPx>,
+    /// The team bar's Auto-ready checkbox, the host's, over its lists.
+    pub auto_ready: Option<RectPx>,
+    pub trackbars: [(u16, RectPx); 8],
+    pub labels: Vec<(&'static str, RectPx)>,
+    pub option_labels: [(&'static str, RectPx); 3],
+    pub game_options: Option<GameOptionsLayout>,
     /// VERA's missing-map offer, a screen-centred two-button box.
-    pub(crate) map_offer: crate::ui::shell::modal::BoxParts,
+    pub map_offer: crate::ui::shell::modal::BoxParts,
     /// The OK of the notice 0xCE ([`MultiplayerSetupState::notice`]).
-    pub(crate) notice_ok: RectPx,
-    pub(crate) map_preview: RectPx,
-    pub(crate) cooperative_description: RectPx,
-    pub(crate) mode_label: RectPx,
-    pub(crate) map_label: RectPx,
+    pub notice_ok: RectPx,
+    pub map_preview: RectPx,
+    pub cooperative_description: RectPx,
+    pub mode_label: RectPx,
+    pub map_label: RectPx,
 }
 impl MultiplayerSetupLayout {
-    pub(crate) fn new(dialog: SetupDialog, width: i32, height: i32, responsive: bool) -> Self {
+    pub fn new(dialog: SetupDialog, width: i32, height: i32, responsive: bool) -> Self {
+        Self::new_with_chat_log(dialog, width, height, responsive, false)
+    }
+
+    pub fn new_with_chat_log(
+        dialog: SetupDialog,
+        width: i32,
+        height: i32,
+        responsive: bool,
+        chat_log_expanded: bool,
+    ) -> Self {
         let host = dialog.host;
         let spec = dialog.page();
         let mut page = if responsive {
@@ -1426,6 +1776,9 @@ impl MultiplayerSetupLayout {
         let rects = layout_data::place(section, scale, width, height);
         let at = |id| rects.get(id).unwrap_or_default();
         page.title = at(0x694);
+        if host {
+            page.title.y -= scale.scale_rect(RectPx::new(0, 0, 0, 2)).h;
+        }
         page.status_help = at(0x695);
         let combos = std::array::from_fn(|row| {
             std::array::from_fn(|column| {
@@ -1450,7 +1803,14 @@ impl MultiplayerSetupLayout {
             roster_area: RectPx::new(0, 0, 0, 0),
             roster_columns: RosterColumns::new(RectPx::new(0, 0, ROSTER_W + ROSTER_SPARE_W, 0)),
             roster_bottom: ROSTER_BOTTOM,
+            roster_limit: ROSTER_BOTTOM,
+            roster_clip_bottom: ROSTER_BOTTOM,
             flags: std::array::from_fn(|row| rect(240, 36 + row as i32 * 26, 49, 21)),
+            side_picture: [RectPx::new(0, 0, 0, 0); MODERN_SETUP_ROWS],
+            row_status: [RectPx::new(0, 0, 0, 0); MODERN_SETUP_ROWS],
+            row_rank: [RectPx::new(0, 0, 0, 0); MODERN_SETUP_ROWS],
+            row_flag: [RectPx::new(0, 0, 0, 0); MODERN_SETUP_ROWS],
+            row_ping: [RectPx::new(0, 0, 0, 0); MODERN_SETUP_ROWS],
             acceptance: std::array::from_fn(|row| {
                 if dialog.wol() {
                     rect(50, icon_y(row), 16, 21)
@@ -1459,11 +1819,12 @@ impl MultiplayerSetupLayout {
                 }
             }),
             emote: rects.get(EMOTE),
+            send_key: None,
             chat: at(CHAT),
             chat_log: at(CHAT_LOG),
             checkboxes: CHECKBOXES.map(at),
             session_checkboxes: [RectPx::new(0, 0, 0, 0); 5],
-            room_checkboxes: [RectPx::new(0, 0, 0, 0); 8],
+            room_checkboxes: [RectPx::new(0, 0, 0, 0); 9],
             tech_level_label: RectPx::new(0, 0, 0, 0),
             superweapon_limit_label: RectPx::new(0, 0, 0, 0),
             team_bar: None,
@@ -1471,6 +1832,7 @@ impl MultiplayerSetupLayout {
             room_size_label: RectPx::new(0, 0, 0, 0),
             team_menu: None,
             seat_menu: None,
+            auto_ready: None,
             trackbars: [
                 (SPEED, at(SPEED)),
                 (CREDITS, at(CREDITS)),
@@ -1496,7 +1858,23 @@ impl MultiplayerSetupLayout {
             map_label: at(0x5A8),
         };
         if dialog.modern {
-            layout.move_options_into_popup(dialog.wol(), host);
+            // Retail's guest dialogs seat the chat edit two pixels lower than
+            // the host's; VERA's room keeps one chat row for every seat.
+            if !host
+                && let Some(host_chat) = layout_data::place("0xC2", scale, width, height).get(CHAT)
+            {
+                layout.chat.y = host_chat.y;
+                layout.chat.h = host_chat.h;
+            }
+            // The LAN room's chat row is the online room's: its send key takes
+            // the emote button's authored slot, so both rooms lay out alike.
+            let send_template = (!dialog.wol())
+                .then(|| {
+                    layout_data::place(if host { "0xC2" } else { "0xC9" }, scale, width, height)
+                        .get(EMOTE)
+                })
+                .flatten();
+            layout.move_options_into_popup(send_template, host, chat_log_expanded);
         }
         layout
     }
@@ -1504,7 +1882,7 @@ impl MultiplayerSetupLayout {
     /// VERA: the one ground of the room's columns over a wide page's picture:
     /// from over the roster's labels to under the chat's edit line and the
     /// team bar.
-    pub(crate) fn wide_ground(&self) -> RectPx {
+    pub fn wide_ground(&self) -> RectPx {
         let pad = (4.0 * self.page.scale.factor()).round() as i32;
         let (area, log, edit) = (self.roster_area, self.chat_log, self.chat);
         let labels = self.labels.iter().map(|(_, rect)| rect.y);
@@ -1515,7 +1893,7 @@ impl MultiplayerSetupLayout {
     }
 
     /// The layout with VERA's send key beside the room's chat edit.
-    pub(crate) fn with_touch_send(mut self, on: bool) -> Self {
+    pub fn with_touch_send(mut self, on: bool) -> Self {
         self.touch_send = on;
         self
     }
@@ -1526,43 +1904,97 @@ impl MultiplayerSetupLayout {
     }
 
     /// The chat edit leaves room for the LAN send button when it is shown.
-    pub(crate) fn chat_text(&self, dialog: SetupDialog) -> RectPx {
-        if self.shows_chat_send(dialog) {
-            crate::ui::shell::geom::room_chat_text_rect(self.chat, self.chat_log, self.page.scale)
+    pub fn chat_text(&self, dialog: SetupDialog) -> RectPx {
+        // The room's chat row is the same online and on the LAN: `chat` is
+        // already narrowed for the key beside it.
+        if self.roster {
+            self.chat
+        } else if self.shows_chat_send(dialog) {
+            // Share the chat log's right edge with the send key. These are
+            // authored-size dimensions so the same gap and key scale with
+            // the room at every window size.
+            let scale = self.page.scale;
+            let key_and_gap = scale.scale_rect(RectPx::new(0, 0, 23 + 4, 0)).w;
+            let edit_frame_inset = scale.scale_rect(RectPx::new(0, 0, 8, 0)).w;
+            RectPx::new(
+                self.chat_log.x + scale.scale_rect(RectPx::new(0, 0, 2, 0)).w,
+                self.chat.y,
+                (self.chat_log.w - key_and_gap + edit_frame_inset).max(1),
+                self.chat.h,
+            )
         } else {
             self.chat
         }
     }
 
     /// VERA's send key beside the chat edit, when this platform shows it.
-    pub(crate) fn chat_send(&self, dialog: SetupDialog) -> Option<RectPx> {
+    pub fn chat_send(&self, dialog: SetupDialog) -> Option<RectPx> {
+        if self.roster {
+            return self
+                .shows_chat_send(dialog)
+                .then_some(self.send_key)
+                .flatten();
+        }
         self.shows_chat_send(dialog).then(|| {
-            crate::ui::shell::geom::room_chat_send_rect(self.chat, self.chat_log, self.page.scale)
+            let scale = self.page.scale;
+            let key = scale.scale_rect(RectPx::new(0, 0, 23, 20));
+            // Sit on the input's own row, as the online room's emote button
+            // does, rather than rising into the transcript's scroll lane.
+            RectPx::new(
+                self.chat_log.x + self.chat_log.w - key.w,
+                self.chat.y,
+                key.w,
+                key.h,
+            )
         })
     }
 
-    /// VERA's room: the roster's column and the chat's side by side across
-    /// the window, the team bar under the roster, and the options in Game
-    /// Options, centred over the columns.
-    fn move_options_into_popup(&mut self, online: bool, host: bool) {
+    /// Whether the pointer is over the editor or visible transcript. Hovering
+    /// either part expands the reference-sized resting panel to the roster top.
+    pub fn chat_hover_area_contains(&self, x: i32, y: i32) -> bool {
+        if self.chat_log.h <= 0 {
+            return self.chat.contains(x, y);
+        }
+        let left = self.chat.x.min(self.chat_log.x);
+        let right = (self.chat.x + self.chat.w).max(self.chat_log.x + self.chat_log.w);
+        // The drawer's own top: the roster's cells above a resting drawer must
+        // not open it, and a pointer inside a growing drawer stays inside.
+        let top = self.chat.y.min(self.chat_log.y);
+        let bottom = (self.chat.y + self.chat.h).max(self.chat_log.y + self.chat_log.h);
+        x >= left && x < right && y >= top && y < bottom
+    }
+
+    /// VERA's room: a full-width roster, with team controls and an expandable
+    /// chat panel sharing the bottom row. Options stay in Game Options,
+    /// centred over the room.
+    fn move_options_into_popup(
+        &mut self,
+        send_template: Option<RectPx>,
+        host: bool,
+        chat_log_expanded: bool,
+    ) {
         let scale = self.page.scale;
+        let lan = send_template.is_some();
+        if lan {
+            self.emote = send_template;
+        }
         let base = |x, y, w, h| scale.scale_rect(RectPx::new(x, y, w, h));
         // The window in the shell's 800x600 pixels: on a wider one, the
         // shell stands at its right edge and the spare width is at the left.
         let window = scale.base_rect(scale.window());
-        let left = window.x + ROOM_FRAME_W + ROOM_GAP;
+        let left = window.x + ROOM_FRAME_W + ROOM_EDGE_GAP;
         let right = window.x + window.w - ROOM_RIGHT_PANEL_W - ROOM_MARGIN;
         let width = right - left;
-        // Where the roster's groups can stand two abreast with the chat at
-        // its least, the chat takes no more.
-        let narrow_chat = width - ROOM_GAP - CHAT_W.0;
-        let chat_w = if RosterColumns::new(RectPx::new(left, 0, narrow_chat, 0)).pairs() {
-            CHAT_W.0
-        } else {
-            (width * CHAT_SHARE.0 / CHAT_SHARE.1).clamp(CHAT_W.0, CHAT_W.1)
-        };
-        let roster_w = width - ROOM_GAP - chat_w;
-        let chat_x = right - chat_w;
+        // Give the roster all horizontal room before reserving its scrollbar
+        // lane. The transcript moves below it instead of pinching each team
+        // frame into a narrow column beside chat.
+        let usable_width = width - ROSTER_SCROLL_LANE_W;
+        let roster_w = usable_width;
+        let team_bar_w = Self::team_bar_width(true, host, host);
+        let chat_x = left + team_bar_w + CHAT_PANEL_GAP;
+        // Extend the chat through the roster scrollbar lane so the log,
+        // chat scrollbar and send key share the roster's right edge.
+        let chat_width = usable_width + ROSTER_SCROLL_LANE_W - team_bar_w - CHAT_PANEL_GAP - 3;
         // Where the shell's menu boxes sit on the 800x600 page, centred
         // left of its right panel: as far again left as the window reaches.
         let options = crate::ui::shell::modal::menu_box(SHELL_BASE_W, SHELL_BASE_H)
@@ -1609,7 +2041,8 @@ impl MultiplayerSetupLayout {
             *checkbox = column(false, 154, index as i32);
         }
         // The second page: Destroyable Bridges, In-game Allying, Terrain
-        // Deformation and Building Production Queue, then the four bans.
+        // Deformation and Building Production Queue, then the four bans and,
+        // in the wider column its label needs, Fix Original Gameplay Bugs.
         let more = |left, index| column(left, 70, index);
         self.room_checkboxes = [
             more(true, 0),
@@ -1620,9 +2053,11 @@ impl MultiplayerSetupLayout {
             more(false, 3),
             more(true, 2),
             more(true, 3),
+            more(false, 4),
         ];
         self.game_options = Some(GameOptionsLayout {
             dialog: popup(0, 0, options.w, options.h),
+            pathfinding: column(true, 154, 5),
             ok: popup(276, 292, 124, 24),
             page: popup(51, 292, 124, 24),
         });
@@ -1634,23 +2069,73 @@ impl MultiplayerSetupLayout {
         let area = RectPx::new(
             left,
             ROSTER_TOP - my,
-            roster_w,
+            roster_w + ROSTER_SCROLL_LANE_W,
             ROSTER_BOTTOM - ROSTER_TOP + 2 * my,
         );
         self.roster_area = scale.scale_rect(area);
         self.roster_columns = columns;
         self.labels = columns.labels(scale).collect();
-        self.arrange_team_bar(true, host, host);
-        // The chat's column: the log from as high as the roster's area,
-        // then the edit line, and online the emote button at its right end.
-        self.chat_log = base(chat_x + 1, area.y, chat_w, CHAT_LOG_BOTTOM - area.y);
         let chat = scale.base_rect(self.chat);
-        let emote_w = if online { 34 } else { 5 };
-        self.chat = base(chat_x + 2, chat.y, chat_w - emote_w, chat.h);
+        // Preserve the measured bottom edge as the authored 800x600 layout
+        // scales. The extra pixel comes from rounding the 3px frame spacing.
+        let scaled_frame_spacing = scale.scale_rect(RectPx::new(0, 0, 0, 3)).h;
+        let log_bottom = CHAT_LOG_BOTTOM.min(chat.y - CHAT_INPUT_GAP) + scaled_frame_spacing - 3;
+        let log_top = if chat_log_expanded {
+            (log_bottom - CHAT_LOG_OPEN_H).max(ROSTER_TOP - my + 1)
+        } else {
+            log_bottom - CHAT_LOG_REST_H
+        };
+        // Keep the team controls fixed against the input row. Hovering only
+        // opens the transcript above the editor; it must not move the roster
+        // or the controls beside it.
+        self.roster_limit = chat.y + chat.h - my;
+        // Keep the resting chat panel below the roster. Open, the log grows
+        // upward over the roster area without moving the teams or chat editor.
+        self.roster_clip_bottom = log_bottom - CHAT_LOG_REST_H - CHAT_DRAWER_GAP - my;
+        self.chat_log = base(chat_x, log_top, chat_width, log_bottom - log_top);
+        self.arrange_team_bar(true, host, host);
+        // Use the scrollbar child geometry itself as the right-column anchor.
+        // The two pixels at its right are the list frame; the light line is
+        // the track's shared visible edge.
+        let roster_scroll =
+            ShellListGeometry::scrollbar_rect(self.roster_area, ListMetrics::scaled(scale), 1);
+        let shared_right = roster_scroll.x + roster_scroll.w - 2;
+        self.chat_log.w += shared_right - (self.chat_log.x + self.chat_log.w);
+        // The chat editor spans the room's lower edge. The log is revealed
+        // by hovering the chat area, so no separate toggle takes editor width.
+        self.chat = base(chat_x, chat.y - 3, chat_width - 34, chat.h);
         if let Some(emote) = &mut self.emote {
             *emote = scale.derive_rect(*emote, |emote| {
-                RectPx::new(chat_x + chat_w - 26, emote.y, emote.w, emote.h)
+                RectPx::new(right - 26, emote.y, emote.w, emote.h)
             });
+            // The authored y offset is already scaled by derive_rect. Apply
+            // the measured three-pixel visual lift afterward so rounding at
+            // 1280x720 doesn't turn it into four pixels.
+            emote.y -= 3;
+        }
+        // The atlas sprite sits a couple of authored pixels inside its
+        // control rectangle. Preserve the established 800/1280 placement;
+        // compensate only for the extra scale rounding at larger sizes.
+        let button_rounding = scale.scale_rect(RectPx::new(0, 0, 2, 0)).w - 2;
+        if let Some(emote) = &mut self.emote {
+            emote.x += button_rounding;
+            self.chat.w += button_rounding;
+        }
+        // Keep the edit frame aligned with the transcript. Its retail
+        // frame paints one pixel to the left of the control rect, so
+        // compensate there and reclaim four authored pixels from the
+        // native emote slot for the reference's narrow input-to-key gap.
+        let input_inset = scale.scale_rect(RectPx::new(0, 0, 1, 0)).w;
+        let input_extension = scale.scale_rect(RectPx::new(0, 0, 4, 0)).w;
+        // At the 1.8x layout and above, scaling those four authored pixels
+        // widens the physical gap beyond the four-pixel reference. Keep
+        // the 800/1280 captures intact and compensate for the excess
+        // relative to the established 1.2x baseline.
+        let input_gap_rounding = ((scale.factor() - 1.2).max(0.0) * 4.0).round() as i32;
+        self.chat.x += input_inset;
+        self.chat.w += input_extension + input_gap_rounding;
+        if lan {
+            self.send_key = self.emote.take();
         }
         // The status line along the bottom from the window's left edge.
         self.page.status_help = scale.derive_rect(self.page.status_help, |line| {
@@ -1664,28 +2149,44 @@ impl MultiplayerSetupLayout {
         let (mx, my) = ROSTER_BOX_MARGIN;
         let slider_rows = i32::from(teams) + i32::from(room_size);
         let menus = host && slider_rows > 0;
-        let rows = slider_rows + i32::from(menus);
-        let bar_h = slider_rows * TEAM_BAR_ROW_H + i32::from(menus) * TEAM_BAR_MENU_ROW_H;
+        // The host's Auto-ready row sits between the sliders and the lists.
+        let check_rows = i32::from(menus);
+        let rows = slider_rows + check_rows + i32::from(menus);
+        let bar_h = (slider_rows + check_rows) * TEAM_BAR_ROW_H + i32::from(menus) * TEAM_BAR_MENU_ROW_H;
+        let controls_top = self.roster_limit + my - bar_h;
+        // The host's full box rises to the top of the resting chat log beside
+        // it, its controls centred inside; a shorter box keeps its own height.
+        let box_top = if menus {
+            controls_top.min(self.roster_clip_bottom + CHAT_DRAWER_GAP + my)
+        } else {
+            controls_top
+        };
         let bar = RectPx::new(
             self.roster_columns.x - mx,
-            ROSTER_BOTTOM + my - bar_h,
-            self.roster_columns.w + 2 * mx,
+            box_top + (controls_top - box_top) / 2,
+            Self::team_bar_width(teams, host, room_size),
             bar_h,
         );
-        self.team_bar = (rows > 0).then(|| scale.scale_rect(bar));
-        self.roster_bottom = if rows == 0 {
-            ROSTER_BOTTOM
-        } else {
-            bar.y - ROSTER_GROUP_GAP - my
-        };
-        self.roster_area = scale.derive_rect(self.roster_area, |area| {
-            RectPx::new(
-                area.x,
-                area.y,
-                area.w,
-                self.roster_bottom - ROSTER_TOP + 2 * my,
-            )
+        let frame = RectPx::new(bar.x, box_top, bar.w, controls_top + bar_h - box_top);
+        // Its painted bottom line sits one pixel below the chat editor's frame at every
+        // size (measured at 1.0 and 1.3), so the box ends a pixel short of it.
+        self.team_bar = (rows > 0).then(|| {
+            let mut rect = scale.scale_rect(frame);
+            rect.h -= 1;
+            rect
         });
+        self.roster_bottom = (if rows == 0 {
+            self.roster_limit
+        } else {
+            box_top - ROSTER_GROUP_GAP - my
+        })
+        .min(self.roster_clip_bottom);
+        self.roster_area = scale.scale_rect(RectPx::new(
+            self.roster_columns.x - ROSTER_INSET,
+            ROSTER_TOP - my,
+            self.roster_columns.w + ROSTER_SPARE_W + ROSTER_SCROLL_LANE_W,
+            self.roster_bottom - ROSTER_TOP + 2 * my,
+        ));
 
         let at = |part: RectPx, row| {
             scale.scale_rect(part.translate(bar.x + TEAM_BAR_INSET, bar.y + row * TEAM_BAR_ROW_H))
@@ -1709,13 +2210,35 @@ impl MultiplayerSetupLayout {
         }
         let menu = |column| {
             let part = TEAM_BAR_MENU.translate(column * (TEAM_BAR_MENU.w + TEAM_BAR_GAP), 0);
-            at(part, slider_rows)
+            at(part, slider_rows + check_rows)
         };
+        self.auto_ready = menus.then(|| at(TEAM_BAR_CHECKBOX, slider_rows));
         self.team_menu = (menus && teams).then(|| menu(0));
         self.seat_menu = menus.then(|| menu(i32::from(teams)));
     }
+
+    fn team_bar_width(teams: bool, host: bool, room_size: bool) -> i32 {
+        let track_right = if teams || room_size {
+            TEAM_BAR_TRACKBAR.x + TEAM_BAR_TRACKBAR.w
+        } else {
+            0
+        };
+        let slider_rows = i32::from(teams) + i32::from(room_size);
+        let menu_columns = if host && slider_rows > 0 {
+            i32::from(teams) + 1
+        } else {
+            0
+        };
+        let menu_right = if menu_columns > 0 {
+            menu_columns * TEAM_BAR_MENU.w + (menu_columns - 1) * TEAM_BAR_GAP
+        } else {
+            0
+        };
+        2 * TEAM_BAR_INSET + track_right.max(menu_right)
+    }
+
     /// Where VERA's roster's entries fit ([`roster_page`]).
-    pub(crate) fn roster_frame(&self) -> RosterFrame {
+    pub fn roster_frame(&self) -> RosterFrame {
         RosterFrame {
             bottom: self.roster_bottom,
             pairs: self.roster && self.roster_columns.pairs(),
@@ -1723,7 +2246,7 @@ impl MultiplayerSetupLayout {
     }
     /// VERA's team bar for the room: with or without teams, and with or
     /// without the host's Room size ([`Self::arrange_team_bar`]).
-    pub(crate) fn fit_team_bar(&mut self, dialog: SetupDialog, teams: bool, room_size: bool) {
+    pub fn fit_team_bar(&mut self, dialog: SetupDialog, teams: bool, room_size: bool) {
         if self.roster {
             self.arrange_team_bar(teams, dialog.host, room_size);
         }
@@ -1732,7 +2255,11 @@ impl MultiplayerSetupLayout {
     /// header's caption, Add AI and Join along its band, and a row's cells
     /// along its line. Groups standing two abreast have the column labels
     /// over each half.
-    pub(crate) fn arrange_roster(&mut self, places: &[RosterPlace]) {
+    pub fn arrange_roster(
+        &mut self,
+        places: &[RosterPlace],
+        headers: &[Option<SetupHeader>; MODERN_SETUP_ROWS],
+    ) {
         let scale = self.page.scale;
         let rect = |x, y, w, h| scale.scale_rect(RectPx::new(x, y, w, h));
         if places.iter().any(|place| place.span != RosterSpan::Full) {
@@ -1748,21 +2275,67 @@ impl MultiplayerSetupLayout {
             if place.header {
                 self.combos[position][0] = rect(x, y, columns.caption_w, ROSTER_HEADER_H);
                 let (dx, w) = columns.add_ai;
+                // The Join (or Watch) button: as wide as its word, kept just
+                // inside the group box's right edge, centred on the header.
+                let label = headers
+                    .get(position)
+                    .and_then(|header| header.as_ref())
+                    .and_then(|header| header.join.as_deref());
+                let join_w = columns.join_w(label);
+                let join_x = x + columns.w + ROSTER_BOX_MARGIN.0 + ROSTER_BOX_RIGHT_EXTRA
+                    - ROSTER_JOIN_INSET
+                    - join_w;
+                let join_y = y + (ROSTER_HEADER_H - ROSTER_JOIN_H).div_euclid(2);
                 self.header_controls[position] = (
-                    rect(
-                        x + columns.w - columns.join_w,
-                        y,
-                        columns.join_w,
-                        ROSTER_HEADER_H,
-                    ),
+                    rect(join_x, join_y, join_w, ROSTER_JOIN_H),
                     rect(x + dx, y, w, ROSTER_HEADER_H),
                 );
                 self.roster_rows[position] = rect(x, y, columns.w, ROSTER_HEADER_H);
             } else {
                 self.combos[position] = columns
                     .cells
-                    .map(|(dx, w)| rect(x + dx, y, w, ROSTER_ROW_H));
+                    .map(|(dx, w)| rect(x + dx, y + ROSTER_ROW_PAD, w, ROSTER_FACE_H));
                 self.roster_rows[position] = rect(x, y, columns.w, ROSTER_ROW_H);
+                // The full side badge inside the Side cell's face, at its left.
+                let side = self.combos[position][SetupColumn::Country as usize];
+                let vertical_offset = side_picture_vertical_offset(place);
+                let side_picture = scale.derive_rect(side, |side| {
+                    RectPx::new(
+                        side.x + SIDE_PICTURE_AT,
+                        side.y + vertical_offset,
+                        SIDE_PICTURE_W,
+                        side.h - 2,
+                    )
+                });
+                self.side_picture[position] = side_picture;
+                // The row's status in the gutter just left of the Player face
+                // (the busy hourglass, else the host's or a ready player's
+                // icon, as gamemd's room shows them before the name), then the
+                // rank badge and the ping at the face's left, before the name.
+                let player = self.combos[position][SetupColumn::Player as usize];
+                let before = |slots: i32| {
+                    scale.derive_rect(player, move |player| {
+                        RectPx::new(player.x - slots * ROW_ICON_PITCH, player.y, ROW_ICON_W, player.h)
+                    })
+                };
+                self.row_status[position] = before(3);
+                self.row_rank[position] = before(2);
+                // The online room hides the separate locale flag. Keep its
+                // historic rect available for the shared layout API.
+                self.row_flag[position] = scale.derive_rect(player, |player| {
+                    RectPx::new(
+                        player.x + 2 + ROW_ICON_STEP * 2,
+                        player.y,
+                        ROW_ICON_W,
+                        player.h,
+                    )
+                });
+                self.row_ping[position] = scale.derive_rect(player, |player| {
+                    // The ping keeps the same scaled icon slot it had at the
+                    // right of wide rows; only its position moves. At 800x600
+                    // this is already the existing mini-icon position.
+                    RectPx::new(player.x - ROW_ICON_PITCH, player.y, ROW_ICON_W, player.h)
+                });
             }
         }
         // Each header's group: it and the rows under it, the entries up to
@@ -1788,28 +2361,47 @@ impl MultiplayerSetupLayout {
             self.group_boxes[position] = Some(rect(
                 columns.x - mx,
                 place.y - my,
-                columns.w + 2 * mx,
+                columns.w + 2 * mx + ROSTER_BOX_RIGHT_EXTRA,
                 last - place.y + 2 * my,
             ));
         }
     }
     /// VERA's roster: where the badge ([`SetupRowIcon::badge`]) of the
-    /// player in Player cell `control` stands, in front of the name: the
-    /// row's margin left of the cell, so names line up with or without one
-    /// and keep their whole cell. `None` for a row without a badge.
-    pub(crate) fn badge_rect(&self, view: &SetupView, control: u16) -> Option<RectPx> {
+    /// player in Player cell `control` stands, in the left gutter beside the
+    /// name. A busy hourglass takes this slot instead. `None` for a row
+    /// without a badge or while busy.
+    pub fn badge_rect(&self, view: &SetupView, control: u16) -> Option<RectPx> {
         let (SetupColumn::Player, row) = SetupColumn::decode(control)? else {
             return None;
         };
-        view.row_icons.get(row)?.as_ref()?.badge?;
-        let name = self.control_rect(control)?;
-        let band = self.roster_rows[row];
-        (self.roster && name.x > band.x)
-            .then(|| RectPx::new(band.x, name.y, name.x - band.x, name.h))
+        let icon = view.row_icons.get(row)?.as_ref()?;
+        icon.badge?;
+        self.roster.then(|| self.row_rank[row])
+    }
+    /// VERA's roster: the status slot of a row: the busy hourglass, or the
+    /// host's or a ready player's icon.
+    pub fn status_rect(&self, row: usize) -> Option<RectPx> {
+        self.roster.then(|| self.row_status[row])
+    }
+    /// VERA's roster: the country flag slot of a row, shown only when the
+    /// room has a locale for it (country flags on).
+    pub fn locale_flag_rect(&self, row: usize) -> Option<RectPx> {
+        self.roster.then(|| self.row_flag[row])
+    }
+    /// VERA's roster: the ping's place at the right end of a row's name.
+    pub fn ping_rect(&self, row: usize) -> Option<RectPx> {
+        self.roster.then(|| self.row_ping[row])
+    }
+    /// In VERA's roster, the name starts just inside its field because the
+    /// rank/status pictures and the optional signal icon live in the left
+    /// gutter. The fixed signal slot keeps the name start the same in every
+    /// row, whether or not ping data is available.
+    pub fn name_inset(&self, _view: &SetupView, _row: usize) -> RectPx {
+        RectPx::new(NAME_INSET, 0, 2, 0)
     }
     /// Make room for navigation only on an extended roster. Resource placement
     /// of all ordinary <=8-player dialogs remains unchanged.
-    pub(crate) fn arrange_extended_rows(&mut self) {
+    pub fn arrange_extended_rows(&mut self) {
         let scale = self.page.scale;
         for row in 0..MODERN_SETUP_ROWS {
             let shift = row as i32 * 2;
@@ -1826,13 +2418,18 @@ impl MultiplayerSetupLayout {
             self.acceptance[row] = move_up(self.acceptance[row]);
         }
     }
-    pub(crate) fn control_rect(&self, id: u16) -> Option<RectPx> {
+    pub fn control_rect(&self, id: u16) -> Option<RectPx> {
         if let Some((column, row)) = SetupColumn::decode(id) {
             return Some(self.combos[row][column as usize]);
         }
-        // Only VERA's roster has headers; a group's Join is its whole box.
+        // Only VERA's roster has headers; a group's Join is its button, the
+        // whole of it the click target, and in older rooms its whole box.
         if let Some(row) = team_join_row(id) {
-            return self.group_boxes[row];
+            return if self.roster {
+                Some(self.header_controls[row].0)
+            } else {
+                self.group_boxes[row]
+            };
         }
         if let Some(row) = team_add_ai_row(id) {
             return Some(self.header_controls[row].1);
@@ -1873,11 +2470,13 @@ impl MultiplayerSetupLayout {
             EMOTE => self.emote,
             GAME_OPTIONS_OK => self.game_options.map(|popup| popup.ok),
             GAME_OPTIONS_PAGE => self.game_options.map(|popup| popup.page),
+            VERA_PATHFINDING => self.game_options.map(|popup| popup.pathfinding),
             SUPERWEAPON_LIMIT_CAPTION => self.game_options.map(|_| self.superweapon_limit_label),
             TECH_LEVEL_CAPTION => self.game_options.map(|_| self.tech_level_label),
             CAMPAIGN_SERIES => Some(self.mode_label),
             CAMPAIGN_STAGE => Some(self.map_label),
             TEAM_MENU => self.team_menu,
+            AUTO_READY => self.auto_ready,
             SEAT_MENU => self.seat_menu,
             MAP_OFFER_DOWNLOAD => Some(self.map_offer.button(0)),
             MAP_OFFER_BODY => Some(self.map_offer.body),
@@ -1889,14 +2488,14 @@ impl MultiplayerSetupLayout {
     }
     /// The screen VERA's team bar's controls draw and take the pointer at:
     /// 78% of the shell's ([`Self::control_scale`]).
-    pub(crate) fn team_bar_screen(&self) -> Option<(i32, i32)> {
+    pub fn team_bar_screen(&self) -> Option<(i32, i32)> {
         let window = self.page.scale.window();
         self.team_bar
             .map(|_| (window.w * 78 / 100, window.h * 78 / 100))
     }
     /// The scale `id`'s art draws and takes the pointer at: the team bar's
     /// trackbars at 78% of the shell's.
-    pub(crate) fn control_scale(&self, id: u16) -> ShellScale {
+    pub fn control_scale(&self, id: u16) -> ShellScale {
         match self.team_bar_screen() {
             Some((w, h)) if matches!(id, TEAM_COUNT | ROOM_SIZE) => {
                 crate::ui::shell::geom::shell_scale(w, h)
@@ -1927,17 +2526,26 @@ impl MultiplayerSetupLayout {
     }
     /// The chat's text, as a share of the shell's own size: the roster's
     /// in VERA's room.
-    pub(crate) fn chat_text_scale(&self) -> f32 {
+    pub fn chat_text_scale(&self) -> f32 {
         if self.roster { ROSTER_TEXT_SCALE } else { 1.0 }
     }
     /// The chat log's rows showing at once, at the chat's text size.
-    pub(crate) fn chat_visible_rows(&self) -> usize {
+    pub fn chat_visible_rows(&self) -> usize {
         let metrics = ListMetrics::for_text(self.page.scale, self.chat_text_scale());
         ShellListGeometry::new(self.chat_log, 0, 0, metrics).visible_rows
     }
+    /// Whether the chat drawer is open over the roster.
+    pub fn chat_log_expanded(&self) -> bool {
+        let resting_height = self
+            .page
+            .scale
+            .scale_rect(RectPx::new(0, 0, 10, CHAT_LOG_REST_H))
+            .h;
+        self.chat_log.h > resting_height
+    }
     /// VERA's roster's scroll geometry: its scrollbar shows when its
     /// entries do not all fit.
-    pub(crate) fn roster_scroll(&self, view: &SetupView) -> Option<ShellListGeometry> {
+    pub fn roster_scroll(&self, view: &SetupView) -> Option<ShellListGeometry> {
         let (count, max_top) = view.roster_scroll;
         self.roster.then(|| {
             ShellListGeometry::with_visible_rows(
@@ -1954,17 +2562,17 @@ impl MultiplayerSetupLayout {
 /// VERA's roster's scrollbar: a list whose rows are the places it scrolls
 /// to ([`RosterScroll`]), hit only on its bar. Its `Top` is the place the
 /// roster shows: the bar, the wheel and parking move it, the view reads it.
-pub(crate) const ROSTER_SCROLL: u16 = 0x7F1A;
+pub const ROSTER_SCROLL: u16 = 0x7F1A;
 /// VERA's roster's whole area, a static that only says the pointer is over
 /// the roster (the wheel scrolls it there), behind its cells.
-pub(crate) const ROSTER_AREA: u16 = 0x7F1B;
+pub const ROSTER_AREA: u16 = 0x7F1B;
 /// The boxes over VERA's room in the shell controller, which take the
 /// room's input while they are open.
-pub(crate) const GAME_OPTIONS_BOX: DialogResourceId = DialogResourceId(GAME_OPTIONS);
-pub(crate) const MAP_OFFER_BOX: DialogResourceId = DialogResourceId(MAP_OFFER_DOWNLOAD);
+pub const GAME_OPTIONS_BOX: DialogResourceId = DialogResourceId(GAME_OPTIONS);
+pub const MAP_OFFER_BOX: DialogResourceId = DialogResourceId(MAP_OFFER_DOWNLOAD);
 /// The shared message box (`0x005D3490`) over the room, which owns all
 /// input while it runs.
-pub(crate) const NOTICE_BOX: DialogResourceId = DialogResourceId(0xCE);
+pub const NOTICE_BOX: DialogResourceId = DialogResourceId(0xCE);
 
 fn node(kind: NodeKind, id: u16) -> NodeSpec {
     NodeSpec::new(kind).id(i32::from(id))
@@ -2008,6 +2616,9 @@ fn page_spec(dialog: SetupDialog) -> NodeSpec {
     let native = move |ids: &'static [u16]| ids.iter().copied().filter(move |_| !modern);
     let trackbars = native(&OPTION_TRACKBARS).chain([DIFFICULTY, TEAM_COUNT, ROOM_SIZE]);
     NodeSpec::new(NodeKind::Dialog)
+        // Put the transcript first in hit order: while it grows over roster
+        // controls, clicks and scrollbar drags belong to the chat list.
+        .child(list(CHAT_LOG))
         // A badge's status help names its player, over Join's box too; a
         // press goes through it.
         .child(icons_spec(dialog))
@@ -2023,9 +2634,9 @@ fn page_spec(dialog: SetupDialog) -> NodeSpec {
             }
         }))
         .children(option_spec(native(&CHECKBOXES), trackbars))
+        .child(node(NodeKind::Checkbox, AUTO_READY).label("VERA:AutoReady").with(Prop::DisabledColor, Value::Rgba(vera20k_gui::Rgba(0x99, 0x99, 0, 0xFF))))
         .children(buttons.map(button))
         .child(node(NodeKind::Edit, CHAT).tooltip(&help))
-        .child(list(CHAT_LOG))
         .child(list(ROSTER_SCROLL))
         .children(option_captions(native(&OPTION_CAPTIONS)))
         // The map preview `0x468`, a static that takes no press: VERA's
@@ -2049,9 +2660,17 @@ fn icons_spec(dialog: SetupDialog) -> NodeSpec {
     let rows = 0..dialog.rows_per_page() as u16;
     let icons = rows.flat_map(move |row| match dialog.modern {
         true => vec![
+            // The side picture in the Side cell's face, from the same PCX
+            // the classic room shows as its flag ([`SetupRowIcon::country`]).
+            node(NodeKind::Image, ROW_FLAG + row).with(Prop::PressThrough, Value::Bool(true)),
             node(NodeKind::Image, BADGE + row)
                 .tooltip("")
                 .with(Prop::PressThrough, Value::Bool(true)),
+            // The busy hourglass and the ping, which also name their player.
+            node(NodeKind::Image, ROW_STATUS + row).with(Prop::PressThrough, Value::Bool(true)),
+            node(NodeKind::Image, ROW_PING + row).with(Prop::PressThrough, Value::Bool(true)),
+            // The member's country flag, in the slot after the rank badge.
+            node(NodeKind::Image, ROW_COUNTRY + row).with(Prop::PressThrough, Value::Bool(true)),
         ],
         false => vec![
             node(NodeKind::Image, ROW_FLAG + row),
@@ -2072,23 +2691,15 @@ fn painted_spec(dialog: SetupDialog) -> impl Iterator<Item = NodeSpec> {
     let modern = dialog.modern;
     let rows = 0..dialog.rows_per_page() as u16;
     let align = |align: ShellAlign| Value::Int(i32::from(align.0));
-    // Over VERA's roster, the narrow cells' labels centre on them.
+    // Over VERA's roster, each narrow cell's label starts at its own field and
+    // is squeezed only where its word is wider.
     let labels = (0..2 * LABELS.len() as u16).map(move |index| {
-        let narrow = modern && usize::from(index) % LABELS.len() >= 2;
-        let at = if narrow {
-            ShellAlign::H_CENTER
-        } else {
-            ShellAlign::NONE
-        };
-        node(NodeKind::Text, COLUMN_LABEL + index).with(Prop::Align, align(at))
+        node(NodeKind::Text, COLUMN_LABEL + index).with(Prop::Align, align(ShellAlign::NONE))
     });
-    let headers = rows.clone().filter(move |_| modern).flat_map(move |row| {
-        let join = ShellAlign::H_RIGHT | ShellAlign::V_CENTER;
-        [
-            node(NodeKind::Text, HEADER_CAPTION + row),
-            node(NodeKind::Text, JOIN_CAPTION + row).with(Prop::Align, align(join)),
-        ]
-    });
+    let headers = rows
+        .clone()
+        .filter(move |_| modern)
+        .flat_map(move |row| [node(NodeKind::Text, HEADER_CAPTION + row)]);
     let bands = rows
         .filter(move |_| modern)
         .map(|row| node(NodeKind::Text, OWN_ROW + row));
@@ -2117,19 +2728,19 @@ fn painted_spec(dialog: SetupDialog) -> impl Iterator<Item = NodeSpec> {
 /// The room's painted nodes and the roster's boxes, found once when its
 /// page is built ([`sync`]), so a frame paints them without a search.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) struct RoomNodes {
-    pub(crate) root: Option<NodeId>,
-    pub(crate) labels: Option<NodeId>,
-    pub(crate) headers: Option<NodeId>,
-    pub(crate) boxes: Option<NodeId>,
-    pub(crate) bands: Option<NodeId>,
-    pub(crate) icons: Option<NodeId>,
-    pub(crate) notes: Option<NodeId>,
-    pub(crate) team_bar: Option<NodeId>,
-    pub(crate) page_line: Option<NodeId>,
-    pub(crate) scroll: Option<NodeId>,
-    pub(crate) chat: Option<NodeId>,
-    pub(crate) emote: Option<NodeId>,
+pub struct RoomNodes {
+    pub root: Option<NodeId>,
+    pub labels: Option<NodeId>,
+    pub headers: Option<NodeId>,
+    pub boxes: Option<NodeId>,
+    pub bands: Option<NodeId>,
+    pub icons: Option<NodeId>,
+    pub notes: Option<NodeId>,
+    pub team_bar: Option<NodeId>,
+    pub page_line: Option<NodeId>,
+    pub scroll: Option<NodeId>,
+    pub chat: Option<NodeId>,
+    pub emote: Option<NodeId>,
 }
 
 impl RoomNodes {
@@ -2167,13 +2778,13 @@ impl RoomNodes {
 /// state ([`props`]).
 fn painted(id: u16) -> bool {
     (COLUMN_LABEL..=ROOM_TEAM_BAR).contains(&id)
-        || (HEADER_CAPTION..ROW_STATUS + MODERN_SETUP_ROWS as u16).contains(&id)
+        || (HEADER_CAPTION..ROW_COUNTRY + MODERN_SETUP_ROWS as u16).contains(&id)
 }
 
 /// The column label `index` of `layout`'s, as the room words it: its key
 /// (Side is a campaign's role), `None` where the room shows none (Team
 /// without teams, a campaign's Colour, Start and Team).
-pub(crate) fn column_label(
+pub fn column_label(
     view: &SetupView,
     layout: &MultiplayerSetupLayout,
     index: usize,
@@ -2240,20 +2851,38 @@ fn painted_rect(
         id => {
             if let Some(row) = page_row(id, HEADER_CAPTION) {
                 header(row).map(|_| layout.combos[row][0])
-            } else if let Some(row) = page_row(id, JOIN_CAPTION) {
-                header(row)
-                    .filter(|header| header.join.is_some())
-                    .map(|_| layout.header_controls[row].0)
             } else if let Some(row) = page_row(id, OWN_ROW) {
                 (layout.roster && icon(row).is_some_and(|icon| icon.local))
                     .then_some(layout.roster_rows[row])
             } else if let Some(row) = page_row(id, BADGE) {
                 layout.badge_rect(view, SetupColumn::Player.control(row))
             } else if let Some(row) = page_row(id, ROW_FLAG) {
-                (!layout.roster && icon(row).is_some_and(|icon| icon.country.is_some()))
-                    .then_some(layout.flags[row])
+                icon(row)
+                    // A spectator's Side shows the Observer flag
+                    // (`obsi.pcx`) too, as the game room board asks.
+                    .is_some_and(|icon| icon.country.is_some())
+                    .then(|| {
+                        if layout.roster {
+                            layout.side_picture[row]
+                        } else {
+                            layout.flags[row]
+                        }
+                    })
             } else if let Some(row) = page_row(id, ROW_STATUS) {
-                (!layout.roster && icon(row).is_some()).then_some(layout.acceptance[row])
+                // A player is never busy and ready at once: the slot shows
+                // the hourglass, else the host's or the accepted icon.
+                if layout.roster {
+                    icon(row)
+                        .filter(|icon| icon.busy.is_some() || icon.host || icon.accepted)
+                        .and_then(|_| layout.status_rect(row))
+                } else {
+                    icon(row).map(|_| layout.acceptance[row])
+                }
+            } else if let Some(row) = page_row(id, ROW_PING) {
+                icon(row).and_then(|_| layout.ping_rect(row))
+            } else if page_row(id, ROW_COUNTRY).is_some() {
+                // Hide per-player flags in the room to reclaim name width.
+                None
             } else {
                 return None;
             }
@@ -2313,6 +2942,7 @@ fn game_options_spec() -> NodeSpec {
     };
     NodeSpec::new(NodeKind::Dialog)
         .children(option_spec(checkboxes, trackbars))
+        .child(node(NodeKind::Checkbox, VERA_PATHFINDING).label(game_options::PATHFINDING_LABEL))
         // Its caption names the page it turns to (`props`).
         .child(node(NodeKind::Button, GAME_OPTIONS_PAGE))
         // VERA's box closes on Enter or Escape as on OK.
@@ -2366,11 +2996,28 @@ fn control_rect(view: &SetupView, layout: &MultiplayerSetupLayout, id: u16) -> O
     layout.control_rect(id).filter(|_| shows)
 }
 
+/// The room's chat log list under its page `root`.
+fn chat_log_node(gui: &Gui, root: NodeId) -> Option<NodeId> {
+    let children = gui.tree().children(root).ok()?;
+    children
+        .iter()
+        .copied()
+        .find(|node| gui.id_of(*node) == Some(i32::from(CHAT_LOG)))
+}
+
+/// Whether the chat log list shows its last row (or has nothing to scroll).
+fn chat_log_at_bottom(gui: &Gui, log: NodeId) -> bool {
+    match (gui.list_view(log), gui.list_geometry(log)) {
+        (Some(view), Some(geometry)) => view.top >= geometry.max_top,
+        _ => false,
+    }
+}
+
 /// Builds the room's widgets under the controller's page dialog (made the
 /// active dialog first with `activate`) and the boxes open over it, puts
 /// them on `layout` and shows the session; closes a list whose row moved
 /// away. The page's root.
-pub(crate) fn sync(
+pub fn sync(
     controller: &mut DialogController,
     ui: &MultiplayerSetupState,
     view: &SetupView,
@@ -2420,6 +3067,12 @@ pub(crate) fn sync(
         controller.set_scale_in(dialog, scale);
         let gui = controller.gui_mut();
         let built = page_nodes::ensure_built(gui, root, spec);
+        // A transcript showing its last row keeps showing it while the drawer
+        // grows or shrinks; one scrolled up stays where the player left it.
+        let following_log = (dialog == page)
+            .then(|| chat_log_node(gui, root))
+            .flatten()
+            .filter(|log| chat_log_at_bottom(gui, *log));
         // The Game Options box shows its page's controls.
         let box_page = (dialog == GAME_OPTIONS_BOX).then_some(ui.game_options_page);
         page_nodes::sync_rects(gui, root, |id| {
@@ -2432,6 +3085,11 @@ pub(crate) fn sync(
             }
             Some(rect)
         });
+        if let Some(log) = following_log
+            && let Some(geometry) = gui.list_geometry(log)
+        {
+            let _ = gui.set(log, Prop::Top, Value::Int(geometry.max_top as i32));
+        }
         let nodes: Vec<(NodeId, u16)> = gui
             .tree()
             .children(root)
@@ -2456,19 +3114,26 @@ pub(crate) fn sync(
                 ui.room_nodes.set(RoomNodes::find(gui, root));
             }
             // gamemd's rooms show a row's flag by its country's PCX, each
-            // row's flag first of its two pictures.
-            if let Some(icons) = ui.room_nodes.get().icons.filter(|_| !room.modern) {
+            // row's flag first of its two pictures; VERA's roster shows the
+            // Side cell's side picture from the same PCX.
+            if let Some(icons) = ui.room_nodes.get().icons {
                 let rows = view.row_icons.iter().take(room.rows_per_page());
                 for (row, icon) in rows.enumerate() {
-                    let flag = gui
-                        .tree()
-                        .children(icons)
-                        .ok()
-                        .and_then(|c| c.get(2 * row).copied());
-                    if let (Some(flag), Some(country)) =
-                        (flag, icon.as_ref().and_then(|icon| icon.country.as_deref()))
-                    {
-                        page_nodes::set_node_text(gui, flag, Prop::Art, country);
+                    let flag_id = i32::from(ROW_FLAG + row as u16);
+                    let flag = gui.tree().children(icons).ok().and_then(|children| {
+                        children
+                            .iter()
+                            .copied()
+                            .find(|node| gui.id_of(*node) == Some(flag_id))
+                    });
+                    match (flag, icon.as_ref().and_then(|icon| icon.country.as_deref())) {
+                        (Some(flag), Some(country)) => {
+                            page_nodes::set_node_text(gui, flag, Prop::Art, country);
+                        }
+                        (Some(flag), None) => {
+                            page_nodes::set_node_text(gui, flag, Prop::Art, "");
+                        }
+                        (None, _) => {}
                     }
                 }
             }
@@ -2526,6 +3191,60 @@ fn props(
             ),
             (Prop::VisibleRows, Value::Int(cap as i32)),
         ]);
+        if layout.roster
+            && let Some((column, row)) = SetupColumn::decode(id)
+        {
+            let opens = roster_cell_opens(combo);
+            let random_face = combo
+                .selected
+                .and_then(|selected| combo.choices.get(selected))
+                .is_some_and(|choice| match column {
+                    SetupColumn::Color => choice.swatch.is_none(),
+                    SetupColumn::Start => {
+                        choice.value
+                            == crate::skirmish_launch::LaunchStartPosition::Auto.shell_value()
+                    }
+                    _ => false,
+                });
+            if random_face {
+                props.push((Prop::Align, centred()));
+            }
+            match column {
+                SetupColumn::Player => {
+                    // Keep the name clear of the status, rank and ping icons.
+                    props.push((Prop::TextInset, Value::Rect(layout.name_inset(view, row))));
+                }
+                SetupColumn::Country
+                    if view
+                        .row_icons
+                        .get(row)
+                        .and_then(|icon| icon.as_ref())
+                        .is_some_and(|icon| icon.country.is_some()) =>
+                {
+                    // Side text starts after the picture with a 3 px visual
+                    // gap and stays clear of the arrow when the list opens.
+                    props.push((
+                        Prop::TextInset,
+                        Value::Rect(RectPx::new(
+                            SIDE_PICTURE_TEXT_INSET + 6,
+                            0,
+                            if opens { COMBO_ARROW_RESERVE + 3 } else { 0 },
+                            0,
+                        )),
+                    ));
+                }
+                SetupColumn::Color | SetupColumn::Start | SetupColumn::Team if opens => {
+                    // Values sit inside the field with a 3 px left pad and
+                    // leave the native arrow reserve clear.
+                    let left_pad = if column == SetupColumn::Start { 3 } else { 6 };
+                    props.push((
+                        Prop::TextInset,
+                        Value::Rect(RectPx::new(left_pad, 0, COMBO_ARROW_RESERVE + 3, 0)),
+                    ));
+                }
+                _ => {}
+            }
+        }
         // A colour row's swatch, by its colour index.
         let swatches = combo.choices.iter().map(|choice| {
             choice
@@ -2533,18 +3252,25 @@ fn props(
                 .map_or_else(String::new, |index| index.to_string())
         });
         props.push((Prop::Swatches, Value::Items(swatches.collect())));
-        // VERA's roster draws no faces: a press anywhere on a cell opens its
-        // list while it has something else to choose; any other press goes
-        // through to its group's box. The team bar's and a campaign's lists
-        // have faces.
-        let face = matches!(id, TEAM_MENU | SEAT_MENU | CAMPAIGN_SERIES | CAMPAIGN_STAGE);
-        if layout.roster && !face {
+        // VERA's roster draws a face on a cell that opens its list (the
+        // native combo face): a press anywhere on it opens the list, and the
+        // face shows what can be clicked. A cell with nothing else to choose
+        // keeps the plain look, and any other press goes through to its
+        // group's box. The team bar's and a campaign's lists always have
+        // faces.
+        // A cell that opens its list still carries the row for the host: the
+        // press opens the list, and once the pointer leaves past the
+        // threshold the row is dragged. A Player cell with nothing else to
+        // choose (the host's own) still takes the press for the drag, but a
+        // plain click on it opens no one-line list.
+        if layout.roster {
             let opens = view.enabled(id) && roster_cell_opens(combo);
-            props.push((Prop::PressThrough, Value::Bool(!opens)));
-            // The host carries a draggable row from a press that opens a
-            // cell's list, once it leaves the press.
-            let drags = opens && view.drag_rows.iter().any(|drag| drag.row == combo.row);
+            let draggable = view.drag_rows.iter().any(|drag| drag.row == combo.row);
+            let player = matches!(SetupColumn::decode(id), Some((SetupColumn::Player, _)));
+            let drags = draggable && (opens || player);
             props.extend([
+                (Prop::PressThrough, Value::Bool(!opens && !drags)),
+                (Prop::OpenAnywhere, Value::Bool(opens)),
                 (Prop::Draggable, Value::Bool(drags)),
                 (Prop::DragThreshold, Value::Int(ROW_DRAG_START)),
             ]);
@@ -2556,6 +3282,15 @@ fn props(
                 (Prop::RowHeight, Value::Int(list.row_height)),
                 (Prop::PopupRect, Value::Rect(list.rect)),
             ]);
+        }
+    } else if id == AUTO_READY {
+        // Always on, until the room option that lets the host turn it off.
+        props.push((Prop::Checked, Value::Bool(true)));
+    } else if id == VERA_PATHFINDING {
+        props.push((Prop::Checked, Value::Bool(view.vera_pathfinding)));
+        if let Some(popup) = layout.game_options {
+            let hit = game_options::pathfinding_hit_rect(popup.pathfinding, scale);
+            props.push((Prop::HitRect, Value::Rect(hit)));
         }
     } else if let Some(index) = CHECKBOXES.iter().position(|check| *check == id) {
         props.push((Prop::Checked, Value::Bool(view.checks[index])));
@@ -2583,6 +3318,10 @@ fn props(
             (Prop::Selected, Value::Int(-1)),
             (Prop::RowHeight, Value::Int(row_h)),
         ]);
+    } else if id == START
+        && let Some(label) = &view.start_label
+    {
+        props.push((Prop::Label, Value::Text(label.clone())));
     } else if id == GAME_OPTIONS_PAGE {
         let label = ui.game_options_page.page_button_label();
         props.push((Prop::Label, Value::Text(label.into())));
@@ -2620,7 +3359,7 @@ fn props(
 /// A left press at `x`, `y` on the room's top dialog: the widgets take it.
 /// A press on the chat focuses it; a list the press opens belongs to its
 /// row, and on VERA's roster the host may carry the row away from it.
-pub(crate) fn press(
+pub fn press(
     controller: &mut DialogController,
     ui: &mut MultiplayerSetupState,
     view: &SetupView,
@@ -2643,7 +3382,7 @@ pub(crate) fn press(
 /// The host's drag of a roster row on the room's page `page`, as its
 /// widgets hold it: the row whose cell was pressed, the pointer, and while
 /// it is carried the box under it that takes the row ([`SetupView::drop_group`]).
-pub(crate) fn row_drag(controller: &DialogController, view: &SetupView) -> Option<RowDrag> {
+pub fn row_drag(controller: &DialogController, view: &SetupView) -> Option<RowDrag> {
     let page = view.page().dialog;
     if controller.top_id() != Some(page) {
         return None;
@@ -2670,7 +3409,7 @@ pub(crate) fn row_drag(controller: &DialogController, view: &SetupView) -> Optio
 /// `press`, the one a press works.
 /// The map preview and the roster's area are no controls: they only tell
 /// the host where the pointer is.
-pub(crate) fn control_at(gui: &Gui, root: NodeId, x: i32, y: i32, press: bool) -> Option<u16> {
+pub fn control_at(gui: &Gui, root: NodeId, x: i32, y: i32, press: bool) -> Option<u16> {
     u16::try_from(gui.id_of(gui.hit_at(root, x, y, press)?)?)
         .ok()
         .filter(|id| !matches!(*id, MAP_PREVIEW | ROSTER_AREA))
@@ -2678,7 +3417,7 @@ pub(crate) fn control_at(gui: &Gui, root: NodeId, x: i32, y: i32, press: bool) -
 
 /// The combo whose list is open over the room, and the list as the pointer
 /// hits it.
-pub(crate) fn open_list(gui: &Gui) -> Option<(u16, vera20k_gui::ComboDropDown)> {
+pub fn open_list(gui: &Gui) -> Option<(u16, vera20k_gui::ComboDropDown)> {
     let node = gui.popup()?;
     Some((
         u16::try_from(gui.id_of(node)?).ok()?,
@@ -2690,29 +3429,25 @@ pub(crate) fn open_list(gui: &Gui) -> Option<(u16, vera20k_gui::ComboDropDown)> 
 /// control a press at the pointer works (VERA's roster lights it), the open
 /// list, and the scrollbar arrows held.
 #[derive(Default)]
-pub(crate) struct RoomLook {
+pub struct RoomLook {
     pressed: Vec<u16>,
-    pub(crate) target: Option<u16>,
-    pub(crate) open: Option<(u16, vera20k_gui::ComboDropDown)>,
-    pub(crate) roster_scroll: Option<ListScrollPart>,
-    pub(crate) chat_scroll: Option<ListScrollPart>,
+    pub target: Option<u16>,
+    pub open: Option<(u16, vera20k_gui::ComboDropDown)>,
+    pub roster_scroll: Option<ListScrollPart>,
+    pub chat_scroll: Option<ListScrollPart>,
     /// The notice's OK holds the pointer.
-    pub(crate) notice_ok: bool,
+    pub notice_ok: bool,
 }
 impl RoomLook {
     /// Whether button `id` shows pushed: captured, the pointer still on it.
-    pub(crate) fn pressed(&self, id: u16) -> bool {
+    pub fn pressed(&self, id: u16) -> bool {
         self.pressed.contains(&id)
     }
 }
 
 /// `target`: the control at the pointer a press works on the top dialog,
 /// none while the host carries a row.
-pub(crate) fn look(
-    controller: &DialogController,
-    view: &SetupView,
-    target: Option<u16>,
-) -> RoomLook {
+pub fn look(controller: &DialogController, view: &SetupView, target: Option<u16>) -> RoomLook {
     let gui = controller.gui();
     let page = view.page().dialog;
     let mut look = RoomLook {
@@ -2746,7 +3481,7 @@ pub(crate) fn look(
 
 /// What the session is asked to do for the room's widget event `event`,
 /// with the Game Options box on `page`.
-pub(crate) fn action(view: &SetupView, page: RoomBox, event: PageEvent) -> Option<SetupAction> {
+pub fn action(view: &SetupView, page: RoomBox, event: PageEvent) -> Option<SetupAction> {
     Some(match event {
         PageEvent::Activated(control) => match control {
             START => SetupAction::Start,
@@ -2766,6 +3501,11 @@ pub(crate) fn action(view: &SetupView, page: RoomBox, event: PageEvent) -> Optio
             control if team_join_row(control).is_some() => SetupAction::Join { control },
             _ => return None,
         },
+        PageEvent::Toggled(VERA_PATHFINDING, on)
+            if !view.enabled(VERA_PATHFINDING) || on == view.vera_pathfinding =>
+        {
+            return None;
+        }
         PageEvent::Toggled(control, _) => SetupAction::Toggle { control },
         PageEvent::Picked(control, row) => SetupAction::Select {
             control,
@@ -2786,8 +3526,21 @@ pub(crate) fn action(view: &SetupView, page: RoomBox, event: PageEvent) -> Optio
 
 /// OwnerDraw__GetTooltipStringLabel6040B0 BC/BD and C2/C9 branches. Guest
 /// controls retain their own help even while disabled; no invented fallback.
-pub(crate) fn tooltip_key(dialog: SetupDialog, control: u16) -> Option<String> {
+pub fn tooltip_key(dialog: SetupDialog, control: u16) -> Option<String> {
+    if control == VERA_PATHFINDING {
+        return Some(
+            if dialog.wol() {
+                "VERA:PathfindingOnlineHelp"
+            } else {
+                game_options::PATHFINDING_HELP
+            }
+            .into(),
+        );
+    }
     let host = dialog.host;
+    if control == AUTO_READY {
+        return Some("VERA:AutoReadyHelp".into());
+    }
     if dialog.wol() {
         match control {
             BACK => return Some("STT:WOLNewGameCancel".into()),
@@ -2835,438 +3588,4 @@ pub(crate) fn tooltip_key(dialog: SetupDialog, control: u16) -> Option<String> {
 }
 
 #[cfg(all(test, tests_ui))]
-mod tests {
-    use super::*;
-
-    fn dialog(host: bool, flavor: SetupFlavor, modern: bool) -> SetupDialog {
-        SetupDialog {
-            host,
-            flavor,
-            modern,
-        }
-    }
-
-    /// The room's widgets in a fresh shell controller.
-    fn widgets(
-        ui: &MultiplayerSetupState,
-        view: &SetupView,
-        layout: &MultiplayerSetupLayout,
-    ) -> DialogController {
-        let mut controller = DialogController::default();
-        sync(&mut controller, ui, view, layout, true);
-        controller
-    }
-
-    /// The control of the top dialog at `x`, `y`: with `press`, the one a
-    /// press works, else the one whose help shows.
-    fn hit(controller: &DialogController, (x, y): (i32, i32), press: bool) -> Option<u16> {
-        let root = controller.root_in(controller.top_id()?)?;
-        control_at(controller.gui(), root, x, y, press)
-    }
-
-    #[test]
-    fn the_room_looks_for_each_maps_briefing_once() {
-        let mut room = MultiplayerSetupState::default();
-        assert!(room.first_briefing_check("normandy.yrm"));
-        assert!(!room.first_briefing_check("NORMANDY.YRM"), "the same map");
-        assert!(room.first_briefing_check("tour.yrm"));
-        assert!(
-            !room.first_briefing_check("normandy.yrm"),
-            "back to the first"
-        );
-    }
-
-    #[test]
-    fn the_host_can_start_after_its_room_rules_are_loaded() {
-        let mut view = vera_room_view();
-        view.start_rules_ready = false;
-        assert!(!view.enabled(START));
-        view.start_rules_ready = true;
-        assert!(view.enabled(START));
-    }
-
-    /// VERA's online room for its host, with nothing in it.
-    fn vera_room_view() -> SetupView {
-        SetupView {
-            campaign: false,
-            first_row: 0,
-            row_count: 8,
-            pages: vec![0],
-            places: Vec::new(),
-            page_len: 8,
-            roster_scroll: (0, 0),
-            dialog: dialog(true, SetupFlavor::Wol, true),
-            locked: false,
-            short_game_locked: false,
-            team_header: true,
-            accept_enabled: false,
-            start_rules_ready: true,
-            start_requested: false,
-            combos: Vec::new(),
-            trackbars: Vec::new(),
-            checks: [false; 5],
-            session_checks: [false; 5],
-            room_checks: [false; 8],
-            row_icons: std::array::from_fn(|_| None),
-            headers: std::array::from_fn(|_| None),
-            lobby_enabled: false,
-            drag_rows: Vec::new(),
-            mode_label: String::new(),
-            map_label: String::new(),
-            selected_map_index: None,
-            cooperative: false,
-            cooperative_description: None,
-        }
-    }
-
-    #[test]
-    fn accept_prompt_flash_starts_off_stops_and_restarts_at_its_own_phase() {
-        let mut ui = MultiplayerSetupState::default();
-        let now = Instant::now();
-        assert!(!ui.accept_highlight(true, now));
-        assert!(ui.accept_highlight(true, now + std::time::Duration::from_millis(1000)));
-        assert!(!ui.accept_highlight(false, now + std::time::Duration::from_millis(1500)));
-        assert!(!ui.accept_highlight(true, now + std::time::Duration::from_millis(1600)));
-        assert!(ui.accept_highlight(true, now + std::time::Duration::from_millis(2600)));
-    }
-
-    #[test]
-    fn only_the_vera_room_relabels_customize_battle() {
-        for flavor in [SetupFlavor::Lan, SetupFlavor::Wol] {
-            assert_eq!(
-                dialog(true, flavor, true).button_label(CHOOSE_MAP),
-                Some("VERA:ChooseMap")
-            );
-            assert_eq!(dialog(true, flavor, false).button_label(CHOOSE_MAP), None);
-        }
-        assert_eq!(
-            dialog(true, SetupFlavor::Wol, true).button_label(START),
-            None
-        );
-    }
-
-    /// The open popup takes every press, over the room's rows too; closed,
-    /// VERA's room has no options of its own, while the native room keeps
-    /// them in place.
-    #[test]
-    fn game_options_popup_holds_the_room_options() {
-        let popup_layout =
-            MultiplayerSetupLayout::new(dialog(true, SetupFlavor::Wol, true), 800, 600, false);
-        let popup = popup_layout.game_options.unwrap();
-        // The checkboxes may cover the art; the trackbars and OK stay right
-        // of it, and no page's controls overlap each other or its buttons.
-        let overlap = |a: RectPx, b: RectPx| {
-            a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
-        };
-        for page in [RoomBox::GameOptions, RoomBox::MoreOptions] {
-            let rects: Vec<(u16, RectPx)> = game_options_controls(page)
-                .into_iter()
-                .chain([GAME_OPTIONS_PAGE, GAME_OPTIONS_OK])
-                .map(|id| (id, popup_layout.control_rect(id).unwrap()))
-                .collect();
-            for (index, &(id, rect)) in rects.iter().enumerate() {
-                let bar = OPTION_TRACKBARS.contains(&id)
-                    || matches!(id, TECH_LEVEL | SUPERWEAPON_LIMIT | GAME_OPTIONS_OK);
-                let left = if bar { 215 } else { 0 };
-                assert!(
-                    rect.x >= popup.dialog.x + left
-                        && rect.x + rect.w <= popup.dialog.x + popup.dialog.w
-                        && rect.y + rect.h <= popup.dialog.y + popup.dialog.h,
-                    "{id:#x} at {rect:?}"
-                );
-                for &(other, beside) in &rects[index + 1..] {
-                    assert!(!overlap(rect, beside), "{id:#x} overlaps {other:#x}");
-                }
-            }
-        }
-        let mut view = vera_room_view();
-        let mut ui = MultiplayerSetupState {
-            game_options: true,
-            ..MultiplayerSetupState::default()
-        };
-        let mut controller = widgets(&ui, &view, &popup_layout);
-        let center = |rect: RectPx| (rect.x + rect.w / 2, rect.y + rect.h / 2);
-        assert_eq!(
-            hit(&controller, center(popup_layout.checkboxes[0]), false),
-            Some(CHECKBOXES[0])
-        );
-        assert_eq!(hit(&controller, center(popup_layout.chat), false), None);
-        // Each page takes presses on its own options only.
-        let more = center(popup_layout.room_checkboxes[0]);
-        assert_eq!(hit(&controller, more, false), None);
-        ui.show_game_options(Some(RoomBox::MoreOptions));
-        sync(&mut controller, &ui, &view, &popup_layout, true);
-        assert_eq!(hit(&controller, more, false), Some(ROOM_CHECKBOXES[0]));
-        assert_ne!(
-            hit(&controller, center(popup_layout.checkboxes[0]), false),
-            Some(CHECKBOXES[0])
-        );
-        // The team bar under the roster holds the Teams count, and the
-        // host's Room size, Quick Team Setup and Bulk Seat Actions; a guest
-        // has neither list.
-        ui.show_game_options(None);
-        for id in [TEAM_MENU, SEAT_MENU] {
-            view.combos.push(SetupCombo {
-                id,
-                row: u8::MAX,
-                enabled: true,
-                visible: true,
-                selected: Some(0),
-                choices: Vec::new(),
-                list_w: 0,
-            });
-        }
-        for (id, range) in [
-            (TEAM_COUNT, TrackbarRange::new(1, 15, 1)),
-            (ROOM_SIZE, TrackbarRange::new(2, 30, 1)),
-        ] {
-            view.trackbars.push(SetupTrackbar {
-                id,
-                value: 2,
-                range,
-                enabled: true,
-                visible: true,
-            });
-        }
-        let bar = popup_layout.team_bar.unwrap();
-        let roster = popup_layout.roster_area;
-        let chat_log = popup_layout.chat_log;
-        assert!(
-            bar.x == roster.x
-                && roster.y + roster.h < bar.y
-                && bar.x + bar.w < chat_log.x
-                && chat_log.y < bar.y
-        );
-        for id in [TEAM_COUNT, ROOM_SIZE, TEAM_MENU, SEAT_MENU] {
-            let rect = popup_layout.control_rect(id).unwrap();
-            assert!(
-                rect.x >= bar.x
-                    && rect.x + rect.w <= bar.x + bar.w
-                    && rect.y >= bar.y
-                    && rect.y + rect.h <= bar.y + bar.h,
-                "{id:#x} at {rect:?}"
-            );
-            sync(&mut controller, &ui, &view, &popup_layout, true);
-            assert_eq!(hit(&controller, center(rect), false), Some(id));
-        }
-        // At 800x600 Room size stacks under the Teams count, the two
-        // trackbars in one column, and the lists stand side by side.
-        let [teams, room, team_menu, seat_menu] = [TEAM_COUNT, ROOM_SIZE, TEAM_MENU, SEAT_MENU]
-            .map(|id| popup_layout.control_rect(id).unwrap());
-        assert!(teams.y < room.y && teams.x == room.x);
-        // Their windows are half again as wide as the room's, with a frame.
-        let small = popup_layout.control_scale(TEAM_COUNT);
-        let base = small.base_rect(teams);
-        assert!(
-            base.w > 190
-                && crate::render::skirmish_shell_chrome::drawn_trackbar_frame_slot(
-                    true, base.w, base.h, small
-                )
-                .is_some()
-        );
-        assert!(team_menu.y == seat_menu.y && team_menu.x + team_menu.w < seat_menu.x);
-        // Its art draws at 78% of the shell's size.
-        assert_eq!(popup_layout.control_scale(TEAM_COUNT).factor(), 0.78);
-        assert_eq!(popup_layout.control_scale(SPEED).factor(), 1.0);
-        let mut guest =
-            MultiplayerSetupLayout::new(dialog(false, SetupFlavor::Wol, true), 800, 600, false);
-        assert_eq!(guest.control_rect(TEAM_MENU), None);
-        assert_eq!(guest.control_rect(SEAT_MENU), None);
-        // Without teams the host's bar keeps only Room size, on one line;
-        // a guest's roster then reaches the column's foot.
-        let mut no_teams = popup_layout.clone();
-        no_teams.fit_team_bar(dialog(true, SetupFlavor::Wol, true), false, true);
-        let room = no_teams.control_rect(ROOM_SIZE).unwrap();
-        assert!(room.w > 0 && no_teams.team_bar.unwrap().y < room.y);
-        assert_eq!(no_teams.control_rect(TEAM_COUNT).unwrap().w, 0);
-        assert_eq!(no_teams.control_rect(TEAM_MENU), None);
-        assert!(no_teams.control_rect(SEAT_MENU).is_some());
-        assert!(no_teams.team_bar.unwrap().h < popup_layout.team_bar.unwrap().h);
-        guest.fit_team_bar(dialog(false, SetupFlavor::Wol, true), false, false);
-        assert_eq!(guest.team_bar, None);
-        assert_eq!(guest.roster_bottom, ROSTER_BOTTOM);
-        // VERA's missing-map offer takes every press until it is answered.
-        ui.map_offer = Some(MapOffer {
-            name: String::new(),
-            message: String::new(),
-            button_key: "VERA:Download",
-            downloading: false,
-            opened: Instant::now(),
-        });
-        sync(&mut controller, &ui, &view, &popup_layout, true);
-        assert_eq!(hit(&controller, center(popup_layout.chat), false), None);
-        assert_eq!(
-            hit(&controller, center(popup_layout.map_offer.button(0)), false),
-            Some(MAP_OFFER_DOWNLOAD)
-        );
-        ui.map_offer = None;
-        sync(&mut controller, &ui, &view, &popup_layout, true);
-        assert_ne!(
-            hit(&controller, center(popup_layout.checkboxes[0]), false),
-            Some(CHECKBOXES[0])
-        );
-        view.dialog = dialog(true, SetupFlavor::Wol, false);
-        let native = MultiplayerSetupLayout::new(view.dialog, 800, 600, false);
-        assert!(native.game_options.is_none());
-        let controller = widgets(&ui, &view, &native);
-        assert_eq!(
-            hit(&controller, center(native.checkboxes[0]), false),
-            Some(CHECKBOXES[0])
-        );
-    }
-
-    #[test]
-    fn setup_controls_follow_original_resources_and_executed_relayout() {
-        let corpus: serde_json::Value = serde_json::from_str(crate::test_fixture::text(
-            "tools/storage_oracle/lan_lobby.json",
-        ))
-        .unwrap();
-        for case in corpus["setup_layouts"].as_array().unwrap() {
-            // BC6 shares the fixture; ui::coop_score_shell owns its layout.
-            if case["dialog"] == 0xBC6 {
-                continue;
-            }
-            let dialog = SetupDialog {
-                host: case["dialog"] == 0xBC,
-                flavor: SetupFlavor::Lan,
-                modern: false,
-            };
-            let layout = MultiplayerSetupLayout::new(
-                dialog,
-                case["width"].as_i64().unwrap() as i32,
-                case["height"].as_i64().unwrap() as i32,
-                false,
-            );
-            for child in case["children"].as_array().unwrap() {
-                let id = child["id"].as_u64().unwrap() as u16;
-                let Some(actual) = layout.control_rect(id) else {
-                    continue;
-                };
-                // Co-op controls are repositioned by their active mode later;
-                // this corpus is the common resource relayout only.
-                if id == DIFFICULTY {
-                    continue;
-                }
-                let a = child["rect"].as_array().unwrap();
-                let mut native = RectPx::new(
-                    a[0].as_i64().unwrap() as i32,
-                    a[1].as_i64().unwrap() as i32,
-                    a[2].as_i64().unwrap() as i32,
-                    a[3].as_i64().unwrap() as i32,
-                );
-                if SetupColumn::decode(id).is_some() {
-                    native.h = 24;
-                }
-                if id == CHAT {
-                    native = RectPx::new(native.x + 1, native.y + 1, native.w - 2, native.h - 2);
-                }
-                assert_eq!(actual, native, "dialog{} control{id:#x}", case["dialog"]);
-            }
-        }
-    }
-
-    #[test]
-    fn setup_help_uses_original_host_and_guest_control_tables() {
-        let corpus: serde_json::Value = serde_json::from_str(crate::test_fixture::text(
-            "tools/storage_oracle/lan_lobby.json",
-        ))
-        .unwrap();
-        for case in corpus["setup_help"].as_array().unwrap() {
-            if case["dialog"] == 0xBC6 {
-                continue;
-            }
-            assert_eq!(
-                tooltip_key(
-                    SetupDialog {
-                        host: case["dialog"] == 0xBC,
-                        flavor: SetupFlavor::Lan,
-                        modern: false,
-                    },
-                    case["control"].as_u64().unwrap() as u16
-                )
-                .as_deref(),
-                case["key"].as_str(),
-                "{case}"
-            );
-        }
-    }
-
-    /// C2/C9 executed relayout and help tables
-    /// (`tools/storage_oracle/wol_shell.json`).
-    #[test]
-    fn wol_setup_controls_and_help_follow_the_executed_c2_c9_tables() {
-        let corpus: serde_json::Value = serde_json::from_str(crate::test_fixture::text(
-            "tools/storage_oracle/wol_shell.json",
-        ))
-        .unwrap();
-        let parse_id = |key: &str| u16::from_str_radix(key.trim_start_matches("0x"), 16).ok();
-        for (key, host) in [("0xC2", true), ("0xC9", false)] {
-            let dialog = SetupDialog {
-                host,
-                flavor: SetupFlavor::Wol,
-                modern: false,
-            };
-            let mut checked = 0;
-            for (size, case) in corpus["layouts"][key]["sizes"].as_object().unwrap() {
-                let (width, height) = size.split_once('x').unwrap();
-                let layout = MultiplayerSetupLayout::new(
-                    dialog,
-                    width.parse().unwrap(),
-                    height.parse().unwrap(),
-                    false,
-                );
-                for (id, child) in case["controls"].as_object().unwrap() {
-                    let Some(id) = parse_id(id) else {
-                        continue;
-                    };
-                    let Some(actual) = layout.control_rect(id) else {
-                        continue;
-                    };
-                    if id == DIFFICULTY {
-                        continue;
-                    }
-                    let a = child["rect"].as_array().unwrap();
-                    let mut native = RectPx::new(
-                        a[0].as_i64().unwrap() as i32,
-                        a[1].as_i64().unwrap() as i32,
-                        a[2].as_i64().unwrap() as i32,
-                        a[3].as_i64().unwrap() as i32,
-                    );
-                    if SetupColumn::decode(id).is_some() {
-                        native.h = 24;
-                    }
-                    if id == CHAT {
-                        native =
-                            RectPx::new(native.x + 1, native.y + 1, native.w - 2, native.h - 2);
-                    }
-                    assert_eq!(actual, native, "{key} {size} control {id:#x}");
-                    checked += 1;
-                }
-            }
-            assert!(checked > 100, "{key}: {checked} controls compared");
-            for (id, help) in corpus["help"][key].as_object().unwrap() {
-                let Some(id) = parse_id(id) else {
-                    continue;
-                };
-                assert_eq!(
-                    tooltip_key(dialog, id).as_deref(),
-                    help.as_str(),
-                    "{key} control {id:#x}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn setup_retains_native_row_identity_across_columns() {
-        for row in 0..8 {
-            for column in SetupColumn::ALL {
-                assert_eq!(
-                    SetupColumn::decode(column.control(row)),
-                    Some((column, row))
-                );
-            }
-        }
-        assert_eq!(SetupColumn::decode(0x6A9), None);
-    }
-}
+mod tests;

@@ -6,7 +6,7 @@ use crate::map::cell_index::NativeCellIdentity as Cell;
 use crate::map::resolved_terrain::NativeCellQuery;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum InfantryEntryClass {
+pub enum InfantryEntryClass {
     Clear,
     SoftOther,
     Obstructed6,
@@ -14,7 +14,7 @@ pub(crate) enum InfantryEntryClass {
 }
 
 impl InfantryEntryClass {
-    pub(crate) fn from_raw(code: u8) -> Self {
+    pub fn from_raw(code: u8) -> Self {
         match code {
             0 => Self::Clear,
             1..=5 => Self::SoftOther,
@@ -24,20 +24,20 @@ impl InfantryEntryClass {
         }
     }
 
-    pub(crate) fn is_nonzero(self) -> bool {
+    pub fn is_nonzero(self) -> bool {
         self != Self::Clear
     }
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct InfantryEntryArgs {
-    pub(crate) direction: i32,
-    pub(crate) height: i32,
-    pub(crate) previous_cell: Option<Cell>,
+pub struct InfantryEntryArgs {
+    pub direction: i32,
+    pub height: i32,
+    pub previous_cell: Option<Cell>,
 }
 
 impl InfantryEntryArgs {
-    pub(crate) const REPAIR: Self = Self {
+    pub const REPAIR: Self = Self {
         direction: -1,
         height: -1,
         previous_cell: None,
@@ -50,7 +50,7 @@ impl InfantryEntryArgs {
 /// therefore seed the same class result without changing any simulation state.
 /// Original48-call comparison: tools/spatial_oracle/foot_locomotor_entry.*.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum EntryQueryMode {
+pub enum EntryQueryMode {
     SkipLocomotor,
     CheckLocomotor,
 }
@@ -59,12 +59,18 @@ pub(crate) enum EntryQueryMode {
 /// the map stamps the shared Dummy, whose fields are read at each use; a real
 /// cell's do not change while Can_Enter_Cell runs, so a caller may read them
 /// from an earlier copy.
-pub(crate) trait PreludeCells {
+pub trait PreludeCells {
     fn coord(&self, cell: Cell) -> (i16, i16);
     fn lookup(&self, coord: (i16, i16)) -> Cell;
     /// The signed level and the slope.
     fn level_slope(&self, cell: Cell) -> (i32, u8);
     fn flags(&self, cell: Cell) -> u32;
+    /// Combined `(level, slope, flags)` read to avoid repeated cell lookups.
+    #[inline]
+    fn level_slope_flags(&self, cell: Cell) -> (i32, u8, u32) {
+        let (level, slope) = self.level_slope(cell);
+        (level, slope, self.flags(cell))
+    }
     fn corrected_deck(&self, _cell: Cell) -> Option<i32> {
         None
     }
@@ -88,6 +94,20 @@ impl PreludeCells for NativeCellQuery<'_> {
         NativeCellQuery::flags(self, cell)
     }
 
+    #[inline]
+    fn level_slope_flags(&self, cell: Cell) -> (i32, u8, u32) {
+        match cell {
+            Cell::Real(index) => {
+                let c = &self.terrain().cells()[index];
+                (i32::from(c.level as i8), c.slope_type, c.bridge_facts.raw_flags)
+            }
+            Cell::Dummy => {
+                let (level, slope) = self.ground_fields(cell);
+                (i32::from(level as i8), slope, NativeCellQuery::flags(self, cell))
+            }
+        }
+    }
+
     fn corrected_deck(&self, cell: Cell) -> Option<i32> {
         self.terrain()
             .corrected_high_bridge_deck_at(cell)
@@ -95,7 +115,7 @@ impl PreludeCells for NativeCellQuery<'_> {
     }
 }
 
-pub(crate) fn backstep_cell(cells: &impl PreludeCells, target: Cell, direction: i32) -> Cell {
+pub fn backstep_cell(cells: &impl PreludeCells, target: Cell, direction: i32) -> Cell {
     let coord = cells.coord(target);
     let (dx, dy) = crate::util::direction::DIRECTION_DELTAS[((direction - 4) & 7) as usize];
     cells.lookup((
@@ -107,7 +127,7 @@ pub(crate) fn backstep_cell(cells: &impl PreludeCells, target: Cell, direction: 
 /// Foot+1B0. The caller has already performed its separate GetNeighbour /
 /// GetTube query. A NULL previous Cell performs this second lookup, preserving
 /// retained Dummy aliases and the exact mutable height/object-list outputs.
-pub(crate) fn adjust_height_and_list(
+pub fn adjust_height_and_list(
     cells: &impl PreludeCells,
     target: Cell,
     direction: i32,
@@ -116,20 +136,29 @@ pub(crate) fn adjust_height_and_list(
     list_bridge: &mut bool,
 ) -> bool {
     let source = previous.unwrap_or_else(|| backstep_cell(cells, target, direction));
-    let (target_level, target_slope) = cells.level_slope(target);
-    let target_deck = cells.corrected_deck(target);
+    let (target_level, target_slope, target_flags) = cells.level_slope_flags(target);
+    let target_bridge = target_flags & 0x100 != 0;
+    let target_deck = if target_bridge {
+        cells.corrected_deck(target)
+    } else {
+        None
+    };
     if direction == -1 {
-        if *height == -1 && cells.flags(target) & 0x100 != 0 {
+        if *height == -1 && target_bridge {
             *height = target_deck.unwrap_or(target_level + 4);
         }
         return true;
     }
-    let (mut source_level, mut source_slope) = cells.level_slope(source);
-    let source_bridge = cells.flags(source) & 0x100 != 0;
-    let source_deck = cells.corrected_deck(source);
+    let (mut source_level, mut source_slope, source_flags) = cells.level_slope_flags(source);
+    let source_bridge = source_flags & 0x100 != 0;
+    let source_deck = if source_bridge {
+        cells.corrected_deck(source)
+    } else {
+        None
+    };
     if *height == -1 && source_bridge {
         *height = source_deck.unwrap_or(source_level + 4);
-        if cells.flags(target) & 0x200 == 0 {
+        if target_flags & 0x200 == 0 {
             return false;
         }
     }
@@ -138,7 +167,7 @@ pub(crate) fn adjust_height_and_list(
     let on_source_deck = source_bridge && *height == source_deck.unwrap_or(source_level + 4);
     if let Some(deck) = target_deck {
         if *height == deck && (!source_bridge || on_source_deck) {
-            if cells.flags(target) & 0x300 != 0x300 {
+            if target_flags & 0x300 != 0x300 {
                 return false;
             }
             *list_bridge = true;
@@ -155,7 +184,7 @@ pub(crate) fn adjust_height_and_list(
     let difference = if source_bridge { source_level } else { *height } - target_level;
     match difference.abs() {
         0 => {
-            if cells.flags(target) & 0x300 == 0x300 && cells.flags(source) & 0x100 != 0 {
+            if target_flags & 0x300 == 0x300 && source_bridge {
                 return true;
             }
             *height == -1 || *height == target_level
@@ -168,13 +197,11 @@ pub(crate) fn adjust_height_and_list(
             }
         }
         4 => {
-            if source_level == target_level - 4
-                && (*height != target_level || cells.flags(source) & 0x100 == 0)
-            {
+            if source_level == target_level - 4 && (*height != target_level || !source_bridge) {
                 return false;
             }
             if target_level == source_level - 4 {
-                if target_deck.is_some() || cells.flags(target) & 0x300 != 0x300 {
+                if target_deck.is_some() || target_flags & 0x300 != 0x300 {
                     return false;
                 }
                 *list_bridge = true;
@@ -185,7 +212,7 @@ pub(crate) fn adjust_height_and_list(
     }
 }
 
-#[cfg(all(test, tests_sim_movement))]
+#[cfg(all(test, tests_sim_world))]
 mod tests {
     use super::*;
 

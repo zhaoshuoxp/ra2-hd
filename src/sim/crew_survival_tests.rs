@@ -327,7 +327,7 @@ fn nominal_survivor_capture_and_snapshot_retain_counter_drift() {
     assert_eq!(sim.houses[&second].tracking().infantry(), 1);
 
     // The existing decoder resets Scenario RNG; compare the same prior.
-    *sim.scenario_rng = SimRng::new(0);
+    sim.scenario_rng = SimRng::new(0);
     let expected = sim.state_hash();
     let bytes = GameSnapshot::save(&sim, 0, 0, "nominal-survivor", 0);
     let mut restored = GameSnapshot::load(&bytes).unwrap().sim;
@@ -382,7 +382,7 @@ fn building_crew_keeps_distinct_native_caller_placement_and_rng() {
             &mut Default::default(),
         )
         .unwrap();
-    *sim.scenario_rng = SimRng::from_native_state_hex_for_test(row["rng_before"].as_str().unwrap());
+    sim.scenario_rng = SimRng::from_native_state_hex_for_test(row["rng_before"].as_str().unwrap());
     let unlimbo = CrewUnlimbo::Place {
         cell: (15, 15),
         z: 0,
@@ -447,7 +447,7 @@ fn pending_house_death_skips_crew_rolls_but_retains_every_cell_mark() {
                 owner
             ));
         }
-        *sim.scenario_rng =
+        sim.scenario_rng =
             SimRng::from_native_state_hex_for_test(row["rng_before"].as_str().unwrap());
         let expected = SimRng::from_native_state_hex_for_test(row["rng_after"].as_str().unwrap())
             .logical_state();
@@ -727,17 +727,19 @@ fn survivor_direction_matches_the_original() {
         if let Some(target) = input["target"].as_u64() {
             facing.set(target as u16, number("set_frame") as u32);
         }
-        let mut building =
+        let building =
             crate::sim::game_entity::GameEntity::test_default(1, "GAPILE", "Americans", 5, 5);
-        building.body_facing = facing;
+        let mut store = crate::sim::entity_store::EntityStore::new();
+        store.insert(building);
+        *store.body_facing_mut_for_test(1).unwrap() = facing;
         let frame = number("sample_frame") as u32;
         assert_eq!(
-            u64::from(building.body_facing_current(frame)),
+            u64::from(store.body_facing_current(1, frame).unwrap()),
             row["current"].as_u64().unwrap(),
             "{input}"
         );
         assert_eq!(
-            u64::from(building.body_facing_dir(frame)),
+            u64::from(store.body_facing_dir(1, frame).unwrap()),
             row["direction"].as_u64().unwrap(),
             "{input}"
         );
@@ -753,7 +755,7 @@ fn signed_country_crew_type_and_rng_match_original() {
     let rules = RuleSet::from_ini(&IniFile::from_str(RULES)).unwrap();
     for row in rows.as_array().unwrap() {
         let mut sim = Simulation::with_seed(1);
-        *sim.scenario_rng =
+        sim.scenario_rng =
             SimRng::from_native_state_hex_for_test(row["rng_before"].as_str().unwrap());
         assert_eq!(
             techno_crew_type(
@@ -803,8 +805,8 @@ fn ares_fatal_vehicle_returns_saved_captor_pilot_and_existing_passenger() {
     let hull = spawn(&mut sim, &rules, "HULL", "Russians", 16, 15);
     let thief = spawn(&mut sim, &rules, "THIEF", "Americans", 15, 15);
     let experience = NativeF32Bits::from_bits(1.5_f32.to_bits());
-    let actor = sim.substrate.entities.get_mut(thief).unwrap();
-    actor.health.set(60);
+    let (actor, health) = sim.substrate.entities.get_mut_with_health(thief).unwrap();
+    health.set(60);
     actor.veterancy.set_raw_for_test(experience);
     let captured = sim
         .ares_capture_vehicle(
@@ -868,19 +870,19 @@ fn ares_fatal_vehicle_returns_saved_captor_pilot_and_existing_passenger() {
         ["THIEF", "CREW"],
         "KillPilots=1 removes one of two ordinary pilots"
     );
-    let captor = sim.entities().get(escaped[0]).unwrap();
-    assert_eq!(captor.health.current(), 30);
+    let (captor, captor_core) = sim.entities().get_with_core(escaped[0]).unwrap();
+    assert_eq!(captor_core.health().current(), 30);
     assert_eq!(
         captor.veterancy.raw(),
         experience,
         "the captor keeps its saved experience"
     );
-    let pilot = sim.entities().get(escaped[1]).unwrap();
-    assert_eq!(pilot.health.current(), 50);
+    let (pilot, pilot_core) = sim.entities().get_with_core(escaped[1]).unwrap();
+    assert_eq!(pilot_core.health().current(), 50);
     assert_eq!(pilot.veterancy.raw().bits(), 2_f32.to_bits());
     for id in escaped.into_iter().chain([passenger]) {
-        let entity = sim.entities().get(id).unwrap();
-        assert!(entity.is_object_alive() && !entity.lifecycle.in_limbo());
+        let (entity, status) = sim.entities().get_with_status(id).unwrap();
+        assert!(status.is_object_alive() && !status.in_limbo());
         assert!(entity.passenger_role().inside_transport().is_none());
         assert!(
             !entity

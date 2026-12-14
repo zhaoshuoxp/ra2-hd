@@ -51,17 +51,15 @@ fn mark_all_occupation_bits_matches_original_head_and_raw_plane_controls() {
         entity
             .position
             .set_exact_z_leptons_for_test(Some(int(&input["location"][2])));
-        entity.lifecycle.set_in_limbo_for_test(false);
-        entity.set_foot_occupation_enabled(false);
-        entity.set_on_bridge(input["on_bridge"].as_bool().unwrap());
         let mut loco =
             LocomotorState::for_test_kind(crate::rules::locomotor_type::LocomotorKind::Hover);
+        let mut hover_init = HoverRuntime::default();
+        hover_init.assign_destination(slot(&input["destination"]));
+        hover_init.set_head(slot(&input["head"]));
         loco.set_runtime_payload_for_test(
-            super::super::locomotion::piggyback::LocomotorRuntimePayload::Hover(HoverRuntime {
-                destination: slot(&input["destination"]),
-                head: slot(&input["head"]),
-                ..HoverRuntime::default()
-            }),
+            super::super::locomotion::piggyback::LocomotorRuntimePayload::Hover(Box::new(
+                hover_init,
+            )),
         );
         entity.locomotor = Some(loco);
         entity
@@ -79,6 +77,12 @@ fn mark_all_occupation_bits_matches_original_head_and_raw_plane_controls() {
             .unwrap()
             .clone();
         sim.substrate.entities.insert(entity);
+        let status = sim.substrate.entities.status_mut_for_test(1).unwrap();
+        status.lifecycle_mut_for_test().set_in_limbo_for_test(false);
+        status.set_on_bridge_for_test(input["on_bridge"].as_bool().unwrap());
+        sim.substrate
+            .entities
+            .set_foot_occupation_enabled_for_test(1, false);
         for cell in row["before_mark"]["raw_cells"].as_array().unwrap() {
             let rx = int(&cell["cell"][0]) as u16;
             let ry = int(&cell["cell"][1]) as u16;
@@ -125,9 +129,9 @@ fn mark_all_occupation_bits_matches_original_head_and_raw_plane_controls() {
             .collect();
         let location = super::super::foot_coordinate::current_coordinate(entity);
         let actual = serde_json::json!({
-            "head": unslot(hover.head), "destination": unslot(hover.destination),
+            "head": unslot(hover.head()), "destination": unslot(hover.destination()),
             "location": [location.x, location.y, location.z],
-            "occupation_enabled": entity.foot_occupation_enabled(),
+            "occupation_enabled": sim.substrate.entities.foot_occupation_enabled(1),
             "path_head": entity.navigation.path_replay().remaining_directions().first().map_or(-1, |&word| i32::from(word)),
             "raw_cells": raw_cells,
         });
@@ -215,16 +219,12 @@ fn zero_hover_time_keys_reach_the_target_at_once() {
     let mut rules = oracle_rules(row["input"]["rules"].as_str().unwrap());
     rules.general.hover_acceleration = NativeF64Bits::from_bits(0);
     rules.general.hover_brake = NativeF64Bits::from_bits(0);
-    let mut hover = HoverRuntime {
-        speed_request: NativeF64Bits::ONE,
-        speed_mult: NativeF64Bits::ONE,
-        ..HoverRuntime::default()
-    };
+    let mut hover = HoverRuntime::moving_for_test(None, NativeF64Bits::ONE);
     hover.ramp_speed(true, &rules);
-    assert_eq!(hover.speed_current, NativeF64Bits::ONE);
-    hover.speed_request = NativeF64Bits::from_bits(0);
+    assert_eq!(hover.speed_current(), NativeF64Bits::ONE);
+    hover.set_speed_request_for_test(NativeF64Bits::from_bits(0));
     hover.ramp_speed(true, &rules);
-    assert_eq!(hover.speed_current, NativeF64Bits::from_bits(0));
+    assert_eq!(hover.speed_current(), NativeF64Bits::from_bits(0));
 }
 
 /// `HoverBoost=1e999` reads as infinity, which the masked FPU carries: a zero
@@ -238,12 +238,12 @@ fn infinite_hover_boost_ramps_toward_full_speed() {
     let mut boosted = HoverRuntime::moving_for_test(None, NativeF64Bits::ONE);
     let mut plain = boosted.clone();
     boosted.ramp_speed(true, &infinite);
-    boosted.speed_request = NativeF64Bits::POSITIVE_ZERO;
+    boosted.set_speed_request_for_test(NativeF64Bits::POSITIVE_ZERO);
     boosted.ramp_speed(true, &infinite);
     plain.ramp_speed(false, &ordinary);
     plain.ramp_speed(false, &ordinary);
-    assert_eq!(boosted.speed_mult, infinite.general.hover_boost);
-    assert_eq!(boosted.speed_current, plain.speed_current);
+    assert_eq!(boosted.speed_mult(), infinite.general.hover_boost);
+    assert_eq!(boosted.speed_current(), plain.speed_current());
 }
 
 /// `HoverDampen=1e999` reads as infinity: the spring offset becomes
@@ -256,7 +256,7 @@ fn infinite_hover_dampen_drives_the_spring_to_negative_infinity() {
     let height = rules.general.hover_height;
     hover.altitude_step(height, false, 1, 0, true, &rules);
     hover.altitude_step(height, false, 1, 1, true, &rules);
-    assert_eq!(hover.bob_offset.bits(), f64::NEG_INFINITY.to_bits());
+    assert_eq!(hover.bob_offset().bits(), f64::NEG_INFINITY.to_bits());
 }
 
 /// `HoverBob=1e999` reads as infinity, so the bob period's ftol gives the
@@ -296,31 +296,36 @@ fn power_off_matches_original_execution() {
             crate::rules::locomotor_type::LocomotorKind::Hover,
         );
         locomotor.set_powered_for_test(row["powered"].as_bool().unwrap());
+        let mut hover_init = HoverRuntime::default();
+        hover_init.assign_destination(slot(&row["destination"]));
+        hover_init.set_head(slot(&row["head"]));
+        hover_init.set_shove_for_test(row["shove"][0].as_bool().unwrap(), int(&row["shove"][1]));
         locomotor.set_runtime_payload_for_test(
-            super::super::locomotion::piggyback::LocomotorRuntimePayload::Hover(HoverRuntime {
-                destination: slot(&row["destination"]),
-                head: slot(&row["head"]),
-                shove_turning: row["shove"][0].as_bool().unwrap(),
-                shove_steps: int(&row["shove"][1]),
-                ..HoverRuntime::default()
-            }),
+            super::super::locomotion::piggyback::LocomotorRuntimePayload::Hover(Box::new(
+                hover_init,
+            )),
         );
         entity.locomotor = Some(locomotor);
         entity
             .position
             .set_exact_z_leptons_for_test(Some(int(&row["height"])));
-        entity.mission.set_current_for_test(
-            crate::sim::mission::MissionId::from_raw(int(&row["mission"])),
-            0,
-        );
         entity
             .navigation
             .path_replay_mut()
             .set_directions_for_test(vec![int(&row["path_head"]) as u8]);
+        let id = entity.stable_id();
         let mut sim = Simulation::new();
         sim.substrate.entities.insert(entity);
+        sim.substrate
+            .entities
+            .mission_mut_for_test(id)
+            .unwrap()
+            .set_current_for_test(
+                crate::sim::mission::MissionId::from_raw(int(&row["mission"])),
+                0,
+            );
         let seed = row["seed"].as_u64().unwrap();
-        *sim.scenario_rng = crate::sim::rng::SimRng::new(seed);
+        sim.scenario_rng = crate::sim::rng::SimRng::new(seed);
         assert!(
             crate::sim::world::Simulation::hover_power_off(
                 &mut sim.scenario_rng,
@@ -342,10 +347,10 @@ fn power_off_matches_original_execution() {
             serde_json::json!([coord.x, coord.y, coord.z])
         };
         let actual = serde_json::json!({
-            "shove": [hover.shove_turning, hover.shove_steps],
+            "shove": [hover.is_shove_turning(), hover.shove_steps()],
             "powered": locomotor.is_powered(),
-            "destination": unslot(hover.destination),
-            "head": unslot(hover.head),
+            "destination": unslot(hover.destination()),
+            "head": unslot(hover.head()),
             "path_head": entity
                 .navigation
                 .path_replay()

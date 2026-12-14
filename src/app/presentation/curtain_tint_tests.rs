@@ -50,7 +50,6 @@ fn curtained(row: &Value) -> GameEntity {
     };
     let mut entity =
         GameEntity::test_default_of_category(1, "GAPOWR", "Americans", 10, 10, category);
-    entity.flashing.start(int(&row["flash"]));
     entity.invulnerability = Some(InvulnerabilityState::with_tint(
         timer(&row["curtain"]),
         InvulnKind::ForceShield,
@@ -123,7 +122,8 @@ fn building_voxel_shield_intensity_precedes_the_curtain_without_changing_shp() {
     let original = row(1000);
     let with_custom = row(1500);
     let custom = int(&with_custom["intensity"]) - int(&original["intensity"]);
-    let building = ObjectRecord::of_test(&curtained(original));
+    let building = ObjectRecord::of_test(&curtained(original))
+        .with_flashing_frames_for_test(int(&original["flash"]));
     let draw = |kind| {
         techno_effect_light_at(
             &building,
@@ -156,7 +156,8 @@ fn assert_curtain_arm_matches(section: &str) {
         sim.session_mut_for_test()
             .set_binary_frame_for_test(int(&row["frame"]) as u32);
         let (tint, light) = techno_effect_light_at(
-            &ObjectRecord::of_test(&curtained(row)),
+            &ObjectRecord::of_test(&curtained(row))
+                .with_flashing_frames_for_test(int(&row["flash"])),
             TINT,
             PaletteLight::color_scheme([1000; 3], intensity),
             sim.session().binary_frame(),
@@ -874,9 +875,9 @@ fn ordinary_stock_gas_refresh_and_expiry_reach_the_infantry_shp_material() {
                 assert_eq!(sim.interner().resolve(shot.weapon_id), "ChaosAttack");
                 gas_shots.push(step);
             }
-            let entity = sim.entities().get(gi).expect("gas does not kill the GI");
+            let (entity, core) = sim.entities().get_with_core(gi).expect("gas does not kill the GI");
             assert_eq!(
-                entity.health.current(),
+                core.health().current(),
                 rules.object("E1").unwrap().strength
             );
             let now = entity.berserk.is_active();
@@ -1027,18 +1028,20 @@ fn building_animation_retains_the_pre_techno_airstrike_sample() {
         EntityCategory::Structure,
     );
     let mut rng = SimRng::new(7);
-    building.airstrike_tint.start(1000, 100000);
+    let mut tint = crate::sim::superweapon::airstrike_tint::AirstrikeTintState::default();
+    tint.start(1000, 100000);
     for frame in 1000..1010 {
-        building.airstrike_tint.update_tint(frame, true, &mut rng);
+        tint.update_tint(frame, true, &mut rng);
     }
     building
         .building_art
-        .capture_tint_sample(1010, false, None, &building.airstrike_tint, true);
-    building.airstrike_tint.update_tint(1010, true, &mut rng);
+        .capture_tint_sample(1010, false, None, &tint, true);
+    tint.update_tint(1010, true, &mut rng);
     let mut sim = Simulation::new();
     sim.session_mut_for_test().set_binary_frame_for_test(1011);
     let input = PaletteLight::color_scheme([1000; 3], 500);
-    let record = ObjectRecord::of_test(&building);
+    let mut record = ObjectRecord::of_test(&building);
+    record.airstrike_tint = tint;
     let (_, retained) = building_anim_light(&record, TINT, input, &sim, None);
     let (_, body) =
         techno_effect_light_at(&record, TINT, input, 1010, true, 0, 0, TechnoDraw::Shape);
@@ -1122,11 +1125,13 @@ fn phobos_only_the_units_deploy_anim_takes_its_tint_word() {
         .unwrap()
         .retain_deploy_anim_for_test(anim);
     let frame = PresentationFrame::of_test(&sim, &rules);
-    let object = sim.anim(anim).unwrap();
-    let unit_record = phobos_deploying_anim_unit(object, &frame, &sim, &rules)
+    let presentation = sim.presentation_copy(sim.session().current_house(), None);
+    let object = presentation.anim(anim).unwrap();
+    let unit_record = phobos_deploying_anim_unit(object, &frame, &rules)
         .expect("the retained DeployAnim is the Unit's");
+    assert!(unit_record.has_deploy_anim());
     assert_eq!(
-        shp_colour_word(unit_record, &sim, &rules, || false),
+        shp_colour_word(unit_record, &presentation, &rules, || false),
         rules.color_add.phobos_word(1, false) | rules.color_add.phobos_word(4, false)
     );
 
@@ -1146,10 +1151,47 @@ fn phobos_only_the_units_deploy_anim_takes_its_tint_word() {
             },
         )
         .unwrap();
-    assert!(phobos_deploying_anim_unit(sim.anim(other).unwrap(), &frame, &sim, &rules).is_none());
+    // A non-Unit owner (such as Infantry) does not enter the vehicle
+    // deployment branch even if it retains a deployment animation id.
+    let infantry = GameEntity::test_default_of_category(
+        2,
+        "E1",
+        "Americans",
+        11,
+        10,
+        EntityCategory::Infantry,
+    );
+    sim.entities_mut_for_test().insert(infantry);
+    let infantry_anim = sim
+        .spawn_anim_at_world(
+            &rules,
+            AnimClassSpawnDescriptor {
+                owner: Some(2),
+                ..AnimClassSpawnDescriptor::new(type_id, 11, 10, SIM_ZERO, SIM_ZERO, 0)
+            },
+            AnimWorldCoord {
+                x: 11 * 256,
+                y: 10 * 256,
+                z: 0,
+            },
+        )
+        .unwrap();
+    sim.entities_mut_for_test()
+        .get_mut_for_test(2)
+        .unwrap()
+        .retain_deploy_anim_for_test(infantry_anim);
+
+    let frame = PresentationFrame::of_test(&sim, &rules);
+    let presentation = sim.presentation_copy(sim.session().current_house(), None);
+    assert!(phobos_deploying_anim_unit(presentation.anim(other).unwrap(), &frame, &rules).is_none());
+    assert!(
+        phobos_deploying_anim_unit(presentation.anim(infantry_anim).unwrap(), &frame, &rules)
+            .is_none(),
+        "only Units enter the Phobos deployment animation branch"
+    );
     rules.set_phobos_for_test(false);
     assert!(
-        phobos_deploying_anim_unit(sim.anim(anim).unwrap(), &frame, &sim, &rules).is_none(),
+        phobos_deploying_anim_unit(presentation.anim(anim).unwrap(), &frame, &rules).is_none(),
         "stock does not enter the Phobos Unit deployment branch"
     );
 }
@@ -1491,7 +1533,7 @@ fn jumpjet_bridge_test_matches_the_native_cell_flags() {
         cells[own_cell - 1].bridge_facts.raw_flags = west;
         let terrain = ResolvedTerrainGrid::from_cells(8, 8, cells);
         let query = NativeCellQuery::canonical(&terrain);
-        phobos_is_on_bridge(&record, &query)
+        phobos_is_on_bridge(&record, None, &query)
     };
 
     assert!(!bridge(0, 0, 0));

@@ -22,10 +22,11 @@ fn takes_allied_building_arm(
     interner: &StringInterner,
     alliances: &HouseAlliances,
     entity: &crate::sim::game_entity::GameEntity,
+    status: crate::sim::entity_store::HotStatus,
     viewer: crate::sim::intern::InternedId,
     config: &vision::VisionConfig,
 ) -> bool {
-    crate::sim::world::Simulation::in_ally_bracket_walk(entity)
+    crate::sim::world::Simulation::in_ally_bracket_walk(status)
         && entity.category() == EntityCategory::Structure
         && entity.owner() != viewer
         && vision::reveal_admits(alliances, entity.owner(), viewer, config, interner)
@@ -164,10 +165,11 @@ pub(crate) fn open_alliance_walks(
                 || walks.edge_maps.contains(house)
         };
         // A map that hears cell notifications hands them to receivers
-        // beyond the maps: walk every map with it.
+        // beyond the maps: walk every map with it. A Wasm module seat's map
+        // hears none, so it walks alone.
         if quiet
             && paranoid.unsettled.is_some()
-            && !any_fog_client(session, &*houses, reveal_viewers, walked)
+            && !any_notified_fog_client(session, &*houses, reveal_viewers, walked)
         {
             let maps: Vec<_> = houses.order().iter().copied().filter(walked).collect();
             walks.journaled = !maps.is_empty();
@@ -219,7 +221,7 @@ pub(crate) fn close_alliance_walks(
     fog: &mut FogState,
     alliances: &HouseAlliances,
     projectiles: &ProjectileStore,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &mut Houses,
     reveal_viewers: &RevealViewers,
     path_grid_slot: &Option<std::sync::Arc<crate::sim::pathfinding::PathGrid>>,
@@ -305,7 +307,7 @@ pub(crate) fn close_alliance_walks(
 /// House's map, so LAN/WOL runs this same owner for each human viewpoint
 /// in House order; the actual client's presentation identity stays local.
 /// Buildings are skipped at this caller. Source: original gamemd.exe.
-pub(crate) fn initialize_scenario_sight(
+pub fn initialize_scenario_sight(
     playfield_bounds: Option<PlayfieldBounds>,
     playfield_size_height: Option<i32>,
     object_placement_scope_depth: u32,
@@ -323,7 +325,9 @@ pub(crate) fn initialize_scenario_sight(
     triggers: &TriggerRuntime,
     mut context: UninitContext<'_>,
 ) {
-    let viewers = represented_player_maps(session, &*houses);
+    let mut viewers = represented_player_maps(session, &*houses);
+    // VERA-only: the Wasm module seats' maps take the same first walk.
+    add_module_seats(&mut viewers, &*houses);
     for viewer in viewers {
         walk_map_sight(
             playfield_bounds,
@@ -483,11 +487,11 @@ pub(super) fn walk_map_sight(
         // is read once for all viewers.
         callback_viewers.clear();
         followups.clear();
-        let Some(entity) = substrate.entities.get(id) else {
+        let Some((entity, status)) = substrate.entities.get_with_status(id) else {
             continue;
         };
         let structure = entity.category() == EntityCategory::Structure;
-        if !crate::sim::world::Simulation::in_ally_bracket_walk(entity)
+        if !crate::sim::world::Simulation::in_ally_bracket_walk(status)
             || (skip_buildings && structure)
         {
             continue;
@@ -515,6 +519,16 @@ pub(super) fn walk_map_sight(
                 ),
             )
         });
+        // VERA-only: a Wasm module seat is the player of its own map
+        // (`fog_viewers`), so its own object takes the Human arm there; a
+        // house knows its own objects.
+        let human_viewer = human_viewer.or_else(|| {
+            houses
+                .is_module_seat(owner)
+                .then(|| viewers.iter().position(|&viewer| viewer == owner))
+                .flatten()
+                .map(|index| (index, true))
+        });
         if structure {
             let mut reveal_to_all = None;
             for (index, &viewer) in viewers.iter().enumerate() {
@@ -523,7 +537,9 @@ pub(super) fn walk_map_sight(
                     continue;
                 }
                 let allied = !human
-                    && takes_allied_building_arm(interner, alliances, entity, viewer, &config);
+                    && takes_allied_building_arm(
+                        interner, alliances, entity, status, viewer, &config,
+                    );
                 let followup = if human || allied {
                     callback_viewers.push(viewer);
                     if allied {
@@ -710,6 +726,133 @@ pub(super) fn walk_map_sight(
     }
 }
 
+impl Simulation {
+    /// [`admit_module_seat_sight`] on the world's owners.
+    pub fn admit_module_seat_sight(&mut self, seat: InternedId, rules: &RuleSet) {
+        admit_module_seat_sight(
+            self.playfield_bounds(),
+            self.playfield_size_height(),
+            self.object_placement_scope_depth(),
+            &mut self.substrate,
+            &self.interner,
+            &self.session,
+            &mut self.fog,
+            &self.house_alliances,
+            &mut self.houses,
+            &self.reveal_viewers,
+            &self.map.path_grid,
+            &self.map.resolved_terrain,
+            &mut self.map.native_allocated_cell_cursor,
+            &mut self.dirty_cells,
+            &mut self.power_states,
+            &self.trigger_runtime,
+            seat,
+            rules,
+        )
+    }
+
+    /// The end of a load: each Wasm module seat whose map the save does not
+    /// hold takes it, as a house claimed during the match does
+    /// ([`admit_module_seat_sight`]). A save written before seat sight
+    /// (RFC 0001 0.4.1) holds a claim but no map for its house; a later save
+    /// holds a map for every seat whose sight ever reached one.
+    pub(crate) fn admit_unmapped_module_seats(&mut self, rules: &RuleSet) {
+        let unmapped: Vec<_> = self
+            .houses
+            .module_seats()
+            .iter()
+            .copied()
+            .filter(|seat| !self.fog.by_owner().contains_key(seat))
+            .collect();
+        for seat in unmapped {
+            self.admit_module_seat_sight(seat, rules);
+        }
+    }
+}
+
+/// A House that just became a Wasm module seat (RFC 0001 6i,
+/// `ext_modules::claims`) takes on its new map what a player's map holds:
+/// the same `Map4ADCD0` walk a whole-map transition runs ([`walk_map_sight`]
+/// on that map alone), so its own objects, allies' buildings under
+/// `AllyReveal=`, `RevealToAll=` buildings and hostile gaps reach it, and the
+/// whole map when the house's map is clear. Sources the map already holds
+/// take no part. Its cell changes notify nothing ([`reveal_notifies_viewer`]).
+///
+/// [`reveal_notifies_viewer`]: crate::sim::world::reveal_notifies_viewer
+pub(crate) fn admit_module_seat_sight(
+    playfield_bounds: Option<PlayfieldBounds>,
+    playfield_size_height: Option<i32>,
+    object_placement_scope_depth: u32,
+    substrate: &mut ObjectSubstrate,
+    interner: &StringInterner,
+    session: &ScenarioSession,
+    fog: &mut FogState,
+    alliances: &HouseAlliances,
+    houses: &mut Houses,
+    reveal_viewers: &RevealViewers,
+    path_grid_slot: &Option<std::sync::Arc<crate::sim::pathfinding::PathGrid>>,
+    resolved_terrain: &Option<ResolvedTerrainGrid>,
+    native_allocated_cell_cursor_slot: &mut Option<
+        crate::map::resolved_terrain::NativeAllocatedCellCursor,
+    >,
+    dirty_cells: &mut DirtyCells,
+    power_states: &mut PowerStates,
+    triggers: &TriggerRuntime,
+    seat: InternedId,
+    rules: &RuleSet,
+) {
+    if fog.width() == 0 || fog.height() == 0 {
+        // No map yet: the objects placed later reveal as they unlimbo.
+        return;
+    }
+    walk_map_sight(
+        playfield_bounds,
+        playfield_size_height,
+        object_placement_scope_depth,
+        substrate,
+        interner,
+        session,
+        fog,
+        alliances,
+        houses,
+        reveal_viewers,
+        path_grid_slot,
+        resolved_terrain,
+        dirty_cells,
+        power_states,
+        triggers,
+        UninitContext::new(rules),
+        false,
+        Some(&[seat]),
+        false,
+    );
+    // A house whose map is clear (a Spy Satellite online, a Reveal crate)
+    // takes the whole map as its seat map, as `MapClass::Reveal` gave a
+    // player's.
+    if houses.get(&seat).is_some_and(|house| house.map_is_clear()) {
+        reveal_map_for_owner(
+            playfield_bounds,
+            playfield_size_height,
+            object_placement_scope_depth,
+            substrate,
+            interner,
+            session,
+            fog,
+            alliances,
+            houses,
+            reveal_viewers,
+            path_grid_slot,
+            resolved_terrain,
+            native_allocated_cell_cursor_slot,
+            dirty_cells,
+            power_states,
+            triggers,
+            seat,
+            rules,
+        );
+    }
+}
+
 /// The ground levels a reveal under `config` tests its cells' line of
 /// sight against (`Cell+0x11B`, read at `0x00567CB5`): none unless
 /// `RevealByHeight=`. A handle on the current path grid, which keeps the
@@ -724,7 +867,7 @@ pub(super) fn walk_map_sight(
 /// footprints that ignored the heights, which the first release after
 /// publication then walked with them, leaving the cells only the reveal
 /// reached counted and published in sight.
-pub(crate) fn sight_height_grid(
+pub fn sight_height_grid(
     fog: &FogState,
     path_grid_slot: &Option<std::sync::Arc<crate::sim::pathfinding::PathGrid>>,
     resolved_terrain: Option<&ResolvedTerrainGrid>,
@@ -751,44 +894,78 @@ impl Simulation {
     /// `+0x3D5`, and an owner that is not `MultiplayPassive=`.
     pub(super) fn passes_alternate_reveal_gates(
         entity: &crate::sim::game_entity::GameEntity,
+        in_playfield: bool,
         config: &vision::VisionConfig,
     ) -> bool {
-        entity.in_playfield() && !config.passive_owner(entity.owner())
+        in_playfield && !config.passive_owner(entity.owner())
     }
 }
 
-/// The footprint `UpdateReveal(0, 0, 1, PlayerPtr, 0)` reveals for
-/// `current` past those gates: the source's sight as it stands. A fresh
-/// zero effective radius still writes250/254/260, then walks no cells.
+/// The footprint `UpdateReveal(0, 0, 1, PlayerPtr, radius)` reveals for
+/// `current` past those gates: the source's sight as it stands, or the radius
+/// Phobos passes (`RevealToAll.Radius=`). A fresh zero effective radius still
+/// writes250/254/260, then walks no cells.
 fn current_house_sight_footprint(
     interner: &StringInterner,
     fog: &FogState,
     terrain: Option<&ResolvedTerrainGrid>,
     entity: &crate::sim::game_entity::GameEntity,
+    status: crate::sim::entity_store::HotStatus,
     current: crate::sim::intern::InternedId,
     config: &vision::VisionConfig,
     height_grid: Option<&SightHeights>,
     rules: &RuleSet,
 ) -> Option<vision::SightAdmission> {
-    if !crate::sim::world::Simulation::passes_alternate_reveal_gates(entity, config) {
+    if !crate::sim::world::Simulation::passes_alternate_reveal_gates(
+        entity,
+        status.in_playfield(),
+        config,
+    ) {
         return None;
     }
     let ability = config.sight_ability(entity, interner, rules);
     vision::entity_sight_admission(
         fog,
         entity,
+        status.on_bridge(),
         current,
         config,
         height_grid.and_then(|heights| heights.cell_levels(terrain)),
         terrain,
         ability,
-        None,
+        reveal_to_all_radius_override(interner, entity, rules),
     )
+}
+
+/// Phobos `RevealToAll.Radius=`: `BuildingTypeExt::RevealToAll_Radius.Get(pType->Sight)`
+/// is the radius `UpdateSight` receives at `0x446816` (`BuildingClass::Place`)
+/// and `0x4ADE55` (`sub_4ADCD0`), replacing the elevation- and veteran-scaled
+/// sight. Native treats a zero radius as "compute it" (`0x0070B0A6`), so a
+/// zero answer keeps the computed sight; a negative one reveals no cells.
+/// None outside Phobos or without `RevealToAll=`.
+fn reveal_to_all_radius_override(
+    interner: &StringInterner,
+    entity: &crate::sim::game_entity::GameEntity,
+    rules: &RuleSet,
+) -> Option<i32> {
+    if !rules.phobos() {
+        return None;
+    }
+    let object = interner.object_type(entity.type_ref(), rules)?;
+    if !object.reveal_to_all {
+        return None;
+    }
+    let radius = object
+        .reveal_to_all_radius()
+        .unwrap_or_else(|| entity.sight_range());
+    (radius != 0).then_some(radius)
 }
 
 /// `TechnoClass::UpdateReveal(0, 0, 1, PlayerPtr, 0)` (`0x0070AF50`) for
 /// a source, as a computer house's
-/// `RevealToAll=` building opens (`0x00446816..0x00446829`). One logical
+/// `RevealToAll=` building opens (`0x00446816..0x00446829`). Phobos fills the
+/// radius argument from `RevealToAll.Radius=` instead of 0
+/// ([`reveal_to_all_radius_override`]). One logical
 /// client callback writes only that `PlayerPtr` map through
 /// `MapClass::RevealArea @ 0x005678E0` (`0x0070B17E..0x0070B1C2`), counted
 /// as that client's alternate source. Each call counts again;
@@ -830,6 +1007,7 @@ pub(crate) fn reveal_sight_to_current_house(
         {
             continue;
         }
+        let _seat = seat_map_walk(session, &*houses, context.terrain().or(terrain), viewer);
         reveal_sight_for_house(
             playfield_bounds,
             playfield_size_height,
@@ -874,7 +1052,7 @@ fn reveal_sight_for_house(
     context: UninitContext<'_>,
 ) {
     let rules = context.rules();
-    let Some(entity) = entities.get(stable_id) else {
+    let Some((entity, status)) = entities.get_with_status(stable_id) else {
         return;
     };
     let source_owner = entity.owner();
@@ -885,6 +1063,7 @@ fn reveal_sight_for_house(
         &*fog,
         terrain,
         entity,
+        status,
         current,
         &config,
         Some(&height_grid),
@@ -983,6 +1162,7 @@ pub(crate) fn rereveal_sight_to_current_house(
         {
             continue;
         }
+        let _seat = seat_map_walk(session, &*houses, terrain, client);
         rereveal_sight_for_house(
             playfield_bounds,
             playfield_size_height,
@@ -1060,21 +1240,29 @@ fn rereveal_sight_for_house(
     rules: &RuleSet,
 ) {
     let config = sight_reveal_config(playfield_bounds, playfield_size_height, &*houses, rules);
-    if !entities.get(stable_id).is_some_and(|entity| {
-        crate::sim::world::Simulation::passes_alternate_reveal_gates(entity, &config)
-    }) {
+    if !entities
+        .get_with_status(stable_id)
+        .is_some_and(|(entity, status)| {
+            crate::sim::world::Simulation::passes_alternate_reveal_gates(
+                entity,
+                status.in_playfield(),
+                &config,
+            )
+        })
+    {
         return;
     }
     let footprint = match fog.clear_sight_latch(stable_id, current) {
         Some(footprint) => Some(footprint),
         None => {
             let height_grid = sight_height_grid(&*fog, path_grid_slot, terrain, &config);
-            let entity = entities.get(stable_id).unwrap();
+            let (entity, status) = entities.get_with_status(stable_id).unwrap();
             current_house_sight_footprint(
                 interner,
                 &*fog,
                 terrain,
                 entity,
+                status,
                 current,
                 &config,
                 Some(&height_grid),

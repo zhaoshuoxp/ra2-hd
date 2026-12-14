@@ -118,7 +118,7 @@ fn world_queries_match_all_original_foot_coordinate_rows_and_snapshot() {
             _ => unreachable!(),
         };
         let mut sim = Simulation::new();
-        *sim.interner = crate::sim::intern::test_interner();
+        sim.interner = crate::sim::intern::test_interner();
         let mut e = entity(
             1,
             kind,
@@ -143,17 +143,17 @@ fn world_queries_match_all_original_foot_coordinate_rows_and_snapshot() {
                 tube[0].as_i64().unwrap() as u16,
                 tube[1].as_i64().unwrap() as u16,
             );
-            *sim.map.resolved_terrain = Some(ResolvedTerrainGrid::from_cells_with_tubes(
+            sim.map.resolved_terrain = Some(ResolvedTerrainGrid::from_cells_with_tubes(
                 1,
                 1,
                 vec![],
                 vec![TubeFact::explicit((0, 0), exit, 0, vec![0])],
             ));
-            e.low_bridge_tube_state = Some(LowBridgeTubeMovementState::for_test(
+            e.low_bridge_tube_state = Some(Box::new(LowBridgeTubeMovementState::for_test(
                 TubeId(0),
                 0,
                 NULL_COORD,
-            ));
+            )));
         }
         sim.substrate.entities.insert(e);
         assert_eq!(
@@ -190,9 +190,11 @@ fn world_queries_match_all_original_foot_coordinate_rows_and_snapshot() {
             "restored {input}"
         );
         if input["tube"].is_array() {
-            let e = sim.substrate.entities.get_mut(1).unwrap();
-            e.lifecycle.set_object_alive_for_test(false);
-            e.lifecycle.set_in_limbo_for_test(true);
+            let (e, status) = sim.substrate.entities.get_mut_with_status_for_test(1).unwrap();
+            status
+                .lifecycle_mut_for_test()
+                .set_object_alive_for_test(false);
+            status.lifecycle_mut_for_test().set_in_limbo_for_test(true);
             e.locomotor = None;
             assert_eq!(
                 foot_navigation_coordinate(
@@ -217,11 +219,11 @@ fn hover_reads_its_location_z_and_at_coord_ignores_tube_exit() {
     e.position.set_exact_z_leptons_for_test(None);
     e.position.set_z_for_test(1);
     assert_eq!(navigation_coordinate(&e, None).unwrap().z, 104);
-    e.low_bridge_tube_state = Some(LowBridgeTubeMovementState::for_test(
+    e.low_bridge_tube_state = Some(Box::new(LowBridgeTubeMovementState::for_test(
         TubeId(0),
         0,
         NULL_COORD,
-    ));
+    )));
     let terrain = ResolvedTerrainGrid::from_cells_with_tubes(
         1,
         1,
@@ -254,7 +256,7 @@ fn raw_copy_classes_have_foot_coordinates_but_no_at_coord_match() {
 #[test]
 fn production_drive_reaim_reads_retained_target_head() {
     let mut sim = Simulation::new();
-    *sim.interner = crate::sim::intern::test_interner();
+    sim.interner = crate::sim::intern::test_interner();
     let mut mover = entity(
         1,
         LocomotorKind::Drive,
@@ -307,11 +309,11 @@ fn missing_foot_receiver_is_an_error_and_tube_does_not_hide_missing_descriptor()
     let mut e = entity(1, LocomotorKind::Drive, NULL_COORD, NULL_COORD);
     e.locomotor = None;
     assert!(navigation_coordinate(&e, None).is_err());
-    e.low_bridge_tube_state = Some(LowBridgeTubeMovementState::for_test(
+    e.low_bridge_tube_state = Some(Box::new(LowBridgeTubeMovementState::for_test(
         TubeId(0),
         0,
         NULL_COORD,
-    ));
+    )));
     e.locomotor = None;
     assert!(
         navigation_coordinate(&e, None)
@@ -346,8 +348,6 @@ fn flight_queries_follow_live_altitude_producers_and_keep_jumpjet_exact_z() {
         Some(104)
     );
     let mut fly = entity(1, LocomotorKind::Fly, base, NULL_COORD);
-    fly.lifecycle.set_object_alive_for_test(true);
-    fly.lifecycle.set_in_limbo_for_test(false);
     let loco = fly.locomotor.as_mut().unwrap();
 
     loco.set_fly_target_height(1000);
@@ -356,8 +356,11 @@ fn flight_queries_follow_live_altitude_producers_and_keep_jumpjet_exact_z() {
         .unwrap()
         .retain_destination(DriveCoord::cell(12, 6, 0), None, || 0);
     sim.substrate.entities.insert(fly);
-    *sim.interner = crate::sim::intern::test_interner();
-    *sim.map.resolved_terrain = Some(terrain);
+    let status = sim.substrate.entities.status_mut_for_test(1).unwrap();
+    status.lifecycle_mut_for_test().set_object_alive_for_test(true);
+    status.lifecycle_mut_for_test().set_in_limbo_for_test(false);
+    sim.interner = crate::sim::intern::test_interner();
+    sim.map.resolved_terrain = Some(terrain);
     sim.tick_air_movement_with_cell_lists_one(
         1,
         crate::rules::ruleset::RuleSet::empty_for_test(),
@@ -365,9 +368,10 @@ fn flight_queries_follow_live_altitude_producers_and_keep_jumpjet_exact_z() {
         &mut crate::sim::world::FrameEffects::default(),
     )
     .unwrap();
-    let e = sim.substrate.entities.get(1).unwrap();
+    let (e, status) = sim.substrate.entities.get_with_status(1).unwrap();
     let height = crate::sim::movement::air_movement::current_fly_height(
         e,
+        status.on_bridge(),
         sim.map.resolved_terrain.as_ref(),
     );
     assert!(height > 0);

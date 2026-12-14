@@ -68,21 +68,23 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::hash::{Hash, Hasher};
 
-#[derive(Debug, Clone, Default, Serialize)]
-pub(crate) struct PlanningState {
+use crate::util::lookup_hash::LookupMap;
+
+#[derive(Debug, Clone, Default)]
+pub struct PlanningState {
     next_node: u64,
     nodes: BTreeMap<u64, PlanningNode>,
     // Derived coordinate index; mutations are centralized in insert/remove_node.
-    #[serde(skip)]
     locations: BTreeMap<((u16, u16), i32), Vec<u64>>,
-    #[serde(skip)]
     dynamic_nodes: BTreeSet<u64>,
     paths: BTreeMap<u64, PlanningPath>,
     // AC4C7C: constructor / late-token registration order, independent of
     // node contents. Loaded actors may create tokens in any stable-ID order.
-    token_order: Vec<u64>,
-    #[serde(skip)]
-    registered_tokens: BTreeSet<u64>,
+    // Tombstones (`None`) turn per-death token removal into O(1) instead of
+    // shifting up to 24,000 entries on every unit death.
+    token_slots: Vec<Option<u64>>,
+    token_positions: LookupMap<u64, usize>,
+    live_token_count: usize,
     // AC4B84 is independently mutated accounting. Prune/node delete can
     // leave a charge behind even after a path becomes empty.
     // Retail has 24 slots; extend the same owner to VERA's 30 players plus
@@ -91,13 +93,58 @@ pub(crate) struct PlanningState {
     /// `0x00AC4CF6`: set while [`PlanningState::begin_select_expansion`]
     /// Selects partners, so their Selects (and any Select their tag events
     /// start) do not expand. Clear between calls; neither saved nor hashed.
-    #[serde(skip)]
     select_expanding: bool,
+    // Only present while expanding a single planning record. A Connect
+    // can add members inside that record, so key by node and member count.
+    pub(super) unarmed_in_batch: Option<BTreeSet<(u64, usize)>>,
     // AC4B48: PlanMgr's independent event copies, made inline by 6385C0 at
     // 638633..6386B5 (the identical 6375B0 has no callers), published by 637550.
     // Detach/capture changes the path, never these already-generated orders.
     // Internal checkpoints retain them; player loads reset the whole planner.
     pending_publication: Vec<CommandRecord>,
+}
+
+struct LiveTokenOrder<'a> {
+    slots: &'a [Option<u64>],
+    len: usize,
+}
+
+impl Serialize for LiveTokenOrder<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeSeq;
+        let mut seq = serializer.serialize_seq(Some(self.len))?;
+        for &actor in self.slots.iter().flatten() {
+            seq.serialize_element(&actor)?;
+        }
+        seq.end()
+    }
+}
+
+impl Serialize for PlanningState {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        #[serde(rename = "PlanningState")]
+        struct StoredPlanningStateRef<'a> {
+            next_node: u64,
+            nodes: &'a BTreeMap<u64, PlanningNode>,
+            paths: &'a BTreeMap<u64, PlanningPath>,
+            token_order: LiveTokenOrder<'a>,
+            house_charges: &'a [i32; 32],
+            pending_publication: &'a Vec<CommandRecord>,
+        }
+        StoredPlanningStateRef {
+            next_node: self.next_node,
+            nodes: &self.nodes,
+            paths: &self.paths,
+            token_order: LiveTokenOrder {
+                slots: &self.token_slots,
+                len: self.live_token_count,
+            },
+            house_charges: &self.house_charges,
+            pending_publication: &self.pending_publication,
+        }
+        .serialize(serializer)
+    }
 }
 
 impl<'de> Deserialize<'de> for PlanningState {
@@ -115,16 +162,20 @@ impl<'de> Deserialize<'de> for PlanningState {
         if crate::util::save_codec::layout::describing() {
             return Ok(Self::default());
         }
+        let live_token_count = stored.token_order.len();
+        let token_slots = stored.token_order.into_iter().map(Some).collect();
         let mut state = Self {
             next_node: stored.next_node,
             nodes: stored.nodes,
             locations: BTreeMap::new(),
             dynamic_nodes: BTreeSet::new(),
             paths: stored.paths,
-            token_order: stored.token_order,
-            registered_tokens: BTreeSet::new(),
+            token_slots,
+            token_positions: LookupMap::default(),
+            live_token_count,
             house_charges: stored.house_charges,
             select_expanding: false,
+            unarmed_in_batch: None,
             pending_publication: stored.pending_publication,
         };
         state.restore_index().map_err(serde::de::Error::custom)?;
@@ -141,6 +192,14 @@ struct PlanningNode {
     member_order: Vec<u64>,
     #[serde(skip)]
     live_members: BTreeMap<usize, u64>,
+    // Conservative shortcuts for large shared nodes. None/false always
+    // permits the full check, including immediately after a restore.
+    #[serde(skip)]
+    common_owner: Option<InternedId>,
+    #[serde(skip)]
+    common_cell: Option<(u16, u16)>,
+    #[serde(skip)]
+    moves_promoted: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -350,12 +409,21 @@ impl PlanningState {
                 return Err("invalid pending planning order");
             }
         }
-        self.registered_tokens = self.token_order.iter().copied().collect();
-        if self.registered_tokens.len() != self.token_order.len()
-            || self
-                .paths
-                .keys()
-                .any(|actor| !self.registered_tokens.contains(actor))
+        self.token_positions.clear();
+        self.token_positions.reserve(self.token_slots.len());
+        self.live_token_count = 0;
+        for (idx, &slot) in self.token_slots.iter().enumerate() {
+            if let Some(actor) = slot {
+                if self.token_positions.insert(actor, idx).is_some() {
+                    return Err("invalid planning token registration");
+                }
+                self.live_token_count += 1;
+            }
+        }
+        if self
+            .paths
+            .keys()
+            .any(|actor| !self.token_positions.contains_key(actor))
         {
             return Err("invalid planning token registration");
         }
@@ -412,13 +480,27 @@ impl PlanningState {
         Ok(())
     }
 
+    /// Test helper returning live registered tokens in registration order.
+    #[cfg(test)]
+    pub(crate) fn token_order_for_test(&self) -> Vec<u64> {
+        self.token_slots.iter().flatten().copied().collect()
+    }
+
+    /// Test helper returning sorted registered token ids.
+    #[cfg(test)]
+    pub(crate) fn registered_tokens_for_test(&self) -> Vec<u64> {
+        let mut ids: Vec<u64> = self.token_positions.keys().copied().collect();
+        ids.sort_unstable();
+        ids
+    }
+
     pub(super) fn hash_state(&self, hasher: &mut impl Hasher) {
         // Keep existing no-plan hash controls stable while hashing every
         // authoritative field, including identity allocation after cleanup.
         if self.next_node == 0
             && self.nodes.is_empty()
             && self.paths.is_empty()
-            && self.token_order.is_empty()
+            && self.live_token_count == 0
             && self.house_charges.iter().all(|charge| *charge == 0)
             && self.pending_publication.is_empty()
         {
@@ -448,7 +530,13 @@ impl PlanningState {
             }
         }
         self.paths.len().hash(hasher);
-        self.token_order.hash(hasher);
+        // Hash live tokens as a contiguous `[u64]` slice so `StateHasher`
+        // receives the exact `write_length_prefix` + bulk byte write that
+        // `Vec<u64>::hash` produced before tombstoned `token_slots`.
+        let mut live_tokens = Vec::with_capacity(self.live_token_count);
+        live_tokens.extend(self.token_slots.iter().flatten().copied());
+        debug_assert_eq!(live_tokens.len(), self.live_token_count);
+        live_tokens.hash(hasher);
         self.house_charges.hash(hasher);
         for (actor, path) in &self.paths {
             actor.hash(hasher);
@@ -492,9 +580,38 @@ impl PlanningState {
     }
 
     fn register_token(&mut self, actor: u64) {
-        if self.registered_tokens.insert(actor) {
-            self.token_order.push(actor);
+        if !self.token_positions.contains_key(&actor) {
+            let idx = self.token_slots.len();
+            self.token_slots.push(Some(actor));
+            self.token_positions.insert(actor, idx);
+            self.live_token_count += 1;
         }
+    }
+
+    fn unregister_token(&mut self, actor: u64) {
+        if let Some(idx) = self.token_positions.remove(&actor) {
+            debug_assert_eq!(self.token_slots.get(idx), Some(&Some(actor)));
+            self.token_slots[idx] = None;
+            self.live_token_count -= 1;
+            if self.token_slots.len() > 256 && self.live_token_count * 2 < self.token_slots.len() {
+                self.compact_tokens();
+            }
+        }
+    }
+
+    fn compact_tokens(&mut self) {
+        let mut write = 0usize;
+        for read in 0..self.token_slots.len() {
+            if let Some(actor) = self.token_slots[read] {
+                if write != read {
+                    self.token_slots[write] = Some(actor);
+                    self.token_positions.insert(actor, write);
+                }
+                write += 1;
+            }
+        }
+        self.token_slots.truncate(write);
+        debug_assert_eq!(write, self.live_token_count);
     }
 
     /// `PlanningNodeClass::Destructor @ 0x00633D30` (ChangeOwner 0x00638840),
@@ -551,7 +668,28 @@ impl PlanningNode {
 
     /// `PlanningNodeClass::AddMember @ 0x00633FA0`'s node half: the member
     /// joins the end of the node's member vector (+0x4, +0x10).
-    fn insert_order(&mut self, actor: u64, record: CommandRecord) {
+    fn insert_order(&mut self, actor: u64, owner: Option<InternedId>, record: CommandRecord) {
+        // Removing a member cannot disprove uniformity. Ownership changes
+        // detach the unit before the swap. Mixed nodes stay on the full path.
+        let cell = match prune_target(&record) {
+            Some(MegaMissionTarget::Cell { x, y }) => Some((x as u16, y as u16)),
+            _ => None,
+        };
+        if self.orders.is_empty() {
+            self.common_owner = owner;
+            self.common_cell = cell;
+        } else {
+            if self.common_owner != owner {
+                self.common_owner = None;
+            }
+            if self.common_cell != cell {
+                self.common_cell = None;
+            }
+        }
+        if record.payload()[MEGAMISSION_ACTION_OFFSET] == 2 {
+            self.moves_promoted = false;
+        }
+
         let position = self.member_order.len();
         self.member_order.push(actor);
         self.live_members.insert(position, actor);
@@ -665,8 +803,8 @@ pub(crate) fn validate_planning_references(
             .map(|_| ())
             .ok_or("missing planning order house")
     };
-    for actor in &planning.token_order {
-        entities.get(*actor).ok_or("missing planning token owner")?;
+    for &actor in planning.token_slots.iter().flatten() {
+        entities.get(actor).ok_or("missing planning token owner")?;
     }
     for (&actor, path) in &planning.paths {
         entities.get(actor).ok_or("missing planning actor")?;
@@ -764,11 +902,12 @@ pub fn encode_planning_order_record(
     Some(record)
 }
 
+/// Independent of the number of waypoints along each path and the
+/// number of command records that fit in a single packet.
+const PLANNING_UNIT_LIMIT: i32 = 20_000;
+
 impl Simulation {
-    /// PlanMgr639130, called by LeftUp4ABF7F: the current player's retained
-    /// accounting plus selected Technos with empty/missing tokens must be
-    /// <=128. Prune and node deletion do not release accounting; a connected
-    /// path does not charge it. It cannot be recomputed from nonempty paths.
+    /// Check the whole selection before issuing any part of a waypoint.
     pub fn planning_selection_has_capacity(&self, owner: InternedId, selected: &[u64]) -> bool {
         planning_selection_has_capacity(
             &self.substrate.entities,
@@ -782,10 +921,9 @@ impl Simulation {
     }
 }
 
-/// PlanMgr639130, called by LeftUp4ABF7F: the current player's retained
-/// accounting plus selected Technos with empty/missing tokens must be
-/// <=128. Prune and node deletion do not release accounting; a connected
-/// path does not charge it. It cannot be recomputed from nonempty paths.
+/// Count retained plans and selected units without a path. Extending an
+/// existing path costs no additional slot. The retained count also tracks
+/// the original planner's independent prune, delete and connect behavior.
 pub fn planning_selection_has_capacity(
     entities: &EntityStore,
     interner: &StringInterner,
@@ -816,8 +954,8 @@ pub fn planning_selection_has_capacity(
             else {
                 return false;
             };
-            *charge = charge.wrapping_add(1);
-            if *charge > 0x80 {
+            *charge = charge.saturating_add(1);
+            if *charge > PLANNING_UNIT_LIMIT {
                 return false;
             }
         }
@@ -839,7 +977,7 @@ pub fn planning_selection_has_capacity(
                     .is_none_or(|path| path.nodes.is_empty())
         })
         .count();
-    retained.wrapping_add(additional as i32) <= 0x80
+    additional <= PLANNING_UNIT_LIMIT.saturating_sub(retained).max(0) as usize
 }
 
 impl Simulation {
@@ -872,14 +1010,14 @@ pub fn planning_selection_check(
     let Some(&first) = selected.iter().find(|id| is_techno(id)) else {
         return PlanningSelectionCheck::Refuse;
     };
-    let has_member =
-        |node: &PlanningNode, actor: u64| node.live_members.values().any(|&member| member == actor);
     let compatible = |actor: u64| match (
         planning_tail_node(planning, first),
         planning_tail_node(planning, actor),
     ) {
         (None, None) => true,
-        (Some(reference), Some(tail)) => has_member(reference, actor) && has_member(tail, first),
+        (Some(reference), Some(tail)) => {
+            reference.orders.contains_key(&actor) && tail.orders.contains_key(&first)
+        }
         _ => false,
     };
     if selected
@@ -1265,21 +1403,18 @@ fn build_planning_draw_graph(
     hovered_node: Option<u64>,
     retained_highlighted_node: Option<u64>,
 ) -> PlanningDrawGraph {
-    let mut positions = BTreeMap::new();
-    for (&actor, path) in &planning.paths {
-        for (index, &node) in path.nodes.iter().enumerate() {
-            positions.entry((actor, node)).or_insert(index);
-        }
-    }
     let custom = session.has_custom_control_grants();
     let control = control_projection(session, houses);
+    let entity_visible = |actor: u64, entity: &crate::sim::game_entity::GameEntity| {
+        alliances.is_allied(interner, entity.owner(), viewer)
+            || (custom
+                && control.can_order(entity.owner())
+                && techno_select_admits(entities, session, houses, actor))
+    };
     let visible = |actor: u64| {
-        entities.get(actor).is_some_and(|entity| {
-            alliances.is_allied(interner, entity.owner(), viewer)
-                || (custom
-                    && control.can_order(entity.owner())
-                    && techno_select_admits(entities, session, houses, actor))
-        })
+        entities
+            .get(actor)
+            .is_some_and(|entity| entity_visible(actor, entity))
     };
     let record_coord = |record: &CommandRecord| {
         planning_record_target(record).and_then(|target| {
@@ -1311,12 +1446,20 @@ fn build_planning_draw_graph(
         let Some(marker_owner) = planning_actor_house(entities, session, houses, head) else {
             continue;
         };
+        let mut head_index = 0;
         let mut incoming = Vec::<PlanningDrawSegment>::new();
         let mut groups = BTreeMap::new();
         let mut loop_segment: Option<PlanningDrawSegment> = None;
         for &actor in &members {
             let path = &planning.paths[&actor];
-            let index = positions[&(actor, node.id)];
+            let index = path
+                .nodes
+                .iter()
+                .position(|&id| id == node.id)
+                .expect("each live member holds this node on its path");
+            if actor == head {
+                head_index = index;
+            }
             let Some(owner) = planning_actor_house(entities, session, houses, actor) else {
                 continue;
             };
@@ -1379,8 +1522,7 @@ fn build_planning_draw_graph(
         }
         let first_path = &planning.paths[&head];
         let marker_bright = !incoming.is_empty()
-            || (first_path.pending != -1
-                && positions[&(head, node.id)] as i32 >= first_path.pending);
+            || (first_path.pending != -1 && head_index as i32 >= first_path.pending);
         nodes.push(PlanningDrawNode {
             id: node.id,
             coord,
@@ -1393,36 +1535,66 @@ fn build_planning_draw_graph(
         });
     }
     let mut actors = Vec::new();
-    for (&actor_id, path) in &planning.paths {
-        if !visible(actor_id) {
+    use crate::sim::mission::MissionType;
+    for (actor_id, entity, hot) in entities.iter_with_hot() {
+        let path = (!planning.paths.is_empty())
+            .then(|| planning.paths.get(&actor_id))
+            .flatten();
+        let has_nodes = path.is_some_and(|path| !path.nodes.is_empty());
+        let is_deliberate = hot.mission().current().known() == Some(MissionType::Deliberate)
+            || hot.mission().queued().known() == Some(MissionType::Deliberate);
+        let selected = entity.seldom.selection.is_selected();
+        if !has_nodes && !selected && !is_deliberate {
             continue;
         }
-        let Some(&node_id) = path.nodes.first() else {
+        if !entity_visible(actor_id, entity) {
             continue;
-        };
-        let Some(record) = planning.nodes[&node_id].order(actor_id) else {
+        }
+        let owner = planning_owner_house(session, houses, entity.owner());
+        let actor_coord = crate::sim::movement::ground_pose::object_get_coords(
+            entity,
+            hot.status().on_bridge(),
+            terrain,
+        );
+        // While a unit with a planning token waits for a popped planned order
+        // to begin, show that pending leg alone (even if it was the last node
+        // or the unit is unselected).
+        if is_deliberate && (path.is_some() || planning.token_positions.contains_key(&actor_id)) {
+            let popped = path.and_then(|path| path.current.as_ref());
+            let target = popped.and_then(record_coord).unwrap_or(actor_coord);
+            actors.push(PlanningDrawActor {
+                actor_id,
+                owner,
+                connection: None,
+                badge: None,
+                current_leg: Some(PlanningDrawSegment {
+                    source: actor_coord,
+                    target,
+                    owner,
+                    bright: false,
+                }),
+                current_badge: popped.and_then(planning_badge),
+                mega_leg: None,
+                mega_badge: None,
+                marker_only: None,
+            });
             continue;
-        };
-        let Some(target) = record_coord(record) else {
-            continue;
-        };
-        let Some(owner) = planning_actor_house(entities, session, houses, actor_id) else {
-            continue;
-        };
-        // `visible` above admitted only a live actor.
-        let Some(entity) = entities.get(actor_id) else {
-            continue;
-        };
-        let actor_coord = crate::sim::movement::ground_pose::object_get_coords(entity, terrain);
-        use crate::sim::mission::MissionType;
-        let mission = entity.mission.effective().known();
-        // 63BE10/63BF68 suppress Guard and an idle AreaGuard. These
-        // paths already have a plan, satisfying63BF7E's route gate.
+        }
+        let mission = hot.mission().effective().known();
+        // Suppress idle Guard and idle AreaGuard. Active missions draw their
+        // current leg for both planned units and selected units with no
+        // queued waypoints so Planning Mode shows where selected units are
+        // headed.
         let area_guard_idle = mission == Some(MissionType::AreaGuard)
-            && (entity.category() == crate::map::entities::EntityCategory::Structure
+            && (entity.category() == EntityCategory::Structure
                 || (entity.navigation.nav_com().is_none()
-                    && entity.attack_target.target().is_none()));
-        let current_leg = (mission != Some(MissionType::Guard) && !area_guard_idle)
+                    && hot.attack_target().target().is_none()));
+        let draw_action =
+            mission != Some(MissionType::Guard) && !area_guard_idle && (has_nodes || selected);
+        if !draw_action && !has_nodes {
+            continue;
+        }
+        let current_leg = draw_action
             .then(|| {
                 crate::sim::movement::ground_pose::current_destination_coords(
                     entity,
@@ -1440,15 +1612,29 @@ fn build_planning_draw_graph(
                 bright: false,
             });
         let (has_mega_target, mega_target) = entity.seldom.mega_mission.planning_draw_target();
-        let in_limbo = entity.lifecycle.in_limbo();
+        let in_limbo = hot.status().in_limbo();
         let marker_only = if in_limbo {
             current_leg.as_ref().map(|leg| leg.target)
         } else {
             None
         };
+        if let Some(coord) = marker_only {
+            actors.push(PlanningDrawActor {
+                actor_id,
+                owner,
+                connection: None,
+                badge: None,
+                current_leg: None,
+                current_badge: None,
+                mega_leg: None,
+                mega_badge: None,
+                marker_only: Some(coord),
+            });
+            continue;
+        }
         let mega_leg = current_leg
             .as_ref()
-            .filter(|_| !in_limbo && has_mega_target)
+            .filter(|_| has_mega_target)
             .and_then(|leg| {
                 let target = planning_mega_target_coords(
                     entities,
@@ -1464,35 +1650,55 @@ fn build_planning_draw_graph(
                     bright: false,
                 })
             });
-        let planned_source = current_leg.as_ref().map_or(actor_coord, |leg| leg.target);
-        let current_badge = if entity.seldom.mega_mission.is_attack_move() && !has_mega_target {
-            Some(PlanningBadgeKind::AttackMove)
-        } else if mission == Some(MissionType::AreaGuard) {
-            Some(PlanningBadgeKind::AreaGuard)
+        let current_badge = if current_leg.is_some() {
+            if entity.seldom.mega_mission.is_attack_move() && !has_mega_target {
+                Some(PlanningBadgeKind::AttackMove)
+            } else if mission == Some(MissionType::AreaGuard) {
+                Some(PlanningBadgeKind::AreaGuard)
+            } else {
+                None
+            }
         } else {
             None
         };
+        let mega_badge = (mega_leg.is_some() && entity.seldom.mega_mission.is_attack_move())
+            .then_some(PlanningBadgeKind::AttackMove);
+        let (connection, badge) = if has_nodes
+            && (!has_mega_target || current_leg.is_none())
+            && let Some(path) = path
+            && let Some(&node_id) = path.nodes.first()
+            && let Some(record) = planning
+                .nodes
+                .get(&node_id)
+                .and_then(|node| node.order(actor_id))
+            && let Some(target) = record_coord(record)
+        {
+            let planned_source = current_leg.as_ref().map_or(actor_coord, |leg| leg.target);
+            (
+                Some(PlanningDrawSegment {
+                    source: planned_source,
+                    target,
+                    owner,
+                    bright: path.pending == 0,
+                }),
+                planning_badge(record),
+            )
+        } else {
+            (None, None)
+        };
+        if current_leg.is_none() && mega_leg.is_none() && connection.is_none() {
+            continue;
+        }
         actors.push(PlanningDrawActor {
             actor_id,
             owner,
-            connection: (!(in_limbo && current_leg.is_some())
-                && (!has_mega_target || current_leg.is_none()))
-            .then_some(PlanningDrawSegment {
-                source: planned_source,
-                target,
-                owner,
-                bright: path.pending == 0,
-            }),
-            badge: planning_badge(record),
-            current_leg: if marker_only.is_some() {
-                None
-            } else {
-                current_leg
-            },
+            connection,
+            badge,
+            current_leg,
             current_badge,
             mega_leg,
-            mega_badge: has_mega_target.then_some(PlanningBadgeKind::AttackMove),
-            marker_only,
+            mega_badge,
+            marker_only: None,
         });
     }
     //63B2F0 draws retained/hover rectangles independently of the allied
@@ -1737,6 +1943,7 @@ impl Simulation {
         &self,
         selected: &[u64],
         point: [i32; 2],
+        rules: Option<&crate::rules::ruleset::RuleSet>,
     ) -> Option<PlanningPressRefusal> {
         planning_press_refusal(
             &self.substrate.entities,
@@ -1749,6 +1956,7 @@ impl Simulation {
             &self.planning,
             selected,
             point,
+            rules,
         )
     }
 }
@@ -1773,6 +1981,7 @@ pub fn planning_press_refusal(
     planning: &crate::sim::world::planning::PlanningState,
     selected: &[u64],
     point: [i32; 2],
+    rules: Option<&crate::rules::ruleset::RuleSet>,
 ) -> Option<PlanningPressRefusal> {
     if let Some(node) = planning_input_refusal_node(
         entities,
@@ -1789,14 +1998,18 @@ pub fn planning_press_refusal(
         return planning_invalid_node_reason(planning, selected, node)
             .map(|_| PlanningPressRefusal::InvalidNode);
     }
-    planning_selection_refusal(entities, selected)
+    planning_selection_refusal(entities, interner, selected, rules)
 }
 
 impl Simulation {
     /// PlanMgr639DA0's selection-only check, also used directly by radar
     /// input653CD1 without a tactical node hit test or refusal message.
-    pub fn planning_selection_refusal(&self, selected: &[u64]) -> Option<PlanningPressRefusal> {
-        planning_selection_refusal(&self.substrate.entities, selected)
+    pub fn planning_selection_refusal(
+        &self,
+        selected: &[u64],
+        rules: Option<&crate::rules::ruleset::RuleSet>,
+    ) -> Option<PlanningPressRefusal> {
+        planning_selection_refusal(&self.substrate.entities, &self.interner, selected, rules)
     }
 }
 
@@ -1804,16 +2017,30 @@ impl Simulation {
 /// input653CD1 without a tactical node hit test or refusal message.
 pub fn planning_selection_refusal(
     entities: &EntityStore,
+    interner: &StringInterner,
     selected: &[u64],
+    rules: Option<&crate::rules::ruleset::RuleSet>,
 ) -> Option<PlanningPressRefusal> {
-    selected.iter().find_map(
-        |&id| match entities.get(id).map(|entity| entity.category()) {
-            Some(EntityCategory::Aircraft) => Some(PlanningPressRefusal::NoAircraft),
-            Some(EntityCategory::Structure) => Some(PlanningPressRefusal::NoBuildings),
-            Some(EntityCategory::Unit | EntityCategory::Infantry) => None,
-            _ => Some(PlanningPressRefusal::NoUnknowns),
-        },
-    )
+    selected.iter().find_map(|&id| {
+        let entity = entities.get(id)?;
+        match entity.category() {
+            EntityCategory::Aircraft => {
+                let extended = match rules {
+                    Some(rules) => {
+                        interner
+                            .object_type(entity.type_ref(), rules)
+                            .is_some_and(|object| {
+                                object.can_use_waypoint(rules.general.extended_aircraft_missions)
+                            })
+                    }
+                    None => false,
+                };
+                (!extended).then_some(PlanningPressRefusal::NoAircraft)
+            }
+            EntityCategory::Structure => Some(PlanningPressRefusal::NoBuildings),
+            EntityCategory::Unit | EntityCategory::Infantry => None,
+        }
+    })
 }
 
 fn local_planning_authority(
@@ -2121,8 +2348,12 @@ pub fn planning_connect_actors(
 ) -> Vec<u64> {
     let mut actors = Vec::new();
     let mut seen = BTreeSet::new();
+    let mut expanded = BTreeSet::new();
     for &actor in selected {
         if let Some(node) = planning_tail_node(planning, actor) {
+            if !expanded.insert(node.id) {
+                continue;
+            }
             for &member in node.live_members.values() {
                 if seen.insert(member) {
                     actors.push(member);
@@ -2166,6 +2397,18 @@ fn planning_node_house(
     planning_actor_house(entities, session, houses, actor)
 }
 
+fn planning_owner_house(
+    session: &ScenarioSession,
+    houses: &Houses,
+    owner: InternedId,
+) -> InternedId {
+    if house_is_human_player(session, houses, owner) {
+        session.current_house().unwrap_or(owner)
+    } else {
+        owner
+    }
+}
+
 // Plan6339B0 supplies the same effective house to node grouping and
 // commit637E37; controlled campaign houses map to the current player.
 fn planning_actor_house(
@@ -2174,12 +2417,11 @@ fn planning_actor_house(
     houses: &Houses,
     actor: u64,
 ) -> Option<InternedId> {
-    let owner = entities.get(actor)?.owner();
-    if house_is_human_player(session, houses, owner) {
-        session.current_house().or(Some(owner))
-    } else {
-        Some(owner)
-    }
+    Some(planning_owner_house(
+        session,
+        houses,
+        entities.get(actor)?.owner(),
+    ))
 }
 
 fn planning_target_coords(
@@ -2340,9 +2582,15 @@ fn planning_can_edit_node(
     match authority {
         PlanningAuthority::Stock => true,
         PlanningAuthority::Source(_) => planning.nodes.get(&node).is_some_and(|node| {
-            node.live_members
-                .values()
-                .all(|&actor| authority.permits(entities, interner, session, houses, actor))
+            // Tactical scope is per house. Still ask the live source for
+            // permission each time, never retain an authorization decision.
+            let mut members = node.live_members.values();
+            if node.common_owner.is_some() {
+                return members.next().is_some_and(|&actor| {
+                    authority.permits(entities, interner, session, houses, actor)
+                });
+            }
+            members.all(|&actor| authority.permits(entities, interner, session, houses, actor))
         }),
     }
 }
@@ -2450,8 +2698,8 @@ pub(super) fn destroy_planning_token(
 ) {
     planning_detach_actor(entities, session, houses, planning, actor);
     planning.paths.remove(&actor);
-    planning.registered_tokens.remove(&actor);
-    planning.token_order.retain(|id| *id != actor);
+    // The order holds a registered token once, and no other.
+    planning.unregister_token(actor);
 }
 
 /// ChangeOwner638840 runs `PlanningTokenClass::Clear @ 0x00636120`'s
@@ -2466,6 +2714,19 @@ pub(super) fn planning_change_owner(
     clear_planning_token(entities, session, houses, planning, actor);
 }
 
+// The primary token takes precedence even if its object has expired.
+fn prune_target(record: &CommandRecord) -> Option<MegaMissionTarget> {
+    if record.opcode() != MEGAMISSION_OPCODE {
+        return None;
+    }
+    let offset = if record.payload()[MEGAMISSION_SECONDARY_KIND_OFFSET] != NULL_TARGET_KIND {
+        MEGAMISSION_SECONDARY_VALUE_OFFSET
+    } else {
+        MEGAMISSION_DESTINATION_VALUE_OFFSET
+    };
+    read_target(record, offset)
+}
+
 /// PlanMgr637270: after frame commit and deferred finalization, walk
 /// occurrences backwards. Both predicate and removal use the FIRST
 /// matching actor member, even when a path repeats the shared node.
@@ -2475,10 +2736,21 @@ pub(super) fn prune_invalid_planning_nodes(
     terrain: Option<&ResolvedTerrainGrid>,
     planning: &mut crate::sim::world::planning::PlanningState,
 ) {
+    // Only a token with a path has a node to prune.
+    // A real cell cannot expire. For a shared move, prove that once
+    // per node. Preserve the ordered fallback-cell writes on misses.
+    if planning.nodes.values().all(|node| {
+        node.common_cell
+            .is_some_and(|(x, y)| terrain.is_some_and(|map| map.cell(x, y).is_some()))
+    }) {
+        return;
+    }
     // Walked by index: the prune changes paths and node members, never
     // the token order.
-    for slot in 0..planning.token_order.len() {
-        let actor = planning.token_order[slot];
+    for slot in 0..planning.token_slots.len() {
+        let Some(actor) = planning.token_slots[slot] else {
+            continue;
+        };
         let Some(path) = planning.paths.get(&actor) else {
             continue;
         };
@@ -2486,20 +2758,7 @@ pub(super) fn prune_invalid_planning_nodes(
         for index in (0..count).rev() {
             let node = planning.paths[&actor].nodes[index];
             let record = planning.nodes.get(&node).and_then(|node| node.order(actor));
-            let token = record
-                .filter(|record| record.opcode() == MEGAMISSION_OPCODE)
-                .and_then(|record| {
-                    // event+E/+12 is primary; destination+13/+17 is chosen
-                    // only when the primary KIND is zero, never on failure.
-                    let offset = if record.payload()[MEGAMISSION_SECONDARY_KIND_OFFSET]
-                        != NULL_TARGET_KIND
-                    {
-                        MEGAMISSION_SECONDARY_VALUE_OFFSET
-                    } else {
-                        MEGAMISSION_DESTINATION_VALUE_OFFSET
-                    };
-                    read_target(record, offset)
-                });
+            let token = record.and_then(prune_target);
             let target = match token {
                 Some(MegaMissionTarget::Cell { x, y }) => {
                     Some(crate::sim::combat::TargetKind::Cell(x as u16, y as u16))
@@ -2557,6 +2816,7 @@ pub(super) fn planning_acknowledge_generated(
 pub(super) fn apply_planning_record(
     occupancy: &OccupancyGrid,
     entities: &mut EntityStore,
+    miners: &crate::sim::miner::MinerStore,
     voxel_anims: &VoxelAnimStore,
     interner: &StringInterner,
     terrain_objects: &TerrainObjectStore,
@@ -2613,6 +2873,7 @@ pub(super) fn apply_planning_record(
                     planning_start_actor(
                         occupancy,
                         &mut *entities,
+                        miners,
                         interner,
                         session,
                         houses,
@@ -2786,9 +3047,16 @@ fn planning_append(
     // (0x00638208, 0x00634290), before the disposition check 0x00638CE0:
     // the other members' events of a group append reach this.
     let frame = record.frame_stamp();
-    let shared = planning_candidates(entities, session, houses, &*planning, group, cell)
+    let shared = planning
+        .locations
+        .get(&(cell, frame))
+        .into_iter()
+        .flatten()
+        .chain(&planning.dynamic_nodes)
+        .copied()
         .filter(|id| {
             planning.nodes[id].frame == frame
+                && planning_node_house(entities, session, houses, planning, *id) == Some(group)
                 && planning_node_coords(
                     entities,
                     voxel_anims,
@@ -2803,10 +3071,7 @@ fn planning_append(
         })
         .min();
     if let Some(id) = shared
-        && planning.nodes[&id]
-            .live_members
-            .values()
-            .any(|&member| member == actor)
+        && planning.nodes[&id].orders.contains_key(&actor)
     {
         return PlanningAppend::Joined;
     }
@@ -2914,11 +3179,13 @@ fn planning_append(
                 orders: BTreeMap::new(),
                 member_order: Vec::new(),
                 live_members: BTreeMap::new(),
+                common_owner: None,
+                common_cell: None,
+                moves_promoted: false,
             },
         );
         id
     };
-    planning.unindex_node(id);
     if !planning_has_remaining_nodes(&*planning, actor)
         && let Some(index) = charge_house
         && let Some(charge) = planning.house_charges.get_mut(index)
@@ -2946,7 +3213,11 @@ fn planning_append(
             .nodes
             .get_mut(&id)
             .expect("the node found or inserted above")
-            .insert_order(member, member_record);
+            .insert_order(
+                member,
+                entities.get(member).map(|unit| unit.owner()),
+                member_record,
+            );
         let path = planning
             .paths
             .entry(member)
@@ -2963,7 +3234,9 @@ fn planning_append(
         }
         path.nodes.push(id);
     }
-    planning.index_node(id);
+    if shared.is_none() {
+        planning.index_node(id);
+    }
     PlanningAppend::Added
 }
 
@@ -3080,7 +3353,6 @@ fn planning_connect(
         planning.register_token(actor);
     }
     for node_id in &suffix {
-        planning.unindex_node(*node_id);
         let node = planning
             .nodes
             .get_mut(node_id)
@@ -3104,8 +3376,7 @@ fn planning_connect(
             // source which authorized the Connect, not its template.
             order.set_issue_header(MEGAMISSION_OPCODE, i32::from(sender), order.frame_stamp());
         }
-        node.insert_order(actor, order);
-        planning.index_node(*node_id);
+        node.insert_order(actor, Some(entity.owner()), order);
     }
     let path = planning.paths.entry(actor).or_insert_with(|| PlanningPath {
         nodes: Vec::new(),
@@ -3151,16 +3422,31 @@ fn planning_promote_patrol(
     let Some(start) = path.loop_start else {
         return;
     };
-    let enabled = path
-        .nodes
-        .first()
-        .and_then(|id| planning_state.nodes.get(id))
-        .is_some_and(|node| {
-            node.live_members
-                .values()
-                .any(|member| techno_can_attack_move(entities, interner, *member, rules))
-        });
-    if !enabled {
+    // A group sends a connect for each member. Only the first successful
+    // promotion needs to visit every order on the shared suffix.
+    if path.nodes[start..]
+        .iter()
+        .all(|id| planning_state.nodes[id].moves_promoted)
+    {
+        return;
+    }
+    let first = &planning_state.nodes[&path.nodes[0]];
+    let key = (first.id, first.live_members.len());
+    if planning_state
+        .unarmed_in_batch
+        .as_ref()
+        .is_some_and(|checked| checked.contains(&key))
+    {
+        return;
+    }
+    if !first
+        .live_members
+        .values()
+        .any(|member| techno_can_attack_move(entities, interner, *member, rules))
+    {
+        if let Some(checked) = &mut planning_state.unarmed_in_batch {
+            checked.insert(key);
+        }
         return;
     }
     // One borrow of the store for the path read beside the node writes.
@@ -3173,6 +3459,10 @@ fn planning_promote_patrol(
             .nodes
             .get_mut(id)
             .expect("every node on a path exists (restore_index)");
+        if node.moves_promoted {
+            continue;
+        }
+        node.moves_promoted = true;
         for orders in node.orders.values_mut() {
             for order in orders {
                 if order.record.payload()[MEGAMISSION_ACTION_OFFSET] == 2 {
@@ -3186,18 +3476,16 @@ fn planning_promote_patrol(
 /// PlanMgr638C70 tests effective mission and the TarCom token type.
 fn planning_commit_starts(entities: &EntityStore, actor: u64) -> bool {
     use crate::sim::{combat::TargetKind, mission::MissionType};
-    let Some(entity) = entities.get(actor) else {
+    let Some(mission) = entities.mission(actor) else {
         return false;
     };
-    match entity.mission.effective().known() {
+    match mission.effective().known() {
         Some(MissionType::Guard) => true,
-        Some(MissionType::Attack) => entity
-            .attack_target
-            .target()
+        Some(MissionType::Attack) => entities
+            .attack_target_of(actor)
             .is_some_and(|target| matches!(target, TargetKind::Cell(..))),
-        Some(MissionType::AreaGuard) => entity
-            .attack_target
-            .target()
+        Some(MissionType::AreaGuard) => entities
+            .attack_target_of(actor)
             .is_none_or(|target| matches!(target, TargetKind::Cell(..))),
         _ => false,
     }
@@ -3209,7 +3497,7 @@ impl Simulation {
     /// the not-warping-in test (`0x00705D50`) for every class but Aircraft,
     /// whose override (`0x0041B9E0`) answers its `+0x6D5` byte,
     /// `aircraft_arrival` here (clear only inside Mission_Attack state 10's
-    /// idle call, [`crate::sim::aircraft::enter_idle_mode_after_attack`]).
+    /// idle call, [`crate::sim::aircraft::IdleEntry::AfterAttack`]).
     pub(crate) fn planning_enter_idle(
         &mut self,
         actor: u64,
@@ -3219,6 +3507,7 @@ impl Simulation {
         planning_enter_idle(
             &self.substrate.occupancy,
             &mut self.substrate.entities,
+            &self.substrate.miners,
             &self.interner,
             &self.session,
             &self.houses,
@@ -3229,6 +3518,26 @@ impl Simulation {
             aircraft_arrival,
         )
     }
+
+    /// Resume the next pending order for an aircraft after movement, attack or reload.
+    pub(crate) fn planning_start_actor(
+        &mut self,
+        actor: u64,
+        rules: &crate::rules::ruleset::RuleSet,
+    ) -> bool {
+        planning_start_actor(
+            &self.substrate.occupancy,
+            &mut self.substrate.entities,
+            &self.substrate.miners,
+            &self.interner,
+            &self.session,
+            &self.houses,
+            self.map.resolved_terrain.as_ref(),
+            &mut self.planning,
+            actor,
+            rules,
+        )
+    }
 }
 
 /// Techno709A40 -> vt+0x430 -> 6385C0. Called only after the existing
@@ -3236,10 +3545,11 @@ impl Simulation {
 /// the not-warping-in test (`0x00705D50`) for every class but Aircraft,
 /// whose override (`0x0041B9E0`) answers its `+0x6D5` byte,
 /// `aircraft_arrival` here (clear only inside Mission_Attack state 10's
-/// idle call, [`crate::sim::aircraft::enter_idle_mode_after_attack`]).
+/// idle call, [`crate::sim::aircraft::IdleEntry::AfterAttack`]).
 pub(crate) fn planning_enter_idle(
     occupancy: &OccupancyGrid,
     entities: &mut EntityStore,
+    miners: &crate::sim::miner::MinerStore,
     interner: &StringInterner,
     session: &ScenarioSession,
     houses: &Houses,
@@ -3252,6 +3562,17 @@ pub(crate) fn planning_enter_idle(
     let Some(entity) = entities.get(actor) else {
         return false;
     };
+    // Phobos extended missions: an aircraft out of rounds returns to its
+    // airfield instead of consuming the next waypoint. The airfield's release
+    // resumes the path after rearming (`docking::airfield_reload`).
+    if entity.category() == crate::map::entities::EntityCategory::Aircraft
+        && entity.ammo().is_some_and(|ammo| ammo.current() == 0)
+        && interner
+            .object_type(entity.type_ref(), rules)
+            .is_some_and(|object| object.can_use_waypoint(rules.general.extended_aircraft_missions))
+    {
+        return false;
+    }
     let admitted = if entity.category() == crate::map::entities::EntityCategory::Aircraft {
         aircraft_arrival
     } else {
@@ -3259,13 +3580,14 @@ pub(crate) fn planning_enter_idle(
     };
     admitted
         && planning_start_actor(
-            occupancy, entities, interner, session, houses, terrain, planning, actor, rules,
+            occupancy, entities, miners, interner, session, houses, terrain, planning, actor, rules,
         )
 }
 
 pub(crate) fn planning_start_actor(
     occupancy: &OccupancyGrid,
     entities: &mut EntityStore,
+    miners: &crate::sim::miner::MinerStore,
     interner: &StringInterner,
     session: &ScenarioSession,
     houses: &Houses,
@@ -3330,6 +3652,7 @@ pub(crate) fn planning_start_actor(
     let _ = mission_queue_exact(
         occupancy,
         entities,
+        miners,
         interner,
         houses,
         terrain,
@@ -3426,9 +3749,10 @@ pub(super) fn publish_planning_commands(
     planning: &mut crate::sim::world::planning::PlanningState,
 ) {
     let frame = session.generated_event_frame() as i32;
-    while let Some(mut record) = planning.pending_publication.pop() {
+    while let Some(next) = planning.pending_publication.last() {
+        let mut record = next.clone();
         record.set_frame_stamp(frame);
-        admit_queued_command(
+        if !admit_queued_command(
             session,
             pending_commands,
             local_commands,
@@ -3443,7 +3767,12 @@ pub(super) fn publish_planning_commands(
             // to frame ingress and lose the native DoList order.
             false,
             crate::sim::command_queue::DoListInsertion::Front,
-        );
+        ) {
+            // The path has consumed this leg and waits for acknowledgement.
+            // Keep the original unstamped order to retry at the next boundary.
+            break;
+        }
+        planning.pending_publication.pop();
     }
 }
 

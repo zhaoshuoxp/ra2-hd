@@ -19,7 +19,7 @@
 use std::borrow::Cow;
 
 /// Hiragino Sans GB in macOS's own fonts.
-pub(crate) const HIRAGINO_SANS_GB: &str = "/System/Library/Fonts/Hiragino Sans GB.ttc";
+pub const HIRAGINO_SANS_GB: &str = "/System/Library/Fonts/Hiragino Sans GB.ttc";
 
 /// Test switch (RA2 HD fork, phase 4): set, the system's Hiragino is skipped
 /// and the bundled face draws, as on Windows, so a Mac can check it.
@@ -30,11 +30,11 @@ const BUNDLED_ONLY: &str = "VERA20K_RA2HD_BUNDLED_CJK";
 /// above its baseline; Hiragino's ideographs span -0.12..0.88 em, at 15 px
 /// centred 5.7 px up. Noto Sans CJK SC Medium's ink over the game's
 /// strings centres within 0.002 em of Hiragino W6's, so it takes the same.
-pub(crate) const BASELINE_SHIFT: f32 = 1.2;
+pub const BASELINE_SHIFT: f32 = 1.2;
 
 /// The bundled face's bytes; `None` in a browser build or the Android
 /// map-picture helper, which bundle no CJK face of ours.
-pub(crate) fn bundled() -> Option<&'static [u8]> {
+pub fn bundled() -> Option<&'static [u8]> {
     #[cfg(not(any(
         all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"),
         all(target_os = "android", not(feature = "ui-fonts"))
@@ -57,7 +57,7 @@ fn bundled_only() -> bool {
 
 /// The system's Hiragino Sans GB collection; `None` where there is none or
 /// the test switch skips it.
-pub(crate) fn system() -> Option<Vec<u8>> {
+pub fn system() -> Option<Vec<u8>> {
     if bundled_only() {
         return None;
     }
@@ -65,7 +65,7 @@ pub(crate) fn system() -> Option<Vec<u8>> {
 }
 
 /// The CJK face's bytes: the system's Hiragino, else the bundled face.
-pub(crate) fn face() -> Option<Cow<'static, [u8]>> {
+pub fn face() -> Option<Cow<'static, [u8]>> {
     system()
         .map(Cow::Owned)
         .or_else(|| bundled().map(Cow::Borrowed))
@@ -74,7 +74,7 @@ pub(crate) fn face() -> Option<Cow<'static, [u8]>> {
 /// The face to letter with in `data`: in a collection (Hiragino), the W6
 /// face, the system's hidden interface faces (names starting with a dot)
 /// left out; else the file's one face.
-pub(crate) fn face_index(data: &[u8]) -> Option<usize> {
+pub fn face_index(data: &[u8]) -> Option<usize> {
     let count = swash::FontDataRef::new(data).map_or(0, |fonts| fonts.len());
     let name = |index: usize| {
         swash::FontRef::from_index(data, index)
@@ -92,7 +92,7 @@ pub(crate) fn face_index(data: &[u8]) -> Option<usize> {
         .or_else(|| visible.clone().next())
 }
 
-#[cfg(test)]
+#[cfg(all(test, tests_render_a_r))]
 mod ra2hd_cjk_face_tests {
     use super::*;
 

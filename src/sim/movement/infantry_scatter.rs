@@ -36,7 +36,7 @@ use crate::sim::pathfinding::PathGrid;
 use crate::sim::pathfinding::zone_map::ZoneGrid;
 use crate::sim::rng::SimRng;
 use crate::sim::scenario_session::ScenarioSession;
-use crate::sim::team_script_vm::TeamScriptVm;
+use crate::sim::teams::TeamRoster;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::trigger_runtime::TriggerRuntime;
 use crate::sim::vision::FogState;
@@ -147,8 +147,8 @@ impl Simulation {
     /// (`0x0051D115..0x0051D148`). Then [`infantry_scatter_gates_admit`] on
     /// the Doing the action left. Nothing here draws RNG.
     ///
-    #[cfg(test)]
-    pub(super) fn infantry_scatter_admitted(
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn infantry_scatter_admitted_for_test(
         &mut self,
         id: u64,
         flags: ScatterFlags,
@@ -168,7 +168,7 @@ impl Simulation {
             &self.house_alliances,
             &mut self.lifecycle_test_events,
             &mut self.sound_events,
-            &self.team_script_vm,
+            &*self.team_script_vm,
             &self.houses,
             self.map.zone_grid.as_ref(),
             &self.map.path_grid,
@@ -205,7 +205,7 @@ pub(super) fn infantry_scatter_admitted(
     alliances: &HouseAlliances,
     lifecycle_test_events: &mut LifecycleTestEvents,
     sounds: &mut FrameChannel<SimSoundEvent>,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     zone_grid: Option<&ZoneGrid>,
     path_grid_slot: &Option<std::sync::Arc<PathGrid>>,
@@ -218,13 +218,13 @@ pub(super) fn infantry_scatter_admitted(
     flags: ScatterFlags,
     rules: &RuleSet,
 ) -> Result<bool, String> {
-    let infantry = substrate
+    let (infantry, status) = substrate
         .entities
-        .get(id)
+        .get_with_status(id)
         .ok_or("Scatter lost its infantryman")?;
     // Ares InfantryClass_Scatter1004CC60 (hook51D0DD): a Deactivated
     // infantryman returns before the Doing test.
-    if rules.ares_form() && infantry.deactivated.is_offline() {
+    if rules.ares_form() && status.is_offline() {
         return Ok(false);
     }
     let doing = infantry
@@ -267,9 +267,9 @@ pub(super) fn infantry_scatter_admitted(
             return Ok(false);
         }
     }
-    let infantry = substrate
+    let (infantry, hot) = substrate
         .entities
-        .get(id)
+        .get_with_hot(id)
         .ok_or("Scatter lost its infantryman")?;
     let object = entity_object_type(&*interner, infantry, rules)
         .ok_or("Scatter requires an Infantry type")?;
@@ -284,9 +284,9 @@ pub(super) fn infantry_scatter_admitted(
             .ok_or("Scatter requires an Infantry Doing")?
             .doing(),
         moving,
-        mission_scatter: mission_permits_scatter(infantry, rules),
+        mission_scatter: mission_permits_scatter(hot.mission(), rules),
         fraidycat: object.fraidycat,
-        has_target: infantry.attack_target.target().is_some(),
+        has_target: hot.attack_target().target().is_some(),
         player_scatter: rules.general.player_scatter,
         scatter_ability: crate::sim::combat::veterancy::has_weapon_ability(
             infantry.veterancy.rank_kind(),
@@ -339,7 +339,7 @@ impl Simulation {
             &self.house_alliances,
             &mut self.lifecycle_test_events,
             &mut self.sound_events,
-            &self.team_script_vm,
+            &*self.team_script_vm,
             &self.houses,
             self.map.zone_grid.as_ref(),
             &self.map.path_grid,
@@ -364,7 +364,10 @@ impl Simulation {
         let coord = super::foot_coordinate::current_coordinate(infantry);
         let start = super::scatter_cell::null_start_direction(
             (coord.x, coord.y),
-            infantry.body_facing.current(self.session.binary_frame()),
+            self.substrate
+                .entities
+                .body_facing_current(id, self.session.binary_frame())
+                .unwrap_or(0),
             &mut self.scenario_rng,
         );
         if let Some(cell) = scatter_nearby_cell(
@@ -398,13 +401,14 @@ impl Simulation {
             &self.substrate.occupancy,
             &self.substrate.raw_cell_occupation,
             &self.substrate.entities,
+            &self.substrate.slave_managers,
             &self.interner,
             &self.terrain_objects,
             &self.session,
             &self.debug_tools,
             &self.fog,
             &self.house_alliances,
-            &self.team_script_vm,
+            &*self.team_script_vm,
             &self.houses,
             self.map.resolved_terrain.as_ref(),
             self.map.overlay_grid.as_ref(),
@@ -416,9 +420,10 @@ impl Simulation {
         else {
             return Ok(false);
         };
-        if let Some(infantry) = self.substrate.entities.get_mut(id) {
+        if let Some((infantry, mut hot)) = self.substrate.entities.hot_slot_mut(id) {
             crate::sim::mission::authority::queue_entity_mission_deferred(
                 infantry,
+                hot.mission_mut(),
                 MissionId::from_known(MissionType::Move),
             );
         }
@@ -457,7 +462,7 @@ impl Simulation {
             &self.house_alliances,
             &mut self.lifecycle_test_events,
             &mut self.sound_events,
-            &self.team_script_vm,
+            &*self.team_script_vm,
             &self.houses,
             self.map.zone_grid.as_ref(),
             &self.map.path_grid,
@@ -480,6 +485,7 @@ impl Simulation {
             &self.substrate.occupancy,
             &self.substrate.raw_cell_occupation,
             &self.substrate.entities,
+            &self.substrate.slave_managers,
             &self.interner,
             &self.terrain_objects,
             &self.session,
@@ -487,7 +493,7 @@ impl Simulation {
             &mut self.scenario_rng,
             &self.fog,
             &self.house_alliances,
-            &self.team_script_vm,
+            &*self.team_script_vm,
             &self.houses,
             self.map.resolved_terrain.as_ref(),
             self.map.overlay_grid.as_ref(),
@@ -499,9 +505,10 @@ impl Simulation {
         else {
             return Ok(());
         };
-        if let Some(entity) = self.substrate.entities.get_mut(id) {
+        if let Some((entity, mut hot)) = self.substrate.entities.hot_slot_mut(id) {
             crate::sim::mission::authority::queue_entity_mission_deferred(
                 entity,
+                hot.mission_mut(),
                 MissionId::from_known(MissionType::Move),
             );
         }
@@ -520,6 +527,7 @@ fn select_infantry_scatter_away_from(
     occupancy: &OccupancyGrid,
     raw_occupation: &RawCellOccupationGrid,
     entities: &EntityStore,
+    slave_managers: &crate::sim::slave_manager::SlaveManagerStore,
     interner: &StringInterner,
     terrain_objects: &TerrainObjectStore,
     session: &ScenarioSession,
@@ -527,7 +535,7 @@ fn select_infantry_scatter_away_from(
     rng: &mut SimRng,
     fog: &FogState,
     alliances: &HouseAlliances,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     terrain: Option<&ResolvedTerrainGrid>,
     overlays: Option<&OverlayGrid>,
@@ -552,6 +560,7 @@ fn select_infantry_scatter_away_from(
         occupancy,
         raw_occupation,
         entities,
+        slave_managers,
         interner,
         terrain_objects,
         session,
@@ -607,7 +616,7 @@ impl Simulation {
         // 0x0051D478 is an immediate locomotor invocation, without another
         // object AI, mission timer, global animation tick or frame-tail
         // deletion.
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if answered_process::answer(id) {
             return Ok(false);
         }
@@ -633,20 +642,20 @@ impl Simulation {
 /// replays of oracles that answer the Walk Process slot (`0x0075AC80`) as
 /// not moving: while installed, each Process is recorded and its body does
 /// not run.
-#[cfg(test)] // shared by test groups
-pub(crate) mod answered_process {
+#[cfg(any(test, feature = "test-support"))] // shared by test groups and crates
+pub mod answered_process {
     use std::cell::RefCell;
 
     thread_local! {
         static PROCESSED: RefCell<Option<Vec<u64>>> = const { RefCell::new(None) };
     }
 
-    pub(crate) fn install() {
+    pub fn install() {
         PROCESSED.with(|seam| *seam.borrow_mut() = Some(Vec::new()));
     }
 
     /// The objects whose Process was answered, in call order.
-    pub(crate) fn finish() -> Vec<u64> {
+    pub fn finish() -> Vec<u64> {
         PROCESSED.with(|seam| seam.borrow_mut().take().unwrap_or_default())
     }
 
@@ -905,9 +914,9 @@ impl Simulation {
                 speed_type,
             )?
         {
-            let actor = self.substrate.entities.get(id).unwrap();
+            let (actor, hot) = self.substrate.entities.get_with_hot(id).unwrap();
             if jumpjet_type
-                || actor.mission.current().raw() != 1
+                || hot.mission().current().raw() != 1
                 // Infantry51ABC4 compares the retained NavCom pointer.
                 || !actor.navigation.nav_com().is_some_and(|nav| nav.same_pointer(requested, self.map.resolved_terrain.as_ref()))
             {
@@ -925,7 +934,7 @@ impl Simulation {
                     &self.house_alliances,
                     &mut self.lifecycle_test_events,
                     &mut self.sound_events,
-                    &self.team_script_vm,
+                    &*self.team_script_vm,
                     &self.houses,
                     self.map.zone_grid.as_ref(),
                     &self.map.path_grid,
@@ -972,7 +981,7 @@ impl Simulation {
                 &self.house_alliances,
                 &mut self.lifecycle_test_events,
                 &mut self.sound_events,
-                &self.team_script_vm,
+                &*self.team_script_vm,
                 &self.houses,
                 self.map.zone_grid.as_ref(),
                 &self.map.path_grid,
@@ -990,13 +999,14 @@ impl Simulation {
             answer?;
         }
         // 51AC25..51AC4B decides on the state before the arm's HELLO.
-        let actor = self
+        let (actor, hot) = self
             .substrate
             .entities
-            .get_mut(id)
+            .hot_slot_mut(id)
             .ok_or("destination lost infantry after DoAction")?;
-        let enter_radio_arm = super::movement_commands::enter_without_contact(actor);
-        super::movement_commands::clear_destination_path_head(actor);
+        let mission = hot.mission();
+        let enter_radio_arm = super::movement_commands::enter_without_contact(actor, mission);
+        super::movement_commands::clear_destination_path_head(actor, mission);
         let techno_target = match requested {
             NavTargetRef::Object { id: target } => {
                 crate::sim::radio::as_techno(&self.substrate.entities, target)
@@ -1022,7 +1032,7 @@ impl Simulation {
                         &self.house_alliances,
                         &mut self.lifecycle_test_events,
                         &mut self.sound_events,
-                        &self.team_script_vm,
+                        &*self.team_script_vm,
                         &self.houses,
                         self.map.zone_grid.as_ref(),
                         &self.map.path_grid,
@@ -1047,11 +1057,12 @@ impl Simulation {
                 self.playfield_size_height(),
                 &self.substrate.occupancy,
                 &mut self.substrate.entities,
+                &self.substrate.miners,
                 &self.substrate.voxel_anims,
                 &self.interner,
                 &self.terrain_objects,
                 &self.session,
-                &self.team_script_vm,
+                &*self.team_script_vm,
                 &self.houses,
                 self.map.zone_grid.as_ref(),
                 self.map.resolved_terrain.as_ref(),
@@ -1075,7 +1086,7 @@ impl Simulation {
                     &self.house_alliances,
                     &mut self.lifecycle_test_events,
                     &mut self.sound_events,
-                    &self.team_script_vm,
+                    &*self.team_script_vm,
                     &self.houses,
                     self.map.zone_grid.as_ref(),
                     &self.map.path_grid,
@@ -1146,7 +1157,7 @@ impl Simulation {
                     &self.house_alliances,
                     &mut self.lifecycle_test_events,
                     &mut self.sound_events,
-                    &self.team_script_vm,
+                    &*self.team_script_vm,
                     &self.houses,
                     self.map.zone_grid.as_ref(),
                     &self.map.path_grid,
@@ -1164,7 +1175,10 @@ impl Simulation {
                 )?;
                 self.apply_call_follow_ups(rules, frame_effects);
                 let actor = self.substrate.entities.get_mut(id).unwrap();
-                super::DestinationTiming::from_rules(frame, rules).accept(actor);
+                super::movement_commands::accept_destination_timing(
+                    super::DestinationTiming::from_rules(frame, rules),
+                    actor,
+                );
                 Ok(accepted)
             }
             LocomotorKind::Jumpjet => Ok(jumpjet_foot_destination(
@@ -1206,8 +1220,10 @@ impl Simulation {
                         .map_err(|error| error.cause)?;
                 }
                 if let Some(actor) = self.substrate.entities.get_mut(id) {
-                    super::DestinationTiming::from_rules(self.session.binary_frame(), rules)
-                        .accept(actor);
+                    super::movement_commands::accept_destination_timing(
+                        super::DestinationTiming::from_rules(self.session.binary_frame(), rules),
+                        actor,
+                    );
                 }
                 Ok(true)
             }
@@ -1246,7 +1262,7 @@ impl Simulation {
             };
             if matches!(category, EntityCategory::Unit | EntityCategory::Structure) {
                 let note = actor.note_names();
-                actor.pending_entry.install(target, note);
+                actor.install_pending_entry(target, note);
                 actor.set_archive_target(None);
                 return EnterRadioArm::Queued;
             }
@@ -1302,7 +1318,11 @@ fn jumpjet_destination_in_own_cell(
 ) -> bool {
     let terrain = resolved_terrain;
     let cells = terrain.map(NativeCellQuery::canonical);
-    let here = super::ground_pose::object_get_coords(actor, terrain);
+    let here = super::ground_pose::object_get_coords(
+        actor,
+        entities.on_bridge(actor.stable_id()),
+        terrain,
+    );
     let Some(there) = super::ground_pose::target_get_coords(
         crate::sim::combat::TargetKind::from(requested),
         entities,
@@ -1350,7 +1370,7 @@ impl Simulation {
             &self.house_alliances,
             &mut self.lifecycle_test_events,
             &mut self.sound_events,
-            &self.team_script_vm,
+            &*self.team_script_vm,
             &self.houses,
             self.map.zone_grid.as_ref(),
             &self.map.path_grid,
@@ -1396,7 +1416,7 @@ pub(crate) fn set_infantry_null_destination(
     alliances: &HouseAlliances,
     lifecycle_test_events: &mut LifecycleTestEvents,
     sounds: &mut FrameChannel<SimSoundEvent>,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     zone_grid: Option<&ZoneGrid>,
     path_grid_slot: &Option<std::sync::Arc<PathGrid>>,
@@ -1414,9 +1434,12 @@ pub(crate) fn set_infantry_null_destination(
     if infantry_setter_refuses(session, houses, actor) {
         return false;
     }
-    super::movement_commands::clear_destination_path_head(
-        substrate.entities.get_mut(id).expect("same setter actor"),
-    );
+    let (actor, hot) = substrate
+        .entities
+        .hot_slot_mut(id)
+        .expect("same setter actor");
+    let mission = hot.mission();
+    super::movement_commands::clear_destination_path_head(actor, mission);
     foot_null_destination(
         playfield_bounds,
         playfield_size_height,

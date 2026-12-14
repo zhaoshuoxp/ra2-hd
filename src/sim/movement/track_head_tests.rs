@@ -71,18 +71,26 @@ fn first_process_publishes_raw_head_and_matching_progress_for_drive_and_ship() {
         entity
             .position
             .set_exact_z_leptons_for_test(Some(initial.z));
-        entity.body_facing.snap(0x4000, 0);
-        entity.lifecycle.set_in_limbo_for_test(false);
-        entity.lifecycle.set_cell_marked_for_test(true);
         let rules =
             crate::rules::ruleset::RuleSet::from_ini(&crate::rules::ini_parser::IniFile::from_str(
                 "[VehicleTypes]\n0=MTNK\n[MTNK]\nSpeed=0\n",
             ))
             .unwrap();
         let mut sim = crate::sim::world::Simulation::new();
-        *sim.interner = crate::sim::intern::test_interner();
+        sim.interner = crate::sim::intern::test_interner();
         let grid = crate::sim::arena_fixture::flat_ground(&mut sim, &rules);
+        let id = entity.stable_id();
         sim.substrate.entities.insert(entity);
+        let status = sim.substrate.entities.status_mut_for_test(id).unwrap();
+        status.lifecycle_mut_for_test().set_in_limbo_for_test(false);
+        status
+            .lifecycle_mut_for_test()
+            .set_cell_marked_for_test(true);
+        sim.substrate
+            .entities
+            .body_facing_mut_for_test(1)
+            .unwrap()
+            .snap(0x4000, 0);
         assert!(sim.set_unit_destination(
             1,
             crate::sim::components::NavTargetRef::cell(11, 8),
@@ -91,7 +99,7 @@ fn first_process_publishes_raw_head_and_matching_progress_for_drive_and_ship() {
             &mut crate::sim::world::FrameEffects::default(),
         ));
         assert!(committed_track_head(sim.substrate.entities.get(1).unwrap()).is_none());
-        *sim.substrate.occupancy =
+        sim.substrate.occupancy =
             crate::sim::occupancy::OccupancyGrid::rebuild(&sim.substrate.entities);
         sim.process_ground_locomotor_for_test(1, Some(&rules), Some(&grid), None)
             .unwrap();
@@ -184,6 +192,7 @@ fn destination_change_preserves_the_committed_head() {
     );
     crate::sim::movement::navcom::refresh_drive_destination_coord(
         &mut entity,
+        crate::sim::entity_store::HotStatus::default(),
         DriveCoord {
             x: 3109,
             y: 2201,
@@ -309,10 +318,7 @@ fn production_process_admission_uses_valid_selector_independently_of_head() {
             for selector in [-1, 0] {
                 for nonnull_head in [false, true] {
                     let mut entity = GameEntity::test_default(1, "MTNK", "Americans", 8, 8);
-                    entity.lifecycle.set_in_limbo_for_test(false);
-                    entity.lifecycle.set_cell_marked_for_test(true);
                     entity.locomotor = Some(LocomotorState::for_test_kind(kind));
-                    entity.mover_facts.set_drive_accelerates_for_test(false);
                     entity.foot_speed.set_speed_fraction(SimFixed::lit("0.25"));
                     let track = {
                         let mut value = TrackProgress::default();
@@ -351,8 +357,18 @@ fn production_process_admission_uses_valid_selector_independently_of_head() {
                         );
                     }
                     let mut sim = crate::sim::world::Simulation::new();
-                    *sim.interner = crate::sim::intern::test_interner();
+                    sim.interner = crate::sim::intern::test_interner();
                     sim.substrate.entities.insert(entity);
+                    let status = sim.substrate.entities.status_mut_for_test(1).unwrap();
+                    status.lifecycle_mut_for_test().set_in_limbo_for_test(false);
+                    status
+                        .lifecycle_mut_for_test()
+                        .set_cell_marked_for_test(true);
+                    sim.substrate
+                        .entities
+                        .mover_facts_mut_for_test(1)
+                        .unwrap()
+                        .set_drive_accelerates_for_test(false);
                     let grid = PathGrid::new(20, 20);
                     // A non-null head away from the owner is Is_Moving, so the
                     // fresh arm's Process_Movement runs and returns at its null

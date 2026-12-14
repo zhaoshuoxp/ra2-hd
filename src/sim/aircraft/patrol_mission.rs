@@ -122,9 +122,8 @@ impl Simulation {
         let state = self
             .substrate
             .entities
-            .get(id)
+            .mission(id)
             .unwrap()
-            .mission
             .handler_state();
         let (next, delay) = patrol_visit(
             state,
@@ -136,9 +135,9 @@ impl Simulation {
             },
         );
         if let Some(next) = next
-            && let Some(entity) = self.substrate.entities.get_mut(id)
+            && let Some(mission) = self.substrate.entities.mission_mut(id)
         {
-            entity.mission.set_handler_state(next);
+            mission.set_handler_state(next);
         }
         delay
     }
@@ -277,13 +276,14 @@ impl PatrolHost for WorldPatrol<'_> {
             &self.sim.fog,
             &self.sim.house_alliances,
             &self.sim.active_wave_links,
-            &self.sim.team_script_vm,
+            &*self.sim.team_script_vm,
             &self.sim.houses,
             &mut self.sim.scan_batch,
             self.sim.map.zone_grid.as_ref(),
             self.sim.map.path_grid.as_deref(),
             self.sim.map.resolved_terrain.as_ref(),
             self.sim.map.overlay_grid.as_ref(),
+            self.sim.map.bridge_state.as_ref(),
             &self.sim.power_states,
             self.rules,
             self.ctx.overlay_registry,

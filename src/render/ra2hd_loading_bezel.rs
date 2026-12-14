@@ -27,7 +27,7 @@ const RIGHT_FILL: f32 = 788.5;
 /// The five quads that draw `background` at `position` and `size` across a
 /// window `window_w` wide, or `None` when the art is not the standard width or
 /// leaves no gap to fill.
-pub(crate) fn bezel_quads(
+pub fn bezel_quads(
     background: LoadingScreenEntry,
     position: [f32; 2],
     size: [f32; 2],
@@ -76,7 +76,7 @@ pub(crate) fn bezel_quads(
     ])
 }
 
-#[cfg(test)]
+#[cfg(all(test, tests_render_a_r))]
 mod tests {
     use super::*;
 

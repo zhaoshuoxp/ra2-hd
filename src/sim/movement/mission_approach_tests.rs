@@ -49,9 +49,8 @@ fn start_mission(sim: &mut Simulation, id: u64, mission: MissionType) {
 fn target(sim: &mut Simulation, id: u64, target: u64) {
     sim.substrate
         .entities
-        .get_mut(id)
+        .attack_target_mut_for_test(id)
         .unwrap()
-        .attack_target
         .set_for_test(Some(TargetKind::Entity(target)));
 }
 
@@ -308,7 +307,7 @@ fn a_hunting_rhino_approaches_its_quarry_and_stops_in_range() {
         "the tank came in range between cell centres"
     );
     assert_eq!(
-        sim.substrate.entities.get(rhino).unwrap().mission.current(),
+        sim.substrate.entities.mission(rhino).unwrap().current(),
         MissionId::from_known(MissionType::Hunt)
     );
 }
@@ -374,8 +373,7 @@ fn a_rhino_stops_short_of_its_approach_cell_when_its_target_closes_in() {
         "came to rest at {cell:?}, stopped at {:?}",
         (x, y)
     );
-    let entity = sim.substrate.entities.get(rhino).unwrap();
-    assert!(entity.attack_target.target().is_some());
+    assert!(sim.substrate.entities.attack_target_of(rhino).is_some());
 }
 
 /// A Rhino on Area Guard with a Target out of range approaches it the same
@@ -411,7 +409,7 @@ fn an_area_guarding_rhino_approaches_its_target_and_stops_in_range() {
     assert!(stop.at_cell_centre(), "stopped mid-cell at {:?}", stop.at);
     assert!(stop.distance <= reach, "{stop:?}");
     assert_eq!(
-        sim.substrate.entities.get(rhino).unwrap().mission.current(),
+        sim.substrate.entities.mission(rhino).unwrap().current(),
         MissionId::from_known(MissionType::AreaGuard)
     );
 }
@@ -502,13 +500,13 @@ fn a_night_hawks_approach_picks_a_cell_in_range() {
 /// enters the deploy arm, where a computer's still GI with the tank in his
 /// deploy weapon's reach deploys (Do_Action(0x1B), `0x00522472`). Without
 /// the key he takes only the Foot body.
-#[cfg(feature = "phobos")]
 #[test]
 fn a_computers_gi_auto_deploys_with_a_target_in_reach() {
     use crate::sim::movement::infantry_action::DO_DEPLOY;
     let Some(mut rules) = retail_rules() else {
         return;
     };
+    rules.set_phobos_for_test(true);
     for auto_deploy in [false, true] {
         rules.general.infantry_auto_deploy = auto_deploy;
         let mut sim = arena(&rules);
@@ -530,6 +528,58 @@ fn a_computers_gi_auto_deploys_with_a_target_in_reach() {
             "InfantryAutoDeploy={auto_deploy}"
         );
     }
+}
+
+#[test]
+fn a_moving_computers_gi_arms_pending_deploy_after_the_stop() {
+    let Some(mut rules) = retail_rules() else {
+        return;
+    };
+    rules.set_phobos_for_test(true);
+    rules.general.infantry_auto_deploy = true;
+    let mut sim = arena(&rules);
+    let gi = spawn(&mut sim, &rules, "E1", "Russians", (10, 10));
+    let tank = spawn(&mut sim, &rules, "MTNK", "Americans", (13, 10));
+    target(&mut sim, gi, tank);
+    start_mission(&mut sim, gi, MissionType::Attack);
+    {
+        let actor = sim.substrate.entities.get_mut(gi).unwrap();
+        actor
+            .locomotor
+            .as_mut()
+            .unwrap()
+            .set_walk_destination_for_test(Some(crate::sim::components::DriveCoord::cell(
+                11, 10, 0,
+            )));
+        assert_eq!(
+            crate::sim::movement::motion_query::is_moving(actor),
+            Some(true)
+        );
+    }
+    let mut one_draw = sim.scenario_rng.clone();
+    one_draw.next_range_u32_inclusive(0, 2);
+    sim.approach_target(
+        gi,
+        &rules,
+        None,
+        &mut crate::sim::world::FrameEffects::default(),
+    );
+    let actor = sim.substrate.entities.get(gi).unwrap();
+    assert_eq!(
+        actor.mission_leaf.as_infantry().unwrap().pending_deploy(),
+        1,
+        "the moving arm arms the pending deploy"
+    );
+    assert_eq!(
+        crate::sim::movement::motion_query::is_moving(actor),
+        Some(false),
+        "the stop clears the Walk moving byte"
+    );
+    assert_eq!(
+        sim.scenario_rng.logical_state(),
+        one_draw.logical_state(),
+        "the arm draws exactly one Scenario RandomRanged(0, 2)"
+    );
 }
 
 /// The spot an infantryman stands on in his cell, in leptons from its origin.
@@ -598,10 +648,10 @@ fn a_brute_beside_a_tank_takes_the_spot_in_his_cell_nearer_it() {
         Some(NavTargetRef::cell(tank_cell.0, tank_cell.1))
     );
     // Through the frame he steps onto that spot and smashes the tank from it.
-    let strength = sim.substrate.entities.get(tank).unwrap().health.current();
+    let strength = sim.substrate.entities.health(tank).unwrap().current();
     for _ in 0..120 {
         step(&mut sim, &rules);
-        if sim.substrate.entities.get(tank).unwrap().health.current() < strength {
+        if sim.substrate.entities.health(tank).unwrap().current() < strength {
             assert_eq!(frame(&sim, brute, tank).cell(), (10, 10));
             assert_eq!(spot(&sim, brute), free);
             return;

@@ -39,7 +39,7 @@
 //! deterministic, not a native computation replaced (control-point list
 //! 4.4 asks that only of the latter).
 
-use vera20k_wasm_ext::triggers::EVENT_FATAL_DAMAGE;
+use vera20k_wasm_ext_abi::triggers::EVENT_FATAL_DAMAGE;
 
 use super::EntityDamageEvent;
 use crate::map::resolved_terrain::ResolvedTerrainGrid;
@@ -204,8 +204,22 @@ fn native_death_plan(
     dead_id: u64,
     killing: Option<&EntityDamageEvent>,
 ) -> Option<DeathPlan> {
-    let entity = entities.get(dead_id)?;
+    let (entity, hot) = entities.get_with_hot(dead_id)?;
     let object = interner.object_type(entity.type_ref(), rules);
+    // Phobos `TechnoClass_ReceiveDamage_Explodes` (hook `0x702603`): a
+    // building whose `Explodes.DuringBuildup=false` and that is being built or
+    // sold jumps to `0x702672`, past KillPassengers and Fire_Death_Weapon, as
+    // if its `Explodes=` were false. Debris is above the hook and unchanged.
+    let building_buildup_suppressed = entity.category()
+        == crate::map::entities::EntityCategory::Structure
+        && object.is_some_and(|object| !object.explodes_during_buildup(rules))
+        && matches!(
+            hot.mission().current().known(),
+            Some(
+                crate::sim::mission::MissionType::Construction
+                    | crate::sim::mission::MissionType::Selling
+            )
+        );
     // Techno702232..70227B: a low dropped bomb over water skips the debris,
     // KillPassengers and the death weapon.
     let low_water_bomb =
@@ -216,11 +230,12 @@ fn native_death_plan(
     // self-destructed while `Explodes=no` suppressed its death weapon.
     let fired_suicide = rules.npatch_fixes() && killing.is_some_and(|event| event.suicide_self);
     let explode = !low_water_bomb
+        && !building_buildup_suppressed
         && object.is_some_and(|object| {
             let numbered_weapon = super::combat_weapon::get_weapon(
                 entity,
                 object,
-                super::combat_weapon::attacker_facts(entity, object).current_weapon_number,
+                entity.current_weapon_number(),
                 entities,
                 rules,
                 interner,

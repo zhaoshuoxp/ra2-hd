@@ -47,7 +47,7 @@ const SIDE_LIMIT: usize = 1 << u8::BITS;
 
 /// VERA indexes Countries in two bytes (`CountryIdx`); gamemd's array has no
 /// bound. A VERA20k bound.
-const COUNTRY_LIMIT: usize = 1 << u16::BITS;
+pub(super) const COUNTRY_LIMIT: usize = 1 << u16::BITS;
 
 /// The longest `[Sides]` membership list VERA builds: one entry per Country
 /// VERA can hold. gamemd keeps duplicates and has no bound, so a Side that
@@ -56,7 +56,7 @@ const COUNTRY_LIMIT: usize = 1 << u16::BITS;
 const SIDE_MEMBER_LIMIT: usize = COUNTRY_LIMIT;
 
 #[derive(Debug, Clone)]
-pub(super) struct RulesPassProcessor {
+pub struct RulesPassProcessor {
     pub(super) rules_threat_coefficient_defaults: super::threat_coefficients::ThreatCoefficients,
     pub(super) image_theater: ImageTheater,
     pub(super) compatibility: RulesCompatibility,
@@ -85,11 +85,11 @@ pub(super) struct RulesPassProcessor {
     pub(super) general_type_lists: GeneralTypeLists,
     pub(super) missile_spawn: MissileSpawnRules,
     pub(super) model_plan: super::voxel_model_plan::VoxelModelPlan,
-    pub(super) families: HashMap<RulesTypeFamily, Vec<ProcessedType>>,
+    pub families: HashMap<RulesTypeFamily, Vec<ProcessedType>>,
     pub(super) techno_type_order: Vec<(RulesTypeFamily, usize)>,
     pub(super) native_type_construction_events: Vec<NativeTypeConstructionEvent>,
     pub(super) tiberiums: Vec<ProcessedType>,
-    pub(super) colors: Vec<(String, String)>,
+    pub colors: Vec<(String, String)>,
     pub(super) rules_color_add: ColorAddTable,
     pub(super) rules_color_add_selectors: ColorAddSelectors,
     pub(super) rules_detail: DetailRules,
@@ -103,10 +103,10 @@ pub(super) struct RulesPassProcessor {
     pub(super) rules_class_extra_lights: [i32; 3],
     // Ctor665946/66594C/6659AC=-1; fixed Voc IDs represented by canonical names.
     pub(super) rules_global_sounds: GlobalSoundReferences,
-    pub(super) rules_difficulty_rows: [crate::rules::ruleset::DifficultyRules; 3],
+    pub rules_difficulty_rows: [crate::rules::ruleset::DifficultyRules; 3],
     /// Global89EA40 survives type resets and is saved by67F87D, restored67FAF1.
     pub(super) rules_land: crate::rules::terrain_rules::TerrainRules,
-    pub(super) rules_gravity: i32,
+    pub rules_gravity: i32,
     pub(super) rules_tree_strength: i32,
     pub(super) rules_wind_direction: i32,
     pub(super) rules_missile_rot_var: f64,
@@ -129,22 +129,21 @@ pub(super) struct RulesPassProcessor {
     pub(super) rules_ion_blast_anim: String,
     pub(super) rules_ion_beam_anim: String,
     pub(super) rules_ion_cannon_warhead: String,
-    #[cfg(feature = "phobos")]
     pub(super) rules_timer_blink_color_scheme: i32,
     /// Phobos `[AudioVisual] MissingCameo=`, retained with the other Rules
     /// scalars for the pass.
-    #[cfg(feature = "phobos")]
     pub(super) rules_missing_cameo: String,
     /// Phobos `[General] ArtImageSwap=` (default false): whether a
     /// TechnoType's own ART `Image=` names its visual files.
     pub(super) rules_art_image_swap: bool,
-    /// Whether the effective Phobos switch lets the image swap act. The rules
-    /// stack sets it before any pass from the launch setting and the final
-    /// `[General] Phobos=` master switch; the key alone never overrides either.
-    /// Set the effective Phobos switch for the image swap before the first
-    /// pass. The stack computes it from the launch setting and the final
-    /// `[General] Phobos=` master switch; a later layer cannot undo an image
-    /// swap already applied to a type, so the answer has to be known up front.
+    /// Whether the effective Phobos switch allows a Phobos key read during
+    /// these passes to act. The rules stack sets it before any pass from the
+    /// launch setting and the final `[General] Phobos=` master switch; the
+    /// image swap also requires its own `ArtImageSwap=` key. A present
+    /// per-type key such as a projectile's `Gravity=` turns Phobos on, so
+    /// this gate is the answer a per-key speed read needs before the final
+    /// projection. Set before the first pass because a later layer cannot
+    /// undo an image swap already applied to a type.
     pub(super) phobos_art_image_swap: bool,
     pub(super) rules_mind_control_attack_line_frames: i32,
     pub(super) rules_drain_money_frame_delay: i32,
@@ -253,9 +252,7 @@ impl RulesPassProcessor {
             rules_ion_blast_anim: registry_state.rules_ion_blast_anim,
             rules_ion_beam_anim: registry_state.rules_ion_beam_anim,
             rules_ion_cannon_warhead: registry_state.rules_ion_cannon_warhead,
-            #[cfg(feature = "phobos")]
             rules_timer_blink_color_scheme: registry_state.rules_timer_blink_color_scheme,
-            #[cfg(feature = "phobos")]
             rules_missing_cameo: registry_state.rules_missing_cameo,
             rules_art_image_swap: false,
             phobos_art_image_swap,
@@ -292,7 +289,7 @@ impl RulesPassProcessor {
 
     /// One `RulesClass::Process @ 0x00668BF0` pass, its reader lookups
     /// recorded for the per-game Ares switch.
-    pub(super) fn apply_pass(
+    pub fn apply_pass(
         &mut self,
         pass: &IniFile,
         fixed_art: &IniFile,
@@ -391,12 +388,10 @@ impl RulesPassProcessor {
         // Phobos `AttachEffectTypeClass::LoadFromINI`'s `Read<true>` type
         // factories run before this pass's type bodies, so a WeaponType or
         // WarheadType only an AttachEffect key names is read in this pass.
-        #[cfg(feature = "phobos")]
         self.allocate_attach_effect_references(pass);
         // Phobos `RulesExt::LoadBeforeTypeData` runs
         // `InsigniaTypeClass::LoadFromINIList` before this pass's type bodies,
         // so a same-pass `InsigniaType=` resolves against it.
-        #[cfg(feature = "phobos")]
         self.allocate_insignia_types(pass);
         self.process_type_data(pass, fixed_art, fixed_eva, primary_rules, fixed_sounds);
         // RulesExt LoadAfterTypeData: installed679CAF ->1002C9B0 ->1002AAF0
@@ -532,13 +527,9 @@ impl RulesPassProcessor {
         // keeps their order.
         self.missile_spawn.apply_pass(pass);
         self.allocate_radiation_references(pass);
-        #[cfg(feature = "phobos")]
         self.allocate_radiation_types(pass);
-        #[cfg(feature = "phobos")]
         self.allocate_shield_types(pass);
-        #[cfg(feature = "phobos")]
         self.allocate_digital_display_types(pass);
-        #[cfg(feature = "phobos")]
         self.allocate_attach_effect_types(pass);
         // Elevation and Wall contain no Type factories.
         self.allocate_audio_visual_references(pass, fixed_sounds);
@@ -567,7 +558,7 @@ impl RulesPassProcessor {
         }
     }
 
-    pub(super) fn family_mut(&mut self, family: RulesTypeFamily) -> &mut Vec<ProcessedType> {
+    pub fn family_mut(&mut self, family: RulesTypeFamily) -> &mut Vec<ProcessedType> {
         self.families.entry(family).or_default()
     }
 
@@ -700,11 +691,7 @@ impl RulesPassProcessor {
         i32::try_from(index).expect("native Side index exceeds i32")
     }
 
-    pub(super) fn find_or_allocate(
-        &mut self,
-        family: RulesTypeFamily,
-        incoming: &str,
-    ) -> Option<usize> {
+    pub fn find_or_allocate(&mut self, family: RulesTypeFamily, incoming: &str) -> Option<usize> {
         // Caller-specific ReadString buffers trim the whole scalar before this
         // boundary. List tokens deliberately arrive untrimmed. The factory
         // must therefore inspect the exact incoming string, not trim again.
@@ -1196,9 +1183,10 @@ impl RulesPassProcessor {
         }
         // Phobos RulesData_LoadBeforeTypeData (0x679A15), before this pass's
         // type bodies.
-        #[cfg(feature = "phobos")]
         if let Some(section) = pass.section("AudioVisual") {
-            let _phobos = crate::rules::ares_switch::not_ares_reads();
+            // `MissingCameo` is a Phobos key: reading it is what turns the
+            // extension on for a mod that sets only this key.
+            let _phobos = crate::rules::ares_switch::phobos_reads();
             // `PhobosFixedString<32>`: an empty read keeps the earlier pass's
             // name, and `none` or `<none>` clears it.
             if let Some(name) = section.read_name("MissingCameo", 0x20) {
@@ -1211,12 +1199,15 @@ impl RulesPassProcessor {
             }
             // `ValueableIdx<ColorScheme>` resolves the name against the
             // [Colors] this pass has read (0x668BFE precedes 0x668EF0), so a
-            // later pass naming no entry keeps the index.
-            self.rules_timer_blink_color_scheme = section.read_ares_color_scheme_index(
-                "TimerBlinkColorScheme",
-                self.rules_timer_blink_color_scheme,
-                |name| self.loading_color_index(name),
-            );
+            // later pass naming no entry keeps the index. The timer key is a
+            // Phobos input too, so its presence selects the runtime switch.
+            self.rules_timer_blink_color_scheme = crate::rules::phobos_switch::phobos_read(|| {
+                section.read_ares_color_scheme_index(
+                    "TimerBlinkColorScheme",
+                    self.rules_timer_blink_color_scheme,
+                    |name| self.loading_color_index(name),
+                )
+            });
         }
         self.process_house_family(pass, primary_rules);
         self.process_super_weapon_family(pass, _fixed_eva, fixed_sounds);
@@ -1226,7 +1217,16 @@ impl RulesPassProcessor {
         self.process_techno_family(RulesTypeFamily::Vehicle, pass, fixed_art, fixed_sounds);
         self.process_techno_family(RulesTypeFamily::Infantry, pass, fixed_art, fixed_sounds);
         self.process_weapon_family(pass);
+        let weapon_after_sweep = self.family_len(RulesTypeFamily::Weapon);
+        let projectile_after_sweep = self.family_len(RulesTypeFamily::Projectile);
         self.process_bullet_family(pass, fixed_art, fixed_sounds);
+        self.process_late_weapon_bullet_references(
+            pass,
+            fixed_art,
+            fixed_sounds,
+            weapon_after_sweep,
+            projectile_after_sweep,
+        );
         self.process_warhead_family(pass);
         // 679B8C follows all three readers, even for absent Type sections.
         // AudioVisual6691E0 runs later in Process, so this uses prior Gravity.
@@ -1371,9 +1371,7 @@ impl RulesPassProcessor {
                     rules_ion_blast_anim: self.rules_ion_blast_anim,
                     rules_ion_beam_anim: self.rules_ion_beam_anim,
                     rules_ion_cannon_warhead: self.rules_ion_cannon_warhead,
-                    #[cfg(feature = "phobos")]
                     rules_timer_blink_color_scheme: self.rules_timer_blink_color_scheme,
-                    #[cfg(feature = "phobos")]
                     rules_missing_cameo: self.rules_missing_cameo,
                     rules_mind_control_attack_line_frames: self
                         .rules_mind_control_attack_line_frames,

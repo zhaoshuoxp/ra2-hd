@@ -30,10 +30,10 @@ use crate::app::AppState;
 use crate::app::match_runtime::state::MatchState;
 
 /// The longest a result waits for its movie and lines.
-pub(crate) const MAX_RESULT_WAIT_MS: u64 = 90_000;
+pub const MAX_RESULT_WAIT_MS: u64 = 90_000;
 
 /// The longest the world waits for a pausing clip to start.
-pub(crate) const MAX_CLIP_START_MS: u64 = 10_000;
+pub const MAX_CLIP_START_MS: u64 = 10_000;
 
 /// One published result's wait, by the simulation tick it was published on
 /// (the world runs no further tick while it waits).
@@ -106,7 +106,7 @@ fn step(hold: &mut Option<Hold>, tick: u64, wall_ms: u64, outstanding: bool) -> 
 
 /// Whether the outcome router must leave the local House's published
 /// campaign result alone this pass.
-pub(crate) fn holds(state: &mut AppState, wall_ms: u64) -> bool {
+pub fn holds(state: &mut AppState, wall_ms: u64) -> bool {
     let Some(tick) = state
         .match_state
         .sim_runtime
@@ -164,15 +164,15 @@ fn clip_wait(since: &mut Option<u64>, waiting: bool, wall_ms: u64) -> bool {
 
 /// Whether the world takes no frame this pass: a pausing radar movie heads
 /// a campaign mission's queue and has not started yet.
-pub(crate) fn world_waits_for_clip(match_state: &MatchState, wall_ms: u64) -> bool {
+pub fn world_waits_for_clip(match_state: &MatchState, wall_ms: u64) -> bool {
     let campaign = match_state
         .sim_runtime
         .runtime()
         .is_some_and(|runtime| runtime.simulation.session().uses_campaign_world());
     let presentation = &match_state.match_presentation;
     let waiting = campaign
-        && presentation.radar_anim.is_some()
-        && presentation.radar_movies.ra2hd_pausing_head_waits();
+        && presentation.radar().radar_anim().is_some()
+        && presentation.radar().radar_movies().ra2hd_pausing_head_waits();
     let mut waits = waits();
     let was_waiting = waits.clip_since_ms.is_some();
     let holds = clip_wait(&mut waits.clip_since_ms, waiting, wall_ms);
@@ -187,7 +187,7 @@ pub(crate) fn world_waits_for_clip(match_state: &MatchState, wall_ms: u64) -> bo
     holds
 }
 
-#[cfg(test)]
+#[cfg(all(test, tests_app))]
 mod tests {
     use super::*;
 

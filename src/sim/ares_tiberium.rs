@@ -77,9 +77,11 @@ use crate::util::native_x87::MaskedX87Chop53 as X87;
 
 /// The bales of a techno's Storage (`TechnoClass+0x33C`): a harvester's
 /// hold or a slave's load.
-fn stored_bales(entity: &GameEntity) -> impl Iterator<Item = &CargoBale> {
-    entity
-        .miner()
+fn stored_bales<'a>(
+    entity: &'a GameEntity,
+    miner: Option<&'a crate::sim::miner::Miner>,
+) -> impl Iterator<Item = &'a CargoBale> {
+    miner
         .map_or(&[][..], |miner| miner.cargo())
         .iter()
         .chain(entity.seldom.slave.cargo())
@@ -161,8 +163,8 @@ fn at_tiberium_height(
     id: u64,
     rules: &RuleSet,
 ) -> bool {
-    entities.get(id).is_some_and(|entity| {
-        crate::sim::movement::air_movement::current_fly_height(entity, terrain)
+    entities.get_with_status(id).is_some_and(|(entity, status)| {
+        crate::sim::movement::air_movement::current_fly_height(entity, status.on_bridge(), terrain)
             <= rules.general.hover_height
     })
 }
@@ -195,7 +197,7 @@ impl Simulation {
         {
             return false;
         }
-        let Some(entity) = self.substrate.entities.get(id) else {
+        let Some((entity, core)) = self.substrate.entities.get_with_core(id) else {
             return false;
         };
         let Some(object) = self.object_type(entity.type_ref(), rules) else {
@@ -211,7 +213,7 @@ impl Simulation {
                 object,
                 Ability::TiberiumProof,
             )
-            || entity.health.current() <= 0
+            || !core.is_alive()
         {
             return false;
         }
@@ -241,6 +243,7 @@ impl Simulation {
             .tiberium_transmogrify(rules.general.tiberium_transmogrify);
         let coord = crate::sim::movement::ground_pose::object_get_coords(
             entity,
+            core.status().on_bridge(),
             self.map.resolved_terrain.as_ref(),
         );
         let warhead_ref = self.interner.intern(&warhead.id);
@@ -257,11 +260,7 @@ impl Simulation {
             },
         );
         self.commit_direct_damage_receiver(rules, registry, receiver, effects);
-        let killed = self
-            .substrate
-            .entities
-            .get(id)
-            .is_none_or(|entity| !entity.lifecycle.object_alive());
+        let killed = !self.substrate.entities.is_object_alive(id);
         // 3.0 skips the visceroid when SmallVisceroid is null.
         if killed && let Some(visceroid) = rules.general.small_visceroid.as_deref() {
             self.ares_spawn_visceroid(
@@ -368,10 +367,10 @@ pub(crate) fn ares_foot_tiberium_heal(
     {
         return;
     }
-    let Some(entity) = entities.get(id) else {
+    let Some((entity, core)) = entities.get_with_core(id) else {
         return;
     };
-    if !entity.lifecycle.object_alive() {
+    if !core.status().is_object_alive() {
         return;
     }
     let Some(object) = interner.object_type(entity.type_ref(), rules) else {
@@ -380,7 +379,7 @@ pub(crate) fn ares_foot_tiberium_heal(
     if !Simulation::tiberium_heals(entity, object) {
         return;
     }
-    let (health, strength) = (entity.health.current(), object.strength);
+    let (health, strength) = (core.health().current(), object.strength);
     if health <= 0 || health >= strength {
         return;
     }
@@ -404,10 +403,10 @@ pub(crate) fn ares_foot_tiberium_heal(
     if interval == 0 || frame.wrapping_rem(interval) != 0 {
         return;
     }
-    if let Some(entity) = entities.get_mut(id) {
-        entity.health.heal(step);
-        if entity.health.current() > strength {
-            entity.health.set(strength);
+    if let Some(health) = entities.health_mut(id) {
+        health.heal(step);
+        if health.current() > strength {
+            health.set(strength);
         }
     }
 }
@@ -415,7 +414,10 @@ pub(crate) fn ares_foot_tiberium_heal(
 impl Simulation {
     /// `TiberiumHeal=` or the TIBERIUM_HEAL ability by rank
     /// (`TechnoTypeClass::HasAbility @ 100453B0`).
-    fn tiberium_heals(entity: &crate::sim::game_entity::GameEntity, object: &ObjectType) -> bool {
+    pub(crate) fn tiberium_heals(
+        entity: &crate::sim::game_entity::GameEntity,
+        object: &ObjectType,
+    ) -> bool {
         object.tiberium_heal
             || crate::sim::combat::veterancy::has_weapon_ability(
                 entity.veterancy.rank_kind(),
@@ -432,8 +434,9 @@ fn coords_cell(
     terrain: Option<&ResolvedTerrainGrid>,
     id: u64,
 ) -> Option<(i32, i32)> {
-    let entity = entities.get(id)?;
-    let coord = crate::sim::movement::ground_pose::object_get_coords(entity, terrain);
+    let (entity, status) = entities.get_with_status(id)?;
+    let coord =
+        crate::sim::movement::ground_pose::object_get_coords(entity, status.on_bridge(), terrain);
     Some((coord.x / 256, coord.y / 256))
 }
 
@@ -479,7 +482,7 @@ pub(crate) fn ares_spill_tiberium(
     if !object.techno_combat().tiberium().tiberium_spill() {
         return;
     }
-    let stored = stored_bales(entity).count() as i32;
+    let stored = stored_bales(entity, substrate.miners.get(id)).count() as i32;
     if entity.category() == EntityCategory::Structure || stored <= 0 || session.harvester_immune() {
         return;
     }
@@ -865,6 +868,7 @@ pub(crate) struct TiberiumExplosive<'r> {
 #[must_use = "apply_area_damage the warhead's blast, then ares_tiberium_explosive_anim"]
 pub(crate) fn ares_unit_tiberium_explosive<'r>(
     entities: &EntityStore,
+    miners: &crate::sim::miner::MinerStore,
     interner: &mut StringInterner,
     session: &ScenarioSession,
     map: &WorldMap,
@@ -874,9 +878,9 @@ pub(crate) fn ares_unit_tiberium_explosive<'r>(
     if !rules.combat_damage.tiberium_explosive || session.harvester_immune() {
         return None;
     }
-    let entity = entities.get(id)?;
+    let (entity, status) = entities.get_with_status(id)?;
     let mut amounts = vec![0i32; rules.tiberium_types.len()];
-    for bale in stored_bales(entity) {
+    for bale in stored_bales(entity, miners.get(id)) {
         if let Some(amount) = amounts.get_mut(usize::from(bale.tiberium_type.0)) {
             *amount += 1;
         }
@@ -895,8 +899,11 @@ pub(crate) fn ares_unit_tiberium_explosive<'r>(
     if damage <= 0 {
         return None;
     }
-    let coord =
-        crate::sim::movement::ground_pose::object_get_coords(entity, map.resolved_terrain.as_ref());
+    let coord = crate::sim::movement::ground_pose::object_get_coords(
+        entity,
+        status.on_bridge(),
+        map.resolved_terrain.as_ref(),
+    );
     let warhead = rules
         .ares_tiberium_globals()
         .explosive_warhead()

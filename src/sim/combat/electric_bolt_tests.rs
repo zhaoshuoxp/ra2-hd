@@ -68,10 +68,10 @@ fn ordinary_spark() -> &'static Value {
 }
 
 fn restore_rng(sim: &mut Simulation, expected: &Value) {
-    *sim.main_rng = SimRng::from_native_state_hex_for_test(expected["main"].as_str().unwrap());
-    *sim.scenario_rng =
+    sim.main_rng = SimRng::from_native_state_hex_for_test(expected["main"].as_str().unwrap());
+    sim.scenario_rng =
         SimRng::from_native_state_hex_for_test(expected["scenario"].as_str().unwrap());
-    *sim.mapgen_rng = SimRng::from_native_state_hex_for_test(expected["mapgen"].as_str().unwrap());
+    sim.mapgen_rng = SimRng::from_native_state_hex_for_test(expected["mapgen"].as_str().unwrap());
 }
 
 fn assert_rng(sim: &Simulation, expected: &Value, name: &str) {
@@ -220,7 +220,7 @@ fn direct_bolt_uses_explicit_weapon_source_and_existing_rng_constructor() {
         .unwrap()["native_id_before"]
         .as_u64()
         .unwrap() as u32;
-    *sim.native_unique_ids = Some(NativeUniqueIdCursor::test_at_current_value(initial_id));
+    sim.native_unique_ids = Some(NativeUniqueIdCursor::test_at_current_value(initial_id));
     let expected = &row["bolts"][0];
     let from = coord(&expected["source"]);
     electric_bolt::create(
@@ -303,8 +303,8 @@ fn fatal_coil_bolt_releases_navigation_before_the_next_logic_reader() {
     // not present among this small fixture's initial buildings.
     intern_rule_type_ids(&mut sim.interner, rules);
     sim.resolve_type_handles(rules);
-    let victim = sim.substrate.entities.get_mut(target).unwrap();
-    victim.health.set_for_test(1);
+    let (victim, victim_health) = sim.substrate.entities.get_mut_with_health(target).unwrap();
+    victim_health.set_for_test(1);
     let anchor = (victim.position.rx(), victim.position.ry());
     assert!(sim.rebuild_dynamic_navigation(rules));
     let blocked_before = path_grid_snapshot(&sim.map.path_grid).unwrap();
@@ -331,9 +331,9 @@ fn fatal_coil_bolt_releases_navigation_before_the_next_logic_reader() {
     );
     let bullet = *sim.projectiles.iter().next().unwrap().0;
     assert!(sim.object_ai_visit_one(bullet, Some(rules), &mut Default::default()));
-    let victim = sim.substrate.entities.get(target).unwrap();
+    let (victim, victim_status) = sim.substrate.entities.get_with_status(target).unwrap();
     assert!(
-        !victim.lifecycle.cell_marked(),
+        !victim_status.cell_marked(),
         "fatal receiver already unmarked"
     );
     assert!(
@@ -397,7 +397,11 @@ fn delayed_building_fire_skips_spark_after_bullet_compaction_until_the_next_pass
     let (mut sim, source, target) = scene(rules, &row["input"]);
     restore_rng(&mut sim, &row["rng_before"]);
     let now = sim.session.binary_frame() as i32;
-    let entity = sim.substrate.entities.get_mut(source).unwrap();
+    let (entity, mut hot) = sim
+        .substrate
+        .entities
+        .hot_slot_mut_for_test(source)
+        .unwrap();
     entity
         .building
         .pending_building_fire
@@ -405,12 +409,9 @@ fn delayed_building_fire_skips_spark_after_bullet_compaction_until_the_next_pass
             1,
             DelayedFire::Weapon(WeaponSlot::Primary),
         )));
-    entity
-        .seldom
-        .rearm_timer
-        .set_for_test(CdTimer::started(100, 0));
+    hot.rearm_timer_mut().set_for_test(CdTimer::started(100, 0));
     entity.mission_leaf.set_building_ready_latch(1);
-    entity.mission.apply_test_fixture(MissionTestFixture {
+    hot.mission_mut().apply_test_fixture(MissionTestFixture {
         current: MissionId::from_known(MissionType::Attack),
         suspended: MissionId::NONE,
         queued: MissionId::NONE,
@@ -479,6 +480,7 @@ fn delayed_building_fire_skips_spark_after_bullet_compaction_until_the_next_pass
                     Some(json!({"position": [coord.x, coord.y, coord.z], "size": base_size}))
                 }
                 super::CombatLightRequest::Impact { .. } => None,
+                super::CombatLightRequest::ShieldHitFlash { .. } => None,
             })
             .collect::<Vec<_>>()
     };
@@ -514,7 +516,7 @@ fn delayed_building_fire_skips_spark_after_bullet_compaction_until_the_next_pass
                 .unwrap()
     );
     assert!(
-        sim.substrate.entities.get(target).unwrap().health.current()
+        sim.substrate.entities.health(target).unwrap().current()
             < rules.object("GAPOWR").unwrap().strength
     );
     assert!(
@@ -638,15 +640,19 @@ fn natural_charge_expiry_preserves_native_bullet_and_spark_visit_order() {
         sim.spawn_object("GAPOWR", "Russians", 32, 40, 0, rules)
             .unwrap();
         let damaged = case["input"]["damaged_charge"] == true;
-        let source_entity = sim.substrate.entities.get_mut(source).unwrap();
+        let (source_entity, mut source_hot) = sim
+            .substrate
+            .entities
+            .hot_slot_mut_for_test(source)
+            .unwrap();
         if damaged {
             // Supplied damaged receiver; the shared slot owner selects its ART.
-            source_entity
-                .health
+            source_hot
+                .health_mut()
                 .set_for_test(rules.object("TESLA").unwrap().strength / 4);
         }
-        source_entity
-            .mission
+        source_hot
+            .mission_mut()
             .apply_test_fixture(MissionTestFixture {
                 current: MissionId::from_known(MissionType::Sleep),
                 suspended: MissionId::NONE,
@@ -757,7 +763,12 @@ fn natural_charge_expiry_preserves_native_bullet_and_spark_visit_order() {
             int(&case["input"]["frame"]) as u32,
             "{name}"
         );
-        let entity = sim.substrate.entities.get_mut(source).unwrap();
+        let frame = sim.session.binary_frame() as i32;
+        let (entity, rearm_timer) = sim
+            .substrate
+            .entities
+            .get_mut_with_rearm_timer(source)
+            .unwrap();
         entity
             .building
             .pending_building_fire
@@ -765,11 +776,8 @@ fn natural_charge_expiry_preserves_native_bullet_and_spark_visit_order() {
                 1,
                 DelayedFire::Weapon(WeaponSlot::Primary),
             )));
-        entity
-            .seldom
-            .rearm_timer
-            .set_for_test(CdTimer::started(sim.session.binary_frame() as i32, 0));
-        let health_before = sim.substrate.entities.get(target).unwrap().health.current();
+        rearm_timer.set_for_test(CdTimer::started(frame, 0));
+        let health_before = sim.substrate.entities.health(target).unwrap().current();
         let mut previous_light_count = 0;
         for (visit_index, key) in ["first_logic_visit", "second_logic_visit"]
             .into_iter()
@@ -802,7 +810,7 @@ fn natural_charge_expiry_preserves_native_bullet_and_spark_visit_order() {
                 "{name} {key} Bullet visit"
             );
             assert_eq!(
-                sim.substrate.entities.get(target).unwrap().health.current() == health_before,
+                sim.substrate.entities.health(target).unwrap().current() == health_before,
                 bullet_alive,
                 "{name} {key} damage follows the actual Bullet visit"
             );
@@ -815,6 +823,7 @@ fn natural_charge_expiry_preserves_native_bullet_and_spark_visit_order() {
                         "position": [coord.x, coord.y, coord.z], "size": base_size,
                     })),
                     super::CombatLightRequest::Impact { .. } => None,
+                super::CombatLightRequest::ShieldHitFlash { .. } => None,
                 })
                 .collect();
             let native_lights: Vec<_> = expected["lights"].as_array().unwrap()
@@ -976,7 +985,7 @@ fn a_presentation_spark_changes_no_state_hash_and_takes_no_scenario_draw() {
         let mut sim = crate::sim::arena_fixture::rival_arena(&rules, 0x5EED);
         // A spark's collision reads the overlay grid every map has
         // (`SparkCollisionWorld`); without one it retires on its first visit.
-        *sim.map.overlay_grid = Some(crate::sim::overlay_grid::OverlayGrid::new(32, 32));
+        sim.map.overlay_grid = Some(crate::sim::overlay_grid::OverlayGrid::new(32, 32));
         present_effect_anims(&mut sim.effect_anims);
         sim.spawn_object("MTNK", "Americans", 13, 10, 0, &rules)
             .unwrap();

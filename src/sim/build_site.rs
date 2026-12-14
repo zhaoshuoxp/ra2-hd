@@ -29,7 +29,6 @@ use crate::rules::ruleset::RuleSet;
 use crate::sim::building_upgrades::can_install_building_upgrade;
 use crate::sim::cell_kernel::nearest_cell_object;
 use crate::sim::cell_rect::PlayfieldBounds;
-#[cfg(feature = "debug-tools")]
 use crate::sim::cheats::debug_flags_for;
 use crate::sim::entity_store::EntityStore;
 use crate::sim::house_diplomacy::HouseAlliances;
@@ -95,7 +94,17 @@ pub struct LiftedUnit {
 }
 
 impl LiftedUnit {
-    pub fn read(
+    /// [`Self::read`] for unit `id` in `sim`.
+    pub fn of(sim: &crate::sim::world::Simulation, id: u64) -> Self {
+        Self::read(
+            &sim.substrate,
+            sim.map.path_grid.as_deref(),
+            sim.map.resolved_terrain.as_ref(),
+            id,
+        )
+    }
+
+    pub(crate) fn read(
         substrate: &ObjectSubstrate,
         path_grid: Option<&PathGrid>,
         terrain: Option<&ResolvedTerrainGrid>,
@@ -149,6 +158,39 @@ impl Simulation {
             None,
         )
     }
+
+    /// [`can_place_building_at`] for a test outside the simulation with an
+    /// explicit owning house and no overlay registry.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn can_place_building_at_for_house_for_test(
+        &self,
+        rules: &RuleSet,
+        ty: &ObjectType,
+        origin: (i16, i16),
+        house: Option<InternedId>,
+    ) -> bool {
+        can_place_building_at(
+            self.playfield_bounds(),
+            self.object_placement_scope_depth(),
+            &self.substrate.occupancy,
+            &self.substrate.raw_cell_occupation,
+            &self.substrate.entities,
+            &self.interner,
+            &self.terrain_objects,
+            &self.session,
+            &self.debug_tools,
+            &self.houses,
+            self.map.resolved_terrain.as_ref(),
+            self.map.overlay_grid.as_ref(),
+            rules,
+            None,
+            ty,
+            origin,
+            house,
+            None,
+            None,
+        )
+    }
 }
 
 /// `BuildingTypeClass::CanPlaceAt @ 0x00464AC0`: a `PlaceAnywhere=` type
@@ -163,7 +205,7 @@ impl Simulation {
 /// its isolated query through this same walk and every nested Cell decision.
 /// `lifted` reads the map as it stands while that Unit is lifted for the
 /// test ([`LiftedUnit`]).
-pub(crate) fn can_place_building_at(
+pub fn can_place_building_at(
     playfield_bounds: Option<PlayfieldBounds>,
     object_placement_scope_depth: u32,
     occupancy: &OccupancyGrid,
@@ -262,12 +304,6 @@ pub(crate) fn is_clear_to_build(
     native_cells: Option<&NativeCellQuery<'_>>,
     lifted: Option<&LiftedUnit>,
 ) -> bool {
-    #[cfg(not(feature = "debug-tools"))]
-    let _ = session;
-    #[cfg(not(feature = "debug-tools"))]
-    let _ = houses;
-    #[cfg(not(feature = "debug-tools"))]
-    let _ = debug_tools;
     // Original47C632 returns true while the shared A8E7AC bracket is raised.
     // Building440580 still enters449440; the bypass belongs to this cell
     // decision, not to a caller-specific skipping of Building's admission.
@@ -299,8 +335,7 @@ pub(crate) fn is_clear_to_build(
     if !crate::sim::cell_rect::retained_cell_is_in_playfield(cell, playfield_bounds, cells) {
         return false;
     }
-    // Deliberate developer override; object occupancy and bounds above still apply.
-    #[cfg(feature = "debug-tools")]
+    // Deliberate offline trainer override; object occupancy and bounds above still apply.
     if ty.is_some()
         && house.is_some_and(|house| {
             debug_flags_for(session, debug_tools, houses, house).build_anywhere

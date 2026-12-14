@@ -42,7 +42,7 @@ use crate::sim::occupancy::RawCellOccupationGrid;
 use crate::sim::overlay_grid::OverlayGrid;
 use crate::sim::rng::SimRng;
 use crate::sim::scenario_session::ScenarioSession;
-use crate::sim::team_script_vm::TeamScriptVm;
+use crate::sim::teams::TeamRoster;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::vision::FogState;
 use crate::sim::voxel_anim::VoxelAnimStore;
@@ -82,6 +82,7 @@ pub(crate) fn unit_update_visceroid(
     occupancy: &OccupancyGrid,
     raw_occupation: &RawCellOccupationGrid,
     entities: &mut EntityStore,
+    slave_managers: &crate::sim::slave_manager::SlaveManagerStore,
     call_follow_ups: &mut CallFollowUps,
     voxel_anims: &VoxelAnimStore,
     interner: &StringInterner,
@@ -92,7 +93,7 @@ pub(crate) fn unit_update_visceroid(
     rng: &mut SimRng,
     fog: &FogState,
     alliances: &HouseAlliances,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     map: &WorldMap,
     ares_firestorm: &FirestormHouses,
@@ -112,13 +113,11 @@ pub(crate) fn unit_update_visceroid(
     }
     let small = object.small_visceroid;
     let now = session.binary_frame() as i32;
-    let value = entity.native_stage().value();
+    let value = entities.stage(id).map_or(0, |stage| stage.value());
     if value >= 90 {
         if value % 5 == 4 {
             let value = rng.next_range_i32_inclusive(0, 2) * 30;
-            if let Some(entity) = entities.get_mut(id) {
-                entity.restart_native_stage(value, now, 1);
-            }
+            entities.restart_native_stage(id, value, now, 1);
         }
         return;
     }
@@ -127,10 +126,10 @@ pub(crate) fn unit_update_visceroid(
     } else {
         value
     };
-    let Some(entity) = entities.get_mut(id) else {
+    let Some((entity, stage)) = entities.get_mut_with_stage(id) else {
         return;
     };
-    entity.restart_native_stage(value, now, 1);
+    stage.restart(value, now, 1);
     if crate::sim::movement::motion_query::is_moving(entity) != Some(false) {
         return;
     }
@@ -159,7 +158,7 @@ pub(crate) fn unit_update_visceroid(
                 continue;
             }
             if other_entity.navigation.nav_com().is_some()
-                || other_entity.attack_target.target().is_some()
+                || entities.attack_target_of(other).is_some()
             {
                 return;
             }
@@ -186,7 +185,7 @@ pub(crate) fn unit_update_visceroid(
     let Some(entity) = entities.get(id) else {
         return;
     };
-    if entity.navigation.nav_com().is_some() || entity.attack_target.target().is_some() {
+    if entity.navigation.nav_com().is_some() || entities.attack_target_of(id).is_some() {
         return;
     }
     let kept = entity.seldom.idle_wander.direction;
@@ -205,6 +204,7 @@ pub(crate) fn unit_update_visceroid(
         occupancy,
         raw_occupation,
         &*entities,
+        slave_managers,
         interner,
         terrain_objects,
         session,
@@ -272,13 +272,14 @@ fn wander_cell_admits(
     occupancy: &OccupancyGrid,
     raw_occupation: &RawCellOccupationGrid,
     entities: &EntityStore,
+    slave_managers: &crate::sim::slave_manager::SlaveManagerStore,
     interner: &StringInterner,
     terrain_objects: &TerrainObjectStore,
     session: &ScenarioSession,
     debug_tools: &DebugTools,
     fog: &FogState,
     alliances: &HouseAlliances,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     resolved_terrain: Option<&ResolvedTerrainGrid>,
     overlays: Option<&OverlayGrid>,
@@ -289,7 +290,8 @@ fn wander_cell_admits(
     direction: i32,
     rules: &RuleSet,
 ) -> bool {
-    let (Some(terrain), Some(entity)) = (resolved_terrain, entities.get(id)) else {
+    let (Some(terrain), Some((entity, status))) = (resolved_terrain, entities.get_with_status(id))
+    else {
         return false;
     };
     let cells = crate::map::resolved_terrain::NativeCellQuery::canonical(terrain);
@@ -300,7 +302,7 @@ fn wander_cell_admits(
         height: crate::sim::movement::ground_pose::query_object_cell_height(
             &cells,
             coord,
-            entity.on_bridge(),
+            status.on_bridge(),
         ),
         previous_cell: Some(cells.lookup(narrow(cell))),
     };
@@ -309,7 +311,7 @@ fn wander_cell_admits(
         object_placement_scope_depth,
         occupancy,
         raw_occupation,
-        entities,
+        entities, slave_managers,
         interner,
         terrain_objects,
         session,
@@ -377,18 +379,25 @@ pub(crate) fn ares_visceroid_merge(
     };
     let terrain = resolved_terrain;
     let cell = |id: u64| {
-        substrate.entities.get(id).map(|entity| {
-            let coord = crate::sim::movement::ground_pose::object_get_coords(entity, terrain);
-            (coord.x >> 8, coord.y >> 8)
-        })
+        substrate
+            .entities
+            .get_with_status(id)
+            .map(|(entity, status)| {
+                let coord = crate::sim::movement::ground_pose::object_get_coords(
+                    entity,
+                    status.on_bridge(),
+                    terrain,
+                );
+                (coord.x >> 8, coord.y >> 8)
+            })
     };
     if cell(id) != cell(other) {
         return false;
     }
     store_techno_type(&mut substrate.entities, &mut *interner, other, large, rules);
     // Health at the new type's Strength (`+0x6C`).
-    if let Some(entity) = substrate.entities.get_mut(other) {
-        entity.health.set(large.strength);
+    if let Some(health) = substrate.entities.health_mut(other) {
+        health.set(large.strength);
     }
     refresh_spatial_threat(
         &mut *substrate,

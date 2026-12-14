@@ -31,6 +31,7 @@ pub(super) fn controls(
             column(CATEGORY_BUTTONS[0], Link(Category::Enhancements));
             column(CATEGORY_BUTTONS[1], Link(Category::Experimental));
             column(CATEGORY_BUTTONS[2], Link(Category::Extensions));
+            column(CATEGORY_BUTTONS[3], Link(Category::General));
             if HAS_MODS {
                 let rail = panel.right_panel;
                 let rect =
@@ -39,10 +40,18 @@ pub(super) fn controls(
             }
             controls.push((Control::Button(Exit(Back)), back));
         }
-        Category::Enhancements | Category::Experimental | Category::Extensions => {
+        Category::Enhancements
+        | Category::Experimental
+        | Category::Extensions
+        | Category::General => {
             controls.push((Control::Button(Link(Category::LauncherMain)), back));
         }
         _ => return None,
+    }
+    if category == Category::General {
+        let end = page_rows(&mut controls, &category.settings(), FIRST_ROW, &px);
+        controls.extend(page_button(category, end, px));
+        return Some(controls);
     }
     let mut row = |control, rect| controls.push((control, px(rect)));
     if let (Category::LauncherMain, Some(columns)) = (category, wide) {
@@ -131,6 +140,11 @@ pub(super) fn controls(
                 check(&mut row, left, x, y);
                 check(&mut row, right_id, right, y);
             }
+            check(&mut row, Check::ScrollWheelQueue, x, 252 + 5 * 24);
+            // RA2 HD fork: not offered (`Setting::available`, topic 29).
+            if Setting::Checkbox(Check::AllowCheats).available() {
+                check(&mut row, Check::AllowCheats, right, 252 + 5 * 24);
+            }
         }
         Category::Experimental => {
             // Enhancements' heading place, with its rows 28 pixels under it.
@@ -177,6 +191,24 @@ pub(super) fn controls(
             // RA2 HD fork: the HD movies' switch, under the right column
             // (topic 35).
             check(&mut row, Check::Ra2hdMovies, right, top + 144);
+            // The experimental features, under their master switch.
+            heading(&mut row, "VERA:ExperimentalFeaturesHeading", 224);
+            check_with_width(&mut row, Check::ExperimentalMaster, x, 250, 420);
+            check_with_width(&mut row, Check::SidebarSixTabs, x, 276, 420);
+            #[cfg(target_os = "android")]
+            check_with_width(&mut row, Check::TouchHudCompactDrawers, x, 302, 420);
+            let below = if cfg!(target_os = "android") {
+                328
+            } else {
+                302
+            };
+            check_with_width(&mut row, Check::PerFactoryQueues, x, below, 420);
+            let next_y = below + 26;
+            check_with_width(&mut row, Check::LeftSupportPowerBar, x, next_y, 420);
+            combo(&mut row, Combo::LeftSupportPowerLayout, x, next_y + 28);
+            combo(&mut row, Combo::LeftSupportPowerScale, right, next_y + 28);
+            check_with_width(&mut row, Check::LeftSupportPowerNumbers, x, next_y + 90, 420);
+            check_with_width(&mut row, Check::BuildPerimeter, x, next_y + 118, 420);
         }
         Category::Extensions => {
             let upper = 50;
@@ -211,23 +243,44 @@ pub(super) fn controls(
                 Check::OriginalAi,
                 #[cfg(target_os = "android")]
                 Check::TouchControls,
+                #[cfg(target_os = "android")]
+                Check::TouchCameraStick,
+                #[cfg(target_os = "android")]
+                Check::PinchZoom,
             ];
+            let pitch = if cfg!(target_os = "android") { 20 } else { 24 };
             for (i, id) in vera_checks.into_iter().enumerate() {
                 check_with_width(
                     &mut row,
                     id,
                     right - 7,
-                    lower + 28 + i as i32 * 24,
+                    lower + 28 + i as i32 * pitch,
                     OPTIONS_COMBO_W,
                 );
             }
             // VERA's HD art switch (`render::hd_switch`).
-            combo(
-                &mut row,
-                Combo::HdLook,
-                right,
-                lower + 34 + vera_checks.len() as i32 * 24,
-            );
+            let hd_y = lower + 34 + vera_checks.len() as i32 * pitch;
+            combo(&mut row, Combo::HdLook, right, hd_y);
+            #[cfg(target_os = "android")]
+            {
+                // Leave the HD Art dropdown two full rows and keep the
+                // checkbox hit area clear of the reset button.
+                let reset_x = right + 50;
+                let reset_y = hd_y + 98;
+                check_with_width(
+                    &mut row,
+                    Check::ClassicTouch,
+                    x - 7,
+                    reset_y + 4,
+                    reset_x - x - 8,
+                );
+                row(
+                    Control::Button(LauncherButton::ResetPlacementOffset),
+                    RectPx::new(reset_x, reset_y, 130, 24),
+                );
+                slider(&mut row, Slider::PlacementOffsetX, x, reset_y + 31, 181);
+                slider(&mut row, Slider::PlacementOffsetY, right, reset_y + 31, 181);
+            }
         }
         _ => unreachable!(),
     }

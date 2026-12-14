@@ -2,7 +2,6 @@
 //! production search/landing/coordinate/Rate/RNG owners as the native fixture.
 use super::*;
 use crate::rules::ini_parser::IniFile;
-use crate::sim::team_script_vm::team_assign_mission_target;
 use crate::sim::world::aircraft_nav_cell_free;
 use crate::sim::world::{FrameEffects, aircraft_search_fixture};
 use serde_json::{Value, json};
@@ -134,9 +133,8 @@ impl PatrolHost for Recorder<'_> {
         self.sim
             .substrate
             .entities
-            .get_mut(OWNER)
+            .mission_mut_for_test(OWNER)
             .unwrap()
-            .mission
             .set_handler_state(99);
     }
     fn is_moving(&mut self) -> bool {
@@ -188,8 +186,8 @@ fn patrol_matches_original_states_calls_and_rng() {
         sim.substrate
             .mission_assign_exact(OWNER, MissionId::from_known(MissionType::Patrol), 0)
             .unwrap();
-        let entity = sim.substrate.entities.get_mut(OWNER).unwrap();
-        entity.mission.set_handler_state(state);
+        let (entity, mission) = sim.substrate.entities.get_mut_with_mission(OWNER).unwrap();
+        mission.set_handler_state(state);
         entity.navigation.set_nav_com_for_test(param(input));
         let mut host = Recorder {
             sim: &mut sim,
@@ -205,9 +203,8 @@ fn patrol_matches_original_states_calls_and_rng() {
             host.sim
                 .substrate
                 .entities
-                .get_mut(OWNER)
+                .mission_mut_for_test(OWNER)
                 .unwrap()
-                .mission
                 .set_handler_state(next);
         }
         assert_eq!(
@@ -215,9 +212,8 @@ fn patrol_matches_original_states_calls_and_rng() {
                 host.sim
                     .substrate
                     .entities
-                    .get(OWNER)
+                    .mission(OWNER)
                     .unwrap()
-                    .mission
                     .handler_state()
             ),
             row["state"],
@@ -273,9 +269,8 @@ fn scene() -> (Simulation, RuleSet, u64) {
         .unwrap();
     sim.substrate
         .entities
-        .get_mut(plane)
+        .mission_mut_for_test(plane)
         .unwrap()
-        .mission
         .set_handler_state(2);
     sim.assign_aircraft_destination(
         plane,
@@ -307,8 +302,8 @@ fn patrol_scan_preserves_the_aircraft_class_mask_and_clears_empty_scan_latch() {
         sim.substrate
             .mission_assign_exact(plane, MissionId::from_known(MissionType::Patrol), 0)
             .unwrap();
-        let entity = sim.substrate.entities.get_mut(plane).unwrap();
-        entity.mission.set_handler_state(2);
+        let (entity, mission) = sim.substrate.entities.get_mut_with_mission(plane).unwrap();
+        mission.set_handler_state(2);
         if narrow {
             entity
                 .seldom
@@ -317,9 +312,10 @@ fn patrol_scan_preserves_the_aircraft_class_mask_and_clears_empty_scan_latch() {
         }
         super::super::dispatch_mission(&mut sim, plane, &rules, &mut ObjectAiCtx::default());
         let entity = sim.substrate.entities.get(plane).unwrap();
-        assert_eq!(entity.mission.current().known(), Some(MissionType::Patrol));
-        assert_eq!(entity.mission.suspended(), MissionId::NONE);
-        assert_eq!(entity.attack_target.target(), None);
+        let mission = sim.substrate.entities.mission(plane).unwrap();
+        assert_eq!(mission.current().known(), Some(MissionType::Patrol));
+        assert_eq!(mission.suspended(), MissionId::NONE);
+        assert_eq!(sim.substrate.entities.attack_target_of(plane), None);
         assert_eq!(entity.navigation.nav_com(), destination);
         assert!(
             !entity.seldom.foot_retarget_after_stop.get(),
@@ -350,19 +346,23 @@ fn spent_patrol_overrides_enter_and_preserves_suspended_leg() {
         .set_current_for_test(0);
     super::super::dispatch_mission(&mut sim, plane, &rules, &mut ObjectAiCtx::default());
     let entity = sim.substrate.entities.get(plane).unwrap();
-    assert_eq!(entity.mission.current().known(), Some(MissionType::Enter));
+    let mission = sim.substrate.entities.mission(plane).unwrap();
+    assert_eq!(mission.current().known(), Some(MissionType::Enter));
     assert_eq!(
-        entity.mission.suspended().known(),
+        mission.suspended().known(),
         Some(MissionType::Patrol)
     );
     assert_eq!(
         entity.navigation.nav_com(),
         Some(NavTargetRef::object(dock))
     );
-    assert_eq!(entity.mission.handler_state(), 0);
+    assert_eq!(mission.handler_state(), 0);
     super::super::enter_idle_mode_for(&mut sim, plane, &rules, &mut FrameEffects::default());
     let entity = sim.substrate.entities.get(plane).unwrap();
-    assert_eq!(entity.mission.current().known(), Some(MissionType::Patrol));
+    assert_eq!(
+        sim.substrate.entities.mission(plane).unwrap().current().known(),
+        Some(MissionType::Patrol)
+    );
     assert_eq!(entity.navigation.nav_com(), destination);
 }
 
@@ -386,17 +386,23 @@ fn spent_patrol_flies_home_lands_reloads_and_guards() {
     let mut transitions = Vec::new();
     for _ in 0..4000 {
         sim.advance_tick(&[], Some(&rules), None, None, 33);
-        let entity = sim
+        let (entity, hot) = sim
             .substrate
             .entities
-            .get(plane)
+            .get_with_hot(plane)
             .expect("returning aircraft survives");
-        let transition = (entity.mission.current(), entity.mission.suspended());
+        let status = hot.status();
+        let mission = hot.mission();
+        let transition = (mission.current(), mission.suspended());
         if transitions.last() != Some(&transition) {
             transitions.push(transition);
         }
-        entered |= entity.mission.current().known() == Some(MissionType::Enter);
-        landed_linked |= crate::sim::movement::air_movement::current_fly_height(entity, None) == 0
+        entered |= mission.current().known() == Some(MissionType::Enter);
+        landed_linked |= crate::sim::movement::air_movement::current_fly_height(
+            entity,
+            status.on_bridge(),
+            None,
+        ) == 0
             && entity.seldom.radio_contacts.contains(dock)
             && sim
                 .substrate
@@ -408,7 +414,7 @@ fn spent_patrol_flies_home_lands_reloads_and_guards() {
                 .contains(plane);
         if landed_linked
             && entity.ammo().unwrap().current() == 1
-            && entity.mission.current().known() == Some(MissionType::Guard)
+            && mission.current().known() == Some(MissionType::Guard)
         {
             reloaded = true;
             break;
@@ -421,121 +427,15 @@ fn spent_patrol_flies_home_lands_reloads_and_guards() {
     // Native UnitReload release44C904 calls EnterIdle(0,1), consuming
     // suspended Patrol, then44C910 assigns Guard. The release owner keeps
     // that order; it does not resume the old patrol after refuelling.
-    let entity = sim.substrate.entities.get(plane).unwrap();
-    assert_eq!(entity.mission.suspended().known(), None, "{transitions:?}");
-}
-
-#[test]
-fn patrol_initialization_updates_the_team_through_its_target_owner() {
-    use crate::sim::team_script_vm::TeamTarget;
-    let (mut sim, rules, plane) = scene();
-    let wing = sim
-        .spawn_object("ORCA", "Americans", 11, 10, 0, &rules)
-        .unwrap();
-    let owner = sim.substrate.entities.get(plane).unwrap().owner();
-    let script = sim.interner.intern("PATROL-TEAM");
-    let team = sim
-        .team_script_vm
-        .create_team(owner, script, vec![plane, wing], 0);
-    let old = TeamTarget::Cell { x: 18, y: 10 };
-    team_assign_mission_target(
-        sim.playfield_bounds(),
-        &sim.substrate.occupancy,
-        &mut sim.substrate.entities,
-        &mut sim.substrate.call_follow_ups,
-        &sim.substrate.voxel_anims,
-        &sim.interner,
-        &sim.terrain_objects,
-        &sim.session,
-        &sim.house_alliances,
-        &mut sim.team_script_vm,
-        &sim.houses,
-        sim.map.resolved_terrain.as_ref(),
-        sim.map.overlay_grid.as_ref(),
-        team,
-        Some(old),
-        &rules,
-    );
-    sim.assign_aircraft_destination(
-        wing,
-        Some(NavTargetRef::cell(18, 10)),
-        &rules,
-        &mut FrameEffects::default(),
-    );
-    sim.assign_target_represented(
-        wing,
-        Some(old.target_kind()),
-        &rules,
-        &mut FrameEffects::default(),
-    )
-    .unwrap();
-    sim.substrate
-        .entities
-        .get_mut(plane)
-        .unwrap()
-        .mission
-        .set_handler_state(0);
-    super::super::dispatch_mission(&mut sim, plane, &rules, &mut ObjectAiCtx::default());
-    let wing = sim.substrate.entities.get(wing).unwrap();
-    assert_eq!(
-        wing.navigation.nav_com(),
-        None,
-        "changed team target releases the old leg"
-    );
-    assert_eq!(
-        wing.attack_target.target(),
-        None,
-        "changed team target releases the old aim"
-    );
-    let plane = sim.substrate.entities.get(plane).unwrap();
-    assert_eq!(plane.mission.handler_state(), 1);
-    assert_eq!(plane.navigation.nav_com(), Some(NavTargetRef::cell(20, 10)));
-}
-
-#[test]
-fn team_do_mission_25_reaches_patrol_dispatch_and_enters_idle() {
-    use crate::rules::team_ai_ini::TeamAiDefinitionSource;
-    use crate::sim::team_script_vm::{TeamScriptAction, TeamScriptDefinition};
-    let (mut sim, rules, plane) = scene();
-    sim.assign_aircraft_destination(plane, None, &rules, &mut FrameEffects::default());
-    sim.substrate
-        .mission_assign_exact(plane, MissionId::from_known(MissionType::Guard), 0)
-        .unwrap();
-    let owner = sim.substrate.entities.get(plane).unwrap().owner();
-    let script = sim.interner.intern("DO-PATROL");
-    sim.team_script_vm.register_script(TeamScriptDefinition {
-        id: script,
-        actions: vec![TeamScriptAction {
-            action_id: 11,
-            argument: 25,
-        }],
-        source: TeamAiDefinitionSource::FixedAimd,
-    });
-    sim.team_script_vm
-        .create_team(owner, script, vec![plane], 0);
-    sim.run_team_ai_pass(&rules, None, &mut FrameEffects::default());
-    // Queue may already commence through its synchronous readiness call.
-    sim.substrate.mission_commence_exact(plane, 0).unwrap();
     assert_eq!(
         sim.substrate
             .entities
-            .get(plane)
+            .mission(plane)
             .unwrap()
-            .mission
-            .current()
+            .suspended()
             .known(),
-        Some(MissionType::Patrol)
-    );
-    super::super::dispatch_mission(&mut sim, plane, &rules, &mut ObjectAiCtx::default());
-    assert_ne!(
-        sim.substrate
-            .entities
-            .get(plane)
-            .unwrap()
-            .mission
-            .current()
-            .known(),
-        Some(MissionType::Patrol)
+        None,
+        "{transitions:?}"
     );
 }
 
@@ -571,9 +471,8 @@ fn authored_retail_harrier_patrol_reaches_dispatch_without_a_destination() {
     assert_eq!(
         sim.substrate
             .entities
-            .get(plane)
+            .mission(plane)
             .unwrap()
-            .mission
             .current()
             .known(),
         Some(MissionType::Patrol)
@@ -588,10 +487,10 @@ fn authored_retail_harrier_patrol_reaches_dispatch_without_a_destination() {
         None
     );
     sim.object_ai_visit_one(plane, Some(&rules), &mut ObjectAiCtx::default());
-    let entity = sim.substrate.entities.get(plane).unwrap();
-    assert_ne!(entity.mission.current().known(), Some(MissionType::Patrol));
+    let mission = sim.substrate.entities.mission(plane).unwrap();
+    assert_ne!(mission.current().known(), Some(MissionType::Patrol));
     assert!(
-        entity.mission.dispatch_timer().delay() > 0,
+        mission.dispatch_timer().delay() > 0,
         "idle's current mission supplies the Rate epilogue"
     );
 }

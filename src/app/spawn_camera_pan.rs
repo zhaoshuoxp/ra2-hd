@@ -38,40 +38,43 @@ fn shot_frames() -> &'static [u32] {
 /// keeps the pan smooth when pictures outnumber ticks.
 /// `VERA20K_SPAWN_SHOT_FRAMES=a,b,..` also takes the retail screenshot once
 /// the match passes each listed frame.
-pub(crate) fn apply(state: &mut crate::app::AppState, frame: u32, drawn_frame: f32) {
+pub fn apply(state: &mut crate::app::AppState, frame: u32, drawn_frame: f32) {
     static NEXT_SHOT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let shots = shot_frames();
     let next = NEXT_SHOT.load(std::sync::atomic::Ordering::Relaxed);
     if next < shots.len() && frame >= shots[next] {
         NEXT_SHOT.store(next + 1, std::sync::atomic::Ordering::Relaxed);
-        state.match_state.input.retail_screenshot_requested = true;
+        state.match_state.input.request_retail_screenshot();
         log::info!("Spawn test switch: screenshot at frame {frame}");
     }
     let Some(((rx, ry), pans)) = requested() else {
         return;
     };
+    let screen = state.frontend.chrome.screen();
+    let (input, world) = state.match_state.camera_mut();
     crate::app::input::camera::center_camera_on_cell(
         &state.platform,
         &state.renderer,
-        &state.frontend.screen,
-        &mut state.match_state,
+        screen,
+        input,
+        world,
         &state.settings,
         rx,
         ry,
     );
     let t = if pans { drawn_frame.max(0.0) } else { 0.0 };
-    let input = &mut state.match_state.input;
     let point = (
-        input.camera_x + (t / 180.0).sin() * 850.0,
-        input.camera_y + (t / 360.0).sin() * 450.0,
+        input.camera_x() + (t / 180.0).sin() * 850.0,
+        input.camera_y() + (t / 360.0).sin() * 450.0,
     );
     crate::app::input::camera::set_camera_position(input, point);
-    let sw = state.renderer.render_width(&state.frontend.screen) as f32;
-    let sh = state.renderer.render_height(&state.frontend.screen) as f32;
+    let sw = state.renderer.render_width(screen) as f32;
+    let sh = state.renderer.render_height(screen) as f32;
     crate::app::input::camera::clamp_camera_to_playable_area(
         &state.platform,
         &state.renderer,
-        &mut state.match_state,
+        input,
+        world,
         &state.settings,
         sw,
         sh,

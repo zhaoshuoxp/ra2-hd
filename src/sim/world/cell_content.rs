@@ -95,7 +95,7 @@ pub(crate) fn remove_exploding_overlay(
 /// already looked up, as Mark (0x005FC570), DestroyOverlay (0x00480CB0),
 /// ore growth and the bridge writers leave them during play. OverlayGrid
 /// owns a real cell's; the shared dummy keeps its own index and data.
-pub(crate) fn cell_overlay(
+pub fn cell_overlay(
     resolved_terrain: Option<&ResolvedTerrainGrid>,
     overlays: Option<&OverlayGrid>,
     cell: NativeCellIdentity,
@@ -197,7 +197,7 @@ pub fn first_ground_cell_object(
     cell_objects(occupancy, terrain_objects, cell, MovementLayer::Ground).next()
 }
 
-pub(crate) fn cell_object_list_location(
+pub fn cell_object_list_location(
     playfield_bounds: Option<PlayfieldBounds>,
     playfield_size_height: Option<i32>,
     occupancy: &OccupancyGrid,
@@ -208,13 +208,13 @@ pub(crate) fn cell_object_list_location(
 ) -> Option<((u16, u16), MovementLayer)> {
     match object {
         CellObjectMember::Entity(id) => {
-            let entity = entities.get(id)?;
+            let (entity, status) = entities.get_with_status(id)?;
             let cell = (entity.position.rx(), entity.position.ry());
             // Object+30 links the list the object's Mark put it in, which
             // follows the object's own layer query, not its path layer:
             // a landed Jumpjet is listed on the ground.
             let layer = occupancy.listed_layer(cell.0, cell.1, id)?;
-            entity.lifecycle.cell_marked().then_some((cell, layer))
+            status.cell_marked().then_some((cell, layer))
         }
         CellObjectMember::Terrain(id) => {
             let terrain = terrain_objects.objects().get(&id)?;
@@ -236,8 +236,8 @@ impl Simulation {
     /// Read Object+30 at the caller's before/after-hit continuation. Movement
     /// replaces the link; a found removal clears it. Never retain a snapshot
     /// of all targets across a synchronous receiver.
-    #[cfg(test)]
-    pub(crate) fn next_cell_object(&self, object: CellObjectMember) -> Option<CellObjectMember> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn next_cell_object(&self, object: CellObjectMember) -> Option<CellObjectMember> {
         next_cell_object(
             self.playfield_bounds(),
             self.playfield_size_height(),
@@ -253,7 +253,7 @@ impl Simulation {
 /// Read Object+30 at the caller's before/after-hit continuation. Movement
 /// replaces the link; a found removal clears it. Never retain a snapshot
 /// of all targets across a synchronous receiver.
-pub(crate) fn next_cell_object(
+pub fn next_cell_object(
     playfield_bounds: Option<PlayfieldBounds>,
     playfield_size_height: Option<i32>,
     occupancy: &OccupancyGrid,

@@ -6,11 +6,13 @@
 #
 #   RA2HD-Play\RA2HD.exe       the VERA20K build (windows\vera20k.exe)
 #   RA2HD-Play\Mods\RA2HD      a junction to common\mods\RA2HD (no copy)
-#   RA2HD-Play\config.toml     game folder, the HD mod, settings beside it
-#   RA2HD-Play\VERA.INI        the first settings (as the macOS app's)
+#   RA2HD-Play\VERA.INI        game folder and the HD mod ([Paths]) and the
+#                              first settings (as the macOS app's)
 #   RA2HD-Play\RA2HD-Movies    a junction to RA2HD-Movies (the HD movies), if any
 #
-# config.toml and VERA.INI are written only when missing, so running this
+# Since VERA20K v0.5.0 VERA.INI holds the startup paths too; there is no
+# config.toml (a folder from RA2 HD 1.0.0 still has one, which the game
+# imports into VERA.INI once). VERA.INI is written only when missing, so running this
 # again after a new build replaces RA2HD.exe and keeps everything else.
 # Builds windows\vera20k.exe first when it is missing (build.ps1).
 #
@@ -184,41 +186,79 @@ if (-not $have) {
     Write-Host 'Red Alert 2 mode archive: expand90.mix'
 }
 
-# config.toml: the game folder, settings beside the program, the HD mod.
-$config = Join-Path $Out 'config.toml'
-if ($GameDir -or -not (Test-Path $config)) {
+# VERA.INI: the game folder and the HD mod ([Paths]), then the macOS app's
+# first settings (src/util/ra2hd_app.rs, FIRST_SETTINGS): HD art at 2x, the
+# Widescreen Menus, the HD radar, VSync, an autosave every ten minutes, the
+# original game's AI. Ares=Off as the benchmark runs: the package's game
+# folder carries Ares.dll. Written as UTF-8 without a BOM, so a game folder
+# with Chinese in its path is kept.
+$settings = Join-Path $Out 'VERA.INI'
+$legacy = Join-Path $Out 'config.toml'
+$utf8 = New-Object System.Text.UTF8Encoding($false)
+# The folder's VERA.INI with [Paths] GameDir set to $folder: the first
+# GameDir line of [Paths] replaced, else one added under the section, else
+# the section added on top. Every other line stays as written.
+function Set-GameDir([string[]]$lines, [string]$folder) {
+    $result = New-Object System.Collections.Generic.List[string]
+    $inPaths = $false
+    $hasPaths = $false
+    $done = $false
+    foreach ($line in $lines) {
+        if ($line -match '^\s*\[(.+)\]\s*$') {
+            $inPaths = ($Matches[1].Trim() -ieq 'Paths')
+            $result.Add($line)
+            if ($inPaths -and -not $hasPaths) { $hasPaths = $true }
+            continue
+        }
+        if ($inPaths -and -not $done -and $line -match '^\s*GameDir\s*=') {
+            $result.Add("GameDir=$folder")
+            $done = $true
+            continue
+        }
+        $result.Add($line)
+    }
+    if (-not $done) {
+        if ($hasPaths) {
+            $at = 0
+            for ($i = 0; $i -lt $result.Count; $i++) {
+                if ($result[$i] -match '^\s*\[\s*Paths\s*\]\s*$') { $at = $i + 1; break }
+            }
+            $result.Insert($at, "GameDir=$folder")
+        } else {
+            $result.Insert(0, '[Paths]')
+            $result.Insert(1, "GameDir=$folder")
+            $result.Insert(2, 'Mod=RA2HD')
+        }
+    }
+    return ,$result.ToArray()
+}
+# A play folder from RA2 HD 1.0.0 names its game folder in config.toml,
+# which the game imports into VERA.INI on its next start: nothing to ask.
+$imports = (Test-Path $settings) -and (Test-Path $legacy) -and
+    -not (Select-String -Path $settings -Pattern '^\s*GameDir\s*=' -Quiet)
+$named = (Test-Path $settings) -and (Select-String -Path $settings -Pattern '^\s*GameDir\s*=' -Quiet)
+if ($GameDir -or -not ($named -or $imports)) {
     if (-not $GameDir) {
         $GameDir = Join-Path $root 'common\yr'
         if (-not (Test-GameFolder $GameDir)) { $GameDir = Select-GameFolder }
         if (-not $GameDir) { throw 'No game folder chosen' }
     }
     if (-not (Test-Path -LiteralPath (Join-Path $GameDir 'ra2md.mix'))) { throw "No Yuri's Revenge (ra2md.mix) in $GameDir" }
-    $yr = (Resolve-Path -LiteralPath $GameDir).Path -replace '\\', '/'
-    if (Test-Path $config) {
+    $yr = (Resolve-Path -LiteralPath $GameDir).Path
+    if (Test-Path $settings) {
         # Keep the player's other settings; only the game folder changes.
-        $lines = Get-Content $config | ForEach-Object {
-            if ($_ -match '^\s*ra2_dir\s*=') { "ra2_dir = `"$yr`"" } else { $_ }
-        }
-        $lines | Set-Content -Encoding ascii $config
+        $lines = [System.IO.File]::ReadAllLines($settings)
+        [System.IO.File]::WriteAllLines($settings, (Set-GameDir $lines $yr), $utf8)
         Write-Host "Game folder now $yr"
     } else {
-        @('# RA2 HD fork: the playable build''s config (windows\playable.ps1).',
-          '[paths]', "ra2_dir = `"$yr`"", 'settings_dir = "."', 'mod = "RA2HD"',
-          '[ini]', 'profile = "yr"') | Set-Content -Encoding ascii $config
-        Write-Host "First config.toml, game folder $yr"
+        $lines = @('; RA2 HD fork: the playable build''s first settings (windows\playable.ps1).',
+          '[Paths]', "GameDir=$yr", 'Mod=RA2HD',
+          '[INI]', 'Profile=yr',
+          '[VERA]', 'HdArt=yes', 'HdArtDensity=2', 'WideMainMenu=yes', 'HdRadar=yes', 'VSync=yes',
+          'AutosaveMinutes=10', 'OriginalAI=yes', 'Ares=Off')
+        [System.IO.File]::WriteAllLines($settings, [string[]]$lines, $utf8)
+        Write-Host "First VERA.INI, game folder $yr, HD art on"
     }
-}
-
-# VERA.INI: the macOS app's first settings (src/util/ra2hd_app.rs,
-# FIRST_SETTINGS): HD art at 2x, the Widescreen Menus, the HD radar, VSync,
-# an autosave every ten minutes, the original game's AI. Ares=Off as the
-# benchmark runs: the package's game folder carries Ares.dll.
-$settings = Join-Path $Out 'VERA.INI'
-if (-not (Test-Path $settings)) {
-    @('; RA2 HD fork: the playable build''s first settings (windows\playable.ps1).',
-      '[VERA]', 'HdArt=yes', 'HdArtDensity=2', 'WideMainMenu=yes', 'HdRadar=yes', 'VSync=yes',
-      'AutosaveMinutes=10', 'OriginalAI=yes', 'Ares=Off') | Set-Content -Encoding ascii $settings
-    Write-Host 'First VERA.INI, HD art on'
 }
 
 if (-not $NoShortcut) {

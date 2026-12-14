@@ -635,6 +635,9 @@ pub struct CheatReport {
     pub tech_all: bool,
     pub tech_boost: bool,
     pub build_anywhere: bool,
+    pub instant_superweapons: bool,
+    pub infinite_ore: bool,
+    pub ai_income_pct: Option<u16>,
     pub owner: Option<String>,
     pub power_forced: bool,
 }
@@ -658,6 +661,24 @@ pub struct SessionContext {
     pub local_outcome: Option<crate::sim::house_state::HouseOutcomeKind>,
     /// The running binary's version stamp, from `CARGO_PKG_VERSION`.
     pub build_stamp: String,
+    /// The match is loaded and rendered but waiting for a dashboard's start
+    /// request, so the tick stays where it loaded. The console shows its
+    /// start button only while this is true; a match already running reports
+    /// `false` and the button stays out of the way.
+    pub held: bool,
+    /// The match is paused by a dashboard (`vera-match.pause`). The console
+    /// shows "resume" while this is true and "pause" otherwise; a pause taken
+    /// in the game's own menu is not reported here.
+    pub paused: bool,
+    /// The world is not advancing, for any reason: this console's pause, the
+    /// game's own menu, a debug pause or a network hold. The console couples
+    /// its recording to this, so a frozen picture is never filmed.
+    pub world_paused: bool,
+    /// The match is the screen: the in-game screen, not merely a started
+    /// session. False on the score page and in the shell, which the retained
+    /// runtime outlives. The console shows its end button only while this is
+    /// true and closes its recording when it turns false.
+    pub live: bool,
 }
 
 /// One dashboard sample: the whole wire payload per snapshot.
@@ -780,7 +801,7 @@ impl Simulation {
                 side_name: None,
                 difficulty: difficulty.to_owned(),
                 is_human: house.is_human(),
-                passive: house.multiplay_passive(),
+                passive: telemetry_house_passive(&self.session, *owner, house),
                 counts: CategoryCounts::default(),
                 color: None,
                 credits: house.economy().credits(),
@@ -967,6 +988,9 @@ impl Simulation {
                             tech_all: flags.tech_all,
                             tech_boost: flags.tech_boost,
                             build_anywhere: flags.build_anywhere,
+                            instant_superweapons: flags.instant_superweapons,
+                            infinite_ore: flags.infinite_ore,
+                            ai_income_pct: flags.ai_income_pct,
                             owner: trainer_owner(&self.debug_tools)
                                 .map(|owner| bounded_name(self.interner.resolve(owner))),
                             power_forced: trainer_power_forced(
@@ -988,10 +1012,10 @@ impl Simulation {
             .houses
             .iter()
             .take(TELEMETRY_MAX_HOUSES)
-            .map(|(_, house)| ReportHouseRow {
+            .map(|(owner, house)| ReportHouseRow {
                 name: bounded_name(self.interner.resolve(house.name())),
                 is_human: house.is_human(),
-                passive: house.multiplay_passive(),
+                passive: telemetry_house_passive(&self.session, *owner, house),
                 structures: 0,
                 credits: house.economy().credits(),
                 score: house.economy().score(),
@@ -1026,6 +1050,17 @@ impl Simulation {
             path_batch: path_batch_stats(self.path_batch.as_ref()),
         }
     }
+}
+
+/// Non-combatant houses for telemetry tables and cards: `MultiplayPassive`
+/// houses and seated lobby observers (which enter `MPlayer_Defeated` on frame 1
+/// without playing).
+fn telemetry_house_passive(
+    session: &crate::sim::scenario_session::ScenarioSession,
+    owner: InternedId,
+    house: &crate::sim::house_state::HouseState,
+) -> bool {
+    house.multiplay_passive() || session.is_observer_house(owner)
 }
 
 /// Sub-cell units per cell: the `Position` sub-cell range is 0..256 with 128

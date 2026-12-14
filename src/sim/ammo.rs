@@ -84,6 +84,21 @@ impl TechnoAmmo {
         self.max = maximum;
     }
 
+    /// Phobos `UnitExt::HandleOnDeployAmmoChange` (`src/Ext/Unit/Body.cpp`):
+    /// add the authored deploy delta, then clamp to `0..=maximum`. The native
+    /// sum is a plain `int`; saturating first keeps external data from wrapping.
+    /// The stored construction maximum is left alone: a `Convert.Deploy`
+    /// destination's `Ammo=` can exceed it, and Ares conversion later calls
+    /// [`Self::change_type_capacity`] only when it succeeds.
+    pub(crate) fn change_for_deploy(&mut self, delta: i32, maximum: i32) -> bool {
+        let changed = self.current.saturating_add(delta).clamp(0, maximum.max(0));
+        if changed == self.current {
+            return false;
+        }
+        self.current = changed;
+        true
+    }
+
     /// `AircraftClass::Drop_Payload @ 0x00415C60`'s Ammo writes: one round
     /// off for each passenger it drops and one back for a refused drop.
     /// Chrono reinforcement65EDC8 also decrements every non-Aircraft member,
@@ -92,6 +107,12 @@ impl TechnoAmmo {
     pub(crate) fn add(&mut self, delta: i32) -> i32 {
         self.current = self.current.wrapping_add(delta);
         self.current
+    }
+
+    /// [`Self::add`].
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn add_for_test(&mut self, delta: i32) -> i32 {
+        self.add(delta)
     }
 
     /// TechnoClass::DecreaseAmmo70D670, virtual+390: only positive counts
@@ -180,12 +201,12 @@ impl TechnoAmmo {
 
     /// Install a fixture's Ammo.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn set_current_for_test(&mut self, current: i32) {
+    pub fn set_current_for_test(&mut self, current: i32) {
         self.current = current;
     }
 
     /// Aircraft `+0x6CC`.
-    pub(crate) const fn dock(&self) -> Option<u64> {
+    pub const fn dock(&self) -> Option<u64> {
         self.dock
     }
 
@@ -202,6 +223,13 @@ impl TechnoAmmo {
         self.pending_release = true;
     }
 
+    /// VERA (Fix Original Gameplay Bugs): Mission_Attack state 5's shot
+    /// charges its round as [`Self::begin_release`] does. Returns whether one
+    /// was already pending.
+    pub(crate) fn mark_release(&mut self) -> bool {
+        std::mem::replace(&mut self.pending_release, true)
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) const fn release_pending(&self) -> bool {
         self.pending_release
@@ -214,6 +242,40 @@ impl TechnoAmmo {
         if std::mem::take(&mut self.pending_release) && (!positive_only || self.current > 0) {
             self.current = self.current.wrapping_sub(1);
         }
+    }
+}
+
+impl crate::sim::world::Simulation {
+    /// A Wasm module's `Ammo` write and `AddAmmo` action: object `id`'s
+    /// count through its ammo owner, clamped to the type's `Ammo=`
+    /// (`TechnoAmmo::set_clamped`), then StartReloading (`0x006FB080`).
+    /// `Refused` for an object without ammo or a positive `Ammo=`.
+    pub fn set_ammo(
+        &mut self,
+        id: u64,
+        count: i64,
+        rules: &crate::rules::ruleset::RuleSet,
+    ) -> vera20k_wasm_ext_abi::Status {
+        use vera20k_wasm_ext_abi::Status;
+        let Some(entity) = self.substrate.entities.get(id) else {
+            return Status::Gone;
+        };
+        let Some(object) = crate::sim::world::entity_object_type(&self.interner, entity, rules)
+        else {
+            return Status::Refused;
+        };
+        let now = self.session.binary_frame() as i32;
+        let Some(entity) = self.substrate.entities.get_mut(id) else {
+            return Status::Gone;
+        };
+        let written = entity
+            .ammo_mut()
+            .is_some_and(|ammo| ammo.set_clamped(count, object.ammo));
+        if !written {
+            return Status::Refused;
+        }
+        entity.start_reloading_ammo(object, now);
+        Status::Ok
     }
 }
 

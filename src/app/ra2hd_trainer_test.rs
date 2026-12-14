@@ -212,7 +212,7 @@ fn progress() -> &'static Mutex<Progress> {
 }
 
 /// Run the steps whose frame the match has passed.
-pub(crate) fn apply(state: &mut AppState) {
+pub fn apply(state: &mut AppState) {
     let steps = script();
     if steps.is_empty() {
         return;
@@ -245,9 +245,10 @@ fn run(state: &mut AppState, step: &Step, progress: &mut Progress) -> String {
             // for the simulation's selected bits.
             let (own, _) = targets(state);
             let count = own.len();
-            let input = &mut state.match_state.input;
-            input.selection_order = own.clone();
-            input.selection_order_pending = true;
+            state
+                .match_state
+                .input
+                .replace_selection_order(own.clone(), true);
             if let Some(owner) =
                 crate::app::input::commands::preferred_command_owner(&state.match_state.sim_runtime)
             {
@@ -280,7 +281,7 @@ fn run(state: &mut AppState, step: &Step, progress: &mut Progress) -> String {
         Step::Save => match crate::app::persistence::commands::save_game(
             &state.platform,
             &state.renderer,
-            &state.frontend.screen,
+            state.frontend.chrome.screen(),
             &mut state.match_state,
             &state.persistence,
             &state.settings,
@@ -318,25 +319,24 @@ fn run(state: &mut AppState, step: &Step, progress: &mut Progress) -> String {
             None => "nothing saved".to_string(),
         },
         Step::Build(type_id) => {
-            let rules_source = crate::app::shell_rules::RulesSource::of(
-                state.frontend.shell_route,
-                &state.frontend.screen,
+            // The plain queue command for the local house, whatever the
+            // sidebar's factory scope is.
+            use crate::app::match_runtime::sim_host::SimWrite;
+            let owner = crate::app::input::commands::preferred_command_owner(
+                &state.match_state.sim_runtime,
             );
-            let mut sounds = crate::app::ui_sound::UiSounds::default();
-            crate::app::input::commands::queue_build_by_type(
-                &state.platform,
-                &state.renderer,
-                &state.diag,
-                &state.frontend,
-                &mut state.match_state,
-                rules_source,
-                &state.shell_rules,
-                &state.strings,
-                &mut sounds,
-                &state.settings,
-                type_id,
-                1,
-            );
+            let type_ref = state
+                .match_state
+                .sim_runtime
+                .write_sim(SimWrite::Command)
+                .map(|runtime| runtime.simulation.intern(type_id));
+            if let (Some(owner), Some(type_id)) = (owner, type_ref) {
+                schedule(
+                    state,
+                    &owner,
+                    crate::sim::command::Command::QueueProduction { type_id },
+                );
+            }
             format!("queued {type_id}")
         }
         Step::Place(type_id) | Step::PlaceFar(type_id) | Step::PlaceAt(type_id, _, _) => {
@@ -419,10 +419,10 @@ fn run(state: &mut AppState, step: &Step, progress: &mut Progress) -> String {
         Step::DeployScan => deploy_scan(state),
         Step::CommandBar(index) => {
             let rules_source = crate::app::shell_rules::RulesSource::of(
-                state.frontend.shell_route,
-                &state.frontend.screen,
+                state.frontend.chrome.shell_route(),
+                state.frontend.chrome.screen(),
             );
-            crate::app::input::dispatch::dispatch_command_bar(
+            crate::app::in_game_dispatch::hotkeys::dispatch_command_bar(
                 &mut state.platform,
                 &state.config,
                 &mut state.renderer,
@@ -467,9 +467,10 @@ fn run(state: &mut AppState, step: &Step, progress: &mut Progress) -> String {
                 chosen = chosen.into_iter().skip(*nth).take(1).collect();
             }
             let count = chosen.len();
-            let input = &mut state.match_state.input;
-            input.selection_order = chosen.clone();
-            input.selection_order_pending = true;
+            state
+                .match_state
+                .input
+                .replace_selection_order(chosen.clone(), true);
             if let Some(owner) =
                 crate::app::input::commands::preferred_command_owner(&state.match_state.sim_runtime)
             {
@@ -492,7 +493,7 @@ fn run(state: &mut AppState, step: &Step, progress: &mut Progress) -> String {
                     .into_iter()
                     .filter_map(|id| {
                         let entity = sim.entities().get(id)?;
-                        (entity.lifecycle.object_alive()
+                        (sim.entities().is_object_alive(id)
                             && sim.interner().resolve(entity.type_ref()) == type_id.as_str())
                         .then(|| (id, entity.position.rx(), entity.position.ry()))
                     })
@@ -528,7 +529,7 @@ fn run(state: &mut AppState, step: &Step, progress: &mut Progress) -> String {
                 .next()
                 .zip(kind_parts.next())
                 .and_then(|(rx, ry)| Some((rx.parse::<i32>().ok()?, ry.parse::<i32>().ok()?)));
-            let anchor = state.match_state.input.selection_order.first().copied();
+            let anchor = state.match_state.input.selection_order().first().copied();
             let found = state.match_state.sim_runtime.runtime().and_then(|runtime| {
                 let sim = &runtime.simulation;
                 let (ax, ay) = cell.unwrap_or_else(|| {
@@ -546,8 +547,8 @@ fn run(state: &mut AppState, step: &Step, progress: &mut Progress) -> String {
                     .into_iter()
                     .filter_map(|id| {
                         let entity = sim.entities().get(id)?;
-                        (entity.lifecycle.object_alive()
-                            && !entity.in_limbo()
+                        (sim.entities().is_object_alive(id)
+                            && !sim.entities().in_limbo(id)
                             && match (
                                 kind,
                                 entity.category()
@@ -586,8 +587,8 @@ fn run(state: &mut AppState, step: &Step, progress: &mut Progress) -> String {
                     .into_iter()
                     .filter_map(|id| {
                         let entity = sim.entities().get(id)?;
-                        (entity.lifecycle.object_alive()
-                            && !entity.in_limbo()
+                        (sim.entities().is_object_alive(id)
+                            && !sim.entities().in_limbo(id)
                             && sim.interner().resolve(entity.owner()) == house.as_str()
                             && type_id.as_deref().is_none_or(|type_id| {
                                 sim.interner().resolve(entity.type_ref()) == type_id
@@ -633,7 +634,7 @@ fn run(state: &mut AppState, step: &Step, progress: &mut Progress) -> String {
                     .into_iter()
                     .filter_map(|id| {
                         let entity = sim.entities().get(id)?;
-                        (entity.lifecycle.object_alive()
+                        (sim.entities().is_object_alive(id)
                             && sim.interner().resolve(entity.owner()) == house.as_str())
                         .then(|| {
                             format!(
@@ -641,7 +642,11 @@ fn run(state: &mut AppState, step: &Step, progress: &mut Progress) -> String {
                                 sim.interner().resolve(entity.type_ref()),
                                 entity.position.rx(),
                                 entity.position.ry(),
-                                if entity.in_limbo() { " limbo" } else { "" }
+                                if sim.entities().in_limbo(id) {
+                                    " limbo"
+                                } else {
+                                    ""
+                                }
                             )
                         })
                     })
@@ -663,24 +668,20 @@ fn run(state: &mut AppState, step: &Step, progress: &mut Progress) -> String {
 
 fn schedule(state: &mut AppState, owner: &str, command: crate::sim::command::Command) {
     let rules_source = crate::app::shell_rules::RulesSource::of(
-        state.frontend.shell_route,
-        &state.frontend.screen,
+        state.frontend.chrome.shell_route(),
+        state.frontend.chrome.screen(),
     );
     let mut sounds = crate::app::ui_sound::UiSounds::default();
-    crate::app::input::commands::schedule_command(
+    let (_, _, mut bus) = state.match_state.input_command_bus(
         &state.platform,
         &state.renderer,
         &state.diag,
         &state.frontend,
-        &mut state.match_state,
         rules_source,
         &state.shell_rules,
-        &state.strings,
-        &mut sounds,
         &state.settings,
-        owner,
-        command,
     );
+    bus.schedule(&mut sounds, owner, command);
 }
 
 /// The valid cell for `type_id` nearest the local house's first structure,
@@ -795,9 +796,7 @@ fn targets(state: &AppState) -> (Vec<u64>, Option<u64>) {
             let own = own
                 .into_iter()
                 .filter(|&id| {
-                    sim.entities()
-                        .get(id)
-                        .is_some_and(|entity| !entity.in_limbo())
+                    sim.entities().get(id).is_some() && !sim.entities().in_limbo(id)
                 })
                 .collect();
             (own, target)
@@ -844,13 +843,13 @@ fn click_object(state: &mut AppState, id: u64, rx: u16, ry: u16, force: bool) ->
 /// log: a click that leaves a unit idle shows which rung refused it.
 fn selected_actions(state: &AppState, target: u64, force: bool) -> String {
     let rules_source = crate::app::shell_rules::RulesSource::of(
-        state.frontend.shell_route,
-        &state.frontend.screen,
+        state.frontend.chrome.shell_route(),
+        state.frontend.chrome.screen(),
     );
     let rules = crate::app::shell_rules::active_rules(
         rules_source,
         &state.shell_rules,
-        &state.match_state.sim_runtime,
+        state.match_state.sim_runtime.rules(),
     );
     let (Some(sim), Some(rules)) = (
         state
@@ -866,7 +865,7 @@ fn selected_actions(state: &AppState, target: u64, force: bool) -> String {
     state
         .match_state
         .input
-        .selection_order
+        .selection_order()
         .iter()
         .take(4)
         .filter_map(|&actor| {
@@ -888,28 +887,29 @@ fn selected_actions(state: &AppState, target: u64, force: bool) -> String {
 /// The object the match's picker finds under the pointer.
 fn object_under_pointer(state: &AppState) -> Option<u64> {
     let rules_source = crate::app::shell_rules::RulesSource::of(
-        state.frontend.shell_route,
-        &state.frontend.screen,
+        state.frontend.chrome.shell_route(),
+        state.frontend.chrome.screen(),
     );
     let rules = crate::app::shell_rules::active_rules(
         rules_source,
         &state.shell_rules,
-        &state.match_state.sim_runtime,
+        state.match_state.sim_runtime.rules(),
     );
     let sim = &state.match_state.sim_runtime.runtime()?.simulation;
-    let owner = crate::app::input::commands::preferred_local_owner(&state.match_state)?;
+    let owner =
+        crate::app::input::commands::preferred_local_owner(&state.match_state.sim_runtime)?;
     let input = &state.match_state.input;
-    let world = crate::app::match_runtime::sim_tick::screen_point_to_world(
+    let world = crate::app::input::camera::screen_point_to_world(
         input,
-        input.cursor_x,
-        input.cursor_y,
+        input.cursor_x(),
+        input.cursor_y(),
     );
     crate::app::input::entity_pick::hover_target_at_point(
-        crate::app::input::entity_pick::presented(&state.config, &state.match_state, rules, sim),
+        state.match_state.presented_world(&state.config, rules, sim),
         world.0,
         world.1,
         &owner,
-        state.match_state.sandbox_full_visibility,
+        state.match_state.control.sandbox_full_visibility(),
     )
     .map(|hover| hover.stable_id)
 }
@@ -926,22 +926,25 @@ fn click_cell(state: &mut AppState, rx: u16, ry: u16, force: bool) -> String {
     if !inside {
         return format!("skipped cell {rx},{ry} at {x},{y} (in view false)");
     }
-    let held = state.match_state.input.hotkey_modifiers;
+    let held = state.match_state.input.hotkey_modifiers();
     if force {
-        state.match_state.input.hotkey_modifiers = winit::keyboard::ModifiersState::CONTROL;
+        state
+            .match_state
+            .input
+            .ra2hd_set_hotkey_modifiers(winit::keyboard::ModifiersState::CONTROL);
     }
     let left = winit::event::MouseButton::Left;
-    crate::app::input::dispatch::handle_mouse_input(
+    crate::app::input_driver::handle_mouse_input(
         state,
         left,
         winit::event::ElementState::Pressed,
     );
-    crate::app::input::dispatch::handle_mouse_input(
+    crate::app::input_driver::handle_mouse_input(
         state,
         left,
         winit::event::ElementState::Released,
     );
-    state.match_state.input.hotkey_modifiers = held;
+    state.match_state.input.ra2hd_set_hotkey_modifiers(held);
     format!("clicked cell {rx},{ry} at {x},{y} (in view {inside})")
 }
 
@@ -949,52 +952,58 @@ fn click_cell(state: &mut AppState, rx: u16, ry: u16, force: bool) -> String {
 /// mouse move there does; returns the pointer's view point and whether it
 /// lies inside the tactical view.
 fn point_at_cell(state: &mut AppState, rx: u16, ry: u16) -> (f32, f32, bool) {
-    crate::app::input::camera::center_camera_on_cell(
-        &state.platform,
-        &state.renderer,
-        &state.frontend.screen,
-        &mut state.match_state,
-        &state.settings,
-        rx,
-        ry,
-    );
+    {
+        let (input, world) = state.match_state.camera_mut();
+        crate::app::input::camera::center_camera_on_cell(
+            &state.platform,
+            &state.renderer,
+            state.frontend.chrome.screen(),
+            input,
+            world,
+            &state.settings,
+            rx,
+            ry,
+        );
+    }
     let (x, y, w, h) = crate::app::input::camera::tactical_viewport_px(
         &state.platform,
         &state.renderer,
-        &state.frontend.screen,
-        &state.match_state.match_presentation,
+        state.frontend.chrome.screen(),
+        state.match_state.match_presentation.sidebar_layout_spec(),
         &state.settings,
     );
     // Where the cell is once the view is clamped to the map: the cell's
     // world point less the camera, at the view's zoom.
     let z = state
         .match_state
-        .resolved_terrain()
+        .sim_runtime
+        .runtime()
+        .and_then(|runtime| runtime.simulation.resolved_terrain())
         .and_then(|terrain| terrain.cell(rx, ry))
         .map_or(0, |cell| cell.level);
     let world = crate::app::input::camera::cell_centre_world_point(rx, ry, z);
     let input = &state.match_state.input;
-    let zoom = input.zoom_level;
+    let zoom = input.zoom_level();
     let (left, top) = (x as f32, y as f32);
     let (x, y) = (
-        left + (world.0 - input.camera_x) * zoom,
-        top + (world.1 - input.camera_y) * zoom,
+        left + (world.0 - input.camera_x()) * zoom,
+        top + (world.1 - input.camera_y()) * zoom,
     );
     let inside = (left..left + w as f32).contains(&x) && (top..top + h as f32).contains(&y);
     let (wx, wy) = state
         .renderer
-        .tactical_zoom(&state.frontend.screen)
+        .tactical_zoom(state.frontend.chrome.screen())
         .map_or((x, y), |zoom| zoom.source_to_window(x, y));
     state.platform.pointer.enter_client();
     crate::app::state::set_cursor_from_window(
         &state.platform,
         &state.renderer,
-        &state.frontend.screen,
+        state.frontend.chrome.screen(),
         &mut state.match_state.input,
         wx,
         wy,
     );
-    crate::app::input::dispatch::handle_cursor_moved_in_game(state);
+    crate::app::input_driver::handle_cursor_moved_in_game(state);
     (x, y, inside)
 }
 
@@ -1006,28 +1015,31 @@ fn point_trainer(state: &mut AppState, index: usize) -> String {
     };
     let (wx, wy) = state
         .renderer
-        .tactical_zoom(&state.frontend.screen)
+        .tactical_zoom(state.frontend.chrome.screen())
         .map_or((x, y), |zoom| zoom.source_to_window(x, y));
     state.platform.pointer.enter_client();
     crate::app::state::set_cursor_from_window(
         &state.platform,
         &state.renderer,
-        &state.frontend.screen,
+        state.frontend.chrome.screen(),
         &mut state.match_state.input,
         wx,
         wy,
     );
     let rules_source = crate::app::shell_rules::RulesSource::of(
-        state.frontend.shell_route,
-        &state.frontend.screen,
+        state.frontend.chrome.shell_route(),
+        state.frontend.chrome.screen(),
     );
+    let frontend_view = state
+        .frontend
+        .presentation_view(state.match_state.session_mode());
     crate::app::input::tooltips::on_mouse_move(
         &state.platform,
         &state.config,
         &state.renderer,
         &state.diag,
-        &state.frontend,
-        &mut state.match_state,
+        frontend_view,
+        &mut state.match_state.presentation_mut(),
         rules_source,
         &state.shell_rules,
         &state.strings,
@@ -1051,10 +1063,14 @@ fn describe(sim: &crate::sim::world::Simulation, id: u64) -> String {
                 "{} of {} alive {} mission {:?} target {:?} building up {}",
                 sim.interner().resolve(entity.type_ref()),
                 sim.interner().resolve(entity.owner()),
-                entity.lifecycle.object_alive(),
-                entity.mission.effective().known(),
-                entity.attack_target.target(),
-                entity.building_up()
+                sim.entities().is_object_alive(id),
+                sim.entities()
+                    .mission(id)
+                    .and_then(|mission| mission.effective().known()),
+                sim.entities().attack_target_of(id),
+                sim.entities()
+                    .mission(id)
+                    .is_some_and(|mission| entity.building_up(mission))
             )
         },
     )
@@ -1092,17 +1108,17 @@ fn log_probe(state: &AppState, frame: u64, step: &Step, note: &str) {
          buildable {options} power {power:?} held: stopped {} menu {} local_paused {} \
          debug_pause {} multiplayer_pause {} input_locked {} scenario_paused {} \
          outcome_wait {} radar_movie {}",
-        ms.frame_stopped,
-        presentation.in_game_menu.is_open(),
+        ms.control.frame_stopped(),
+        ms.menus.is_open(),
         ms.local_paused(),
-        ms.debug_pause,
+        ms.control.debug_pause(),
         ms.multiplayer_paused(),
         sim.session().input_locked(),
         sim.session().scenario_paused(),
         crate::app::App::house_outcome_wait_pending(&ms.sim_runtime),
         presentation
-            .radar_anim
-            .as_ref()
+            .radar()
+            .radar_anim()
             .is_some_and(|radar| radar.movie_pause()),
     );
     log::info!(
@@ -1113,12 +1129,12 @@ fn log_probe(state: &AppState, frame: u64, step: &Step, note: &str) {
         sim.ra2hd_protected_count(),
         sim.ra2hd_trainer_context(),
         sim.trainer_available(),
-        state.match_state.input.ra2hd_trainer.capture(),
+        state.match_state.input.ra2hd_trainer().capture(),
         state.match_state.scenario_outcome,
     );
 }
 
-#[cfg(test)]
+#[cfg(all(test, tests_app))]
 mod tests {
     use super::{Step, parse_step};
 
@@ -1177,7 +1193,7 @@ mod tests {
 /// The `Strip` step's note: each sidebar tab's cameos, in order, an
 /// unavailable one marked `-`.
 fn strip_note(match_state: &crate::app::match_runtime::state::MatchState) -> String {
-    let model = &match_state.match_presentation.sidebar_projection.model;
+    let model = &match_state.match_presentation.sidebar().projection().model;
     if model.cameos_unseeded() {
         return "no strips yet".to_string();
     }
@@ -1194,8 +1210,8 @@ fn strip_note(match_state: &crate::app::match_runtime::state::MatchState) -> Str
                 .iter()
                 .map(|cameo| {
                     let name = match cameo.id {
-                        crate::ui::sidebar::cameo_order::CameoId::Object(id) => {
-                            interner.resolve(id).to_string()
+                        crate::ui::sidebar::cameo_order::CameoId::Object(build) => {
+                            interner.resolve(build.id).to_string()
                         }
                         crate::ui::sidebar::cameo_order::CameoId::SuperWeapon(_) => {
                             "SW".to_string()

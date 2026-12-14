@@ -92,6 +92,8 @@ struct Replay<'a> {
     rng: SimRng,
     events: Vec<&'static str>,
     released: bool,
+    /// The row's `+0x6C8` pending byte, which state 5's charge reads.
+    pending: bool,
     /// The row's Ammo: the oracle's FireAt stub spends none.
     ammo: i32,
 }
@@ -114,6 +116,9 @@ impl StrikeHost for Replay<'_> {
             self.events.push("fire_at");
         }
         self.events.push("scatter");
+    }
+    fn mark_release(&mut self) -> bool {
+        std::mem::replace(&mut self.pending, true)
     }
     fn fire_at(&mut self) {
         self.events.push("fire_at");
@@ -167,15 +172,22 @@ fn strike_rows(payload: &Value) -> impl Iterator<Item = &Value> {
         .filter(|row| row["input"]["state"].as_u64().unwrap() != 10)
 }
 
-/// Every stored row and each combination it covers: Mission+0xBC, the delay,
-/// the latch and pending bytes, Ammo, the ordered effects (queries, facings,
-/// shots, Scatters, destinations, Uncloak, draws) and the next Scenario draw.
-#[test]
-#[ignore = "slow; CI runs it"]
-fn original_attack_state_rows() {
+/// Replays every stored row and each combination it covers that `admit`
+/// takes, with state 5's charge (Fix Original Gameplay Bugs) on or off:
+/// Mission+0xBC, the delay, the latch and pending bytes, Ammo, the ordered
+/// effects (queries, facings, shots, Scatters, destinations, Uncloak, draws)
+/// and the next Scenario draw. Off, each visit is the original's. On, only a
+/// state-5 shot (code 0 with a Target) differs: it leaves its round pending,
+/// and a visit the original sends to CurleyShuffle's state goes to state 1
+/// unless a round was already pending; an Ammo of 0 or less charges nothing.
+/// Returns (replayed, skipped, charged).
+fn replay_strike_rows(
+    charge_follow_up: bool,
+    admit: impl Fn(&serde_json::Map<String, Value>, &Value) -> bool,
+) -> (usize, usize, usize) {
     let payload = oracle();
     let defaults = &payload["defaults"];
-    let (mut replayed, mut skipped) = (0, 0);
+    let (mut replayed, mut skipped, mut charges) = (0, 0, 0);
     for row in strike_rows(&payload) {
         let combos = if row.get("covers").is_some() {
             combinations(row)
@@ -183,6 +195,9 @@ fn original_attack_state_rows() {
             vec![row["input"].as_object().unwrap().clone()]
         };
         for input in combos {
+            if !admit(&input, defaults) {
+                continue;
+            }
             let get = |key| field(&input, defaults, key);
             let Some(code) = code(get("code").as_i64().unwrap()) else {
                 skipped += 1;
@@ -197,6 +212,7 @@ fn original_attack_state_rows() {
             };
             let rules = rules(mission, get("rate").as_f64().unwrap());
             let ammo = get("ammo").as_i64().unwrap() as i32;
+            let pending_before = get("pending").as_i64().unwrap() != 0;
             let facts = StrikeFacts {
                 state: get("state").as_u64().unwrap() as u8,
                 target: get("target").as_bool().unwrap(),
@@ -207,6 +223,7 @@ fn original_attack_state_rows() {
                 weapon0_rof: get("rof")[0].as_i64().unwrap() as i32,
                 weapon0_range: get("range")[0].as_i64().unwrap() as i32,
                 speed: get("speed").as_i64().unwrap() as i32,
+                charge_follow_up,
             };
             let mut host = Replay {
                 code,
@@ -217,15 +234,28 @@ fn original_attack_state_rows() {
                 rng: SimRng::new(get("seed").as_u64().unwrap()),
                 events: Vec::new(),
                 released: false,
+                pending: pending_before,
                 ammo,
             };
             let visit = strike_visit(&facts, &mut host);
             let name = &input["name"];
-            assert_eq!(
-                u64::from(visit.state),
-                row["state"].as_u64().unwrap(),
-                "{name} {input:?}"
-            );
+            let charged = charge_follow_up
+                && facts.state == 5
+                && facts.target
+                && code == FireError::Ok
+                && ammo > 0;
+            let mut state = row["state"].as_u64().unwrap();
+            let mut pending = row["pending"].as_i64().unwrap() != 0;
+            if charged {
+                charges += 1;
+                // The original's own exits: Ammo 0, else CurleyShuffle's.
+                assert_eq!(pending, pending_before, "{name}");
+                if state != 10 && !pending_before {
+                    state = 1;
+                }
+                pending = true;
+            }
+            assert_eq!(u64::from(visit.state), state, "{name} {input:?}");
             assert_eq!(
                 i64::from(visit.delay),
                 row["delay"].as_i64().unwrap(),
@@ -233,8 +263,7 @@ fn original_attack_state_rows() {
             );
             let latch = visit.latch.unwrap_or(get("latch").as_i64().unwrap() != 0);
             assert_eq!(latch, row["latch"].as_i64().unwrap() != 0, "{name}");
-            let pending = host.released || get("pending").as_i64().unwrap() != 0;
-            assert_eq!(pending, row["pending"].as_i64().unwrap() != 0, "{name}");
+            assert_eq!(host.released || host.pending, pending, "{name}");
             // No strike state writes Ammo.
             assert_eq!(
                 row["ammo"].as_i64().unwrap(),
@@ -254,9 +283,203 @@ fn original_attack_state_rows() {
             replayed += 1;
         }
     }
+    (replayed, skipped, charges)
+}
+
+/// Every stored row and each combination it covers, as the original plays
+/// them: Fix Original Gameplay Bugs off.
+#[test]
+#[ignore = "slow; CI runs it"]
+fn original_attack_state_rows() {
     // Every executed state 4..9 combination (5472), the extras (21), the
     // epilogue (19) and state-9 (40) rows; code -1 alone is not representable.
-    assert_eq!((replayed, skipped), (5552, 456));
+    assert_eq!(replay_strike_rows(false, |_, _| true), (5552, 456, 0));
+}
+
+/// Fix Original Gameplay Bugs over the original's state-5 rows (every class,
+/// code, Ammo 1, 0 and -1, Target and CurleyShuffle; the corpus has no
+/// pending round there, which
+/// [`a_follow_up_shot_charges_its_round_only_when_fixed_and_uncharged`]
+/// covers): the native queries, shots, Scatters, delays, latch and Scenario
+/// draws stay; only the charge and the next state differ, as
+/// [`replay_strike_rows`] says.
+#[test]
+fn fix_original_bugs_charges_only_the_follow_up_shot() {
+    let state5 = |input: &serde_json::Map<String, Value>, defaults: &Value| {
+        field(input, defaults, "state").as_u64() == Some(5)
+    };
+    // 885 state-5 combinations (and 72 with code -1); 14 fire with a
+    // positive Ammo and a Target, and charge.
+    assert_eq!(replay_strike_rows(true, state5), (885, 72, 14));
+}
+
+/// A strike host over one aircraft's real Ammo and pending byte: each visit
+/// takes the next scripted GetFireError code, every shot is counted, and the
+/// epilogue is a fixed delay.
+struct Sortie {
+    codes: std::collections::VecDeque<FireError>,
+    is_close: bool,
+    burst: i32,
+    entity: crate::sim::game_entity::GameEntity,
+    shots: u32,
+}
+
+impl Sortie {
+    fn new(ammo: i32, pending: bool, codes: &[FireError]) -> Self {
+        let mut entity =
+            crate::sim::game_entity::GameEntity::test_default(1, "ORCA", "Americans", 0, 0);
+        entity.mission_leaf =
+            crate::sim::mission::leaf::MissionLeafState::aircraft_raw_for_test(0, 1);
+        let mut rounds = TechnoAmmo::new(1);
+        rounds.set_current_for_test(ammo);
+        if pending {
+            rounds.begin_release();
+        }
+        entity.install_ammo_for_test(Some(rounds));
+        Self {
+            codes: codes.iter().copied().collect(),
+            is_close: true,
+            burst: 1,
+            entity,
+            shots: 0,
+        }
+    }
+    fn rounds(&mut self) -> &mut TechnoAmmo {
+        self.entity.ammo_mut().unwrap()
+    }
+    fn pending(&mut self) -> bool {
+        self.rounds().release_pending()
+    }
+}
+
+impl StrikeHost for Sortie {
+    fn fire_error(&mut self) -> FireError {
+        self.codes.pop_front().expect("a scripted code")
+    }
+    fn is_close(&mut self) -> bool {
+        self.is_close
+    }
+    fn face_target(&mut self) {}
+    fn release(&mut self) {
+        self.rounds().begin_release();
+        self.shots += self.burst as u32;
+    }
+    fn mark_release(&mut self) -> bool {
+        self.rounds().mark_release()
+    }
+    fn fire_at(&mut self) {
+        self.shots += 1;
+    }
+    fn scatter(&mut self) {}
+    fn assign_target_destination(&mut self) {}
+    fn uncloak(&mut self) {}
+    fn epilogue(&mut self) -> i32 {
+        30
+    }
+    fn ammo(&mut self) -> i32 {
+        self.rounds().current()
+    }
+}
+
+/// A Fighter's facts, as the retail Harrier and Black Eagle read them.
+fn fighter_facts(state: u8, ammo: i32, charge_follow_up: bool) -> StrikeFacts {
+    StrikeFacts {
+        state,
+        target: true,
+        ammo,
+        strafe: false,
+        fighter: true,
+        curley_shuffle: true,
+        weapon0_rof: 10,
+        weapon0_range: 6 * 256,
+        speed: 14,
+        charge_follow_up,
+    }
+}
+
+/// State 5's shot (`0x004186B6`), fix off and on, a round pending or not,
+/// CurleyShuffle on and off, Ammo left, none or unlimited. Off, nothing is
+/// charged and CurleyShuffle picks the next state. On, a shot after a release
+/// that already charged its round (the `Fighter=no` follow-up) plays as off,
+/// and so does an Ammo of 0 or less; any other shot charges its round and
+/// goes to state 1, whose entry spends it.
+#[test]
+fn a_follow_up_shot_charges_its_round_only_when_fixed_and_uncharged() {
+    for fix in [false, true] {
+        for pending in [false, true] {
+            for curley in [false, true] {
+                for ammo in [-1, 0, 1, 2] {
+                    let mut host = Sortie::new(ammo, pending, &[FireError::Ok]);
+                    let mut facts = fighter_facts(5, ammo, fix);
+                    facts.fighter = false;
+                    facts.curley_shuffle = curley;
+                    let visit = strike_visit(&facts, &mut host);
+                    let case = format!("fix={fix} pending={pending} curley={curley} ammo={ammo}");
+                    assert_eq!(host.shots, 1, "{case}");
+                    assert_eq!(visit.delay, 30, "{case}");
+                    assert_eq!(visit.latch, None, "{case}");
+                    let shuffle = if curley { 1 } else { 4 };
+                    let state = if ammo == 0 {
+                        10
+                    } else if fix && !pending && ammo > 0 {
+                        1
+                    } else {
+                        shuffle
+                    };
+                    assert_eq!(visit.state, state, "{case}");
+                    assert_eq!(host.pending(), pending || (fix && ammo > 0), "{case}");
+                    assert_eq!(
+                        host.rounds().current(),
+                        ammo,
+                        "{case}: the visit spends none"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The video's log (BV1SKeC6oESm, frames 305499..305542), on a retail
+/// Harrier (`Fighter=yes`, `Ammo=1`, CurleyShuffle): state 4 sees its target
+/// out of range (RANGE, `0x00418544`) and goes to state 5; one frame later,
+/// in range, state 5 fires (`0x004186B6`) and goes to state 1. Natively that
+/// shot charged nothing, so the pass after it releases again (state 4,
+/// `0x0041840E`) and only that round is spent: two shots on one round. Fixed,
+/// state 1's entry spends the first shot's round and the Harrier leaves
+/// (state 10). The state-1 and state-3 approach between the passes is
+/// `world::aircraft_attack`'s; here the Harrier re-engages while it has Ammo
+/// and leaves without (`aircraft_reengage`'s `ammo == 0` test).
+#[test]
+fn the_double_shot_of_the_video_log_and_its_fix() {
+    for fix in [false, true] {
+        use FireError::{Ok, Range};
+        let mut host = Sortie::new(1, false, &[Range, Ok, Ok]);
+        let mut state = 4;
+        let mut trail = vec![state];
+        while state != 10 {
+            state = match state {
+                1 => {
+                    enter_attack_state(&mut host.entity, 1);
+                    if host.rounds().current() == 0 { 10 } else { 4 }
+                }
+                _ => {
+                    let ammo = host.rounds().current();
+                    strike_visit(&fighter_facts(state, ammo, fix), &mut host).state
+                }
+            };
+            trail.push(state);
+        }
+        enter_attack_state(&mut host.entity, 10);
+        assert_eq!(host.rounds().current(), 0, "fix={fix}");
+        assert!(!host.pending(), "fix={fix}");
+        if fix {
+            assert_eq!(trail, [4, 5, 1, 10]);
+            assert_eq!(host.shots, 1, "one shot, one round");
+        } else {
+            assert_eq!(trail, [4, 5, 1, 4, 1, 10]);
+            assert_eq!(host.shots, 2, "the double shot");
+        }
+    }
 }
 
 /// The state-10 host: the production edge picker over the oracle's map, the
@@ -266,6 +489,8 @@ struct ExitReplay {
     rng: SimRng,
     bounds: PlayfieldBounds,
     events: Vec<String>,
+    resume: bool,
+    return_archive: bool,
 }
 
 impl ExitHost for ExitReplay {
@@ -284,6 +509,18 @@ impl ExitHost for ExitReplay {
     }
     fn enter_idle_mode(&mut self) {
         self.events.push("enter_idle(0,1)".into());
+    }
+    fn resume_attack_move(&mut self) -> bool {
+        if self.resume {
+            self.events.push("continue_mega".into());
+        }
+        self.resume
+    }
+    fn return_to_archive_guard(&mut self) -> bool {
+        if self.return_archive {
+            self.events.push("area_guard".into());
+        }
+        self.return_archive
     }
 }
 
@@ -307,6 +544,150 @@ fn expected_exit_events(row: &Value) -> Vec<String> {
         }
     }
     events
+}
+
+/// Phobos `0x418CD1`: a surviving Attack aircraft whose target died resumes
+/// its attack-move destination, or turns an ArchiveTarget into Area Guard.
+/// Only the archive arm is gated on Team; the attack-move arm is not.
+#[test]
+fn extended_exit_resumes_attack_move_or_returns_to_the_archive() {
+    let base = ExitFacts {
+        ammo: 1,
+        target: false,
+        leaves_map: false,
+        human: false,
+        airstrike: false,
+        extended: true,
+        team: false,
+        loaner: false,
+        attack_move_destination: true,
+    };
+    let bounds = PlayfieldBounds {
+        base: 64,
+        off_fc: 0,
+        off_100: 0,
+        off_104: 64,
+        off_108: 64,
+    };
+    let mut move_host = ExitReplay {
+        edge: 0,
+        rng: SimRng::new(1),
+        bounds,
+        events: Vec::new(),
+        resume: true,
+        return_archive: false,
+    };
+    assert_eq!(exit_visit(&base, &mut move_host).state, 10);
+    assert_eq!(move_host.events, ["continue_mega"]);
+
+    let mut archive_host = ExitReplay {
+        edge: 0,
+        rng: SimRng::new(1),
+        bounds,
+        events: Vec::new(),
+        resume: false,
+        return_archive: true,
+    };
+    let facts = ExitFacts {
+        attack_move_destination: false,
+        ..base
+    };
+    assert_eq!(exit_visit(&facts, &mut archive_host).state, 10);
+    assert_eq!(archive_host.events, ["area_guard"]);
+
+    // The attack-move arm is not gated on Team: a team aircraft with a
+    // destination resumes it.
+    let mut team_host = ExitReplay {
+        edge: 0,
+        rng: SimRng::new(1),
+        bounds,
+        events: Vec::new(),
+        resume: true,
+        return_archive: false,
+    };
+    let facts = ExitFacts { team: true, ..base };
+    assert_eq!(exit_visit(&facts, &mut team_host).state, 10);
+    assert_eq!(team_host.events, ["continue_mega"]);
+
+    // Only the archive arm is gated on Team, so a team aircraft with no
+    // attack-move destination takes the stock exit instead of Area Guard.
+    let mut team_archive_host = ExitReplay {
+        edge: 0,
+        rng: SimRng::new(1),
+        bounds,
+        events: Vec::new(),
+        resume: false,
+        return_archive: true,
+    };
+    let facts = ExitFacts {
+        team: true,
+        attack_move_destination: false,
+        ..base
+    };
+    assert_eq!(exit_visit(&facts, &mut team_archive_host).state, 10);
+    assert!(
+        !team_archive_host
+            .events
+            .iter()
+            .any(|event| event == "area_guard")
+    );
+    assert!(
+        team_archive_host
+            .events
+            .iter()
+            .any(|event| event == "enter_idle(0,1)")
+    );
+}
+
+/// Phobos `0x418CF3` PlanningFix: a remaining round with a planning node
+/// starts that node instead of Enter_Idle_Mode. Without a node, the stock idle
+/// call still runs.
+#[test]
+fn a_planning_node_replaces_state_tens_idle() {
+    struct PlanningReplay {
+        entered_idle: bool,
+        started_node: bool,
+    }
+    impl ExitHost for PlanningReplay {
+        fn clear_target(&mut self) {}
+        fn assign_edge_destination(&mut self) {}
+        fn retreat(&mut self) {}
+        fn enter_idle_mode(&mut self) {
+            self.entered_idle = true;
+        }
+        fn try_next_planning_node(&mut self) -> bool {
+            self.started_node
+        }
+    }
+    let base = ExitFacts {
+        ammo: 1,
+        target: false,
+        leaves_map: false,
+        human: false,
+        airstrike: false,
+        extended: false,
+        team: false,
+        loaner: false,
+        attack_move_destination: false,
+    };
+    let mut node_host = PlanningReplay {
+        entered_idle: false,
+        started_node: true,
+    };
+    let visit = exit_visit(&base, &mut node_host);
+    assert_eq!(visit.state, 10);
+    assert!(node_host.started_node);
+    assert!(
+        !node_host.entered_idle,
+        "PlanningFix replaces the idle call"
+    );
+
+    let mut idle_host = PlanningReplay {
+        entered_idle: false,
+        started_node: false,
+    };
+    assert_eq!(exit_visit(&base, &mut idle_host).state, 10);
+    assert!(idle_host.entered_idle);
 }
 
 /// State 10 (`0x00418BEC`) with its prefix, over every covered combination
@@ -367,12 +748,18 @@ fn original_state10_rows() {
                     .stock_rule_policy(None),
                 ),
                 airstrike: get("airstrike").as_bool().unwrap(),
+                extended: false,
+                team: false,
+                loaner: false,
+                attack_move_destination: false,
             };
             let mut host = ExitReplay {
                 edge: get("edge").as_i64().unwrap(),
                 rng: SimRng::new(get("seed").as_u64().unwrap()),
                 bounds,
                 events: Vec::new(),
+                resume: false,
+                return_archive: false,
             };
             let visit = exit_visit(&facts, &mut host);
             assert_eq!(
@@ -487,11 +874,16 @@ fn an_empty_fighter_lets_go_heads_for_its_edge_and_idles() {
             pad.seldom
                 .type_facts
                 .set_foundation_for_test("2x2".to_string().into());
-            pad.lifecycle.set_in_limbo_for_test(false);
             sim.substrate.entities.insert(pad);
+            sim.substrate
+                .entities
+                .status_mut_for_test(2)
+                .unwrap()
+                .lifecycle_mut_for_test()
+                .set_in_limbo_for_test(false);
         }
         // After `test_default` interned the names.
-        *sim.interner = crate::sim::intern::test_interner();
+        sim.interner = crate::sim::intern::test_interner();
         let owner = sim.interner.intern("Americans");
         sim.houses
             .register(crate::sim::house_state::HouseState::new(
@@ -512,8 +904,21 @@ fn an_empty_fighter_lets_go_heads_for_its_edge_and_idles() {
         // The RadioClass constructor's one contact slot (`0x0065A764`).
         plane.seldom.radio_contacts.set_capacity(1);
         plane.mission_leaf = MissionLeafState::aircraft_raw_for_test(1, 1);
-        plane
-            .mission
+        plane.install_ammo_for_test(Some(TechnoAmmo::new(1)));
+        plane.ammo_mut().unwrap().set_current_for_test(0);
+        plane.locomotor = Some(LocomotorState::from_object_type(
+            rules.object(plane_type).unwrap(),
+            0,
+        ));
+        // In flight, on the map: a grounded plane takes Enter_Idle_Mode's
+        // landed arm, and an unmarked one is not in the air (vt+0x54).
+        plane.position.set_exact_z_leptons_for_test(Some(1500));
+        let plane_id = plane.stable_id();
+        sim.substrate.entities.insert(plane);
+        sim.substrate
+            .entities
+            .mission_mut_for_test(plane_id)
+            .unwrap()
             .apply_test_fixture(crate::sim::mission::state::MissionTestFixture {
                 current: crate::sim::mission::MissionId::from_raw(1),
                 suspended: crate::sim::mission::MissionId::NONE,
@@ -524,20 +929,17 @@ fn an_empty_fighter_lets_go_heads_for_its_edge_and_idles() {
                 ai_counter: 0,
                 dispatch_timer: crate::sim::mission::MissionDispatchTimer::at_frame(0),
             });
-        plane.install_ammo_for_test(Some(TechnoAmmo::new(1)));
-        plane.ammo_mut().unwrap().set_current_for_test(0);
-        plane
-            .attack_target
+        sim.substrate
+            .entities
+            .status_mut_for_test(plane_id)
+            .unwrap()
+            .lifecycle_mut_for_test()
+            .set_cell_marked_for_test(true);
+        sim.substrate
+            .entities
+            .attack_target_mut_for_test(plane_id)
+            .unwrap()
             .set_for_test(Some(TargetKind::Cell(45, 40)));
-        plane.locomotor = Some(LocomotorState::from_object_type(
-            rules.object(plane_type).unwrap(),
-            0,
-        ));
-        // In flight, on the map: a grounded plane takes Enter_Idle_Mode's
-        // landed arm, and an unmarked one is not in the air (vt+0x54).
-        plane.position.set_exact_z_leptons_for_test(Some(1500));
-        plane.lifecycle.set_cell_marked_for_test(true);
-        sim.substrate.entities.insert(plane);
         set_logic_order_for_test(
             &mut sim.substrate,
             &mut sim.terrain_objects,
@@ -565,7 +967,7 @@ fn an_empty_fighter_lets_go_heads_for_its_edge_and_idles() {
     let (sim, edge) = exit("ORCA", true, false);
     let plane = sim.substrate.entities.get(1).unwrap();
     assert!(
-        plane.attack_target.target().is_none(),
+        sim.substrate.entities.attack_target_of(1).is_none(),
         "a human house lets go"
     );
     assert_eq!(
@@ -573,26 +975,28 @@ fn an_empty_fighter_lets_go_heads_for_its_edge_and_idles() {
         Some(NavTargetRef::cell(edge.0, edge.1))
     );
     assert_eq!(
-        plane.mission.current().known(),
+        sim.substrate.entities.mission(1).unwrap().current().known(),
         Some(MissionType::Guard),
         "no airfield: the idle mode holds station"
     );
     assert_eq!(plane.mission_leaf.as_aircraft().unwrap().action_latch(), 0);
 
     let (sim, _) = exit("ORCA", false, false);
-    let plane = sim.substrate.entities.get(1).unwrap();
     assert!(
-        plane.attack_target.target().is_some(),
+        sim.substrate.entities.attack_target_of(1).is_some(),
         "a computer house keeps its target"
     );
     assert_eq!(
-        plane.mission.current().known(),
+        sim.substrate.entities.mission(1).unwrap().current().known(),
         Some(MissionType::AreaGuard)
     );
 
     let (sim, edge) = exit("HARR", true, true);
     let plane = sim.substrate.entities.get(1).unwrap();
-    assert_eq!(plane.mission.current().known(), Some(MissionType::Enter));
+    assert_eq!(
+        sim.substrate.entities.mission(1).unwrap().current().known(),
+        Some(MissionType::Enter)
+    );
     assert!(
         plane.seldom.radio_contacts.contains(2),
         "HELLO linked the dock"

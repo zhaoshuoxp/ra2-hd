@@ -149,8 +149,11 @@ impl RulesPassProcessor {
 
 impl RulesPassProcessor {
     pub(super) fn process_weapon_family(&mut self, pass: &IniFile) {
+        self.process_weapon_family_from(pass, 0);
+    }
+
+    fn process_weapon_family_from(&mut self, pass: &IniFile, mut index: usize) {
         let ares_way = crate::rules::ares_switch::ares_way();
-        let mut index = 0;
         while index < self.family_len(RulesTypeFamily::Weapon) {
             if let Some(raw) = self.begin_rules_member_read(RulesTypeFamily::Weapon, index, pass) {
                 // 7722D4..772350: these scalar reads precede the later
@@ -292,14 +295,20 @@ impl RulesPassProcessor {
             if bullet.read_int("ROT", 0) == 0 {
                 // Phobos `WeaponTypeClass_SetSpeed_ApplyGravity` 0x772A0A
                 // selects the type's own `Gravity` over the current Rules one.
-                #[cfg(feature = "phobos")]
-                let gravity = crate::rules::projectile_type::read_phobos_gravity(bullet).map_or(
-                    crate::util::native_ballistics::BallisticGravity::Rules(self.rules_gravity),
-                    crate::util::native_ballistics::BallisticGravity::Value,
-                );
-                #[cfg(not(feature = "phobos"))]
-                let gravity =
-                    crate::util::native_ballistics::BallisticGravity::Rules(self.rules_gravity);
+                // The effective switch was fixed before the passes so an
+                // authored key can participate without a build feature.
+                let gravity = if self.phobos_art_image_swap {
+                    crate::rules::projectile_type::read_phobos_gravity(bullet)
+                        .map(crate::rules::projectile_type::runtime_gravity)
+                        .map_or(
+                            crate::util::native_ballistics::BallisticGravity::Rules(
+                                self.rules_gravity,
+                            ),
+                            crate::util::native_ballistics::BallisticGravity::Value,
+                        )
+                } else {
+                    crate::util::native_ballistics::BallisticGravity::Rules(self.rules_gravity)
+                };
                 let speed = crate::util::native_ballistics::ballistic_launch_speed(
                     state.range_leptons,
                     gravity,
@@ -316,10 +325,19 @@ impl RulesPassProcessor {
         fixed_art: &IniFile,
         fixed_sounds: &SoundRegistry,
     ) {
+        self.process_bullet_family_from(pass, fixed_art, fixed_sounds, 0);
+    }
+
+    fn process_bullet_family_from(
+        &mut self,
+        pass: &IniFile,
+        fixed_art: &IniFile,
+        fixed_sounds: &SoundRegistry,
+        mut index: usize,
+    ) {
         // Colors66D3A0 precedes this sweep. Own the small name list while
         // reference readers below may allocate more native type members.
         let color_names: Vec<_> = self.colors.iter().map(|(name, _)| name.clone()).collect();
-        let mut index = 0;
         while index < self.family_len(RulesTypeFamily::Projectile) {
             if let Some(raw) =
                 self.begin_rules_member_read(RulesTypeFamily::Projectile, index, pass)
@@ -360,6 +378,35 @@ impl RulesPassProcessor {
                 }
             }
             index += 1;
+        }
+    }
+
+    /// Weapons allocated while a projectile is read (its `AirburstWeapon=`
+    /// or `ShrapnelWeapon=`) were missed by the weapon sweep that already
+    /// finished. Phobos' child weapons are normally referenced only this
+    /// way, so finish the weapon/projectile closure before warheads run.
+    pub(super) fn process_late_weapon_bullet_references(
+        &mut self,
+        pass: &IniFile,
+        fixed_art: &IniFile,
+        fixed_sounds: &SoundRegistry,
+        mut weapon_start: usize,
+        mut projectile_start: usize,
+    ) {
+        let mut weapon_count = weapon_start;
+        let mut projectile_count = projectile_start;
+        loop {
+            self.process_weapon_family_from(pass, weapon_start);
+            self.process_bullet_family_from(pass, fixed_art, fixed_sounds, projectile_start);
+            let next_weapon_count = self.family_len(RulesTypeFamily::Weapon);
+            let next_projectile_count = self.family_len(RulesTypeFamily::Projectile);
+            if next_weapon_count == weapon_count && next_projectile_count == projectile_count {
+                break;
+            }
+            weapon_start = weapon_count;
+            projectile_start = projectile_count;
+            weapon_count = next_weapon_count;
+            projectile_count = next_projectile_count;
         }
     }
 
@@ -448,11 +495,11 @@ impl RulesPassProcessor {
                     )
                     .map(|value| NativeF64Bits::from_bits(value.to_bits()));
                 }
-                #[cfg(feature = "phobos")]
                 {
                     // Phobos `Crit.Warhead` is read with `Read<true>`, so the
                     // warhead it names is allocated here even when no other
                     // key lists it; the type body then reads like any other.
+                    let _phobos = crate::rules::ares_switch::phobos_reads();
                     let _ = self.resolve_scalar_from(
                         &raw,
                         "Crit.Warhead",
@@ -610,7 +657,6 @@ impl RulesPassProcessor {
                             theater,
                             tree_strength,
                         );
-                        #[cfg(feature = "phobos")]
                         {
                             // `TerrainTypeExt::LoadFromINI` is hooked at
                             // 0x0071E0A6, the end of this same ReadINI body, so

@@ -21,7 +21,7 @@ use crate::sim::pathfinding::zone_map::ZoneGrid;
 use crate::sim::power_system::PowerStates;
 use crate::sim::projectile::ProjectileStore;
 use crate::sim::scenario_session::ScenarioSession;
-use crate::sim::team_script_vm::TeamScriptVm;
+use crate::sim::teams::TeamRoster;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::trigger_runtime::TriggerRuntime;
 use crate::sim::vision::FogState;
@@ -176,32 +176,35 @@ thread_local! {
 #[path = "reveal_to_all_tests.rs"]
 mod reveal_to_all_tests;
 
+#[cfg(all(test, tests_sim_world_p_s))]
+#[path = "seat_sight_tests.rs"]
+mod seat_sight_tests;
+
 #[path = "house_sight.rs"]
 mod house_sight;
 #[path = "object_sight.rs"]
 mod object_sight;
-#[cfg(all(test, tests_sim_world_p_s))]
-#[path = "sight_cadence_tests.rs"]
-mod sight_cadence_tests;
 pub(crate) use house_sight::admit_alliance_sight;
+pub(crate) use house_sight::admit_module_seat_sight;
 pub(crate) use house_sight::close_alliance_walks;
-pub(crate) use house_sight::initialize_scenario_sight;
+pub use house_sight::initialize_scenario_sight;
 pub(crate) use house_sight::open_alliance_walks;
 pub(crate) use house_sight::release_alliance_sight;
 pub(crate) use house_sight::rereveal_sight_to_current_house;
 pub(crate) use house_sight::reveal_sight_to_current_house;
-pub(crate) use house_sight::sight_height_grid;
+pub use house_sight::sight_height_grid;
 pub(super) use house_sight::update_initial_house_sight;
 use house_sight::walk_map_sight;
+pub(crate) use object_sight::read_sight_reveal_config;
 pub(crate) use object_sight::refresh_object_sight;
 pub(crate) use object_sight::refresh_object_sight_border;
 use object_sight::refresh_object_sight_border_on;
-pub(crate) use object_sight::refresh_sight_sources;
+pub use object_sight::refresh_sight_sources;
 use object_sight::release_object_sight_event;
-pub(crate) use object_sight::release_object_sight_with_context;
+pub use object_sight::release_object_sight_with_context;
 pub(crate) use object_sight::reveal_object_sight_on_unlimbo;
-pub(crate) use object_sight::reveal_uncached_object_sight;
-pub(crate) use object_sight::sight_reveal_config;
+pub use object_sight::reveal_uncached_object_sight;
+pub use object_sight::sight_reveal_config;
 use object_sight::update_object_sight_for_viewers;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use object_sight::update_object_sight_in_view;
@@ -210,7 +213,7 @@ use object_sight::walk_source_sight;
 
 /// [`Simulation::sight_height_grid`]'s answer, a handle that borrows nothing
 /// from the simulation, so it can cross the reveal's `&mut` calls.
-pub(crate) struct SightHeights(SightLevels);
+pub struct SightHeights(SightLevels);
 
 enum SightLevels {
     /// `RevealByHeight=no`, or no map to read.
@@ -240,24 +243,24 @@ impl SightHeights {
 
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Default)]
-struct RevealCalls {
+pub struct RevealCalls {
     /// `MapClass::RevealArea` entries, including the ones its house gate
     /// rejects before any cell.
-    map_calls: usize,
-    walks: Vec<Vec<(u16, u16)>>,
-    border_scans: Vec<((u16, u16, i32), i32)>,
+    pub map_calls: usize,
+    pub walks: Vec<Vec<(u16, u16)>>,
+    pub border_scans: Vec<((u16, u16, i32), i32)>,
     /// Actual567DA0 receiver calls, in order.
-    border_receivers: Vec<(u16, u16)>,
-    border_ground_after: Vec<i8>,
-    discovery_queries: std::collections::BTreeSet<(u16, u16)>,
-    notifications: Vec<((u16, u16), bool)>,
+    pub border_receivers: Vec<(u16, u16)>,
+    pub border_ground_after: Vec<i8>,
+    pub discovery_queries: std::collections::BTreeSet<(u16, u16)>,
+    pub notifications: Vec<((u16, u16), bool)>,
     /// Map578100 receiver calls.
-    edge_visits: usize,
-    edge_notifications: Vec<(bool, (u16, u16), bool)>,
+    pub edge_visits: usize,
+    pub edge_notifications: Vec<(bool, (u16, u16), bool)>,
     /// [`Simulation::sight_reveal_config`] builds.
-    settings_reads: usize,
+    pub settings_reads: usize,
     /// Footprints UpdateReveal derived for a map that admitted its source.
-    footprints: usize,
+    pub footprints: usize,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -266,7 +269,7 @@ thread_local! {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-fn trace_reveal_calls<T>(run: impl FnOnce() -> T) -> (T, RevealCalls) {
+pub fn trace_reveal_calls<T>(run: impl FnOnce() -> T) -> (T, RevealCalls) {
     REVEAL_CALLS.with_borrow_mut(|trace| {
         assert!(trace.is_none(), "nested RevealArea traces");
         *trace = Some(RevealCalls::default());
@@ -370,9 +373,9 @@ pub(crate) fn deselect_over_player_shroud(
     let (Some(player), Some(terrain)) = (session.current_house(), resolved_terrain) else {
         return;
     };
-    let Some(entity) = entities
-        .get(id)
-        .filter(|entity| entity.seldom.selection.is_selected())
+    let Some((entity, status)) = entities
+        .get_with_status(id)
+        .filter(|(entity, _)| entity.seldom.selection.is_selected())
     else {
         return;
     };
@@ -386,7 +389,11 @@ pub(crate) fn deselect_over_player_shroud(
     ) {
         return;
     }
-    let location = crate::sim::movement::ground_pose::object_location(entity, Some(terrain));
+    let location = crate::sim::movement::ground_pose::object_location(
+        entity,
+        status.on_bridge(),
+        Some(terrain),
+    );
     let cells = crate::map::resolved_terrain::NativeCellQuery::for_local_input(
         terrain,
         session.execution_topology().is_lockstep(),
@@ -509,7 +516,7 @@ impl Simulation {
     /// invokes that same complete update immediately, at any frame. Each
     /// represented viewer has its own native map plane and notification
     /// history; another viewer's pending state never supplies this one.
-    pub(super) fn tick_pending_shroud_conceal(&mut self, mut context: UninitContext<'_>) {
+    pub fn tick_pending_shroud_conceal(&mut self, mut context: UninitContext<'_>) {
         if (self.session.binary_frame() as i32) % 120 != 0 {
             return;
         }
@@ -533,7 +540,20 @@ impl Simulation {
         extra.sort_unstable();
         viewers.extend(extra);
         for viewer in viewers {
-            self.update_shroud_edges(viewer, context.reborrow());
+            if computer_seat_map(&self.session, &self.houses, viewer) {
+                // A module seat's map takes the same update, but its
+                // changes notify nothing ([`fog_viewers`]) and its lookups
+                // leave the Dummy alone ([`seat_map_walk`]).
+                let _seat = seat_map_walk(
+                    &self.session,
+                    &self.houses,
+                    context.terrain().or(self.map.resolved_terrain.as_ref()),
+                    viewer,
+                );
+                self.update_shroud_edges_notifying(viewer, context.reborrow(), &mut |_, _, _| {});
+            } else {
+                self.update_shroud_edges(viewer, context.reborrow());
+            }
         }
     }
 
@@ -552,7 +572,7 @@ impl Simulation {
     /// each map [`ConcealArea::conceal_next_map`] conceals, and
     /// [`Self::tick_pending_shroud_conceal`] for every map on each 120th
     /// frame.
-    pub(crate) fn update_shroud_edges(
+    pub fn update_shroud_edges(
         &mut self,
         viewer: crate::sim::intern::InternedId,
         context: UninitContext<'_>,
@@ -743,11 +763,11 @@ impl Simulation {
                 );
             }
             let cursor = order.cursor_after(rank);
-            *self.map.native_allocated_cell_cursor = Some(cursor);
+            self.map.native_allocated_cell_cursor = Some(cursor);
             let mark = self.fog.edge_cells_listed(viewer, refresh);
             notify(self, change, &mut context);
             notified = Some(rank);
-            if *self.map.native_allocated_cell_cursor != Some(cursor) {
+            if self.map.native_allocated_cell_cursor != Some(cursor) {
                 // A nested walk moved the shared cursor: the complete walk
                 // goes on from there, and the cells it may skip wait for
                 // the next update.
@@ -787,7 +807,7 @@ impl Simulation {
                 context,
             );
         }
-        *self.map.native_allocated_cell_cursor = Some(order.end());
+        self.map.native_allocated_cell_cursor = Some(order.end());
     }
 }
 
@@ -1191,11 +1211,12 @@ pub(crate) fn reveal_talk_bubble_actor(
     actor: u64,
     mut context: UninitContext<'_>,
 ) {
-    let Some(entity) = entities.get(actor) else {
+    let Some((entity, status)) = entities.get_with_status(actor) else {
         return;
     };
     let coord = crate::sim::movement::ground_pose::object_get_coords(
         entity,
+        status.on_bridge(),
         context.terrain().or(resolved_terrain.as_ref()),
     );
     let config = sight_reveal_config(
@@ -1239,7 +1260,7 @@ pub(crate) fn reveal_talk_bubble_actor(
                 resolved_terrain,
                 viewer,
                 origin,
-                5,
+                config.area_border_radius(2),
                 context.reborrow(),
             );
         }
@@ -1299,7 +1320,7 @@ impl Simulation {
 /// before the next spiral cell. A final0/final1 pair retains knowledge
 /// without a sustained sight source. Executed controls live in
 /// tools/spatial_oracle/trigger_action_values and reveal_area.
-pub(crate) fn reveal_area(
+pub fn reveal_area(
     object_placement_scope_depth: u32,
     occupancy: &OccupancyGrid,
     entities: &mut EntityStore,
@@ -1362,6 +1383,7 @@ pub(crate) fn reveal_area(
         }
     });
     for &viewer in viewers {
+        let _seat = seat_map_walk(session, &*houses, context.terrain().or(terrain), viewer);
         let notify_view = reveal_notifies_viewer(session, &*houses, viewer, notification_viewer);
         if projection == vision::MapRevealProjection::Source
             && !session.game_options().fog_of_war
@@ -1402,14 +1424,20 @@ pub(crate) fn reveal_area(
     //5673A0's native House rejection567570..5D0 skips its border too.
     //Keep the admitted local XYZ captured before any synchronous callback;
     //a logical other-viewer projection is not another admitted native call.
-    local_origin.filter(|_| (network && !viewers.is_empty()) || notification_viewer.is_some())
+    // VERA-only: a Wasm module seat's map takes its borders in every
+    // topology, as a represented map does online.
+    local_origin.filter(|_| {
+        (network && !viewers.is_empty())
+            || notification_viewer.is_some()
+            || viewers.iter().any(|&viewer| houses.is_module_seat(viewer))
+    })
 }
 
 /// Whether a reveal's MapCell4A9CA0 discovery notification reaches
 /// `viewer`'s plane: in a network game every human plane, since each
 /// peer is its own player's native client; otherwise only the admitted
 /// local player's.
-pub(crate) fn reveal_notifies_viewer(
+pub fn reveal_notifies_viewer(
     session: &ScenarioSession,
     houses: &Houses,
     viewer: InternedId,
@@ -1418,7 +1446,10 @@ pub(crate) fn reveal_notifies_viewer(
     if session.execution_topology().is_lockstep() {
         houses.get(&viewer).is_some_and(|house| house.is_human())
     } else {
-        notification_viewer == Some(viewer)
+        // VERA-only: a Wasm module seat's map notifies nothing, also when
+        // a caller admits it as the notification viewer (fire disclosure,
+        // a RevealToAll walk).
+        notification_viewer == Some(viewer) && !computer_seat_map(session, houses, viewer)
     }
 }
 
@@ -1453,6 +1484,11 @@ pub(crate) fn apply_reveal_map_cell(
         fog.clear_pending_fog(viewer, cell, native_cells.as_ref());
     }
     if projection == vision::MapRevealProjection::FogProtect {
+        // Ares ground units cancel pending regrowth without revealing
+        // a cell that has already gone back under fog.
+        if context.rules().ares() {
+            return;
+        }
         let admitted = {
             let native_cells = context
                 .terrain()
@@ -2478,7 +2514,7 @@ impl Simulation {
     /// represented player's map, in House order. The radar refresh
     /// (`0x00657CE0`) and redraw (`vt+0x38`) are presentation. No RNG draw,
     /// timer write or detach.
-    pub(crate) fn reset_shroud_keeping_counters(&mut self, context: UninitContext<'_>) {
+    pub fn reset_shroud_keeping_counters(&mut self, context: UninitContext<'_>) {
         reset_shroud_keeping_counters(
             self.playfield_bounds(),
             self.playfield_size_height(),
@@ -2916,6 +2952,12 @@ pub(super) fn tick_fog_regrowth(
     // in stable House order, so selecting a different local player cannot
     // alter shared fog hashes, snapshot IDs or the timer's effects.
     for &viewer in fog_viewers(&*session, &*houses, &*reveal_viewers).iter() {
+        let _seat = seat_map_walk(
+            &*session,
+            &*houses,
+            context.terrain().or(resolved_terrain.as_ref()),
+            viewer,
+        );
         let mut walk = allocated_map_cells(
             playfield_bounds,
             playfield_size_height,
@@ -3008,11 +3050,19 @@ pub(super) fn tick_fog_regrowth(
     }
 }
 
-/// The logical clients, in House order: the represented human maps in a
-/// network game, else the current House and every human one. The object
-/// pass asks them for every sight event, so it remembers them
-/// ([`vision::RevealViewers::begin`]); debug builds check each answer
-/// against a fresh read.
+/// The logical clients: the represented human maps in a network game, else
+/// the current House and every human one, in House order; then each Wasm
+/// module seat (RFC 0001 6i, [`Houses::module_seats`]) not already among
+/// them, in House order. The object pass asks them for every sight event, so it
+/// remembers them ([`vision::RevealViewers::begin`]); debug builds check
+/// each answer against a fresh read.
+///
+/// VERA-only: a module seat is a computer House a module plays as a
+/// player would, so its map takes every write a player's map takes, under
+/// the same House gates. Its cell changes notify nothing: discovery and
+/// its Tags stay with the human maps ([`reveal_notifies_viewer`],
+/// [`represented_player_maps`]). Without a module claim the list is the
+/// native one.
 pub(crate) fn fog_viewers(
     session: &ScenarioSession,
     houses: &Houses,
@@ -3033,22 +3083,72 @@ fn read_fog_viewers(
     session: &ScenarioSession,
     houses: &Houses,
 ) -> Vec<crate::sim::intern::InternedId> {
-    if session.execution_topology().is_lockstep() {
-        return represented_player_maps(session, houses);
-    }
-    let current = session.current_house();
-    let mut viewers: Vec<_> = houses
-        .order()
-        .iter()
-        .copied()
-        .filter(|house| Some(*house) == current || owner_is_human(session, houses, *house))
-        .collect();
-    if let Some(current) = current
-        && !viewers.contains(&current)
-    {
-        viewers.push(current);
-    }
+    let mut viewers = if session.execution_topology().is_lockstep() {
+        represented_player_maps(session, houses)
+    } else {
+        let current = session.current_house();
+        let mut viewers: Vec<_> = houses
+            .order()
+            .iter()
+            .copied()
+            .filter(|house| Some(*house) == current || owner_is_human(session, houses, *house))
+            .collect();
+        if let Some(current) = current
+            && !viewers.contains(&current)
+        {
+            viewers.push(current);
+        }
+        viewers
+    };
+    add_module_seats(&mut viewers, houses);
     viewers
+}
+
+/// Whether `viewer`'s map is a Wasm module seat's (VERA-only,
+/// [`fog_viewers`]), none of whose cell changes notify. A represented
+/// player's map ([`each_represented_player_map`]) is the player's, whoever
+/// controls the House. Online the represented maps are the human Houses,
+/// the same on every peer, so every peer gives the same answer; the local
+/// House decides it only offline.
+pub(crate) fn computer_seat_map(
+    session: &ScenarioSession,
+    houses: &Houses,
+    viewer: InternedId,
+) -> bool {
+    houses.is_module_seat(viewer)
+        && !each_represented_player_map(session, houses).any(|map| map == viewer)
+}
+
+/// VERA-only: held across one walk of `viewer`'s map when it is a Wasm
+/// module seat's ([`computer_seat_map`]). Its lookups off the map then stamp
+/// a copy of the shared Dummy cell's coordinate private to the walk
+/// ([`crate::map::resolved_terrain::SharedCellDummy::detach`]), so the
+/// Dummy that a projectile, a team script or a bridge anchor may hold, whose
+/// coordinate feeds range, orders and impact, ends where it would without
+/// the seat: a seat's map never changes the match (RFC 0001 6i). A
+/// player's map stamps the Dummy as native does. `terrain` is the grid the
+/// walk queries (`context.terrain()` before the world's).
+#[must_use = "the walk is private only while the run is held"]
+pub(crate) fn seat_map_walk(
+    session: &ScenarioSession,
+    houses: &Houses,
+    terrain: Option<&ResolvedTerrainGrid>,
+    viewer: InternedId,
+) -> Option<crate::map::resolved_terrain::DetachedRun> {
+    if !computer_seat_map(session, houses, viewer) {
+        return None;
+    }
+    terrain.map(ResolvedTerrainGrid::detach_cell_dummy)
+}
+
+/// Append each module seat ([`Houses::module_seats`]) `viewers` does not
+/// hold yet, in House order.
+pub(crate) fn add_module_seats(viewers: &mut Vec<InternedId>, houses: &Houses) {
+    for &seat in houses.module_seats() {
+        if !viewers.contains(&seat) {
+            viewers.push(seat);
+        }
+    }
 }
 
 /// The logical clients ([`Self::fog_viewers`]) on which
@@ -3071,13 +3171,28 @@ pub(crate) fn human_player_client_set(
 ) -> HumanPlayerClients {
     let control = super::ControlProjection::for_native_view(session, houses);
     if control.uses_player_pointer() {
-        if owner_is_human(session, houses, house) {
+        // VERA-only: a module seat is the player of its own map.
+        if owner_is_human(session, houses, house) || houses.is_module_seat(house) {
             HumanPlayerClients::Own(house)
         } else {
             HumanPlayerClients::None
         }
     } else if control.native_player_on(house, None) {
-        HumanPlayerClients::All(fog_viewers(session, houses, reveal_viewers))
+        let clients = fog_viewers(session, houses, reveal_viewers);
+        if houses.module_seats().is_empty() {
+            HumanPlayerClients::All(clients)
+        } else {
+            // The seats' maps are not this player's clients.
+            HumanPlayerClients::All(
+                clients
+                    .iter()
+                    .copied()
+                    .filter(|&client| !houses.is_module_seat(client))
+                    .collect(),
+            )
+        }
+    } else if houses.is_module_seat(house) {
+        HumanPlayerClients::Own(house)
     } else {
         HumanPlayerClients::None
     }
@@ -3085,14 +3200,16 @@ pub(crate) fn human_player_client_set(
 
 /// An owned list: it is built, not stored (offline, the current house
 /// moved first), and its callers reveal through `&mut self` while they
-/// walk it. [`Self::any_fog_client`] asks it without building it.
+/// walk it. [`Self::any_notified_fog_client`] asks it without building it.
 fn fog_clients_current_first(
     session: &ScenarioSession,
     houses: &Houses,
     reveal_viewers: &RevealViewers,
 ) -> Vec<crate::sim::intern::InternedId> {
     if session.execution_topology().is_lockstep() {
-        return represented_player_maps(session, houses);
+        let mut clients = represented_player_maps(session, houses);
+        add_module_seats(&mut clients, houses);
+        return clients;
     }
     let mut clients = fog_viewers(session, houses, reveal_viewers).to_vec();
     if let Some(current) = session.current_house() {
@@ -3102,8 +3219,10 @@ fn fog_clients_current_first(
     clients
 }
 
-/// Whether `admits` holds for one of [`Self::fog_clients_current_first`].
-fn any_fog_client(
+/// Whether `admits` holds for one of [`Self::fog_clients_current_first`]
+/// whose map hears cell notifications: a Wasm module seat's map
+/// ([`computer_seat_map`]) hears none, so it is left out.
+fn any_notified_fog_client(
     session: &ScenarioSession,
     houses: &Houses,
     reveal_viewers: &RevealViewers,
@@ -3115,6 +3234,7 @@ fn any_fog_client(
     session.current_house().iter().any(&mut admits)
         || fog_viewers(session, houses, reveal_viewers)
             .iter()
+            .filter(|&&viewer| !computer_seat_map(session, houses, viewer))
             .any(admits)
 }
 
@@ -3212,7 +3332,7 @@ fn regrow_fog_at_cell(
 
 impl Simulation {
     /// Full_Init687C63 ->5866C0 freezes never-mapped cells after map setup.
-    pub(crate) fn initialize_fog_of_war(&mut self, context: UninitContext<'_>) {
+    pub fn initialize_fog_of_war(&mut self, context: UninitContext<'_>) {
         initialize_fog_of_war(
             self.playfield_bounds(),
             self.playfield_size_height(),
@@ -3259,6 +3379,7 @@ pub(crate) fn initialize_fog_of_war(
         return;
     }
     for &viewer in fog_viewers(session, houses, reveal_viewers).iter() {
+        let _seat = seat_map_walk(session, houses, context.terrain().or(terrain), viewer);
         let mut walk = allocated_map_cells(
             playfield_bounds,
             playfield_size_height,
@@ -3504,6 +3625,15 @@ fn transition_house_map(
         )
     };
     fog.store_map_transition(owner, cells, transition);
+    // VERA, Fix Original Gameplay Bugs in a FogOfWar game
+    // (docs/en/original-bug-fixes.md): the bulk stores neither thaw nor
+    // stamp, so the original leaves every building a reveal exposes frozen
+    // and lets none freeze again after a reset.
+    let fixes_fog = session.game_options().fog_of_war && rules.fixes_original_bugs();
+    if fixes_fog && reset {
+        // Before the sight walk below, whose reveals clean the cells in view.
+        fog.stamp_unmapped_objects_fogged(owner);
+    }
     walk_map_sight(
         playfield_bounds,
         playfield_size_height,
@@ -3525,6 +3655,16 @@ fn transition_house_map(
         Some(&[owner]),
         false,
     );
+    if fixes_fog && transition == vision::MapTransition::Reveal {
+        // Reveal577D90 leaves the whole map visible for `owner`, so every
+        // picture its fog froze has to go, and so does every Cell140 object
+        // stamp: `CleanFog` never runs here because the bulk store above
+        // dispatches no occupied-object callbacks. Left in place, the freeze
+        // keeps `IsFogged` refusing ProcessClickCoords (a neutral oil derrick
+        // cannot be captured) and keeps the frozen picture in place of the
+        // live one, which drops its animation slots.
+        fog.thaw_all_fogged_objects(owner);
+    }
     if reset {
         //577B8B/577D72 clear240 AFTER post-admission and nested Tags.
         fog.invalidate_whole_map_reveal_for_owner(owner);
@@ -3713,8 +3853,8 @@ impl Simulation {
     /// sits only on objects whose UnInit native has already run (its Limbo,
     /// or the SHP death sequence that stands for it, [`vision::holds_sight`]),
     /// so they are skipped too.
-    fn in_ally_bracket_walk(entity: &crate::sim::game_entity::GameEntity) -> bool {
-        !entity.lifecycle.in_limbo() && !entity.death.is_dying()
+    fn in_ally_bracket_walk(status: crate::sim::entity_store::HotStatus) -> bool {
+        !status.in_limbo() && !status.is_dying()
     }
 }
 
@@ -3774,17 +3914,19 @@ pub(super) fn refresh_high_flying_sight_before_process(
     effects: &mut FrameEffects<'_>,
 ) {
     let frame = session.binary_frame();
-    let Some(entity) = entities.get(stable_id) else {
+    let Some((slot, entity)) = entities.get_in_hot_slot(stable_id) else {
         return;
     };
-    if entity.death.is_dying()
-        || entity.lifecycle.in_limbo()
+    let status = entities.status_at(slot);
+    if status.is_dying()
+        || status.in_limbo()
         || !matches!(
             entity.category(),
             EntityCategory::Unit | EntityCategory::Infantry | EntityCategory::Aircraft
         )
         || !crate::sim::movement::motion_query::is_moving_now(
             entity,
+            entities.body_facing_at(slot),
             crate::sim::movement::SpeedRules::new(rules, interner, &*houses),
             frame,
         )
@@ -3793,6 +3935,7 @@ pub(super) fn refresh_high_flying_sight_before_process(
     }
     let high = crate::sim::movement::air_movement::is_high_flying(
         entity,
+        status,
         resolved_terrain.as_ref(),
         Some((rules, interner)),
     );
@@ -3864,42 +4007,49 @@ pub(super) fn refresh_high_flying_sight_before_process(
         context.reborrow(),
     );
     for viewer in due {
-        let Some(entity) = entities.get(stable_id) else {
+        let Some((entity, status)) = entities.get_with_status(stable_id) else {
             break;
         };
         let terrain = context.terrain().or(resolved_terrain.as_ref());
+        let _seat = seat_map_walk(session, &*houses, terrain, viewer);
         // Foot4DA710..4DA77B rereads height, current XYZ and cached260
         // after both sight callbacks, even if UpdateReveal refused sight.
-        let height = crate::sim::movement::air_movement::current_fly_height(entity, terrain);
+        let height = crate::sim::movement::air_movement::current_fly_height(
+            entity,
+            status.on_bridge(),
+            terrain,
+        );
         let radius = fog
             .source_sight(stable_id, viewer)
             .map_or(0, |source| source.radius);
-        let inner = if height == entity.seldom.sight_refresh_timers.last_height(viewer) {
-            radius.wrapping_sub(3)
-        } else {
-            0
-        };
+        let (outer, inner) = vision::moving_sight_border(radius, context.rules().ares());
+        let changed_height = height != entity.seldom.sight_refresh_timers.last_height(viewer);
         let origin = (
             entity.position.rx(),
             entity.position.ry(),
-            crate::sim::movement::ground_pose::object_world_z_leptons(entity, terrain),
+            crate::sim::movement::ground_pose::object_world_z_leptons(
+                entity,
+                status.on_bridge(),
+                terrain,
+            ),
         );
         crate::sim::world::Simulation::refresh_sight_border_range(
             &mut *fog,
             resolved_terrain,
             viewer,
             origin,
-            radius.wrapping_add(3),
-            inner,
+            outer,
+            if changed_height { 0 } else { inner },
             context.reborrow(),
         );
-        let Some(entity) = entities.get(stable_id) else {
+        let Some((entity, status)) = entities.get_with_status(stable_id) else {
             break;
         };
         //4DA784..4DA7AA samples relative height again after the border's
         //canonical cell queries, stores264, then reloads the countdown.
         let height = crate::sim::movement::air_movement::current_fly_height(
             entity,
+            status.on_bridge(),
             context.terrain().or(resolved_terrain.as_ref()),
         );
         let now = session.binary_frame();

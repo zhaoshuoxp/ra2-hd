@@ -184,10 +184,14 @@ fn test_spawn_from_map_high_unit_uses_native_ground_plus_bridge_height() {
         );
 
         assert_eq!(count, 1);
-        let e = sim.substrate.entities.get(1).expect("spawned entity");
+        let (e, status) = sim
+            .substrate
+            .entities
+            .get_with_status(1)
+            .expect("spawned entity");
         assert_eq!(e.position.z(), z);
         assert_eq!(e.position.exact_z_leptons(), Some(z_leptons));
-        assert!(e.on_bridge());
+        assert!(status.on_bridge());
         let loco = e.locomotor.as_ref().expect("loco");
         assert_eq!(loco.layer(), MovementLayer::Bridge);
     }
@@ -244,8 +248,8 @@ fn test_destroyed_bridge_arms_fall_over_water_below() {
     let mut sim = Simulation::new();
     let (resolved, bridge_state) = structural_bridge_for_fallout(0, true);
     install_rectangular_test_playfield(&mut sim, resolved.width(), resolved.height());
-    *sim.map.resolved_terrain = Some(resolved.clone());
-    *sim.map.bridge_state = Some(bridge_state);
+    sim.map.resolved_terrain = Some(resolved.clone());
+    sim.map.bridge_state = Some(bridge_state);
 
     sim.spawn_from_map_with_resolved(
         &[MapEntity {
@@ -265,19 +269,20 @@ fn test_destroyed_bridge_arms_fall_over_water_below() {
     blow_up_bridge_cell_fallout(&mut sim, &rules, 5, 5, None, &mut FrameEffects::default());
 
     // DropAsBomb leaves HP and Location intact until ObjectAI lands it.
-    let e = sim
+    let (e, hot) = sim
         .substrate
         .entities
-        .get(1)
+        .get_with_hot(1)
         .expect("deck unit remains until landing");
+    let status = hot.status();
     assert_eq!(
-        e.health.current(),
+        hot.health().current(),
         300,
         "DropIn never harms — authored full health uses MTNK Strength300"
     );
     assert_eq!(e.position.z(), 4, "Location remains at deck height");
     assert!(e.was_dropped_as_bomb() && e.is_falling_down());
-    assert!(!e.on_bridge());
+    assert!(!status.on_bridge());
     let loco = e.locomotor.as_ref().expect("locomotor");
     assert_eq!(
         loco.layer(),
@@ -302,8 +307,8 @@ fn test_bridge_collapse_kills_ground_unit_under_destroyed_cell() {
     let mut sim = Simulation::new();
     let (resolved, bridge_state) = structural_bridge_for_fallout(0, false);
     install_rectangular_test_playfield(&mut sim, resolved.width(), resolved.height());
-    *sim.map.resolved_terrain = Some(resolved.clone());
-    *sim.map.bridge_state = Some(bridge_state);
+    sim.map.resolved_terrain = Some(resolved.clone());
+    sim.map.bridge_state = Some(bridge_state);
 
     // Spawn at (5, 5), then explicitly model the native lower object-list
     // occupant below the structural bridge deck. Constructor admission rightly
@@ -326,33 +331,35 @@ fn test_bridge_collapse_kills_ground_unit_under_destroyed_cell() {
         .map(|(id, _)| id)
         .expect("ground unit spawned");
     sim.remove_entity_occupancy(id);
-    let unit = sim.substrate.entities.get_mut(id).unwrap();
-    unit.set_on_bridge(false);
+    let (unit, unit_status) = sim
+        .substrate
+        .entities
+        .get_mut_with_status_for_test(id)
+        .unwrap();
+    unit_status.set_on_bridge_for_test(false);
     if let Some(locomotor) = unit.locomotor.as_mut() {
         locomotor.set_layer_for_test(MovementLayer::Ground);
     }
     sim.add_entity_occupancy(id);
-    assert!(
-        !sim.substrate.entities.get(id).unwrap().on_bridge(),
-        "ground layer"
-    );
+    assert!(!sim.substrate.entities.on_bridge(id), "ground layer");
 
     resolve_type_handles(&mut sim.interner, &mut sim.rule_handles, &rules);
     // Supplied CellClass::BlowUpBridge47DD70 callback. Ordinary concrete
     // damage57CCF0 does not enter this structural ground/deck receiver.
     blow_up_bridge_cell_fallout(&mut sim, &rules, 5, 5, None, &mut FrameEffects::default());
 
-    let e = sim
+    let (e, hot) = sim
         .substrate
         .entities
-        .get(id)
+        .get_with_hot(id)
         .expect("ground unit retained until pending deletion drains");
-    assert_eq!(e.health.current(), 0, "kill_ground_occupants_at zeroed HP");
+    let status = hot.status();
+    assert_eq!(hot.health().current(), 0, "kill_ground_occupants_at zeroed HP");
     assert!(
-        e.death.is_dying(),
+        status.is_dying(),
         "direct receiver completed death before returning"
     );
-    assert!(e.attack_target.target().is_none());
+    assert!(sim.substrate.entities.attack_target_of(id).is_none());
     assert!(crate::sim::movement::motion_query::is_moving(&e) != Some(true));
 }
 
@@ -425,7 +432,7 @@ fn concrete_damage_fixture(
         let terrain = sim.map.resolved_terrain.as_mut().unwrap();
         let index = terrain.index(x, y).unwrap();
         terrain
-            .recalc_resident_bridge_cell(index, empty, -1, &registry, *sim.playfield_bounds)
+            .recalc_resident_bridge_cell(index, empty, -1, &registry, sim.playfield_bounds)
             .unwrap();
         let cell = terrain.cell(x, y).unwrap();
         assert_eq!(cell.final_tile_index, 0);
@@ -447,7 +454,7 @@ fn concrete_damage_fixture(
         let terrain = sim.map.resolved_terrain.as_mut().unwrap();
         let index = terrain.index(x, y).unwrap();
         let outcome = terrain
-            .recalc_resident_bridge_cell(index, finalized, -1, &registry, *sim.playfield_bounds)
+            .recalc_resident_bridge_cell(index, finalized, -1, &registry, sim.playfield_bounds)
             .unwrap();
         sim.map
             .overlay_grid
@@ -455,7 +462,7 @@ fn concrete_damage_fixture(
             .unwrap()
             .write_finalized_map_cell(x, y, outcome.finalized);
     }
-    *sim.map.bridge_state = Some(BridgeRuntimeState::from_resolved_terrain_with_map_size(
+    sim.map.bridge_state = Some(BridgeRuntimeState::from_resolved_terrain_with_map_size(
         sim.map.resolved_terrain.as_ref().unwrap(),
         true,
         strength,
@@ -524,9 +531,9 @@ fn assert_concrete_damage_result(sim: &Simulation, native: &serde_json::Value) {
 fn test_structural_bridge_collapse_preserves_dynamic_navigation_and_snapshot() {
     let mut sim = Simulation::new();
     let (resolved, bridge_state, overlays) = structural_bridge_for_damage_dispatch();
-    *sim.map.resolved_terrain = Some(resolved);
-    *sim.map.bridge_state = Some(bridge_state);
-    *sim.map.overlay_grid = Some(overlays);
+    sim.map.resolved_terrain = Some(resolved);
+    sim.map.bridge_state = Some(bridge_state);
+    sim.map.overlay_grid = Some(overlays);
     crate::sim::arena_fixture::supply_native_map(&mut sim);
 
     // This navigation fixture supplies a foundation at the native (0,0)
