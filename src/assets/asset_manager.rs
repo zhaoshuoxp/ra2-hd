@@ -883,6 +883,28 @@ impl<Room: RoomIniSources> AssetStore<Room> {
         !self.dense_files.is_empty() || !self.dense_archives.is_empty()
     }
 
+    /// RA2 HD fork (review D1): the picture pixels per game pixel of the copy
+    /// of picture `name` a lookup reads ([`Self::get_shared`]): 4 when it is
+    /// 4x art from the mod's [`HD_DENSE_FOLDER`] (a loose file there or an
+    /// entry of its archives), else 2: the mod's own pictures, also those the
+    /// 4x art lacks while 4x is chosen.
+    pub fn picture_density(&self, name: &str) -> u32 {
+        if !self.hd_dense {
+            return 2;
+        }
+        let dense = match self.loose_asset(name) {
+            Some(loose) => self.mod_dir().is_some_and(|folder| {
+                loose.path.parent() == Some(folder.join(HD_DENSE_FOLDER).as_path())
+            }),
+            None => self.lookup_asset_entry(name).is_some_and(|(named, _)| {
+                self.dense_archives
+                    .iter()
+                    .any(|dense| std::ptr::eq(dense, named))
+            }),
+        };
+        if dense { 4 } else { 2 }
+    }
+
     pub fn from_mod_folder(&self, file: &str) -> bool {
         self.mod_loose_asset(file).is_some()
     }

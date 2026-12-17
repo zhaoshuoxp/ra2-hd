@@ -79,6 +79,9 @@ pub(crate) fn dispatch_launcher_preview_event(
                 settings.choose_hd_art_density(look.density());
                 process_assets.set_hd_density(look.density());
             }
+            // RA2 HD fork, phase 2: Auto's zoom follows the HD interface
+            // (topic 10), so the zoom pass is fitted again, as on a zoom pick.
+            App::sync_zoom_pass(platform, renderer, settings);
         }
         E::FontSelected(font) => {
             settings.choose_font(font);

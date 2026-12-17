@@ -398,7 +398,11 @@ impl ReplayLog {
         if let Some(ending) = &self.ending {
             let state_hash = sim.state_hash();
             anyhow::ensure!(
-                state_hash == ending.state_hash,
+                state_hash == ending.state_hash
+                    // RA2 HD fork (topic 29): a trainer game RA2 HD 1.1.0
+                    // recorded sealed its ending after the match end's
+                    // unrecorded clear of the trainer's switches.
+                    || sim.ra2hd_hash_after_unrecorded_clear() == Some(ending.state_hash),
                 "replay final state hash mismatch: recorded {:#018x}, replayed {state_hash:#018x}",
                 ending.state_hash
             );

@@ -1,6 +1,8 @@
 # RA2 HD paths. Copy to ra2hd/config.toml (gitignored) and adjust.
 # Each key can also be set by an environment variable RA2HD_<KEY>.
-# See ra2hd/tools/ra2hd_paths.py for what each one is.
+# See ra2hd/tools/ra2hd_paths.py for what each one is. A relative path here
+# is relative to the repository's root; keep to key = "value" lines, which
+# Python before 3.11 (no tomllib) can read too.
 
 [paths]
 # Packaging (packaging/build_packages.sh): the HD mod folder (the release's

@@ -846,6 +846,14 @@ impl MatchDiagnosticsState {
     pub fn ra2hd_note_trainer_recorded(&mut self) {
         self.ra2hd_trainer_recorded = self.replay_log.is_some();
     }
+
+    /// RA2 HD fork (topic 29): the trainer's `Offline` context must outlast
+    /// a match end or a screen change while the log that recorded its
+    /// commands is still open: the context's drop clears the trainer's
+    /// switches outside the log, so the log is sealed and written first.
+    pub fn ra2hd_trainer_holds_context(&self) -> bool {
+        self.ra2hd_trainer_recorded && self.replay_log.is_some()
+    }
 }
 
 /// How many diagnostic segments `replays/` keeps in total, gzip included.
@@ -1037,6 +1045,28 @@ mod tests {
             replay_log: Some(sample_log()),
             ..Default::default()
         }
+    }
+
+    /// RA2 HD fork (topic 29): a game whose log records the trainer holds
+    /// the trainer's context while that log is open, and no longer once the
+    /// log is written.
+    #[test]
+    fn a_recorded_trainer_game_holds_its_context_until_the_log_is_written() {
+        let root = test_path("ra2hd-trainer-hold");
+        let mut diagnostics = diagnostics_with_segment();
+        assert!(!diagnostics.ra2hd_trainer_holds_context());
+        diagnostics.ra2hd_note_trainer_recorded();
+        assert!(diagnostics.ra2hd_trainer_holds_context());
+        diagnostics
+            .flush_to(41, &root, 1_234)
+            .expect("teardown flush succeeds")
+            .expect("segment flushes");
+        assert!(!diagnostics.ra2hd_trainer_holds_context());
+        // No log, nothing recorded: nothing to hold.
+        let mut idle = MatchDiagnosticsState::default();
+        idle.ra2hd_note_trainer_recorded();
+        assert!(!idle.ra2hd_trainer_holds_context());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

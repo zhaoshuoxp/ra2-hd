@@ -248,7 +248,7 @@ pub const WINDOW_TITLE: &str = if crate::rules::PHOBOS_ENABLED {
 // RA2 HD fork (topic 45): the release names RA2 HD and the engine it runs.
 // The version is `util::ra2hd_app::VERSION`, written out for `concat!`.
 pub(crate) const BUILD_STAMP: &str = concat!(
-    "RA2 HD 1.1.0 (VERA20K ",
+    "RA2 HD 1.1.1 (VERA20K ",
     env!("CARGO_PKG_VERSION"),
     ")"
 );

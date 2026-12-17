@@ -14,23 +14,33 @@
 //!   11 lost) carry the result, and the log gets an `outcome` line.
 //!
 //! The trace only observes the simulation, so a run with these switches
-//! plays the same as one without.
+//! plays the same as one without. A build without `dev-overlays` (the
+//! browser's) has no trigger trace: there the first switch only logs a
+//! warning, while the second works as in every build.
 
+#[cfg(feature = "dev-overlays")]
 use std::io::Write;
+#[cfg(not(feature = "dev-overlays"))]
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(feature = "dev-overlays")]
 use std::sync::{Mutex, OnceLock};
 
 use crate::app::AppState;
+#[cfg(feature = "dev-overlays")]
 use crate::app::match_runtime::sim_host::SimWrite;
 
 /// Frames between drains of the trace into the log.
+#[cfg(feature = "dev-overlays")]
 const DRAIN_FRAMES: u32 = 15;
 
+#[cfg(feature = "dev-overlays")]
 struct TriggerLog {
     file: std::io::BufWriter<std::fs::File>,
     last_drain: u32,
 }
 
+#[cfg(feature = "dev-overlays")]
 fn trigger_log() -> Option<&'static Mutex<TriggerLog>> {
     static LOG: OnceLock<Option<Mutex<TriggerLog>>> = OnceLock::new();
     LOG.get_or_init(|| {
@@ -69,6 +79,7 @@ fn exit_at_outcome() -> bool {
     })
 }
 
+#[cfg(feature = "dev-overlays")]
 fn write_line(log: &mut TriggerLog, line: &serde_json::Value) {
     if let Err(error) = writeln!(log.file, "{line}") {
         log::error!("Mission run: could not write the trigger log: {error}");
@@ -77,11 +88,30 @@ fn write_line(log: &mut TriggerLog, line: &serde_json::Value) {
 
 /// Arm the trace on each new mission and drain it every [`DRAIN_FRAMES`].
 pub fn service(state: &mut AppState) {
+    #[cfg(feature = "dev-overlays")]
     if let Some(log) = trigger_log() {
         drain(state, log, false);
     }
+    // Without `dev-overlays` the simulation keeps no trigger trace: say so
+    // once when `VERA20K_RA2HD_TRIGGER_LOG` asks for one.
+    #[cfg(not(feature = "dev-overlays"))]
+    {
+        let _ = state;
+        static WARNED: std::sync::Once = std::sync::Once::new();
+        WARNED.call_once(|| {
+            let asked = std::env::var("VERA20K_RA2HD_TRIGGER_LOG")
+                .is_ok_and(|value| !value.trim().is_empty() && value.trim() != "0");
+            if asked {
+                log::warn!(
+                    "Mission run: VERA20K_RA2HD_TRIGGER_LOG is set, but this build has no \
+                     trigger trace (no `dev-overlays`); nothing is recorded"
+                );
+            }
+        });
+    }
 }
 
+#[cfg(feature = "dev-overlays")]
 fn drain(state: &mut AppState, log: &Mutex<TriggerLog>, force: bool) {
     let Ok(mut log) = log.lock() else {
         return;
@@ -157,6 +187,7 @@ pub fn end_at_outcome(state: &mut AppState, victory: bool) -> bool {
         .map_or(0, |runtime| runtime.simulation.session().binary_frame());
     let result = if victory { "won" } else { "lost" };
     log::info!("Mission run: the mission is {result} at frame {frame}; the launch ends");
+    #[cfg(feature = "dev-overlays")]
     if let Some(log) = trigger_log() {
         drain(state, log, true);
         if let Ok(mut log) = log.lock() {

@@ -1333,7 +1333,10 @@ impl App {
                     &state.settings,
                 )
             }
-            Purpose::SwitchEdition { ra2 } if yes => Self::confirm_edition_switch(state, ra2),
+            // RA2 HD fork, phase 2 (Q3): the edition page reads whether it went through.
+            Purpose::SwitchEdition { ra2 } if yes => {
+                Self::confirm_edition_switch(state, ra2);
+            }
             Purpose::ExitGame | Purpose::SwitchEdition { .. } | Purpose::Notice => {
                 state.platform.window.request_redraw();
             }
@@ -2068,8 +2071,9 @@ impl App {
     }
 
     // RA2 HD fork, phase 2 (Q3): also the startup edition page's pick
-    // (`app::ra2hd_edition_page`).
-    pub(crate) fn confirm_edition_switch(state: &mut AppState, ra2: bool) {
+    // (`app::ra2hd_edition_page`), which stays up unless this returns true:
+    // the edition saved and the restart begun.
+    pub(crate) fn confirm_edition_switch(state: &mut AppState, ra2: bool) -> bool {
         let settings_dir = state
             .config
             .game_config()
@@ -2090,14 +2094,28 @@ impl App {
                 &state.settings,
                 crate::i18n::tr("VERA:SwitchEditionNotSaved"),
             );
-            return;
+            // RA2 HD fork, phase 2 (Q3).
+            return false;
         }
         // RA2 HD fork, phase 2 (Q3): the RA2HD app's edition picker starts
-        // the game copy (`util::ra2hd_app`).
+        // the game copy (`util::ra2hd_app`). Without its marker the copy
+        // started would be the picker again: no restart then, the notice.
         if crate::util::ra2hd_app::picks()
             && let Err(error) = crate::util::ra2hd_app::queue_play()
         {
             log::warn!("RA2HD app: could not leave the play marker: {error}");
+            super::shell_main_menu::open_shell_notice(
+                &state.platform.window,
+                &state.renderer,
+                &mut state.shell_art,
+                &mut state.frontend.main_menu,
+                &mut state.dialogs,
+                &state.process_assets,
+                &state.strings,
+                &state.settings,
+                crate::i18n::tr("VERA:SwitchEditionNotSaved"),
+            );
+            return false;
         }
 
         state
@@ -2120,6 +2138,8 @@ impl App {
             &mut state.audio,
             &state.settings,
         );
+        // RA2 HD fork, phase 2 (Q3).
+        true
     }
 
     pub(super) fn route_shell_message_box_key(state: &mut AppState, key: vera20k_gui::Key) {

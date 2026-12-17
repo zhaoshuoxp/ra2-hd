@@ -1353,6 +1353,22 @@ pub(crate) fn dispatch_retail_hotkey(
                 &mut audio.sfx_player,
                 sounds,
             );
+            // RA2 HD fork, phase 2: Auto's zoom and the HUD's display scale
+            // follow the HD interface (topic 10): fit the match again, as the
+            // Options page's zoom pick does.
+            crate::app::input::pause_menu::refit_match(
+                platform,
+                renderer,
+                diag,
+                frontend.presentation_view(match_state.session_mode()),
+                &mut match_state.presentation_mut(),
+                rules_source,
+                shell_rules,
+                process_assets,
+                strings,
+                audio,
+                settings,
+            );
             log::info!("HD art: {}", if on { "on" } else { "off" });
         }
         HotkeyCommand::TeamColours => {

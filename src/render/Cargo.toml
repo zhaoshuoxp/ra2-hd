@@ -90,7 +90,9 @@ swash = { version = "0.2.10", default-features = false, features = ["std", "rend
 image = { version = "0.25", default-features = false, features = ["png", "ico"] }
 
 # RA2 HD fork (topic 35): the HD movie pack names each movie by the SHA-256 of
-# its retail file (ra2hd_movies/mod.rs).
+# its retail file (ra2hd_movies/mod.rs). Only the macOS and Windows decoders
+# hash it, and ring's getrandom does not build for the browser (wasm32).
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 ring = "0.17"
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]

@@ -53,7 +53,7 @@ pub const MOD: &str = "RA2HD";
 /// RA2 HD fork, phase 4 (topic 44): the public edition's version (owner,
 /// 2026-12-10), which the release files are named after
 /// (`ra2hd/packaging/build_release.sh`).
-pub const VERSION: &str = "1.1.0";
+pub const VERSION: &str = "1.1.1";
 /// RA2 HD fork, phase 4 (topic 44): the public edition's mod folder beside
 /// the app, as the shared mod volumes unpack.
 pub const BESIDE: &str = "RA2HD-Mod";
@@ -318,15 +318,44 @@ fn mod_source(app: &Path) -> Option<PathBuf> {
 
 /// Red Alert 2 Mode mounts a mod's numbered archives as `expandNN.mix`,
 /// Yuri's Revenge as `expandmdNN.mix`: a packed mod's 2x pictures get the
-/// Red Alert 2 name too, a hard link (as `windows\playable.ps1` makes).
+/// Red Alert 2 name too, a hard link (as `windows\playable.ps1` makes),
+/// else, where the file system has none (exFAT, FAT), a symbolic link, else
+/// a copy. An `expand90.mix` of another length (another mod's) or a link
+/// that leads nowhere is replaced; one of the archive's length is kept.
 #[cfg(unix)]
 fn link_ra2_archive(source: &Path) {
     let (yr, ra2) = (source.join("expandmd90.mix"), source.join("expand90.mix"));
-    if !yr.is_file() || ra2.exists() {
+    let Ok(want) = std::fs::metadata(&yr) else {
+        return;
+    };
+    if !want.is_file() {
         return;
     }
-    match std::fs::hard_link(&yr, &ra2) {
-        Ok(()) => log::info!("RA2HD app: Red Alert 2 Mode archive {}", ra2.display()),
+    if std::fs::metadata(&ra2).is_ok_and(|have| have.is_file() && have.len() == want.len()) {
+        return;
+    }
+    // A stale file or a broken link from an earlier run goes first; a folder
+    // there is left alone.
+    if let Ok(meta) = std::fs::symlink_metadata(&ra2) {
+        let removed = if meta.is_dir() {
+            Err(std::io::Error::other("a folder"))
+        } else {
+            std::fs::remove_file(&ra2)
+        };
+        if let Err(error) = removed {
+            log::warn!("RA2HD app: could not replace {} ({error})", ra2.display());
+            return;
+        }
+    }
+    let made = std::fs::hard_link(&yr, &ra2)
+        .map(|()| "a hard link")
+        .or_else(|_| std::os::unix::fs::symlink("expandmd90.mix", &ra2).map(|()| "a symbolic link"))
+        .or_else(|_| std::fs::copy(&yr, &ra2).map(|_| "a copy"));
+    match made {
+        Ok(how) => log::info!(
+            "RA2HD app: Red Alert 2 Mode archive {} ({how})",
+            ra2.display()
+        ),
         Err(error) => log::warn!("RA2HD app: no {} ({error})", ra2.display()),
     }
 }
@@ -461,6 +490,24 @@ mod tests {
         prepare(&app, &data).unwrap();
         assert_eq!(std::fs::read_link(data.join("Mods").join(MOD)).unwrap(), beside);
         assert_eq!(std::fs::read(beside.join("expand90.mix")).unwrap(), b"pictures");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stale_or_broken_ra2_archive_is_replaced() {
+        let root = std::env::temp_dir().join(format!("ra2hd_app_ra2mix_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let (yr, ra2) = (root.join("expandmd90.mix"), root.join("expand90.mix"));
+        std::fs::write(&yr, b"pictures").unwrap();
+        std::fs::write(&ra2, b"older").unwrap();
+        link_ra2_archive(&root);
+        assert_eq!(std::fs::read(&ra2).unwrap(), b"pictures");
+        std::fs::remove_file(&ra2).unwrap();
+        std::os::unix::fs::symlink(root.join("gone.mix"), &ra2).unwrap();
+        link_ra2_archive(&root);
+        assert_eq!(std::fs::read(&ra2).unwrap(), b"pictures");
         std::fs::remove_dir_all(&root).unwrap();
     }
 

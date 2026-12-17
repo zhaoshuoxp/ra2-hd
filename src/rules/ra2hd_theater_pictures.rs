@@ -39,10 +39,12 @@
 //!
 //! A section declares one `PictureSize=`, but a theater's SHP can have
 //! another canvas (the snow tank bunker is 128 wide, the temperate 138), and
-//! its picture is that canvas at the mod's 2x. A picture this theater draws
-//! whose size is no whole multiple of `PictureSize=` takes its own canvas,
-//! half its size, so it draws centred as that theater's SHP does
-//! ([`ArtRegistry::fit_theater_picture_sizes`]). Presentation only.
+//! its picture is that canvas at the mod's 2x (or 4x, from the mod's `4x`
+//! art). A picture this theater draws whose size is no whole multiple of
+//! `PictureSize=` takes its own canvas, its size over the density it was read
+//! at (half a 2x file, a quarter of a 4x one), so it draws centred as that
+//! theater's SHP does ([`ArtRegistry::fit_theater_picture_sizes`],
+//! [`own_canvas_at`]). Presentation only.
 
 use super::{ArtEntry, ArtRegistry, PictureDecl, building_shp_names};
 
@@ -84,12 +86,13 @@ impl ArtRegistry {
     /// Give each section whose picture in this theater is no whole multiple
     /// of its `PictureSize=` that picture's own canvas (module docs);
     /// `found` says whether the game's files hold a name, `size` a picture's
-    /// size in pixels. Returns the sections changed.
+    /// size in pixels and the density it is read at (2 for the mod's 2x
+    /// file, 4 for its 4x art). Returns the sections changed.
     pub fn fit_theater_picture_sizes(
         &mut self,
         theater_name: &str,
         found: impl Fn(&str) -> bool,
-        size: impl Fn(&str) -> Option<[u32; 2]>,
+        size: impl Fn(&str) -> Option<([u32; 2], u32)>,
     ) -> Vec<String> {
         let mut fitted = Vec::new();
         for entries in [&mut self.entries, &mut self.vera_entries] {
@@ -98,7 +101,7 @@ impl ArtRegistry {
                     continue;
                 };
                 let names = candidates(entry, decl, theater_name);
-                let Some([width, height]) = names.iter().find_map(|name| {
+                let Some((picture, density)) = names.iter().find_map(|name| {
                     crate::assets::picture_file::find_picture(name, |name| {
                         found(name).then(|| size(name)).flatten()
                     })
@@ -106,10 +109,12 @@ impl ArtRegistry {
                 }) else {
                     continue;
                 };
-                if whole_multiple([width, height], declared) || width % 2 != 0 || height % 2 != 0 {
+                // RA2 HD fork (review D1): over the density the picture was
+                // read at, not always 2.
+                let Some([width, height]) = fitted_canvas(picture, declared, density) else {
                     continue;
-                }
-                let canvas = Some([width as i32 / 2, height as i32 / 2]);
+                };
+                let canvas = Some([width as i32, height as i32]);
                 entry.picture_size = canvas;
                 if let Some(decl) = &mut entry.picture {
                     decl.size = canvas;
@@ -130,12 +135,39 @@ impl ArtRegistry {
 /// covers the pictures that share its `PictureSize=` (a buildup, a bib, a
 /// damaged state: the new-urban tank bunker's `NNTBNKMK` is 128x126 at 2x
 /// while the section declares 138x126). Presentation only.
+///
+/// This is [`own_canvas_at`] density 2: a reader that does not know where
+/// the bytes came from takes them as the mod's 2x file, as before 4x art.
 pub fn own_canvas(size: [u32; 2], canvas: [u32; 2]) -> [u32; 2] {
+    own_canvas_at(size, canvas, 2)
+}
+
+/// RA2 HD fork (review D1): [`own_canvas`] for a picture read at `density`
+/// picture pixels per game pixel (2 for the mod's 2x file, 4 for its `4x`
+/// art, `AssetManager::picture_density`): a picture of `size` that is no
+/// whole multiple of `canvas` takes `size` over `density`, when that
+/// divides; else `canvas`. The 4x `NNTBNKMK` (512x504 under 138x126) takes
+/// 128x126, as its 2x does.
+pub fn own_canvas_at(size: [u32; 2], canvas: [u32; 2], density: u32) -> [u32; 2] {
     let declared = canvas.map(|side| side as i32);
-    if whole_multiple(size, declared) || size[0] % 2 != 0 || size[1] % 2 != 0 || size[0] == 0 {
+    if size[0] == 0 {
         return canvas;
     }
-    [size[0] / 2, size[1] / 2]
+    fitted_canvas(size, declared, density).unwrap_or(canvas)
+}
+
+/// The own canvas of a picture of `size` read at `density`, for a section
+/// that declares `declared`: None when `size` is a whole multiple of
+/// `declared` or `density` does not divide it.
+fn fitted_canvas(size: [u32; 2], declared: [i32; 2], density: u32) -> Option<[u32; 2]> {
+    if density == 0
+        || whole_multiple(size, declared)
+        || size[0] % density != 0
+        || size[1] % density != 0
+    {
+        return None;
+    }
+    Some([size[0] / density, size[1] / density])
 }
 
 /// Whether `size` is `canvas` times one whole scale, 1 to 8.
@@ -329,6 +361,23 @@ mod ra2hd_theater_pictures_tests {
         assert_eq!(own_canvas([255, 252], [138, 126]), [138, 126]);
     }
 
+    #[test]
+    fn a_picture_off_the_declared_canvas_takes_its_size_over_its_density() {
+        // RA2 HD fork (review D1): the same buildup from the 4x art.
+        assert_eq!(own_canvas_at([512, 504], [138, 126], 4), [128, 126]);
+        assert_eq!(own_canvas_at([552, 504], [138, 126], 4), [138, 126]);
+        assert_eq!(own_canvas_at([514, 504], [138, 126], 4), [138, 126]);
+        // A 2x file read while 4x is chosen (the 4x art lacks it).
+        assert_eq!(own_canvas_at([256, 252], [138, 126], 2), [128, 126]);
+        // Density 2 is the rule as it was.
+        for size in [[256, 252], [276, 252], [138, 126], [255, 252], [0, 4]] {
+            assert_eq!(
+                own_canvas_at(size, [138, 126], 2),
+                own_canvas(size, [138, 126])
+            );
+        }
+    }
+
     fn registry(text: &str) -> ArtRegistry {
         ArtRegistry::from_ini(&IniFile::from_str(text))
     }
@@ -348,14 +397,33 @@ mod ra2hd_theater_pictures_tests {
         );
         let found = |name: &str| ["NATBNK.png", "GAPOWR.png"].contains(&name);
         let size = |name: &str| match name {
-            "NATBNK.png" => Some([256, 252]),
-            _ => Some([400, 320]),
+            "NATBNK.png" => Some(([256, 252], 2)),
+            _ => Some(([400, 320], 2)),
         };
         let fitted = art.fit_theater_picture_sizes("SNOW", found, size);
         assert_eq!(fitted, vec!["NATBNK".to_owned()]);
         assert_eq!(art.get("NATBNK").unwrap().picture_size, Some([128, 126]));
         let bunker = art.get("NATBNK").unwrap();
         assert_eq!(bunker.picture.as_ref().unwrap().size, Some([128, 126]));
+        assert_eq!(art.get("GAPOWR").unwrap().picture_size, Some([100, 80]));
+    }
+
+    #[test]
+    fn a_theater_picture_read_from_the_4x_art_takes_the_same_canvas() {
+        // RA2 HD fork (review D1): a packed mod's size comes from the 4x
+        // archive while 4x is chosen.
+        let mut art = registry(
+            "[NATBNK]\nPicture=NATBNK.png\nPictureSize=138,126\nRate=200\n\
+             [GAPOWR]\nPicture=GAPOWR.png\nPictureSize=100,80\nRate=200\n",
+        );
+        let found = |name: &str| ["NATBNK.png", "GAPOWR.png"].contains(&name);
+        let size = |name: &str| match name {
+            "NATBNK.png" => Some(([512, 504], 4)),
+            _ => Some(([800, 640], 4)),
+        };
+        let fitted = art.fit_theater_picture_sizes("SNOW", found, size);
+        assert_eq!(fitted, vec!["NATBNK".to_owned()]);
+        assert_eq!(art.get("NATBNK").unwrap().picture_size, Some([128, 126]));
         assert_eq!(art.get("GAPOWR").unwrap().picture_size, Some([100, 80]));
     }
 

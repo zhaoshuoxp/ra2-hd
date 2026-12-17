@@ -664,6 +664,9 @@ impl ProcessAssets {
         assets.set_kratos_setting(self.kratos_setting);
         assets.set_npatch_setting(self.npatch_setting);
         assets.set_phobos_setting(self.phobos_setting);
+        // RA2 HD fork, phase 1: a rebuilt manager reads the pictures at the
+        // density chosen last, as a leased one does (`lease_for_loading`).
+        assets.set_hd_density(self.hd_density);
         assets.room_inis = self
             .active_room_inis
             .as_ref()

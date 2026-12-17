@@ -384,6 +384,10 @@ const KEPT_CELLS: &[(&str, usize, Why)] = &[
     ("app/shell_wol/quick_match.rs", 1, FN_CALLBACK),
     ("audio/movie_stream.rs", 3, AUDIO_RING),
     ("audio/web_output.rs", 4, BROWSER_PAGE),
+    // RA2 HD fork: PASS, the browser's edge smoothing pass and its GPU
+    // resources, a thread-local because wgpu's objects are not `Sync` on
+    // wasm32 (desktop keeps its OnceLock, pinned in KEPT_STATICS).
+    ("render/edge_smooth.rs", 1, THREAD_SCRATCH),
     ("render/graphics_loss.rs", 17, BROWSER_PAGE),
     ("render/vxl_raster.rs", 3, THREAD_SCRATCH),
     ("render/web_host.rs", 4, BROWSER_PAGE),
@@ -614,6 +618,9 @@ const KEPT_STATICS: &[(&str, &str, usize, Why)] = &[
     // switch read once, and LOG, the trigger log its switch opens,
     // process-wide as the log is (topic 30).
     ("app/ra2hd_mission_run.rs", "Atomic*", 1, LOG_ONCE),
+    // RA2 HD fork: WARNED, the warning that a build without `dev-overlays`
+    // has no trigger trace, logged once (topic 30).
+    ("app/ra2hd_mission_run.rs", "Once", 1, LOG_ONCE),
     ("app/ra2hd_mission_run.rs", "OnceLock", 2, PROCESS_INPUT),
     // RA2 HD fork: SCRIPT, the test switch read once (topic 29).
     ("app/ra2hd_trainer_test.rs", "OnceLock", 1, PROCESS_INPUT),

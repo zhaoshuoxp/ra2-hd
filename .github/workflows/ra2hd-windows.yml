@@ -24,11 +24,13 @@ jobs:
       - name: Check out with LF line endings
         run: git config --global core.autocrlf false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # RA2HD.cmd runs the setup on a first run and when the package's program
+      # RA2HD.cmd runs the setup on a first run, when the package's program
       # is another build than the play folder's (an upgrade unpacked over an
-      # older package), and not otherwise. Checked here with stand-ins, since
-      # only a Windows machine runs it: hostname.exe and whoami.exe as the
-      # programs, and a setup that copies the program as playable.ps1 does.
+      # older package) and when the play folder's mod junction leads nowhere
+      # (the package moved), and not otherwise. Checked here with stand-ins,
+      # since only a Windows machine runs it: hostname.exe and whoami.exe as
+      # the programs, and a setup that copies the program and points the mod
+      # junction at RA2HD-Mod beside the package as playable.ps1 does.
       - name: Check RA2HD.cmd's upgrade step
         shell: pwsh
         run: |
@@ -44,6 +46,12 @@ jobs:
           Copy-Item (Join-Path $here 'vera20k.exe') (Join-Path $out 'RA2HD.exe.new') -Force
           Move-Item (Join-Path $out 'RA2HD.exe.new') (Join-Path $out 'RA2HD.exe') -Force
           if (-not (Test-Path (Join-Path $out 'VERA.INI'))) { Set-Content (Join-Path $out 'VERA.INI') '[Paths]' }
+          $mod = Join-Path (Split-Path -Parent $here) 'RA2HD-Mod'
+          New-Item -ItemType Directory -Force (Join-Path $mod 'hd_art') | Out-Null
+          New-Item -ItemType Directory -Force (Join-Path $out 'Mods') | Out-Null
+          $link = Join-Path $out 'Mods\RA2HD'
+          if ([System.IO.Directory]::Exists($link)) { [System.IO.Directory]::Delete($link) }
+          New-Item -ItemType Junction -Path $link -Target $mod | Out-Null
           Add-Content (Join-Path $out 'setup.log') 'ran'
           '@ | Set-Content (Join-Path $root 'windows\playable.ps1')
           function Start-Package([int]$expected, [string]$what) {
@@ -54,6 +62,9 @@ jobs:
             $a = (Get-FileHash (Join-Path $root 'windows\vera20k.exe')).Hash
             $b = (Get-FileHash (Join-Path $root 'RA2HD-Play\RA2HD.exe')).Hash
             if ($a -ne $b) { throw "$what`: the play folder's program is not the package's" }
+            if (-not (Test-Path -LiteralPath (Join-Path $root 'RA2HD-Play\Mods\RA2HD\hd_art'))) {
+              throw "$what`: the play folder's mod junction does not lead to the mod"
+            }
             Write-Host "$what`: ok"
           }
           Start-Package 1 'first run'
@@ -61,13 +72,27 @@ jobs:
           Copy-Item $env:SystemRoot\System32\whoami.exe (Join-Path $root 'windows\vera20k.exe') -Force
           Start-Package 2 'a newer package over it'
           Start-Package 2 'the run after'
+          # The package moved: the junction still names the old RA2HD-Mod. The
+          # program started by the last run may still hold the folder briefly.
+          $moved = Join-Path $env:RUNNER_TEMP 'RA2HD cmd (test, moved)'
+          for ($attempt = 1; $true; $attempt++) {
+            try { Move-Item -LiteralPath $root -Destination $moved; break }
+            catch { if ($attempt -ge 10) { throw }; Start-Sleep -Seconds 1 }
+          }
+          $root = $moved
+          Start-Package 3 'the package moved'
+          Start-Package 3 'the run after the move'
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
           toolchain: stable
+      # The C runtime linked statically, as upstream's Release workflow does
+      # (.github/workflows/release.yml): the program then needs no
+      # VCRUNTIME140.dll, which Windows does not ship.
       - name: Build vera20k.exe
         env:
           VERA20K_COMMIT: ${{ github.sha }}
           CARGO_PROFILE_SHIPPING_LTO: thin
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
         run: cargo build --profile shipping --bin vera20k
       - name: Hash
         shell: pwsh

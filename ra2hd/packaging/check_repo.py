@@ -1,10 +1,14 @@
 """Refuse files the RA2 HD repository must not carry.
 
-    python3 ra2hd/packaging/check_repo.py [--base v0.5.0]
+    python3 ra2hd/packaging/check_repo.py [--base REV]
 
 Checks every file the fork adds or changes against the upstream release it
 is based on (`git diff --name-only <base>`), plus staged and untracked,
-not ignored files. Upstream's own files (its synthetic test archives under
+not ignored files. The base is by default the upstream side of the newest
+"Merge upstream VERA20K ..." merge on the current branch's first-parent
+line (tools/ra2hd/sync_upstream.sh writes that message), so it needs no
+upstream tag: a clone of the fork has none of them. `--base` takes any
+revision. Upstream's own files (its synthetic test archives under
 `.github/release/windows/test-game`, for one) are upstream's, and the
 Electron project in `electron/` is published as it was (release 0.5):
 neither is checked. Refused:
@@ -38,14 +42,44 @@ def git(*args):
     return subprocess.run(['git', *args], capture_output=True, text=True, check=True).stdout
 
 
+def paths(command, *args):
+    """The paths a git command lists with -z: unquoted, whatever their
+    characters (core.quotePath would quote non-ASCII names)."""
+    return set(git(command, '-z', *args).split('\0'))
+
+
+def resolve(rev):
+    """The commit `rev` names, or None."""
+    done = subprocess.run(['git', 'rev-parse', '--verify', '--quiet', f'{rev}^{{commit}}'],
+                          capture_output=True, text=True)
+    return done.stdout.strip() if done.returncode == 0 else None
+
+
+def find_base(base):
+    """The upstream commit to diff against; exits with a hint when none."""
+    if base:
+        commit = resolve(base)
+        if not commit:
+            sys.exit(f'check_repo: no revision {base!r} (a fork clone has no upstream tags; '
+                     'leave out --base to use the last upstream merge, or fetch upstream\'s tags)')
+        return commit
+    parents = git('log', '-1', '--first-parent', '--merges', '--format=%P',
+                  '--grep=^Merge upstream VERA20K ', 'HEAD').split()
+    if len(parents) < 2:
+        sys.exit('check_repo: no "Merge upstream VERA20K" merge on this branch; pass --base')
+    return parents[1]
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--base', default='v0.5.0', help='the upstream release the fork is based on')
+    ap.add_argument('--base', default=None,
+                    help='the upstream release the fork is based on (default: the last upstream merge)')
     a = ap.parse_args()
     os.chdir(git('rev-parse', '--show-toplevel').strip())
-    names = set(git('diff', '--name-only', '--diff-filter=AMR', a.base).split('\n'))
-    names |= set(git('diff', '--name-only', '--cached', '--diff-filter=AMR').split('\n'))
-    names |= set(git('ls-files', '--others', '--exclude-standard').split('\n'))
+    base = find_base(a.base)
+    names = paths('diff', '--name-only', '--diff-filter=AMR', base)
+    names |= paths('diff', '--name-only', '--cached', '--diff-filter=AMR')
+    names |= paths('ls-files', '--others', '--exclude-standard')
     refused = []
     for name in sorted(n for n in names if n and os.path.isfile(n) and not n.startswith('electron/')):
         size = os.path.getsize(name)

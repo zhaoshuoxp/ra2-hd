@@ -149,6 +149,22 @@ fn sync_sim_and_drain(
     }
     let panel_admitted = admitted(screen, facts, settings);
     let desired_context = session_context(screen, facts, panel_admitted, extra_debug_active);
+    // RA2 HD fork (tools/ra2hd/README.md, topic 29): a game whose replay log
+    // carries the trainer's commands keeps the `Offline` context until that
+    // log is sealed and written. Dropping it clears the trainer's switches
+    // outside the log (full power's power recheck, All Technology's tech
+    // recheck), so the match end's context drop would seal an ending that
+    // playback, whose context stays `Replay`, never reaches.
+    let desired_context = if desired_context == DebugSessionContext::Disabled
+        && match_diagnostics.ra2hd_trainer_holds_context()
+        && sim_runtime
+            .runtime()
+            .is_some_and(|rt| rt.simulation.debug_session_context() == DebugSessionContext::Offline)
+    {
+        DebugSessionContext::Offline
+    } else {
+        desired_context
+    };
 
     // Record whether the armed superweapon cursor belonged to a trainer grant
     // (including a paired PostClick stage like Chrono Warp) before context

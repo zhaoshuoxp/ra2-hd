@@ -39,22 +39,37 @@ $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $root = Split-Path -Parent $here
 if (-not $Out) { $Out = Join-Path $root 'RA2HD-Play' }
+# Every path is passed with -LiteralPath (New-Item's -Path is literal): a
+# package unpacked under a folder with [ or ] in its name is not a wildcard.
 # The mod: the bench package's copy, else the public edition's RA2HD-Mod.
 function Test-HdMod([string]$folder) {
-    (Test-Path (Join-Path $folder 'hd_art')) -and
-        ((Test-Path (Join-Path $folder 'expandmd90.mix')) -or (Test-Path (Join-Path $folder 'artmd.ini')))
+    (Test-Path -LiteralPath (Join-Path $folder 'hd_art')) -and
+        ((Test-Path -LiteralPath (Join-Path $folder 'expandmd90.mix')) -or
+         (Test-Path -LiteralPath (Join-Path $folder 'artmd.ini')))
 }
 $parent = Split-Path -Parent $root
 $mod = @((Join-Path $root 'common\mods\RA2HD'), (Join-Path $root 'RA2HD-Mod'), (Join-Path $parent 'RA2HD-Mod')) |
     Where-Object { Test-HdMod $_ } | Select-Object -First 1
 if (-not $mod) { throw "No HD mod: unpack the mod volumes into $(Join-Path $parent 'RA2HD-Mod')" }
-$mod = (Resolve-Path $mod).Path
+$mod = (Resolve-Path -LiteralPath $mod).Path
 
+# A candidate folder's path, or $null. .NET joins the strings alone, where
+# Join-Path throws for a drive that is not there: a Steam library on an
+# unplugged drive or a stale registry entry must not stop the setup.
+function Join-Candidate([string]$base, [string]$child) {
+    if (-not $base) { return $null }
+    try { return [System.IO.Path]::Combine($base, $child) } catch { return $null }
+}
 # The game folder (phase 4, topic 44): Red Alert 2 and Yuri's Revenge, both
 # archives in one folder, as every release installs them.
 function Test-GameFolder([string]$folder) {
-    $folder -and (Test-Path -LiteralPath (Join-Path $folder 'ra2md.mix')) -and
-        (Test-Path -LiteralPath (Join-Path $folder 'ra2.mix'))
+    if (-not $folder) { return $false }
+    try {
+        return (Test-Path -LiteralPath (Join-Candidate $folder 'ra2md.mix')) -and
+            (Test-Path -LiteralPath (Join-Candidate $folder 'ra2.mix'))
+    } catch {
+        return $false
+    }
 }
 function Find-GameFolders {
     $found = New-Object System.Collections.Generic.List[string]
@@ -70,29 +85,38 @@ function Find-GameFolders {
     foreach ($key in $keys) {
         $value = (Get-ItemProperty -LiteralPath $key[0] -Name $key[1] -ErrorAction SilentlyContinue).($key[1])
         if ($value) {
+            $value = "$value".Trim().Trim('"')
             # Westwood's InstallPath names the program, EA's Install Dir the folder.
-            if ($value -match '\.exe$') { $value = Split-Path -Parent $value }
-            $found.Add($value.Trim('"'))
+            if ($value -match '\.exe$') {
+                try { $value = [System.IO.Path]::GetDirectoryName($value) } catch { $value = $null }
+            }
+            if ($value) { $found.Add($value) }
         }
     }
     $steam = (Get-ItemProperty -LiteralPath 'HKCU:\Software\Valve\Steam' -Name SteamPath -ErrorAction SilentlyContinue).SteamPath
     $libraries = @()
     if ($steam) {
         $libraries += $steam
-        $vdf = Join-Path $steam 'steamapps\libraryfolders.vdf'
-        if (Test-Path -LiteralPath $vdf) {
-            $libraries += Select-String -LiteralPath $vdf -Pattern '"path"\s+"([^"]+)"' |
-                ForEach-Object { $_.Matches[0].Groups[1].Value -replace '\\\\', '\' }
+        $vdf = Join-Candidate $steam 'steamapps\libraryfolders.vdf'
+        try {
+            if ($vdf -and (Test-Path -LiteralPath $vdf)) {
+                $libraries += Select-String -LiteralPath $vdf -Pattern '"path"\s+"([^"]+)"' |
+                    ForEach-Object { $_.Matches[0].Groups[1].Value -replace '\\\\', '\' }
+            }
+        } catch {
+            Write-Host "Steam library list not read: $($_.Exception.Message)"
         }
     }
     foreach ($library in $libraries) {
-        $found.Add((Join-Path $library 'steamapps\common\Command & Conquer Red Alert II'))
+        $candidate = Join-Candidate $library 'steamapps\common\Command & Conquer Red Alert II'
+        if ($candidate) { $found.Add($candidate) }
     }
     foreach ($base in @(${env:ProgramFiles(x86)}, $env:ProgramFiles) | Where-Object { $_ }) {
         foreach ($folder in @('EA Games\Command and Conquer Red Alert II', 'Origin Games\Command and Conquer Red Alert II',
                               'EA Games\Command & Conquer The First Decade\Command & Conquer(tm) Red Alert(tm) II',
                               'Westwood\RA2', 'Steam\steamapps\common\Command & Conquer Red Alert II')) {
-            $found.Add((Join-Path $base $folder))
+            $candidate = Join-Candidate $base $folder
+            if ($candidate) { $found.Add($candidate) }
         }
     }
     $found | Where-Object { Test-GameFolder $_ } | ForEach-Object { (Resolve-Path -LiteralPath $_).Path } |
@@ -122,68 +146,76 @@ function Select-GameFolder {
 }
 
 $exe = Join-Path $here 'vera20k.exe'
-if (-not (Test-Path $exe)) {
+if (-not (Test-Path -LiteralPath $exe)) {
     Write-Host 'No windows\vera20k.exe yet: building it (10-30 minutes the first time).'
     & powershell -ExecutionPolicy Bypass -File (Join-Path $here 'build.ps1')
     if ($LASTEXITCODE -ne 0) { throw "build.ps1 failed ($LASTEXITCODE)" }
 }
 
 New-Item -ItemType Directory -Force $Out | Out-Null
-$Out = (Resolve-Path $Out).Path
+$Out = (Resolve-Path -LiteralPath $Out).Path
 # Replace the program only once the copy is complete.
-Copy-Item $exe (Join-Path $Out 'RA2HD.exe.new') -Force
-Move-Item (Join-Path $Out 'RA2HD.exe.new') (Join-Path $Out 'RA2HD.exe') -Force
+Copy-Item -LiteralPath $exe -Destination (Join-Path $Out 'RA2HD.exe.new') -Force
+Move-Item -LiteralPath (Join-Path $Out 'RA2HD.exe.new') -Destination (Join-Path $Out 'RA2HD.exe') -Force
 
-# The mod: a junction to the package's copy. A real folder there is the
-# player's own and is left alone.
+# A junction at $link to $target: made when missing, pointed at $target when
+# it points elsewhere (the package was moved or renamed, and the old target
+# may be gone). A real folder there is the player's own and is left alone.
+function Set-Junction([string]$link, [string]$target, [string]$what) {
+    $item = Get-Item -LiteralPath $link -Force -ErrorAction SilentlyContinue
+    if ($item -and $item.LinkType -eq 'Junction') {
+        if ($item.Target -ne $target) {
+            # Removes the junction itself, never what it points to.
+            [System.IO.Directory]::Delete($link)
+            New-Item -ItemType Junction -Path $link -Target $target | Out-Null
+            Write-Host "$what link now $target"
+        }
+    } elseif ($item) {
+        Write-Host "$link is a folder; kept"
+    } else {
+        New-Item -ItemType Junction -Path $link -Target $target | Out-Null
+        Write-Host "$what linked to $target"
+    }
+}
+
+# The mod: a junction to the package's copy.
 $mods = Join-Path $Out 'Mods'
 New-Item -ItemType Directory -Force $mods | Out-Null
-$link = Join-Path $mods 'RA2HD'
-$item = Get-Item $link -ErrorAction SilentlyContinue
-if ($item -and $item.LinkType -eq 'Junction') {
-    if ($item.Target -ne $mod) {
-        cmd /c rmdir "$link" | Out-Null
-        New-Item -ItemType Junction -Path $link -Target $mod | Out-Null
-        Write-Host "Mod link now $mod"
-    }
-} elseif ($item) {
-    Write-Host "$link is a folder; kept"
-} else {
-    New-Item -ItemType Junction -Path $link -Target $mod | Out-Null
-    Write-Host "Mod linked to $mod"
-}
+Set-Junction (Join-Path $mods 'RA2HD') $mod 'Mod'
 
 # Phase 3 (W3): the HD movie pack. The game finds a folder RA2HD-Movies
 # beside it or in a parent folder; the play folder gets a junction to the
 # package's copy, so another -Out folder finds it too. The public edition's
 # pack sits beside the package folder (topic 44).
 $movies = @((Join-Path $root 'RA2HD-Movies'), (Join-Path $parent 'RA2HD-Movies')) |
-    Where-Object { Test-Path (Join-Path $_ 'manifest.json') } | Select-Object -First 1
-$movieLink = Join-Path $Out 'RA2HD-Movies'
-if ($movies -and -not (Test-Path $movieLink)) {
-    New-Item -ItemType Junction -Path $movieLink -Target $movies | Out-Null
-    Write-Host "HD movies linked to $movies"
+    Where-Object { Test-Path -LiteralPath (Join-Path $_ 'manifest.json') } | Select-Object -First 1
+if ($movies) {
+    $movies = (Resolve-Path -LiteralPath $movies).Path
+    Set-Junction (Join-Path $Out 'RA2HD-Movies') $movies 'HD movies'
 }
 
 # Red Alert 2 mode mounts a mod's numbered archives as expandNN.mix, Yuri's
 # Revenge as expandmdNN.mix: a hard link gives the packed 2x pictures the
-# RA2 name too (no copy; Yuri's Revenge mode ignores it).
+# RA2 name too (no copy; Yuri's Revenge mode ignores it). A loose mod
+# (artmd.ini, no packed archives) needs none.
 $yrMix = Join-Path $mod 'expandmd90.mix'
 $ra2Mix = Join-Path $mod 'expand90.mix'
-$have = Get-Item $ra2Mix -ErrorAction SilentlyContinue
-$want = Get-Item $yrMix
-if ($have -and ($have.Length -ne $want.Length -or $have.LastWriteTime -ne $want.LastWriteTime)) {
-    Remove-Item $ra2Mix
-    $have = $null
-}
-if (-not $have) {
-    try {
-        New-Item -ItemType HardLink -Path $ra2Mix -Target $yrMix | Out-Null
-    } catch {
-        Write-Warning "No hard link ($($_.Exception.Message)); copying expandmd90.mix instead"
-        Copy-Item $yrMix $ra2Mix
+$want = Get-Item -LiteralPath $yrMix -ErrorAction SilentlyContinue
+if ($want) {
+    $have = Get-Item -LiteralPath $ra2Mix -ErrorAction SilentlyContinue
+    if ($have -and ($have.Length -ne $want.Length -or $have.LastWriteTime -ne $want.LastWriteTime)) {
+        Remove-Item -LiteralPath $ra2Mix
+        $have = $null
     }
-    Write-Host 'Red Alert 2 mode archive: expand90.mix'
+    if (-not $have) {
+        try {
+            New-Item -ItemType HardLink -Path $ra2Mix -Target $yrMix | Out-Null
+        } catch {
+            Write-Warning "No hard link ($($_.Exception.Message)); copying expandmd90.mix instead"
+            Copy-Item -LiteralPath $yrMix -Destination $ra2Mix
+        }
+        Write-Host 'Red Alert 2 mode archive: expand90.mix'
+    }
 }
 
 # VERA.INI: the game folder and the HD mod ([Paths]), then the macOS app's
@@ -234,9 +266,9 @@ function Set-GameDir([string[]]$lines, [string]$folder) {
 }
 # A play folder from RA2 HD 1.0.0 names its game folder in config.toml,
 # which the game imports into VERA.INI on its next start: nothing to ask.
-$imports = (Test-Path $settings) -and (Test-Path $legacy) -and
-    -not (Select-String -Path $settings -Pattern '^\s*GameDir\s*=' -Quiet)
-$named = (Test-Path $settings) -and (Select-String -Path $settings -Pattern '^\s*GameDir\s*=' -Quiet)
+$imports = (Test-Path -LiteralPath $settings) -and (Test-Path -LiteralPath $legacy) -and
+    -not (Select-String -LiteralPath $settings -Pattern '^\s*GameDir\s*=' -Quiet)
+$named = (Test-Path -LiteralPath $settings) -and (Select-String -LiteralPath $settings -Pattern '^\s*GameDir\s*=' -Quiet)
 if ($GameDir -or -not ($named -or $imports)) {
     if (-not $GameDir) {
         $GameDir = Join-Path $root 'common\yr'
@@ -245,7 +277,7 @@ if ($GameDir -or -not ($named -or $imports)) {
     }
     if (-not (Test-Path -LiteralPath (Join-Path $GameDir 'ra2md.mix'))) { throw "No Yuri's Revenge (ra2md.mix) in $GameDir" }
     $yr = (Resolve-Path -LiteralPath $GameDir).Path
-    if (Test-Path $settings) {
+    if (Test-Path -LiteralPath $settings) {
         # Keep the player's other settings; only the game folder changes.
         $lines = [System.IO.File]::ReadAllLines($settings)
         [System.IO.File]::WriteAllLines($settings, (Set-GameDir $lines $yr), $utf8)

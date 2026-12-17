@@ -18,6 +18,11 @@ set "old="
 for %%A in ("%here%windows\vera20k.exe") do set "new=%%~zA %%~tA"
 for %%A in ("%here%RA2HD-Play\RA2HD.exe") do set "old=%%~zA %%~tA"
 if not "%new%"=="%old%" set "setup=1"
+rem A moved or renamed package: the play folder's Mods\RA2HD is a junction to
+rem the mod's old place, which no longer leads anywhere. The setup points it
+rem at the package's mod again, and the movies' junction at its movies; a
+rem real folder the player put there that holds the HD art passes this check.
+if not exist "%here%RA2HD-Play\Mods\RA2HD\hd_art" set "setup=1"
 if defined setup (
   powershell -NoProfile -ExecutionPolicy Bypass -File "%here%windows\playable.ps1"
   if errorlevel 1 (

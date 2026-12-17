@@ -34,17 +34,28 @@ while [ $# -gt 0 ]; do
   esac
 done
 out="${1:-$HOME/RA2HD-Phase2}"
+# Relative paths are the caller's: made absolute here, before the cd below
+# (OUT_DIR need not exist yet).
+absolute() {
+  case "$1" in
+    /*) printf '%s\n' "$1" ;;
+    *) printf '%s\n' "$PWD/$1" ;;
+  esac
+}
+out="$(absolute "$out")"
 mod=""
 if [ "$with_mod" = 1 ]; then
   mod="${RA2HD_MOD:-$(python3 "$repo/ra2hd/tools/ra2hd_paths.py" mod)}"
+  mod="$(absolute "$mod")"
   [ -d "$mod/hd_art" ] || { echo "no mod at $mod" >&2; exit 1; }
 fi
+program="${RA2HD_PROGRAM:+$(absolute "$RA2HD_PROGRAM")}"
 
 cd "$repo"
 if [ "$build" = 1 ]; then
   cargo build --profile shipping --bin vera20k 2>&1 | tail -2
 fi
-program="${RA2HD_PROGRAM:-$repo/target/shipping/vera20k}"
+program="${program:-$repo/target/shipping/vera20k}"
 [ -x "$program" ] || { echo "no program at $program" >&2; exit 1; }
 
 stage="$out/.RA2HD.app.new"

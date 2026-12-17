@@ -95,6 +95,9 @@ fn refusal(match_state: &MatchState, settings: &RetailOptionsProfile) -> Option<
         held: match_state.control.frame_stopped()
             || match_state.paused()
             || match_state.scenario_outcome.is_some()
+            // The match has ended (an abort's EXIT clears the outcome): its
+            // log is sealed with nothing after the last frame.
+            || match_state.scenario_exit.is_some()
             || match_state.is_input_locked()
             || crate::app::App::house_outcome_wait_pending(&match_state.sim_runtime),
         available: match_state
@@ -251,6 +254,7 @@ fn can_send(state: &AppState) -> bool {
     !match_state.control.frame_stopped()
         && !match_state.paused()
         && match_state.scenario_outcome.is_none()
+        && match_state.scenario_exit.is_none()
         && match_state
             .sim_runtime
             .runtime()

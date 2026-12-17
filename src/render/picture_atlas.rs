@@ -1218,9 +1218,11 @@ impl PictureSources {
         source: &PictureSource,
     ) -> Option<(PictureBytes, Option<[u32; 2]>)> {
         let frames = self.decoded_frames(source)?;
+        // RA2 HD fork (review D1): the canvas it was decoded on, its own
+        // canvas at the density it was read at, which the redraw keeps.
         Some((
             frames.bytes.clone(),
-            source.decl.size.map(|s| s.map(i32::unsigned_abs)),
+            source.decl.size.map(|_| frames.canvas),
         ))
     }
 
@@ -1305,12 +1307,42 @@ fn stream_picture(
     asset_manager: &crate::assets::asset_manager::AssetManager,
 ) -> Result<GamePictureFrames, PictureArtError> {
     let canvas = decl.size.map(|size| size.map(i32::unsigned_abs));
+    // RA2 HD fork (review D1): a theater picture's own canvas at the density
+    // the file was read at.
+    let canvas = picture_canvas(file, &bytes, canvas, asset_manager);
     let mut frames = GamePictureFrames::stream(picture_bytes(file, bytes, asset_manager), canvas)?;
     // RA2 HD fork, phase 1.
     if let Some(shp) = retail_shp(file, asset_manager) {
         frames.cover_shp_frames(&shp);
     }
     Ok(frames)
+}
+
+/// RA2 HD fork (review D1): the canvas the picture `file` (`picture`, its
+/// bytes) is shrunk to for a source that declares `canvas`: the picture's
+/// own canvas at the density the asset manager read it at
+/// (`AssetManager::picture_density`, `own_canvas_at`), so a buildup from the
+/// 4x art whose canvas is not its section's draws on the canvas its 2x
+/// does. [`GamePictureFrames::stream`] alone takes every file as 2x
+/// (`own_canvas`). `canvas` as given when the size cannot be read; the
+/// stream then tells why.
+fn picture_canvas(
+    file: &str,
+    picture: &[u8],
+    canvas: Option<[u32; 2]>,
+    asset_manager: &crate::assets::asset_manager::AssetManager,
+) -> Option<[u32; 2]> {
+    let canvas = canvas?;
+    let Ok(header) = crate::assets::picture_file::PictureHeader::read(picture) else {
+        return Some(canvas);
+    };
+    Some(
+        crate::rules::art_data::ra2hd_theater_pictures::own_canvas_at(
+            [header.width, header.height],
+            canvas,
+            asset_manager.picture_density(file),
+        ),
+    )
 }
 
 /// RA2 HD fork, phase 1: the retail SHP the picture `file` stands in for,
@@ -1446,10 +1478,18 @@ impl PictureRasterJob {
             let index = match self.files.iter().position(|known| known.key == key) {
                 Some(index) => index,
                 None => {
+                    // RA2 HD fork (review D1): the picture's own canvas at
+                    // the density it was read at, as `stream_picture`.
+                    let canvas = picture_canvas(
+                        &key.0,
+                        &bytes,
+                        source.decl.size.map(|size| size.map(i32::unsigned_abs)),
+                        asset_manager,
+                    );
                     let bytes = picture_bytes(&key.0, bytes, asset_manager);
                     let shp = retail_shp(&key.0, asset_manager);
                     self.files.push(JobFile {
-                        canvas: source.decl.size.map(|size| size.map(i32::unsigned_abs)),
+                        canvas,
                         key,
                         bytes,
                         sources: Vec::new(),

@@ -66,6 +66,13 @@ impl UncappedPacing {
         self.resting_until.is_some_and(|until| now < until)
     }
 
+    /// RA2 HD fork: the loop draws nothing uncapped this pass (a pause, a
+    /// menu, a hidden or frozen window, another screen, or its rest), so the
+    /// time until it draws again is no picture interval.
+    fn idle(&mut self) {
+        self.last_draw = None;
+    }
+
     /// Note a picture drawn at `now`; rest once pictures come slower than
     /// the paced loop draws them.
     fn drew(&mut self, now: Instant) {
@@ -327,7 +334,7 @@ impl App {
     /// the Options page's VSync box is off (or the benchmark switch
     /// `VERA20K_SPAWN_UNCAPPED=1` is set), and an offline match is on screen,
     /// visible and running. Captures, network matches, a paused match and
-    /// its menus keep the paced loop.
+    /// its menus, and a match frozen by focus loss keep the paced loop.
     ///
     /// VSync on with high refresh in battle draws the same way: FIFO
     /// presentation then holds each draw to the next refresh, one picture
@@ -343,6 +350,9 @@ impl App {
             && !state.platform.capture.running()
             && !state.platform.focus.window_hidden()
             && !state.match_state.paused()
+            // RA2 HD fork: a match frozen by focus loss (`PauseOnFocusLoss=`)
+            // ticks nothing, so the paced loop's waits keep it idle.
+            && !crate::app::state::focus_freeze_active(&state.platform, &state.match_state)
             && state.match_state.sim_runtime.runtime().is_some()
     }
 
@@ -3020,6 +3030,14 @@ impl ApplicationHandler for App {
         // pointer's buttons and the keys while it is up.
         if let Some(state) = self.state.as_mut() {
             use crate::app::ra2hd_edition_page::PageEvent;
+            // A pick whose switch did not go through brings the page back
+            // once its notice is gone.
+            let notice_up = state.frontend.main_menu.shell_message_box().is_some();
+            state
+                .frontend
+                .main_menu
+                .ra2hd_edition_page_mut()
+                .resume(notice_up);
             let ra2_mode = state.settings.ra2_mode();
             match state
                 .frontend
@@ -3057,8 +3075,9 @@ impl ApplicationHandler for App {
                         .main_menu
                         .ra2hd_edition_page_mut()
                         .close_for_edition(ra2, ra2_mode)
+                        && !Self::confirm_edition_switch(state, ra2)
                     {
-                        Self::confirm_edition_switch(state, ra2);
+                        state.frontend.main_menu.ra2hd_edition_page_mut().hold();
                     }
                     state.platform.window.request_redraw();
                     return;
@@ -4905,7 +4924,14 @@ impl ApplicationHandler for App {
             {
                 state.platform.frame_pacer.clear_render_continuation();
             }
-            if Self::battle_draws_uncapped(state) && !self.uncapped.resting(Instant::now()) {
+            // RA2 HD fork, phase 1: a pass the uncapped loop does not draw in
+            // ends its picture intervals (`UncappedPacing::idle`).
+            let uncapped =
+                Self::battle_draws_uncapped(state) && !self.uncapped.resting(Instant::now());
+            if !uncapped {
+                self.uncapped.idle();
+            }
+            if uncapped {
                 // RA2 HD fork, phase 1: with VSync off an offline battle draws
                 // as fast as the GPU allows. macOS delivers RedrawRequested
                 // once per display refresh, so the loop draws from here. A
@@ -5141,3 +5167,51 @@ impl ApplicationHandler for App {
 
 #[cfg(all(test, tests_app))]
 mod tests;
+
+// RA2 HD fork, phase 1: the VSync-off battle loop's rest (topic 6).
+#[cfg(all(test, tests_app))]
+mod ra2hd_uncapped_pacing_tests {
+    use super::{Instant, UNCAPPED_REST, UncappedPacing};
+    use std::time::Duration;
+
+    /// Draw `count` pictures `every` apart after `start`; the time of the last.
+    fn draw_every(pacing: &mut UncappedPacing, start: Instant, every: u64, count: u32) -> Instant {
+        let mut at = start;
+        for _ in 0..count {
+            at += Duration::from_millis(every);
+            pacing.drew(at);
+        }
+        at
+    }
+
+    #[test]
+    fn a_pause_between_pictures_is_no_picture_interval() {
+        let mut pacing = UncappedPacing::default();
+        let start = Instant::now();
+        let last = draw_every(&mut pacing, start, 4, 40);
+        let mean = pacing.mean_ms;
+        pacing.idle();
+        let resumed = last + Duration::from_secs(2);
+        pacing.drew(resumed);
+        assert!(!pacing.resting(resumed));
+        assert_eq!(pacing.mean_ms, mean);
+        let later = draw_every(&mut pacing, resumed, 4, 20);
+        assert!(!pacing.resting(later));
+    }
+
+    #[test]
+    fn a_slower_battle_still_rests_after_about_a_dozen_pictures() {
+        for every in [25, 40, 125] {
+            let mut pacing = UncappedPacing::default();
+            let mut at = Instant::now();
+            let mut pictures = 0;
+            while !pacing.resting(at) {
+                at += Duration::from_millis(every);
+                pacing.drew(at);
+                pictures += 1;
+                assert!(pictures <= 12, "{every} ms pictures never rested");
+            }
+            assert!(pacing.resting(at + UNCAPPED_REST - Duration::from_millis(1)));
+        }
+    }
+}

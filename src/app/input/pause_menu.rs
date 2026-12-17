@@ -308,6 +308,9 @@ fn drain_options_page(menus: &mut MatchMenusState) -> Option<OptionsPageOutput> 
         matches!(
             event,
             LauncherOptionsEvent::ZoomSelected(_)
+                // RA2 HD fork, phase 2: HD art moves Auto's zoom and the
+                // HUD's display scale (topic 10).
+                | LauncherOptionsEvent::HdLookSelected(_)
                 | LauncherOptionsEvent::SidebarSelected(_)
                 | LauncherOptionsEvent::SidebarColumnsSelected(_)
                 | LauncherOptionsEvent::LeftSupportPowerLayoutSelected(_)

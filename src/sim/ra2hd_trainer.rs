@@ -588,6 +588,22 @@ impl Simulation {
         Ok(())
     }
 
+    /// The state hash this played-back world would have after
+    /// [`Self::clear_debug_tools`], which RA2 HD 1.1.0 ran outside the replay
+    /// log when a trainer game ended (the context's drop), before it sealed
+    /// the log's ending. None unless recorded trainer input played back.
+    /// Copies the world, so only a failed ending check asks.
+    pub fn ra2hd_hash_after_unrecorded_clear(&self) -> Option<u64> {
+        if self.debug_tools.context != DebugSessionContext::Replay
+            || !self.debug_tools.ra2hd.playback
+        {
+            return None;
+        }
+        let mut world = self.clone();
+        world.clear_debug_tools();
+        Some(world.state_hash())
+    }
+
     /// [`Self::apply_ra2hd_trainer`] for a recorded command: replay admits
     /// the trainer from its first recorded input on.
     pub fn replay_ra2hd_trainer(

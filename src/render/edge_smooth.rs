@@ -50,11 +50,26 @@ struct Resources {
 }
 
 /// The process's one edge smoothing pass.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn pass() -> &'static EdgeSmoothPass {
     static PASS: OnceLock<EdgeSmoothPass> = OnceLock::new();
     PASS.get_or_init(|| EdgeSmoothPass {
         resources: Mutex::new(None),
     })
+}
+
+/// The edge smoothing pass of the thread that renders. wgpu's objects are
+/// neither `Send` nor `Sync` on wasm32, so the pass cannot sit in a shared
+/// static there; each thread that asks leaks one of its own (the browser
+/// renders on its main thread only).
+#[cfg(target_arch = "wasm32")]
+pub fn pass() -> &'static EdgeSmoothPass {
+    thread_local! {
+        static PASS: &'static EdgeSmoothPass = Box::leak(Box::new(EdgeSmoothPass {
+            resources: Mutex::new(None),
+        }));
+    }
+    PASS.with(|pass| *pass)
 }
 
 pub struct EdgeSmoothPass {

@@ -135,6 +135,17 @@ pub(super) fn back_to_emblems(campaign_shell: &CampaignShellOwner) -> bool {
         .is_some_and(|browser| browser.from_emblems)
 }
 
+/// Whether the page shows the mission browser, whose Play Mission comes
+/// back as Ares's list's selection (`CampaignSelection::AresListed`) but
+/// starts a mission afresh, as an emblem does: it rearms the initial
+/// campaign save, where Load on a genuine Ares list leaves it alone.
+pub(super) fn is_browser(campaign: &CampaignShellState) -> bool {
+    campaign
+        .menu()
+        .list()
+        .is_some_and(|list| list.ra2hd().is_some())
+}
+
 /// The campaign mission that just ended was won without the trainer:
 /// note it at its difficulty and save the profile when that is new.
 pub fn note_mission_won(
@@ -183,5 +194,23 @@ mod tests {
         let ninety = SpeedContext::Offline
             .visual_position(i32::from(crate::sim::game_options::GAME_SPEED_90_TPS));
         assert_eq!(SpeedContext::Offline.visual_position(speed), ninety - 1);
+    }
+
+    #[test]
+    fn only_the_mission_browser_counts_as_a_fresh_start_on_ares_lists_rows() {
+        use crate::rules::ares_ui_settings::CampaignListSettings;
+        use crate::ui::campaign_shell::ares_list::AresCampaignList;
+        use crate::ui::campaign_shell::{CampaignMenu, CampaignShellState};
+        let completed = std::collections::BTreeMap::new();
+        let browser = AresCampaignList::ra2hd_missions(None, &completed, None, true, 1);
+        let browser = CampaignShellState::open(1, CampaignMenu::AresList(browser));
+        assert!(super::is_browser(&browser));
+        let ares = AresCampaignList::new(CampaignListSettings::default(), None);
+        let ares = CampaignShellState::open(1, CampaignMenu::AresList(ares));
+        assert!(!super::is_browser(&ares));
+        assert!(!super::is_browser(&CampaignShellState::open(
+            1,
+            CampaignMenu::Stock
+        )));
     }
 }

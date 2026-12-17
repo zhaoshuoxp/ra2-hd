@@ -147,9 +147,12 @@ impl BriefingShape {
 fn breaks_before(previous: char, ch: char) -> bool {
     let cjk =
         |c: char| ('\u{2e80}'..='\u{9fff}').contains(&c) || ('\u{f900}'..='\u{ffef}').contains(&c);
-    // Closing punctuation never starts a line.
-    let closing = "，。、！？；：）」』】〉》,.!?;:)";
-    if closing.contains(ch) {
+    // Closing punctuation, the closing quotes, the ellipsis, the dash and
+    // the middle dot never start a line (so `……` and `——` stay whole);
+    // opening punctuation and the opening quotes never end one.
+    let closing = "，。、！？；：．）」』】〉》〕〗〙〛］｝”’…—·・～％‰,.!?;:)]}%";
+    let opening = "（「『【〈《〔〖〘〚［｛“‘([{";
+    if closing.contains(ch) || opening.contains(previous) {
         return false;
     }
     previous == ' ' || cjk(ch) || cjk(previous)
@@ -251,6 +254,60 @@ mod tests {
         let lines = wrap("盟军指挥官，你好", |_| 50, monospace);
         let texts: Vec<_> = lines.iter().map(|(t, _)| t.as_str()).collect();
         assert_eq!(texts, ["盟军指挥", "官，你好"]);
+    }
+
+    #[test]
+    fn closing_quotes_the_ellipsis_the_dash_and_the_dot_never_start_a_line() {
+        for mark in ['”', '’', '…', '—', '·'] {
+            let lines = wrap(&format!("盟军指挥{mark}你好"), |_| 40, monospace);
+            let texts: Vec<_> = lines.iter().map(|(t, _)| t.clone()).collect();
+            assert_eq!(
+                texts,
+                ["盟军指".to_owned(), format!("挥{mark}你好")],
+                "{mark}"
+            );
+        }
+        // A doubled ellipsis or dash stays whole, with the character before it.
+        for marks in ["……", "——"] {
+            let lines = wrap(&format!("盟军指{marks}好"), |_| 40, monospace);
+            let texts: Vec<_> = lines.iter().map(|(t, _)| t.clone()).collect();
+            assert_eq!(
+                texts,
+                ["盟军".to_owned(), format!("指{marks}好")],
+                "{marks}"
+            );
+        }
+    }
+
+    #[test]
+    fn opening_marks_never_end_a_line() {
+        for (open, close) in [
+            ('“', '”'),
+            ('‘', '’'),
+            ('（', '）'),
+            ('「', '」'),
+            ('《', '》'),
+        ] {
+            let lines = wrap(&format!("盟军指{open}你好{close}"), |_| 40, monospace);
+            let texts: Vec<_> = lines.iter().map(|(t, _)| t.clone()).collect();
+            assert_eq!(
+                texts,
+                ["盟军指".to_owned(), format!("{open}你好{close}")],
+                "{open}"
+            );
+        }
+    }
+
+    #[test]
+    fn unbreakable_runs_and_narrow_lines_still_make_progress() {
+        // No break is allowed inside the run: it is cut where it must be.
+        let lines = wrap("…………………", |_| 30, monospace);
+        let texts: Vec<_> = lines.iter().map(|(t, _)| t.as_str()).collect();
+        assert_eq!(texts, ["………", "………", "…"]);
+        // A line narrower than one character still takes one.
+        let lines = wrap("“盟军”", |_| 5, monospace);
+        let texts: Vec<_> = lines.iter().map(|(t, _)| t.as_str()).collect();
+        assert_eq!(texts, ["“", "盟", "军", "”"]);
     }
 
     #[test]

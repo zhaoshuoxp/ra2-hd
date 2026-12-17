@@ -412,6 +412,9 @@ impl RendererState {
                 fnt,
             );
             self.bit_font.set_noto(noto);
+            // RA2 HD fork, phase 2: the new font keeps HD text, which the
+            // frame sets beside the menus' HD switch (`app::frame`).
+            self.bit_font.set_hd_text(self.batch_renderer.hd_menus());
         }
     }
 

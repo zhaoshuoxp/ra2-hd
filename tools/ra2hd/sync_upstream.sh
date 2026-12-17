@@ -32,7 +32,7 @@ tests="sprite_atlas picture_atlas hd_terrain overlay_atlas bridge_atlas hd_art a
   edge_smooth trainer hd_switch building_voxel main_menu_dialogs::options"
 
 check() {
-  local stamp out
+  local stamp out failed=""
   stamp=$(date +%Y%m%d-%H%M%S)
   out="$runs/check-$stamp"
   mkdir -p "$out"
@@ -43,8 +43,12 @@ check() {
   # `upstream/main` worktree before blaming the fork (README, "Checks").
   # shellcheck disable=SC2086
   # The fork's tests are in many crates since v0.5.0.
-  python3 -m tools.cargo_run -- test --workspace --lib --no-fail-fast -- $tests > "$out/tests.log" 2>&1 \
-    || echo "fork tests: FAILURES, see $out/tests.log" >&2
+  # The remaining steps still run, but the check fails at its end (a test
+  # build that does not compile counts too).
+  if ! python3 -m tools.cargo_run -- test --workspace --lib --no-fail-fast -- $tests > "$out/tests.log" 2>&1; then
+    echo "fork tests: FAILURES, see $out/tests.log" >&2
+    failed="fork tests"
+  fi
   grep -E '^test result|FAILED$' "$out/tests.log" || true
   echo "== fidelity: dense scene to frame 3100, HD mod and none"
   for tag in hd nohd; do
@@ -92,6 +96,10 @@ for run in sorted(glob.glob(os.path.join(out, 'cap-*'))):
         else:
             print(f'{name}: no previous capture')
 EOF
+  if [ -n "$failed" ]; then
+    echo "check FAILED ($failed, see $out/tests.log); captures in $out" >&2
+    exit 1
+  fi
   echo "check passed; captures in $out"
 }
 

@@ -69,6 +69,9 @@ pub struct EditionPage {
     languages: Vec<(String, String)>,
     composed: Option<Composed>,
     highlight: Option<BatchTexture>,
+    /// A pick whose switch did not go through: the page comes back once the
+    /// notice that says so is gone ([`EditionPage::resume`]).
+    held: bool,
 }
 
 /// RA2 HD's language buttons, in its order.
@@ -702,6 +705,23 @@ impl EditionPage {
         );
         true
     }
+
+    /// The pick closed the page, but its switch did not go through (the
+    /// edition or the play marker could not be written): the page comes back
+    /// once its notice is gone, rather than leave a plain main menu.
+    pub fn hold(&mut self) {
+        self.held = true;
+    }
+
+    /// Bring a held page back once no notice (`notice_up`) is over the menu:
+    /// the page draws over the menu's boxes and takes the input first, so it
+    /// must not come back over its own notice.
+    pub fn resume(&mut self, notice_up: bool) {
+        if self.held && !notice_up {
+            self.held = false;
+            self.open = true;
+        }
+    }
 }
 
 #[cfg(all(test, tests_app_leaf))]
@@ -732,6 +752,25 @@ mod ra2hd_edition_page_tests {
         assert!(rect(Target::Language(1))[1] < ra2[1], "the languages above");
         assert!(ra2[1] + ra2[3] < 900.0 && ra2[1] > 0.0);
         assert!(contains(ra2, [ra2[0] + 1.0, ra2[1] + 1.0]));
+    }
+
+    #[test]
+    fn a_held_page_comes_back_once_its_notice_is_gone() {
+        let mut page = EditionPage {
+            open: true,
+            shown: true,
+            ..Default::default()
+        };
+        page.close_for_edition(true, false);
+        assert!(!page.is_open());
+        page.hold();
+        page.resume(true);
+        assert!(!page.is_open(), "not over its notice");
+        page.resume(false);
+        assert!(page.is_open());
+        page.close_for_edition(true, false);
+        page.resume(false);
+        assert!(!page.is_open(), "a pick that went through stays closed");
     }
 
     #[test]

@@ -51,10 +51,19 @@ pub fn bind_rules_art_metadata(
     }
     // A packed mod (`expandmd90.mix`) holds its pictures in an archive, not
     // as files in its folder: their size then comes from the archive.
+    // RA2 HD fork (review D1): with the density of the copy read, the 4x
+    // archive's while 4x is chosen; a file in the mod's folder is its 2x.
     let fitted = art.fit_theater_picture_sizes(
         theater_name,
         |file| assets.contains(file),
-        |file| mod_picture_size(assets, file).or_else(|| assets.get_ref(file).and_then(png_size)),
+        |file| {
+            mod_picture_size(assets, file)
+                .map(|size| (size, 2))
+                .or_else(|| {
+                    let size = assets.get_ref(file).and_then(png_size)?;
+                    Some((size, assets.picture_density(file)))
+                })
+        },
     );
     if !fitted.is_empty() {
         log::info!(

@@ -517,7 +517,11 @@ pub fn prepare_campaign_selection(
         return false;
     };
     let difficulty = campaign.difficulty();
-    let loaded = matches!(selection, CampaignSelection::AresListed(_));
+    // RA2 HD fork, phase 3 (topic 34): Play Mission on the mission browser,
+    // which borrows Ares's list, starts a mission as an emblem does, so it
+    // rearms the initial save; only a genuine Ares list keeps Ares's Load.
+    let loaded = matches!(selection, CampaignSelection::AresListed(_))
+        && !ra2hd_mission_browser::is_browser(campaign);
     let voice = campaign.take_selection_voice().filter(|_| !loaded);
     if !loaded {
         persistence.arm_initial_campaign_save();

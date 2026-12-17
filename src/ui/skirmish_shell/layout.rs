@@ -802,9 +802,16 @@ fn wide_frame(screen_w: u32, screen_h: u32) -> Option<WideFrame> {
     })
 }
 
-/// RA2 HD fork, phase 2: the narrowest columns [`fitted_frame`] lays out,
-/// the chooser's lists and its gap beside a preview a third as wide.
-const FITTED_MIN_W: i32 = 560;
+/// RA2 HD fork, phase 2: the narrowest columns [`fitted_frame`] lays out:
+/// the chooser's two lists and its gap ([`compute_wide_choose_map_layout`])
+/// beside a preview at least half as wide as on upstream's wide page, in
+/// the full [`WIDE_W`]. That holds 3:2 and 16:10; just past 4:3 the preview
+/// would be a strip, so there every skirmish page keeps upstream's 4:3 page.
+fn fitted_min_width() -> i32 {
+    let page = compute_choose_map_modal_layout(SHELL_BASE_W as u32, SHELL_BASE_H as u32);
+    let lists = page.map_list.x + page.map_list.w - page.mode_list.x + WIDE_CHOOSER_GAP;
+    lists + (WIDE_W - lists) / 2
+}
 
 /// RA2 HD fork, phase 2: [`wide_frame`], or in a window wider than 4:3 whose
 /// space beside the panel is too narrow for it (16:10, 3:2), the same
@@ -812,7 +819,9 @@ const FITTED_MIN_W: i32 = 560;
 /// out on it fill such a window as they do a 16:9 one, with no bars: the
 /// player rows over the options with the map in the panel
 /// ([`compute_wide_panel_map_layout`]), the chooser's preview narrower.
-/// The large map under the player rows needs the full [`WIDE_W`].
+/// The large map under the player rows needs the full [`WIDE_W`]. None
+/// where the columns would be narrower than [`fitted_min_width`], for every
+/// page alike, so the panel stays put between them.
 fn fitted_frame(screen_w: u32, screen_h: u32) -> Option<WideFrame> {
     if let Some(frame) = wide_frame(screen_w, screen_h) {
         return Some(frame);
@@ -825,7 +834,7 @@ fn fitted_frame(screen_w: u32, screen_h: u32) -> Option<WideFrame> {
     let spare = (scale.dialog_rect().x as f32 / scale.factor()).floor() as i32;
     let content = spare + SHELL_BASE_W - RIGHT_PANEL_WIDTH;
     let width = content - 2 * WIDE_MARGIN;
-    (width >= FITTED_MIN_W).then(|| WideFrame {
+    (width >= fitted_min_width()).then(|| WideFrame {
         scale,
         spare,
         left: (content - width) / 2 - spare,
@@ -1639,6 +1648,65 @@ mod ra2hd_fitted_tests {
         for (w, h) in [(1600, 1200), (800, 600), (1280, 1024)] {
             assert!(!fits_wide_pages(w, h), "{w}x{h}");
             assert!(compute_wide_panel_map_layout(w, h, 2).is_none(), "{w}x{h}");
+        }
+    }
+
+    #[test]
+    fn the_16_10_and_3_2_shapes_stay_fitted_on_every_page() {
+        for (w, h) in [
+            (2560, 1600),
+            (1920, 1200),
+            (1440, 900),
+            (1280, 800),
+            (2160, 1440),
+            (1500, 1000),
+        ] {
+            assert!(fits_wide_pages(w, h), "{w}x{h}");
+            assert!(!fits_large_map(w, h), "{w}x{h}");
+            assert!(compute_wide_panel_map_layout(w, h, 2).is_some(), "{w}x{h}");
+            assert!(
+                compute_wide_random_map_setup_layout(w, h).is_some(),
+                "{w}x{h}"
+            );
+            let seeds = compute_wide_saved_seed_layout(SavedSeedMode::Load, w, h);
+            assert!(seeds.is_some(), "{w}x{h}");
+            assert!(compute_wide_setups_layout(w, h, true).is_some(), "{w}x{h}");
+            assert!(compute_wide_setups_layout(w, h, false).is_some(), "{w}x{h}");
+            assert!(compute_wide_side_preview(w, h).is_some(), "{w}x{h}");
+            // The chooser's preview keeps at least half the width it has on
+            // upstream's wide page in a 16:9 window as tall (the same scale).
+            let fitted = compute_wide_choose_map_layout(w, h).unwrap().preview;
+            let wide = compute_wide_choose_map_layout(h * 16 / 9, h)
+                .unwrap()
+                .preview;
+            assert!(
+                2 * fitted.w >= wide.w,
+                "{w}x{h}: {} of {}",
+                fitted.w,
+                wide.w
+            );
+        }
+    }
+
+    #[test]
+    fn a_window_just_past_4_3_keeps_upstreams_4_3_pages_together() {
+        // The chooser's preview would be a strip there (56, 78 and 109
+        // pixels of the 800x600 page), so no skirmish page goes wide and the
+        // panel does not move between them.
+        for (w, h) in [(1366, 1024), (1440, 1050), (1280, 900)] {
+            assert!(!fits_wide_pages(w, h), "{w}x{h}");
+            assert!(!fits_large_map(w, h), "{w}x{h}");
+            assert!(compute_wide_panel_map_layout(w, h, 2).is_none(), "{w}x{h}");
+            assert!(compute_wide_choose_map_layout(w, h).is_none(), "{w}x{h}");
+            assert!(
+                compute_wide_random_map_setup_layout(w, h).is_none(),
+                "{w}x{h}"
+            );
+            let seeds = compute_wide_saved_seed_layout(SavedSeedMode::Load, w, h);
+            assert!(seeds.is_none(), "{w}x{h}");
+            assert!(compute_wide_setups_layout(w, h, true).is_none(), "{w}x{h}");
+            assert!(compute_wide_setups_layout(w, h, false).is_none(), "{w}x{h}");
+            assert!(compute_wide_side_preview(w, h).is_none(), "{w}x{h}");
         }
     }
 }
