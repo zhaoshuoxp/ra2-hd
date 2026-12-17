@@ -1236,7 +1236,9 @@ Each topic: what it is for, where it lives, and how to check it still works.
     `github.com/YuriPlanet/vera20k/tree/<40-hex commit>` in the startup
     splash's licence line, which ran long; the line now names the
     repository alone. `--version` still reports the commit
-    (`VERA20K_BUILD_COMMIT`).
+    (`VERA20K_BUILD_COMMIT`). Since upstream v0.5.0 the splash is in
+    vera20k-app-leaf, so `src/app_leaf_build.rs` (`source_location`, marked
+    hook) names the repository alone too (RA2 HD 1.1.1).
 
 ## Syncing with upstream
 
@@ -1463,3 +1465,13 @@ problem), often differently.
     `--release`); the three runs of each do not overlap the others'.
     The per-tick digests of the `shipping`, `--release` and `fast`
     programs are the same over 3100 ticks. Not measured on Windows.
+  - The 1.1.1 release (2026-12-17): fixes from a code review (the
+    trainer's replay ending, the 4x canvas rule, the zoom refit on the
+    HD switch, the uncapped loop's gaps, near-4:3 skirmish pages, the
+    Windows C runtime linked statically, the Windows scripts' moved
+    package and paths, the browser build), the splash's source line
+    without the commit (topic 51), and `VERSION` 1.1.1. Programs only,
+    as 1.1.0: the notes (`ra2hd/docs/release-notes-v1.1.1.md`) link to
+    v1.0.0's volumes. The whole library suite, 11953 passed, 0 failed,
+    956 ignored; the owner tested the Windows full edition with the
+    workflow's program before the release.

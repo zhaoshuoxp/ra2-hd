@@ -46,7 +46,7 @@ Online and LAN play come from VERA20K and have not been tested with the HD art.
 1. Download:
    - the program for your system, from the
      [latest release](https://github.com/zhaoshuoxp/ra2-hd/releases/latest):
-     `RA2HD-1.1.0-macOS-arm64.zip` (Apple Silicon) or `RA2HD-1.1.0-Windows-x64.zip`;
+     `RA2HD-1.1.1-macOS-arm64.zip` (Apple Silicon) or `RA2HD-1.1.1-Windows-x64.zip`;
    - every HD art volume, `RA2HD-1.0.0-Mod.7z.001` to `.004`, shared by both systems. They are
      unchanged since 1.0.0 and stay in the
      [v1.0.0 release](https://github.com/zhaoshuoxp/ra2-hd/releases/tag/v1.0.0);
@@ -89,7 +89,7 @@ Online and LAN play come from VERA20K and have not been tested with the HD art.
 Settings, saves and logs live in `RA2HD-Play` on Windows and in
 `~/Library/Application Support/RA2HD` on macOS.
 
-### Upgrading from 1.0.0
+### Upgrading from 1.1.0 or 1.0.0
 
 Only the program changes: leave `RA2HD-Mod` and `RA2HD-Movies` where they are. Your settings
 carry over.
@@ -100,7 +100,8 @@ carry over.
   folder in it), then double-click `RA2HD.cmd` once: it puts the new program into
   `RA2HD-Play`, and the desktop shortcut starts the new version from then on.
 
-Saves from 1.0.0 may not load in 1.1.0.
+Saves from 1.1.0 keep working; saves from 1.0.0 may not load. LAN and online games need the
+same version on both sides.
 
 ## Build from source
 

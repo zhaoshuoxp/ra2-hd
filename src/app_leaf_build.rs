@@ -59,15 +59,10 @@ fn client_version() {
 /// Matches `build.rs::source_location` for `startup_splash`.
 fn source_location() {
     println!("cargo::rerun-if-env-changed=VERA20K_COMMIT");
-    let commit = std::env::var("VERA20K_COMMIT")
-        .unwrap_or_default()
-        .trim()
-        .to_owned();
-    let source = if commit.is_empty() {
-        "github.com/YuriPlanet/vera20k".to_owned()
-    } else {
-        format!("github.com/YuriPlanet/vera20k/tree/{commit}")
-    };
+    // RA2 HD fork (tools/ra2hd/README.md, topic 51): the splash names the
+    // repository without the commit, as `build.rs` does; upstream v0.5.0
+    // moved the splash into this crate, whose build brought the commit back.
+    let source = "github.com/YuriPlanet/vera20k";
     println!("cargo::rustc-env=VERA20K_SOURCE={source}");
 }
 
