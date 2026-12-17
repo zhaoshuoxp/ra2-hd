@@ -74,10 +74,13 @@ jobs:
           Start-Package 2 'the run after'
           # The package moved: the junction still names the old RA2HD-Mod. The
           # program started by the last run may still hold the folder briefly.
+          # Directory.Move renames the folder whole or not at all; Move-Item
+          # moves a folder in use piece by piece, stops at the junction, and
+          # a second try then puts the rest inside the new folder.
           $moved = Join-Path $env:RUNNER_TEMP 'RA2HD cmd (test, moved)'
           for ($attempt = 1; $true; $attempt++) {
-            try { Move-Item -LiteralPath $root -Destination $moved; break }
-            catch { if ($attempt -ge 10) { throw }; Start-Sleep -Seconds 1 }
+            try { [System.IO.Directory]::Move($root, $moved); break }
+            catch { if ($attempt -ge 30) { throw }; Start-Sleep -Seconds 1 }
           }
           $root = $moved
           Start-Package 3 'the package moved'
