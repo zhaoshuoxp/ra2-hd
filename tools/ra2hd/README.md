@@ -1250,8 +1250,11 @@ Each topic: what it is for, where it lives, and how to check it still works.
     `<stem>tur.vxl` alone, and `hd_units::turret_pictures` draws the whole
     unit from voxels while its current turret has no picture. It now
     converts `SREFTUR1`-`3` and `FVTUR1`-`3` too, which RA2 HD had drawn
-    (`hd-packs/allied-{sref,fv}-vxl/owner-r3`): 12 files in
-    `hd_art/pack/voxels`. In both editions no other type with
+    (`hd-packs/allied-{sref,fv}-vxl/owner-r3`): 12 files, put into the packed
+    mod's `hd_art/pack/voxels.mix` with `pack_mix.py --base`. v1.0.0's mod
+    volumes `.001` and `.004` were replaced with them (2026-12-21; `.002` and
+    `.003` came out byte-identical), and v1.1.1 carries that
+    archive as `RA2HD-1.1.1-HD-Hotfix.zip` for a mod already installed. In both editions no other type with
     `TechLevel` 0 or more lacks a picture of its body, guns or
     `NoSpawnAlt` body.
     Check: a match where a Prism Tank fires logs no

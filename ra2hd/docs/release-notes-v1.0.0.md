@@ -1,5 +1,15 @@
 # RA2 HD 1.0.0
 
+> **2026-12-21 更新 / Updated:** 高清美术分卷 `RA2HD-1.0.0-Mod.7z.001` 和 `.004` 已替换（`.002`、`.003` 不变）：光棱坦克开火蓄力时、
+> 多功能步兵车载员后不再变回原版像素。`.001` 和 `.004` 要一起用新的，不能一新一旧。已经装好的不用重下，
+> 用 [v1.1.1 的高清补丁](https://github.com/zhaoshuoxp/ra2-hd/releases/tag/v1.1.1)替换一个文件即可。
+> 程序和过场动画分卷不变。
+>
+> HD art volumes `.001` and `.004` were replaced (`.002` and `.003` are the same files): the Prism Tank keeps its HD picture while it fires and
+> recharges, and so does the IFV with a passenger. Use the new `.001` and `.004`
+> together, never one new and one old. If the HD art is already installed, v1.1.1's hotfix replaces one file instead.
+> The programs and the movie volumes are unchanged.
+>
 > **2026-12-11 更新 / Updated:** 程序和高清美术分卷已替换为修复版，过场动画分卷不变。
 > 修复：战役胜负后等雷达影片和语音播完再退出；尤里的复仇盟军第 1 关时光传送等语音播完；
 > 作弊菜单不再被建筑遮挡；营火不再跳动；防空履带车、盖特林坦克炮塔、攻城/夜鹰直升机（旋翼转动）、

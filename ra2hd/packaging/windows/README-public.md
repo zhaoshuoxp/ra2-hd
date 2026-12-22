@@ -11,7 +11,7 @@ nothing in it is changed.
 1. Put these three side by side in one folder, e.g. `D:\RA2HD`:
    - `RA2HD-Windows` (this folder, from `RA2HD-1.1.1-Windows-x64.zip`);
    - `RA2HD-Mod` (the HD mod: open `RA2HD-1.0.0-Mod.7z.001` with 7-Zip
-     and extract it there; the volumes are the v1.0.0 release's, unchanged);
+     and extract it there; the volumes are in the v1.0.0 release);
    - `RA2HD-Movies` (the HD movies, optional: `RA2HD-1.0.0-Movies.7z.001`,
      in the v1.0.0 release too).
 2. Double-click `RA2HD.cmd`. The first time it looks for the game folder

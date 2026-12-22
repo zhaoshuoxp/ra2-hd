@@ -47,9 +47,9 @@ Online and LAN play come from VERA20K and have not been tested with the HD art.
    - the program for your system, from the
      [latest release](https://github.com/zhaoshuoxp/ra2-hd/releases/latest):
      `RA2HD-1.1.1-macOS-arm64.zip` (Apple Silicon) or `RA2HD-1.1.1-Windows-x64.zip`;
-   - every HD art volume, `RA2HD-1.0.0-Mod.7z.001` to `.004`, shared by both systems. They are
-     unchanged since 1.0.0 and stay in the
-     [v1.0.0 release](https://github.com/zhaoshuoxp/ra2-hd/releases/tag/v1.0.0);
+   - every HD art volume, `RA2HD-1.0.0-Mod.7z.001` to `.004`, shared by both systems, from the
+     [v1.0.0 release](https://github.com/zhaoshuoxp/ra2-hd/releases/tag/v1.0.0) (`.001`
+     and `.004` were updated 2026-12-21: use both new ones together);
    - optionally the HD movie volumes, `RA2HD-1.0.0-Movies.7z.001` to `.003`, in the v1.0.0
      release too;
    - each release's `SHA256SUMS.txt`, to check the downloads.
@@ -91,8 +91,12 @@ Settings, saves and logs live in `RA2HD-Play` on Windows and in
 
 ### Upgrading from 1.1.0 or 1.0.0
 
-Only the program changes: leave `RA2HD-Mod` and `RA2HD-Movies` where they are. Your settings
-carry over.
+Replace the program and leave `RA2HD-Movies` where it is. Your settings carry over. If your
+`RA2HD-Mod` was downloaded before 2026-12-21, give it the HD hotfix too: download
+`RA2HD-1.1.1-HD-Hotfix.zip` from the
+[v1.1.1 release](https://github.com/zhaoshuoxp/ra2-hd/releases/tag/v1.1.1) and put its
+`voxels.mix` over the one in `RA2HD-Mod/hd_art/pack/` (the Prism Tank and the IFV no longer
+turn to their original pixels).
 
 - **macOS**: replace the old `RA2HD.app` with the new one and run the `xattr` command above
   once more.

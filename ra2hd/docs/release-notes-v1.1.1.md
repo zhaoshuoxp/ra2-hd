@@ -6,20 +6,31 @@ engine (VERA20K 0.5.0).
 
 ## 简体中文
 
+> **2026-12-21 高清补丁：** 修复光棱坦克开火和蓄力时、多功能步兵车载员后整车变回原版像素的问题。
+> 程序没有变化，不用重新下载。
+>
+> **已经装好游戏的：**
+> 1. 退出游戏，下载 [RA2HD-1.1.1-HD-Hotfix.zip][hotfix]（约 176 MB）并解压，得到 `voxels.mix`。
+> 2. 把它放进 `RA2HD-Mod` 文件夹里的 `hd_art/pack/`，替换同名文件。Windows 和 macOS 都一样。
+> 3. 重新启动游戏即可，设置和存档不受影响。
+>
+> **2026-12-21 之后才下载高清美术分卷的：** 分卷已包含这个修复，不需要补丁。
+
 **这个发布不包含任何 EA 的游戏文件。** 你需要自己正版的《红色警戒 2》和《尤里的复仇》
 （EA App、Steam、Origin 或光盘版）。游戏原地读取你的安装，不会改动其中的文件。
 
 ### 下载
 
-这是一个修复版本，只更新了程序。**高清美术和高清过场动画与 1.0.0 完全相同，没有重新上传**，请从 v1.0.0 下载；
-已经装过 1.0.0 或 1.1.0 的话，`RA2HD-Mod` 和 `RA2HD-Movies` 直接沿用。
+这是一个修复版本。高清美术和高清过场动画的分卷在 v1.0.0 下载；已经装过 1.0.0 或 1.1.0 的话，
+`RA2HD-Movies` 直接沿用，`RA2HD-Mod` 装上面的高清补丁即可，不用重新下载分卷。
 
 | 文件 | 内容 | 位置 |
 |---|---|---|
 | `RA2HD-1.1.1-macOS-arm64.zip` | macOS 程序（Apple Silicon，未公证） | 本页 |
 | `RA2HD-1.1.1-Windows-x64.zip` | Windows 程序 | 本页 |
-| `SHA256SUMS.txt` | 上面两个文件的校验值 | 本页 |
-| `RA2HD-1.0.0-Mod.7z.001` ～ `.004` | 高清美术，两个系统共用，全部下载 | [v1.0.0][v100]：[.001][m1] [.002][m2] [.003][m3] [.004][m4] |
+| `RA2HD-1.1.1-HD-Hotfix.zip` | 高清补丁，只给 2026-12-21 之前下载过高清美术的玩家 | 本页 |
+| `SHA256SUMS.txt` | 上面三个文件的校验值 | 本页 |
+| `RA2HD-1.0.0-Mod.7z.001` ～ `.004` | 高清美术（`.001`、`.004` 于 2026-12-21 更新），两个系统共用，全部下载 | [v1.0.0][v100]：[.001][m1] [.002][m2] [.003][m3] [.004][m4] |
 | `RA2HD-1.0.0-Movies.7z.001` ～ `.003` | 高清过场动画（可选） | [v1.0.0][v100]：[.001][v1] [.002][v2] [.003][v3] |
 | 分卷的校验值 | | [v1.0.0 的 SHA256SUMS.txt][sums] |
 
@@ -55,23 +66,37 @@ engine (VERA20K 0.5.0).
 
 ## English
 
+> **HD hotfix, 2026-12-21:** the Prism Tank no longer turns to its original
+> pixels while it fires and recharges, nor the IFV with a passenger aboard.
+> The programs are the same; there is no need to download them again.
+>
+> **If the game is already installed:**
+> 1. Quit the game, download [RA2HD-1.1.1-HD-Hotfix.zip][hotfix] (about
+>    176 MB) and unpack it: it holds `voxels.mix`.
+> 2. Put it into `hd_art/pack/` in your `RA2HD-Mod` folder, replacing the file
+>    of that name. Windows and macOS are the same.
+> 3. Start the game again. Settings and saves are not touched.
+>
+> **If you download the HD art volumes after 2026-12-21:** they have the fix
+> already; you do not need the hotfix.
+
 **This release contains no EA game files.** You need your own copy of Red
 Alert 2 and Yuri's Revenge (EA App, Steam, Origin or CD). The game reads your
 installation in place and changes nothing in it.
 
 ### Downloads
 
-A bug fix release: only the programs are new. **The HD art and the HD movies
-are exactly those of 1.0.0 and were not uploaded again**: download them from
-v1.0.0, or keep the `RA2HD-Mod` and `RA2HD-Movies` you already have from 1.0.0
-or 1.1.0.
+A bug fix release. The HD art and HD movie volumes are in v1.0.0. If you have
+1.0.0 or 1.1.0 already, keep your `RA2HD-Movies`, and give your `RA2HD-Mod`
+the hotfix above instead of downloading the volumes again.
 
 | File | What it is | Where |
 |---|---|---|
 | `RA2HD-1.1.1-macOS-arm64.zip` | the macOS program (Apple Silicon, not notarised) | this page |
 | `RA2HD-1.1.1-Windows-x64.zip` | the Windows program | this page |
-| `SHA256SUMS.txt` | checksums of the two files above | this page |
-| `RA2HD-1.0.0-Mod.7z.001` to `.004` | the HD art, shared by both systems; download all | [v1.0.0][v100]: [.001][m1] [.002][m2] [.003][m3] [.004][m4] |
+| `RA2HD-1.1.1-HD-Hotfix.zip` | the HD hotfix, only for HD art downloaded before 2026-12-21 | this page |
+| `SHA256SUMS.txt` | checksums of the three files above | this page |
+| `RA2HD-1.0.0-Mod.7z.001` to `.004` | the HD art (`.001` and `.004` updated 2026-12-21), shared by both systems; download all | [v1.0.0][v100]: [.001][m1] [.002][m2] [.003][m3] [.004][m4] |
 | `RA2HD-1.0.0-Movies.7z.001` to `.003` | the HD movies (optional) | [v1.0.0][v100]: [.001][v1] [.002][v2] [.003][v3] |
 | checksums of the volumes | | [v1.0.0's SHA256SUMS.txt][sums] |
 
@@ -126,6 +151,7 @@ the HD movies shared publicly by KingsZNHONE. Not affiliated with EA or the
 VERA20K developers; the HD art and movies are for personal, non-commercial
 use by owners of the games.
 
+[hotfix]: https://github.com/zhaoshuoxp/ra2-hd/releases/download/v1.1.1/RA2HD-1.1.1-HD-Hotfix.zip
 [v100]: https://github.com/zhaoshuoxp/ra2-hd/releases/tag/v1.0.0
 [m1]: https://github.com/zhaoshuoxp/ra2-hd/releases/download/v1.0.0/RA2HD-1.0.0-Mod.7z.001
 [m2]: https://github.com/zhaoshuoxp/ra2-hd/releases/download/v1.0.0/RA2HD-1.0.0-Mod.7z.002

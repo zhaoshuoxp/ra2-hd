@@ -39,8 +39,8 @@ Electronic Arts 无关，也未获其认可。
 1. 下载：
    - 你的系统对应的程序，在[最新的 release](https://github.com/zhaoshuoxp/ra2-hd/releases/latest)：
      `RA2HD-1.1.1-macOS-arm64.zip`（Apple Silicon）或 `RA2HD-1.1.1-Windows-x64.zip`；
-   - 高清美术分卷 `RA2HD-1.0.0-Mod.7z.001` ～ `.004`，两个系统共用，需要全部下载。它们自 1.0.0
-     起没有变化，仍在 [v1.0.0 release](https://github.com/zhaoshuoxp/ra2-hd/releases/tag/v1.0.0)；
+   - 高清美术分卷 `RA2HD-1.0.0-Mod.7z.001` ～ `.004`，两个系统共用，需要全部下载，在
+     [v1.0.0 release](https://github.com/zhaoshuoxp/ra2-hd/releases/tag/v1.0.0)（`.001` 和 `.004` 在 2026-12-21 更新过，要一起用新的）；
    - 可选的高清过场动画分卷 `RA2HD-1.0.0-Movies.7z.001` ～ `.003`，同样在 v1.0.0 release；
    - 两个 release 各自的 `SHA256SUMS.txt`，用来校验下载的文件。
 2. 新建一个文件夹（例如 `D:\RA2HD` 或 `~/RA2HD`），把下面三样放在里面、互相并列：
@@ -78,7 +78,9 @@ Electronic Arts 无关，也未获其认可。
 
 ### 从 1.1.0 或 1.0.0 升级
 
-只需要换程序，`RA2HD-Mod` 和 `RA2HD-Movies` 保持不动，设置会自动沿用。
+换程序即可，`RA2HD-Movies` 保持不动，设置会自动沿用。`RA2HD-Mod` 如果是 2026-12-21 之前下载的，再装一次高清补丁：
+从 [v1.1.1 release](https://github.com/zhaoshuoxp/ra2-hd/releases/tag/v1.1.1) 下载 `RA2HD-1.1.1-HD-Hotfix.zip`，
+用解压出的 `voxels.mix` 替换 `RA2HD-Mod/hd_art/pack/` 里的同名文件（修复光棱坦克和多功能步兵车变回原版像素）。
 
 - **macOS**：用新的 `RA2HD.app` 替换旧的，再运行一次上面的 `xattr` 命令。
 - **Windows**：把新的 zip 解压覆盖到原来的 `RA2HD-Windows` 文件夹（不要删除其中的 `RA2HD-Play`），
