@@ -1239,6 +1239,23 @@ Each topic: what it is for, where it lives, and how to check it still works.
     (`VERA20K_BUILD_COMMIT`). Since upstream v0.5.0 the splash is in
     vera20k-app-leaf, so `src/app_leaf_build.rs` (`source_location`, marked
     hook) names the repository alone too (RA2 HD 1.1.1).
+    `ra2hd/packaging/check_windows_exe.sh`, which `build_full.sh` and
+    `build_release.sh` run, refuses a Windows program that still carries
+    the commit link, so an older workflow download cannot go into a new
+    package.
+52. **HD pictures of the numbered turrets** (2026-12-21), mod data only.
+    The Prism Tank `SREF` (`IsChargeTurret=`, `TurretCount=4`) turned to
+    its voxels from each shot until it had recharged, and the IFV `FV` with
+    a passenger that changes its turret: `convert_voxels.py` converted
+    `<stem>tur.vxl` alone, and `hd_units::turret_pictures` draws the whole
+    unit from voxels while its current turret has no picture. It now
+    converts `SREFTUR1`-`3` and `FVTUR1`-`3` too, which RA2 HD had drawn
+    (`hd-packs/allied-{sref,fv}-vxl/owner-r3`): 12 files in
+    `hd_art/pack/voxels`. In both editions no other type with
+    `TechLevel` 0 or more lacks a picture of its body, guns or
+    `NoSpawnAlt` body.
+    Check: a match where a Prism Tank fires logs no
+    "HD art: no picture of SREFTUR"; a capture right after the shot.
 
 ## Syncing with upstream
 

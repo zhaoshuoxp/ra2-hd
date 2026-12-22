@@ -43,6 +43,7 @@ done
 [ -n "$out" ] && [ -n "$exe" ] || { echo "usage: build_release.sh OUT_DIR --windows-exe EXE [--no-build] [--programs-only]" >&2; exit 2; }
 [ ! -e "$out" ] || { echo "$out exists" >&2; exit 1; }
 [ -f "$exe" ] || { echo "no $exe" >&2; exit 1; }
+"$here/check_windows_exe.sh" "$exe"
 command -v 7zz > /dev/null || { echo "no 7zz (brew install sevenzip)" >&2; exit 1; }
 version="$(sed -n 's/^pub const VERSION: &str = "\(.*\)";/\1/p' "$repo/src/util/ra2hd_app.rs")"
 [ -n "$version" ] || { echo "no VERSION in src/util/ra2hd_app.rs" >&2; exit 1; }

@@ -24,6 +24,11 @@ VXL is already a unit's picture (YAREFN's smintur.vxl) is skipped.
 Files: `<pack>/voxels/<hash>.png` and `.mask.png`, hash = FNV-1a 64 of the
 body VXL bytes, or of the turret's followed by the barrel's.
 
+A type with `TurretCount=` picks between numbered turrets (`<stem>tur.vxl`,
+`<stem>tur1.vxl`, ...): the Prism Tank `SREF` while it recharges after a shot,
+the IFV `FV` by its passenger. Each is a picture of its own; the engine draws
+the whole unit from its voxels while the current turret has none.
+
 Usage: convert_voxels.py --resources DIR --pack DIR [--theater TEMPERATE]
        [--only ID,...] [--append]
 
@@ -42,6 +47,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import sys
 
 import numpy as np
@@ -53,6 +59,7 @@ from convert_pictures import Retail, save_apng  # noqa: E402
 FRAMES = 32
 SCALE = 4
 STEP = 360.0 / FRAMES
+GUN_PART = re.compile(r'(?:tur|barl)\d*\.vxl$')
 
 
 def fnv1a64(chunks):
@@ -368,13 +375,18 @@ def main():
             continue
         fam_dir = os.path.dirname(path)
         parts = {p['member'].lower(): p for p in m['parts']}
-        bodies = [k for k in parts if not k.endswith(('tur.vxl', 'barl.vxl')) and not k[:-4][-4:-1] == 'tur']
+        bodies = [k for k in parts if not GUN_PART.search(k)]
         try:
             for body in bodies:
                 stem = body[:-4]
                 groups = [([body], [parts[body]])]
-                tur, barl = f'{stem}tur.vxl', f'{stem}barl.vxl'
-                if tur in parts:
+                # The base gun, then the numbered ones (VERA20K's
+                # `voxel_gun_basename`: index 0 has no number).
+                turret = re.compile(re.escape(stem) + r'tur(\d*)\.vxl')
+                numbers = sorted((m.group(1) for m in map(turret.fullmatch, parts) if m),
+                                 key=lambda n: int(n or 0))
+                for number in numbers:
+                    tur, barl = f'{stem}tur{number}.vxl', f'{stem}barl{number}.vxl'
                     members = [tur] + ([barl] if barl in parts else [])
                     groups.append((members, [parts[x] for x in members]))
                 for members, plist in groups:

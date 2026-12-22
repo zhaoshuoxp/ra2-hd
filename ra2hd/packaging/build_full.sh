@@ -45,6 +45,7 @@ done
 [ ! -e "$out" ] || { echo "$out exists" >&2; exit 1; }
 [ -f "$game/ra2.mix" ] && [ -f "$game/ra2md.mix" ] || { echo "no game archives in $game" >&2; exit 1; }
 [ -f "$exe" ] || { echo "no Windows program $exe" >&2; exit 1; }
+"$here/check_windows_exe.sh" "$exe"
 movies="$RA2HD_MOVIES"
 [ -f "$movies/manifest.json" ] || { echo "no HD movies at $movies" >&2; exit 1; }
 version="$(sed -n 's/^pub const VERSION: \&str = "\(.*\)";/\1/p' "$repo/src/util/ra2hd_app.rs")"
