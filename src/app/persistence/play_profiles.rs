@@ -2857,6 +2857,11 @@ mod tests {
             assert_ne!(next, live_default, "cycle did not change {}", spec.key);
             write_live_setting(spec.key, &next, &mut options, &mut skirmish);
             let read_back = read_live_setting(spec.key, &options, &skirmish).unwrap();
+            // RA2 HD fork: no profile turns VERA's own cheats on (topic 29).
+            if spec.key == "SkirmishCheats" {
+                assert_eq!(read_back, live_default);
+                continue;
+            }
             assert_eq!(read_back, next, "round-trip mismatch for {}", spec.key);
         }
     }

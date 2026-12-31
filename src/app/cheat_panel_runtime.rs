@@ -2925,7 +2925,7 @@ Color=00FFFF
         let mut panel = CheatPanelState::new();
         let strings = Strings::new(None);
         let mut profile = RetailOptionsProfile::default();
-        profile.apply_ini(&IniFile::from_str("[VERA]\nSkirmishCheats=yes\nCheatRpc=yes\n"));
+        profile.apply_ini(&IniFile::from_str("[VERA]\nRA2HDTrainer=yes\nCheatRpc=yes\n"));
         assert!(profile.cheat_rpc_default());
         let mut cheat_rpc = CheatRpcOwner::default();
         let base = base_facts();

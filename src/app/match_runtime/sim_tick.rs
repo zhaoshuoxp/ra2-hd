@@ -952,6 +952,7 @@ mod tests {
     };
     use crate::app::persistence::options_profile::RetailOptionsProfile;
     use crate::map::resolved_terrain::{ResolvedTerrainCell, ResolvedTerrainGrid};
+    use crate::ui::main_menu_dialogs::options::LauncherCheckboxId;
     use crate::net::live_commands::{SequencedTiming, turn_frames};
     use crate::util::time::{Duration, Instant};
     use std::collections::BTreeMap;
@@ -1139,7 +1140,9 @@ mod tests {
     /// second longer.
     fn play(rate: u16, tick: Duration, hz: Option<f64>, scrolls: bool) -> Vec<Second> {
         const DRAW: Duration = Duration::from_millis(4);
-        let profile = RetailOptionsProfile::default();
+        let mut profile = RetailOptionsProfile::default();
+        // RA2 HD fork, phase 1: VSync is off by default.
+        profile.tick_box(LauncherCheckboxId::VSync, hz.is_some());
         let start = Instant::now();
         let mut screen = hz.map(|hz| SpawnScreen::refreshing(hz, start).unwrap());
         let mut gate = RedrawGate::default();

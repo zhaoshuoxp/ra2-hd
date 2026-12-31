@@ -3431,11 +3431,12 @@ ScoreVolume=0.3\nIsScoreShuffle=yes\nSoundLatency=4\nInGameMusic=no\n[VERA]\nZoo
     #[test]
     fn cheat_rpc_requires_opt_in_and_preserves_other_profile_settings() {
         let startup = RetailStartupOptions::default();
-        for input in ["", "SkirmishCheats=yes", "CheatRpc=yes"] {
+        for input in ["", "RA2HDTrainer=yes", "CheatRpc=yes"] {
             let settings = format!("[VERA]\n{input}\n");
             assert!(!load_snapshot(&startup, settings.as_bytes()).retained_profile.cheat_rpc_default());
         }
-        let settings = b"[VERA]\nSkirmishCheats=yes\nCheatRpc=yes\nMultiModMode=yes\nDistanceSound=no\n";
+        // RA2 HD fork: the trainer's switch admits them (topic 29).
+        let settings = b"[VERA]\nRA2HDTrainer=yes\nCheatRpc=yes\nMultiModMode=yes\nDistanceSound=no\n";
         let profile = load_snapshot(&startup, settings).retained_profile;
         assert!(profile.cheat_rpc_default());
         let saved = profile.transform_settings(b"");

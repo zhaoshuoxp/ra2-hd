@@ -114,7 +114,8 @@ fn superweapon_row_of_slider(id: i32) -> Option<usize> {
 
 /// Maximum checkboxes shown on a page with two or more sliders (where the
 /// Upgrade Crate Limit slider sits below the checkbox rows).
-const CHECKBOXES_PER_PAGE: usize = 10;
+/// RA2 HD fork: 9, not 10: VERA's own cheats have no box (topic 29).
+const CHECKBOXES_PER_PAGE: usize = 9;
 
 /// Maximum checkboxes shown on a page with zero or one slider (6 rows x 2
 /// columns fits cleanly above the bottom margin, keeping Default single-page).
@@ -407,8 +408,9 @@ impl GameOptionsControl {
             .or_else(|| CONTROLS.into_iter().find(|control| control.id() == id))
     }
 
-    /// The default 10 checkboxes, in the canonical order the default box lays them out.
-    pub const CHECKBOXES: [Self; 10] = [
+    /// The default 9 checkboxes, in the canonical order the default box lays them out.
+    /// RA2 HD fork: VERA's own cheats are not among them (topic 29).
+    pub const CHECKBOXES: [Self; 9] = [
         Self::Bases,
         Self::FogOfWar,
         Self::MultiEngineer,
@@ -417,10 +419,6 @@ impl GameOptionsControl {
         Self::TerrainDeformation,
         Self::ExtraUpgradeCrates,
         Self::FixOriginalBugs,
-        // RA2 HD fork: VERA's own cheats are not offered (topic 29). Its
-        // box is not built, and sits last in its column so that no gap
-        // shows where it was.
-        Self::SkirmishCheats,
         Self::Pathfinding,
     ];
 
@@ -530,9 +528,12 @@ impl GameOptionsBox {
 
     pub fn with_visible_and_superweapons(
         rules: MatchRules,
-        visible: Vec<SkirmishControlKey>,
+        mut visible: Vec<SkirmishControlKey>,
         superweapons: Option<SuperweaponPage>,
     ) -> Self {
+        // RA2 HD fork: VERA's own cheats are not offered (topic 29). A
+        // profile may still pin their box; the others close up over it.
+        visible.retain(|&key| key != SkirmishControlKey::SkirmishCheats);
         Self {
             rules,
             superweapons,
@@ -772,12 +773,7 @@ pub fn sync(
                     Value::Text(control.label_key().map(crate::i18n::tr).unwrap_or_default()),
                 )
         });
-        // RA2 HD fork: the box of VERA's own cheats is not built (see
-        // `CHECKBOXES`), so nothing shows, hovers or ticks in its place.
-        let shown = CONTROLS
-            .into_iter()
-            .filter(|control| *control != GameOptionsControl::SkirmishCheats);
-        let controls = shown.map(|control| {
+        let controls = CONTROLS.map(|control| {
             let spec = match control {
                 GameOptionsControl::Slider(slider) => {
                     let range = slider.range();
@@ -1095,7 +1091,7 @@ pub struct GameOptionsLayout {
     one_slider_canonical_checkboxes: [RectPx; GameOptionsControl::CHECKBOXES.len()],
     /// Wide single-column checkbox rects used when a page with 2+ sliders shows 5 or fewer checkboxes.
     single_column_checkboxes: [RectPx; 5],
-    /// Two-column checkbox grid (`left(0..5)`, `right(0..5)`) below 2+ sliders.
+    /// Two-column checkbox grid (`left(0..5)`, `right(0..4)`) below 2+ sliders.
     two_column_checkboxes: [RectPx; CHECKBOXES_PER_PAGE],
     /// Wide single-column checkbox rects directly below 1 top slider.
     one_slider_single_column_checkboxes: [RectPx; 5],
@@ -1105,7 +1101,7 @@ pub struct GameOptionsLayout {
     top_single_column_checkboxes: [RectPx; 5],
     /// Top-aligned two-column checkbox rects for sliderless pages (6 rows x 2 cols).
     top_two_column_checkboxes: [RectPx; COMPACT_CHECKBOXES_PER_PAGE],
-    /// Canonical checkboxes top-aligned when all 10 default checkboxes appear with 0 sliders.
+    /// Canonical checkboxes top-aligned when all 9 default checkboxes appear with 0 sliders.
     top_canonical_checkboxes: [RectPx; GameOptionsControl::CHECKBOXES.len()],
     /// Centered message shown when a profile hides every control.
     pub empty_hint: RectPx,
@@ -1210,7 +1206,6 @@ impl GameOptionsLayout {
                 right(1),
                 right(2),
                 right(3),
-                right(4),
                 left(4),
             ],
             one_slider_canonical_checkboxes: [
@@ -1222,7 +1217,6 @@ impl GameOptionsLayout {
                 mid_right(1),
                 mid_right(2),
                 mid_right(3),
-                mid_right(4),
                 mid_left(4),
             ],
             single_column_checkboxes: [wide(0), wide(1), wide(2), wide(3), wide(4)],
@@ -1236,7 +1230,6 @@ impl GameOptionsLayout {
                 right(1),
                 right(2),
                 right(3),
-                right(4),
             ],
             one_slider_single_column_checkboxes: [
                 mid_wide(0),
@@ -1289,7 +1282,6 @@ impl GameOptionsLayout {
                 top_right(1),
                 top_right(2),
                 top_right(3),
-                top_right(4),
                 top_left(4),
             ],
             empty_hint: popup(24, 146, 403, 36),
@@ -1516,18 +1508,13 @@ mod tests {
         open.mouse_up(x, y);
         assert!(open.rules().fix_original_bugs);
 
-        // RA2 HD fork: the box of VERA's own cheats is not built (topic
-        // 29): its place takes no hover and no click.
-        let check = checkbox_icon_rect(rect(GameOptionsControl::SkirmishCheats), layout.scale);
-        let (x, y) = (check.x + 2, check.y + 2);
-        open.at(Pointer::Move, x, y);
-        assert_eq!(
-            hovered(open.0.gui()).and_then(GameOptionsControl::status_help_key),
-            None,
-        );
-        open.mouse_down(x, y);
-        open.mouse_up(x, y);
-        assert!(!open.rules().skirmish_cheats);
+        // RA2 HD fork: no page has the box of VERA's own cheats (topic 29).
+        let dialog = open.1.game_options_mut().unwrap();
+        for _ in 0..dialog.page_count() {
+            let placement = layout.placement_for(dialog);
+            assert!(placement.checkbox_rect(GameOptionsControl::SkirmishCheats).is_none());
+            dialog.next_page();
+        }
     }
 
     /// Tech Level's slider runs from 1 to 10 below Superweapon Limit's, and

@@ -565,6 +565,8 @@ mod tests {
                     .iter()
                     .flat_map(|g| g.elements())
                     .copied()
+                    // RA2 HD fork: not offered (topic 29).
+                    .filter(|&element| element != UiElement::Rule(HIDDEN_CHEATS))
                     .collect::<Vec<_>>(),
                 elements
             );
@@ -582,7 +584,10 @@ mod tests {
                     profile_menu_plan(&PlayProfile::default_profile()).shows(element);
                 assert_eq!(
                     plan.shows(element),
-                    always_shown || elements.contains(&element)
+                    always_shown
+                        || elements.contains(&element)
+                        || (element == UiElement::Rule(HIDDEN_CHEATS)
+                            && groups.iter().any(|g| g.elements().contains(&element)))
                 );
             }
         }
