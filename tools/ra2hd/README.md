@@ -641,10 +641,14 @@ Each topic: what it is for, where it lives, and how to check it still works.
       as tabs when the bar has room, else behind one group button (right
       click for the next group). A group's buttons pop up above its tab
       in columns of five (owner 2026-12-08); clicking the tab again closes
-      them. After the tabs, where a tile is left, one more button opens
-      the Cheat Panel (`BarHit::Panel`, icon `panel`; a mod without it
-      shows the Game tab's picture, so run `make_trainer_icons.py` for the
-      next package). They stand outside the bar's surface, so the screen-fixed
+      them. The bar's rightmost button is the Cheat Panel's switch, lit
+      while the panel is open (`BarHit::Panel`, icon `panel`; a mod
+      without it shows the Game tab's picture); the tabs show only where
+      a tile is left for it. The panel's own CHEATS button on the
+      battlefield is hidden where the bar has the switch or is folded
+      away (owner 2026-12-31; `has_panel_switch`,
+      `ra2hd_set_bar_switch`), and shows without a bar or the icon.
+      The pop-up buttons stand outside the bar's surface, so the screen-fixed
       pass draws them from the bar's chrome (`ra2hd_trainer_popup`), and
       their tips register ahead of the tactical view's. A toggle that is
       on and the open group's tab draw lit. Icons are
@@ -1351,6 +1355,21 @@ Each topic: what it is for, where it lives, and how to check it still works.
     redrawn when the switch changes.
     Check: the `shroud` tests; a capture at zoom 250 of a start's edge.
 
+59. **Smooth lines** (owner 2026-12-31; from jhaizhou-ops/ra2-hd,
+    GPL-3.0). Under the same switch
+    (`TerrainDrawRenderer::set_smooth_surface_lines`) lasers, bolts and line
+    trails are drawn along their ideal line, and particle points as discs,
+    at the window's pixels: each store carries its line, and the shader takes the
+    share of a target pixel it covers (`coverage` in
+    `terrain_surface_lines.wgsl`). Off, each store fills its block as
+    upstream's. A whole zoom (topic 4) draws at 1 or above
+    also when the view is zoomed out, so lines are softened there too.
+    Order, rally and range lines are another shader
+    (`surface_strokes.wgsl`) and stay in whole game pixels, as in the
+    source.
+    Check: tests `smooth_line`; a capture at zoom 200 of prism tanks
+    firing. With HD art off, captures are the same bytes as before.
+
     Tried from the same source and not taken: refreshing fog and radar only
     when the viewer's own plane changed. Comparing the planes made the
     world copy cost about 100 us in place of 18, to save a cell walk of
@@ -1626,6 +1645,8 @@ problem), often differently.
     off, Kratos numbers and radar coverage at the frame's scale under a
     whole zoom, campaign movie waits in a network campaign, and
     `Terrain` missing from every package (topic 9).
-- 2026-12-31: topics 56 to 58, ideas and code from jhaizhou-ops/ra2-hd
+- 2026-12-31: the Cheat Panel's switch on the bar in place of its button
+  on the battlefield (topic 29).
+- 2026-12-31: topics 56 to 59, ideas and code from jhaizhou-ops/ra2-hd
   (also based on v0.5.4, GPL-3.0; its art is not under the GPL and none of
   it is used here).

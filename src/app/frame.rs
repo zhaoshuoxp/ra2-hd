@@ -812,6 +812,17 @@ impl App {
                     crate::app::cheat_panel::CheatPanelTheme::Allied
                 }
             };
+            // RA2 HD fork (topic 29): the command bar's switch stands in for
+            // the panel's button on the battlefield.
+            let bar_switch = crate::app::input::ra2hd_trainer_bar::has_panel_switch(
+                &state.platform,
+                &state.renderer,
+                state.frontend.chrome.screen(),
+                state.match_state.presentation_view(),
+                state.match_state.sim_runtime.rules(),
+                &state.settings,
+            );
+            state.match_state.cheat_panel_mut().ra2hd_set_bar_switch(bar_switch);
             let watching_whole_map = state.match_state.watching_whole_map();
             #[cfg(feature = "debug-tools")]
             let extra_debug_active = state.diag.telemetry_active();

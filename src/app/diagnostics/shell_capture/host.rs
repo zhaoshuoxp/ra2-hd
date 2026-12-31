@@ -289,6 +289,7 @@ fn live_presentation_flags(
         scenario_exit_verdict: scenario_exit.and_then(|exit| exit.verdict()),
         pointer_over_panel: false,
         panel_dragged: cheat_panel.is_dragging(),
+        cheat_panel_open: cheat_panel.is_open(),
     }
 }
 

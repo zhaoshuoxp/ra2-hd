@@ -22,7 +22,8 @@ use crate::ui::sidebar::command_bar::CommandBarLayout;
 
 /// The tooltip ids of the bar's trainer buttons.
 const TIP_ID_BASE: u32 = 0x7A00;
-/// Tabs show when this many tiles are free beside the commands.
+/// Tabs show when this many tiles are free beside the commands, and one more
+/// for the Cheat Panel's button.
 const TABS: usize = GROUPS.len();
 /// The most buttons in a column of the pop-up; more go to further columns.
 const POPUP_ROWS: usize = 5;
@@ -82,7 +83,7 @@ pub fn bar_cells(
     }
     let ui = match_state.input.ra2hd_trainer();
     // The tabs, or where they do not fit one button for the group picked.
-    let tabs = free >= TABS;
+    let tabs = free > TABS;
     let page = ui.page();
     let group = GROUPS[page];
     let settings_now = match_state
@@ -142,19 +143,60 @@ pub fn bar_cells(
             }
         }
     }
-    // The Cheat Panel's button follows the tabs where a tile is left (its
-    // chip on the battlefield and Ctrl+Alt+C open it as well). Last in the
-    // list, so the test switch's cell numbers stay.
+    // The Cheat Panel's switch, the bar's rightmost button, lit while the
+    // panel is open (Ctrl+Alt+C works it as well). Last in the list, so the
+    // test switch's cell numbers stay.
     if let Some(rect) = layout.slot(slot) {
         cells.push(BarCell {
             hit: BarHit::Panel,
             rect,
             icon: crate::render::sidebar_chrome::ra2hd_trainer_icon("panel").unwrap_or(0),
-            lit: ui.pressed() == Some(BarHit::Panel),
+            lit: match_state.flags.cheat_panel_open || ui.pressed() == Some(BarHit::Panel),
             popup: false,
         });
     }
     cells
+}
+
+/// Whether the bar has the Cheat Panel's switch, so that the panel needs no
+/// button of its own on the battlefield: the switch shows with a picture, or
+/// the player has folded the bar away.
+pub fn has_panel_switch(
+    platform: &PlatformState,
+    renderer: &RendererState,
+    screen: &GameScreen,
+    match_state: PresentationMatch<'_>,
+    rules: Option<&crate::rules::ruleset::RuleSet>,
+    settings: &RetailOptionsProfile,
+) -> bool {
+    if !strip_shown(match_state, settings) {
+        return false;
+    }
+    let Some(chrome) =
+        crate::app::presentation::sidebar_render::current_sidebar_chrome(match_state, rules)
+    else {
+        return false;
+    };
+    let Some((layout, slots)) =
+        crate::app::presentation::sidebar_build::command_bar::layout_and_slots(
+            platform,
+            renderer,
+            screen,
+            match_state,
+            rules,
+            settings,
+        )
+    else {
+        return false;
+    };
+    if match_state.match_presentation.sidebar().gadgets().command_bar_closed {
+        return true;
+    }
+    bar_cells(match_state, settings, layout, &slots)
+        .iter()
+        .any(|cell| {
+            cell.hit == BarHit::Panel && icon_entry(&chrome.command_bar, cell).is_some()
+        })
 }
 
 /// Whether a switch is on.

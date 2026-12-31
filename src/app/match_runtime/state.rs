@@ -258,6 +258,7 @@ impl MatchState {
                 .and_then(|exit| exit.verdict()),
             pointer_over_panel: false,
             panel_dragged: self.panel_dragged(),
+            cheat_panel_open: self.cheat_panel.is_open(),
         }
     }
 

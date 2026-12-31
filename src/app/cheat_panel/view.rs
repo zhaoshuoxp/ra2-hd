@@ -462,6 +462,22 @@ pub fn upload_panel(
     !state.view.solid_instances.is_empty() || !state.view.text_instances.is_empty()
 }
 
+/// The armed spawn's line of help, while the panel is collapsed.
+fn build_collapsed_banner(
+    view: &mut CheatPanelView,
+    state: &CheatPanelData,
+    layout: &PanelLayout,
+    font: &BitFont,
+) {
+    let s = layout.scale;
+    if let Some(prompt) = state.snapshot.active_spawn_prompt.as_deref() {
+        let banner = layout.collapsed_banner;
+        view.fill(banner, BANNER_BG);
+        view.outline(banner, BANNER_TRIM, (1.5 * s).max(1.0));
+        view.text_at(font, banner.inset(7.0 * s, 2.0 * s), prompt, RA2_YELLOW, false);
+    }
+}
+
 fn build_view(
     view: &mut CheatPanelView,
     state: &CheatPanelData,
@@ -473,6 +489,12 @@ fn build_view(
     view.begin(s);
 
     if !state.open {
+        // RA2 HD fork (topic 29): the command bar's switch stands in for the
+        // chip.
+        if state.ra2hd_bar_switch {
+            build_collapsed_banner(view, state, layout, font);
+            return;
+        }
         let chip = layout.collapsed_chip;
         let active_count = state.active_toggle_count();
         let hovered = state.hovered == Some(HitTarget::CollapsedChip);
@@ -526,12 +548,7 @@ fn build_view(
             true,
         );
 
-        if let Some(prompt) = state.snapshot.active_spawn_prompt.as_deref() {
-            let banner = layout.collapsed_banner;
-            view.fill(banner, BANNER_BG);
-            view.outline(banner, BANNER_TRIM, (1.5 * s).max(1.0));
-            view.text_at(font, banner.inset(7.0 * s, 2.0 * s), prompt, RA2_YELLOW, false);
-        }
+        build_collapsed_banner(view, state, layout, font);
         return;
     }
 

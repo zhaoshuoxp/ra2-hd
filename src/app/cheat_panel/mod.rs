@@ -571,6 +571,9 @@ pub(super) struct CheatPanelData {
     pub(super) tab: CheatTab,
     pos_override: Option<[f32; 2]>,
     chip_pos_override: Option<[f32; 2]>,
+    /// RA2 HD fork (topic 29): the command bar has the panel's switch, so the
+    /// collapsed panel shows no chip.
+    pub(super) ra2hd_bar_switch: bool,
     pub(super) dragging: Option<([f32; 2], [f32; 2])>,
     chip_drag_pending: Option<([f32; 2], [f32; 2])>,
     chip_dragging: Option<[f32; 2]>,
@@ -685,6 +688,18 @@ impl CheatPanelState {
 
     pub fn toggle_open(&mut self) -> bool {
         self.data.toggle_open()
+    }
+
+    /// RA2 HD fork (topic 29): whether the command bar has the panel's switch.
+    /// The collapsed panel then shows no chip and takes no pointer.
+    pub fn ra2hd_set_bar_switch(&mut self, on: bool) {
+        if self.data.ra2hd_bar_switch != on {
+            self.data.ra2hd_bar_switch = on;
+            if on && !self.data.open {
+                self.data.cancel_gesture();
+            }
+            self.data.touch();
+        }
     }
 
     /// RA2 HD fork: open the panel on `tab`, for the test switch's captures
@@ -823,6 +838,7 @@ impl CheatPanelData {
             tab: CheatTab::General,
             pos_override: None,
             chip_pos_override: None,
+            ra2hd_bar_switch: false,
             dragging: None,
             chip_drag_pending: None,
             chip_dragging: None,
@@ -1464,7 +1480,11 @@ impl CheatPanelData {
         let banner_min_x = bounds.x + 4.0;
         let banner_max_x = (bounds.right() - banner_w - 4.0).max(banner_min_x);
         let banner_x = (chip_x + chip_w - banner_w).clamp(banner_min_x, banner_max_x);
-        let below_y = chip_y + chip_h + 4.0 * s;
+        let below_y = if self.ra2hd_bar_switch {
+            chip_y
+        } else {
+            chip_y + chip_h + 4.0 * s
+        };
         let banner_y = if below_y + banner_h <= bounds.bottom() - 4.0 {
             below_y
         } else {
@@ -1933,7 +1953,7 @@ impl CheatPanelData {
         if self.open {
             layout.panel.contains(px, py)
         } else {
-            layout.collapsed_chip.contains(px, py)
+            !self.ra2hd_bar_switch && layout.collapsed_chip.contains(px, py)
         }
     }
 
@@ -2000,9 +2020,7 @@ impl CheatPanelData {
         }
         let layout = self.layout();
         if !self.open {
-            return layout
-                .collapsed_chip
-                .contains(px, py)
+            return (!self.ra2hd_bar_switch && layout.collapsed_chip.contains(px, py))
                 .then_some(HitTarget::CollapsedChip);
         }
         if !layout.panel.contains(px, py) {
@@ -3104,6 +3122,29 @@ RechargeTime=1
         });
         state.set_open(true);
         state
+    }
+
+    /// RA2 HD fork (topic 29): with the command bar's switch the collapsed
+    /// panel leaves the battlefield alone, and opens and closes as before.
+    #[test]
+    fn the_bars_switch_replaces_the_chip() {
+        let mut state = CheatPanelState::new();
+        state.set_admitted(true);
+        let chip = state.layout().collapsed_chip;
+        let (x, y) = (chip.x + 4.0, chip.y + 4.0);
+        assert!(state.contains_point(x, y));
+        let below = state.layout().collapsed_banner.y;
+        state.ra2hd_set_bar_switch(true);
+        assert!(!state.contains_point(x, y));
+        assert!(!state.pointer_button(x, y, MouseButton::Left, true).0);
+        state.pointer_button(x, y, MouseButton::Left, false);
+        assert!(!state.is_open());
+        assert!(state.layout().collapsed_banner.y < below);
+        assert!(state.toggle_open());
+        assert!(state.is_open());
+        assert!(!state.toggle_open());
+        state.ra2hd_set_bar_switch(false);
+        assert!(state.contains_point(x, y));
     }
 
     #[test]

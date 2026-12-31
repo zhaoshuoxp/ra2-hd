@@ -57,6 +57,9 @@ pub struct PresentationMatchFlags {
     pub scenario_exit_verdict: Option<crate::sim::house_state::HouseOutcomeKind>,
     pub pointer_over_panel: bool,
     pub panel_dragged: bool,
+    /// RA2 HD fork (topic 29): VERA's Cheat Panel is open, for its button on
+    /// the command bar.
+    pub cheat_panel_open: bool,
 }
 
 /// Shared read-only view of disjoint lower-layer match owners for `Layer::Presentation`.
