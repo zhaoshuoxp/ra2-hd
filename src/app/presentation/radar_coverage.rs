@@ -1386,7 +1386,7 @@ pub(crate) fn present(state: &mut GameRenderCtx<'_>, clock_ms: u64, camera: Came
         coverage.picture += 1;
     }
     let renderer = &mut state.renderer;
-    let ui_scale = renderer.frame_scale(state.frontend.screen);
+    let ui_scale = renderer.composition_scale(state.frontend.screen);
     // Contacts keep their size zoomed far out and grow a little zoomed in.
     let wheel = state.match_state.input.zoom_level().clamp(0.5625, 2.0);
     let icon_radius = ICON_RADIUS * ui_scale * wheel.sqrt();

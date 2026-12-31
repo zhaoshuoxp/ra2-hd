@@ -682,7 +682,7 @@ pub fn render_game<S>(
         let bound = crate::app::presentation::kratos_damage_text::damage_text_bound(
             target_width,
             target_height,
-            state.renderer.frame_scale(state.frontend.screen),
+            state.renderer.composition_scale(state.frontend.screen),
         );
         state.match_state.match_presentation.damage_text_mut().step(
             sim, damage_frame, camera, zoom, bound,
@@ -2061,7 +2061,7 @@ fn upload_to_gpu(
         let bound = crate::app::presentation::kratos_damage_text::damage_text_bound(
             target_width,
             target_height,
-            state.renderer.frame_scale(state.frontend.screen),
+            state.renderer.composition_scale(state.frontend.screen),
         );
         let presentation = &*state.match_state.match_presentation;
         presentation.damage_text().build_instances(

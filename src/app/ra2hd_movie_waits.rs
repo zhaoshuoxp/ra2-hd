@@ -107,6 +107,10 @@ fn step(hold: &mut Option<Hold>, tick: u64, wall_ms: u64, outstanding: bool) -> 
 /// Whether the outcome router must leave the local House's published
 /// campaign result alone this pass.
 pub fn holds(state: &mut AppState, wall_ms: u64) -> bool {
+    // A cooperative campaign's peers leave the world together.
+    if state.match_state.live_network.is_some() {
+        return false;
+    }
     let Some(tick) = state
         .match_state
         .sim_runtime
@@ -171,6 +175,7 @@ pub fn world_waits_for_clip(match_state: &MatchState, wall_ms: u64) -> bool {
         .is_some_and(|runtime| runtime.simulation.session().uses_campaign_world());
     let presentation = &match_state.match_presentation;
     let waiting = campaign
+        && match_state.live_network.is_none()
         && presentation.radar().radar_anim().is_some()
         && presentation.radar().radar_movies().ra2hd_pausing_head_waits();
     let mut waits = waits();

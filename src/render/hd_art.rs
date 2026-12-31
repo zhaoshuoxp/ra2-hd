@@ -161,7 +161,32 @@ const SHP_DEBUG: [u8; 3] = [0, 255, 0];
 /// is at its own scale or zoomed in ([`HD_MIN_ZOOM`]). Not on the WebGL2
 /// fallback.
 pub fn twins_on(device: &wgpu::Device, camera_zoom: f32, hd_art_on: bool) -> bool {
-    camera_zoom >= HD_MIN_ZOOM - ZOOM_SLACK && hd_art_on && !super::gpu::webgl_fallback(device)
+    zoom_reads_twins(camera_zoom, WHOLE_ZOOM.load(std::sync::atomic::Ordering::Relaxed))
+        && hd_art_on
+        && !super::gpu::webgl_fallback(device)
+}
+
+/// RA2 HD fork: whether a frame at `camera_zoom` reads HD twins. Where a
+/// whole zoom rests (`whole`, [`note_whole_zoom`]) the camera draws at 1 or
+/// above and is shrunk; the frames in which the wheel's zoom is still on its
+/// way there draw at that zoom, and keep the HD art: 1x art for a few frames
+/// between two HD pictures showed as a flash at every notch.
+fn zoom_reads_twins(camera_zoom: f32, whole: bool) -> bool {
+    let least = if whole { EASING_MIN_ZOOM } else { HD_MIN_ZOOM };
+    camera_zoom >= least - ZOOM_SLACK
+}
+
+/// The least zoom a whole zoom draws at 1x for
+/// (`upscale_pass::WholeZoom::choose`).
+const EASING_MIN_ZOOM: f32 = 0.5;
+
+/// RA2 HD fork: this frame's zoom is one a whole zoom takes once it rests.
+static WHOLE_ZOOM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// RA2 HD fork: note, before a frame's world is built, whether its zoom is
+/// one a whole zoom takes once it rests ([`twins_on`]).
+pub fn note_whole_zoom(taken: bool) {
+    WHOLE_ZOOM.store(taken, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// How far under [`HD_MIN_ZOOM`] the camera may be and still count as at it:
@@ -847,6 +872,16 @@ impl ShpHd {
 #[cfg(all(test, tests_render_a_r))]
 mod tests {
     use super::*;
+
+    /// Below 1 only a zoom a whole zoom takes keeps the HD art, to 0.5.
+    #[test]
+    fn a_zoom_on_its_way_to_a_whole_one_keeps_the_hd_art() {
+        assert!(zoom_reads_twins(1.0, false));
+        assert!(!zoom_reads_twins(0.84, false));
+        assert!(zoom_reads_twins(0.84, true));
+        assert!(zoom_reads_twins(0.5, true));
+        assert!(!zoom_reads_twins(0.42, true));
+    }
 
     /// An SHP twin texel without art, or art the same as the reference,
     /// is the 1x colour exactly (`shp_hd_color`: own + 0, own * 1), and a 1x

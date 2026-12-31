@@ -204,6 +204,7 @@ pub fn ensure_skirmish_shell_chrome(
     if shell_art.skirmish_chrome().is_some_and(|atlas| {
         atlas.yr_original_style == yr_original_style
             && atlas.wide == wide
+            && atlas.hd == renderer.batch_renderer.hd_menus()
             && crate::render::skirmish_shell_chrome::same_country_flag_files(
                 &atlas.country_flag_files,
                 &extra_flags,

@@ -209,13 +209,17 @@ impl SidebarFrame {
     /// VERA's HD sidebar takes its pictures at a whole scale of 2 or more
     /// only (`render::sidebar_smoothing`).
     pub fn with_whole_draw_scale(self) -> Self {
-        if self.draw_scale >= 2.0 && self.draw_scale.fract() == 0.0 {
-            return self;
-        }
-        Self {
-            draw_scale: (self.draw_scale * 2.0).ceil(),
-            ..self
-        }
+        let whole = if self.draw_scale >= 2.0 && self.draw_scale.fract() == 0.0 {
+            self.draw_scale as u32
+        } else {
+            (self.draw_scale * 2.0).ceil() as u32
+        };
+        // The smooth copies scale by 2, 3 or 4 and repeat pixels for the
+        // rest: 5 and 7 have no such factor and drew the retail pixels.
+        let draw_scale = (whole..)
+            .find(|scale| (2..=4).any(|factor| scale % factor == 0))
+            .unwrap_or(whole) as f32;
+        Self { draw_scale, ..self }
     }
 
     /// At 150% draw the original pieces directly at their displayed size.
@@ -632,6 +636,24 @@ mod tests {
 
     fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
         Rect { x, y, w, h }
+    }
+
+    /// Every HD draw scale has a factor the smooth copies scale by.
+    #[test]
+    fn a_whole_draw_scale_is_one_the_smooth_copies_have() {
+        let at = |draw_scale| {
+            SidebarFrame {
+                draw_scale,
+                ..SidebarFrame::new(800, 600, 100)
+            }
+            .with_whole_draw_scale()
+            .draw_scale()
+        };
+        let scales = [1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 5.0, 6.0, 7.0];
+        assert_eq!(
+            scales.map(at),
+            [2.0, 3.0, 2.0, 6.0, 3.0, 8.0, 4.0, 6.0, 6.0, 8.0]
+        );
     }
 
     #[test]

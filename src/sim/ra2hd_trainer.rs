@@ -49,7 +49,7 @@ pub struct TrainerSettings {
 impl TrainerSettings {
     /// The Electron trainer's bounds on top of VERA's own.
     fn normalized(mut self) -> Self {
-        self.flags.money_target = self.flags.money_target.clamp(0, MAX_CREDITS);
+        self.flags.money_target = self.flags.money_target.clamp(0, super::MAX_MONEY_TARGET);
         self.flags.damage_scale = self.flags.damage_scale.min(super::MAX_DAMAGE_SCALE);
         self.fast_units_seconds = self.fast_units_seconds.min(MAX_FAST_UNIT_SECONDS);
         self
@@ -464,21 +464,13 @@ impl Simulation {
         command: &TrainerCommand,
         rules: &RuleSet,
     ) -> Result<(), DebugToolsError> {
+        if !self.ra2hd_trainer_acts(command, rules)? {
+            return Ok(());
+        }
         let owner = trainer_write_owner(&self.session, &self.debug_tools, &self.houses)?;
         self.note_revision();
         match command {
             TrainerCommand::AddCredits(amount) => {
-                let credits = self
-                    .houses
-                    .get(&owner)
-                    .map_or(0, |house| house.economy().credits());
-                if *amount <= 0
-                    || credits
-                        .checked_add(*amount)
-                        .is_none_or(|total| total > MAX_CREDITS)
-                {
-                    return Err(DebugToolsError::Refused);
-                }
                 crate::sim::credit_income::add_credits(&mut self.houses, owner, *amount);
             }
             TrainerCommand::SetCredits(amount) => {
@@ -512,11 +504,6 @@ impl Simulation {
             }
             TrainerCommand::ClearProtection => self.debug_tools.ra2hd.protected.clear(),
             TrainerCommand::Capture { target } => {
-                if !self.capturable(owner, *target, rules)
-                    || self.debug_tools.ra2hd.captures.len() >= MAX_PENDING_CAPTURES
-                {
-                    return Err(DebugToolsError::Refused);
-                }
                 if !self.debug_tools.ra2hd.captures.contains(target) {
                     self.debug_tools.ra2hd.captures.push(*target);
                 }
@@ -564,6 +551,81 @@ impl Simulation {
         self.debug_tools.owner = Some(owner);
         self.debug_tools.modified = true;
         Ok(())
+    }
+
+    /// Whether `command` would change the game now: false for one with
+    /// nothing to do (healing whole units, a reset with nothing on), which
+    /// neither marks the game as changed nor ends its recording, and an
+    /// error for a refused one.
+    pub fn ra2hd_trainer_acts(
+        &self,
+        command: &TrainerCommand,
+        rules: &RuleSet,
+    ) -> Result<bool, DebugToolsError> {
+        let owner = trainer_write_owner(&self.session, &self.debug_tools, &self.houses)?;
+        let tools = &self.debug_tools;
+        let targets_any = |targets: &[u64], acts: &dyn Fn(u64) -> bool| {
+            targets.iter().take(MAX_TARGETS).any(|&id| acts(id))
+        };
+        Ok(match command {
+            TrainerCommand::AddCredits(amount) => {
+                let credits = self
+                    .houses
+                    .get(&owner)
+                    .map_or(0, |house| house.economy().credits());
+                if *amount <= 0
+                    || credits
+                        .checked_add(*amount)
+                        .is_none_or(|total| total > MAX_CREDITS)
+                {
+                    return Err(DebugToolsError::Refused);
+                }
+                true
+            }
+            TrainerCommand::Settings(settings) => {
+                settings.normalized() != self.ra2hd_trainer_settings()
+            }
+            TrainerCommand::Heal { targets } => targets_any(targets, &|id| {
+                self.commanded_live(owner, id) && self.healed_strength(id, rules).is_some()
+            }),
+            TrainerCommand::Protect { targets } => targets_any(targets, &|id| {
+                self.commanded_live(owner, id) && !tools.ra2hd.protected.contains(&id)
+            }),
+            TrainerCommand::Unprotect { targets } => {
+                targets_any(targets, &|id| tools.ra2hd.protected.contains(&id))
+            }
+            TrainerCommand::ClearProtection => !tools.ra2hd.protected.is_empty(),
+            TrainerCommand::Capture { target } => {
+                if !self.capturable(owner, *target, rules)
+                    || tools.ra2hd.captures.len() >= MAX_PENDING_CAPTURES
+                {
+                    return Err(DebugToolsError::Refused);
+                }
+                true
+            }
+            TrainerCommand::Reset => {
+                self.ra2hd_trainer_settings() != TrainerSettings::default()
+                    || !tools.ra2hd.protected.is_empty()
+                    || !tools.ra2hd.captures.is_empty()
+                    || tools.pending != 0
+            }
+            TrainerCommand::SetCredits(_)
+            | TrainerCommand::Action(_)
+            | TrainerCommand::Reveal
+            | TrainerCommand::Win
+            | TrainerCommand::Restore(_) => true,
+        })
+    }
+
+    /// The full strength healing gives object `id`; None when it has it.
+    fn healed_strength(&self, id: u64, rules: &RuleSet) -> Option<i32> {
+        let entity = self.substrate.entities.get(id)?;
+        let strength = self
+            .interner
+            .object_type(entity.type_ref(), rules)?
+            .strength;
+        let health = self.substrate.entities.health(id)?;
+        (strength > health.current()).then_some(strength)
     }
 
     fn set_ra2hd_settings(
@@ -631,22 +693,10 @@ impl Simulation {
             let Some(entity) = self.substrate.entities.get(id) else {
                 continue;
             };
-            let Some(strength) = self
-                .interner
-                .object_type(entity.type_ref(), rules)
-                .map(|object| object.strength)
-            else {
+            let structure = entity.category() == crate::map::entities::EntityCategory::Structure;
+            let Some(strength) = self.healed_strength(id, rules) else {
                 continue;
             };
-            let structure = entity.category() == crate::map::entities::EntityCategory::Structure;
-            if self
-                .substrate
-                .entities
-                .health(id)
-                .is_none_or(|health| strength <= health.current())
-            {
-                continue;
-            }
             if let Some(health) = self.substrate.entities.health_mut(id) {
                 health.set(strength);
                 healed_structure |= structure;
@@ -820,6 +870,34 @@ mod tests {
         assert!(sim.trainer_modified());
     }
 
+    /// A command with nothing to do, or a refused one, leaves the game as it
+    /// was: not marked as changed, so its recording goes on.
+    #[test]
+    fn a_command_with_nothing_to_do_does_not_change_the_game() {
+        let (mut sim, _, _) = offline();
+        let rules = rules();
+        for command in [
+            TrainerCommand::Reset,
+            TrainerCommand::ClearProtection,
+            TrainerCommand::Unprotect { targets: vec![1] },
+            TrainerCommand::Heal { targets: vec![3] },
+            TrainerCommand::Settings(TrainerSettings::default()),
+        ] {
+            assert_eq!(sim.ra2hd_trainer_acts(&command, &rules), Ok(false));
+            sim.apply_ra2hd_trainer(&command, &rules).unwrap();
+        }
+        assert_eq!(
+            sim.ra2hd_trainer_acts(&TrainerCommand::AddCredits(MAX_CREDITS), &rules),
+            Err(DebugToolsError::Refused)
+        );
+        assert!(!sim.trainer_modified());
+        let heal = TrainerCommand::Heal { targets: vec![1] };
+        assert_eq!(sim.ra2hd_trainer_acts(&heal, &rules), Ok(true));
+        sim.apply_ra2hd_trainer(&heal, &rules).unwrap();
+        assert!(sim.trainer_modified());
+        assert_eq!(sim.ra2hd_trainer_acts(&heal, &rules), Ok(false), "healed");
+    }
+
     #[test]
     fn heal_and_protect_take_only_the_local_players_targets() {
         let (mut sim, owner, _) = offline();
@@ -961,7 +1039,10 @@ mod tests {
         sim.apply_ra2hd_trainer(&TrainerCommand::Protect { targets: vec![1] }, &rules)
             .unwrap();
         let saved = trainer_save(&sim.debug_tools);
-        assert_eq!(saved.settings.flags.money_target, MAX_CREDITS);
+        assert_eq!(
+            saved.settings.flags.money_target,
+            super::super::MAX_MONEY_TARGET
+        );
         assert_eq!(saved.settings.fast_units_seconds, MAX_FAST_UNIT_SECONDS);
         let json = serde_json::to_string(&saved).unwrap();
         let restored = TrainerCommand::Restore(serde_json::from_str(&json).unwrap());

@@ -1627,6 +1627,7 @@ mod tests {
         draw(&stream, 3, 1000);
         assert_eq!(stream.undrawn(4, &tile(extent)), None, "all drawn");
 
+        stream.slots[4].state.store(WANTED, Ordering::Relaxed);
         stream.crowded = Some(1000);
         stream.want(vec![4]);
         assert_eq!(stream.wanted, [4], "only the drawn one");

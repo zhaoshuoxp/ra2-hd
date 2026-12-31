@@ -1524,7 +1524,7 @@ pub(super) fn dispatch_draw_passes<S>(
             crate::app::presentation::kratos_damage_text::damage_text_scissor(
                 [tac_x, tac_y, tac_w, tac_h],
                 target_height,
-                renderer.frame_scale(screen),
+                renderer.composition_scale(screen),
             )
     {
         pass.set_scissor_rect(x, y, w, h);

@@ -4407,12 +4407,15 @@ fn finish_simulation_frame(
             // RA2 HD fork, phase 1: an uncapped battle draws as often as its
             // draws allow, not at the gate's picture interval (16 ms with
             // VSync off), which kept render interpolation off there: one
-            // pose per tick at 200 pictures a second.
+            // pose per tick at 200 pictures a second. Twice the draw: the
+            // gate holds a draw to half its interval, so this admits what
+            // draws twice in a tick, on resuming from a pause as well.
             if crate::app::App::battle_draws_uncapped(state) {
                 state
                     .platform
                     .frame_pacer
                     .draw_work()
+                    .saturating_mul(2)
                     .max(crate::util::time::Duration::from_millis(1))
             } else {
                 state.platform.redraw_gate.picture_interval()

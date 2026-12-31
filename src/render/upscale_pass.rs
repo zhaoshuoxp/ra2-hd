@@ -51,6 +51,11 @@ pub struct WholeZoom {
 /// enlarges.
 const WHOLE_ZOOM_MAX_GROWTH: f32 = 1.5;
 
+/// Zoomed out past this growth of a 1x composition the frame draws at the
+/// camera's own zoom: the wheel reaches 1/128, where a 1x composition would
+/// be many times the window on each axis.
+const WHOLE_ZOOM_MAX_OUT: f32 = 2.0;
+
 /// The largest composition edge a whole zoom draws, within every backend's
 /// texture limit.
 const WHOLE_ZOOM_MAX_EDGE: u32 = 8192;
@@ -70,7 +75,7 @@ impl WholeZoom {
         if whole / zoom > WHOLE_ZOOM_MAX_GROWTH {
             whole = zoom.floor().max(1.0);
         }
-        if (whole - zoom).abs() < 1e-3 {
+        if (whole - zoom).abs() < 1e-3 || whole / zoom > WHOLE_ZOOM_MAX_OUT + 1e-3 {
             return None;
         }
         // Composition pixels per frame pixel.
@@ -485,6 +490,16 @@ mod tests {
         let whole = WholeZoom::choose(geometry, 1.0).unwrap();
         assert_eq!(whole.scale, 1.0);
         assert_eq!(whole.size, (geometry.src_width, geometry.src_height));
+    }
+
+    #[test]
+    fn far_out_the_frame_draws_at_the_cameras_zoom() {
+        let geometry = ZoomGeometry::new(2560, 1440, 100, FrameShape::Window);
+        let half = WholeZoom::choose(geometry, 0.5).unwrap();
+        assert_eq!(half.size, (5120, 2880));
+        assert_eq!(WholeZoom::choose(geometry, 0.49), None);
+        assert_eq!(WholeZoom::choose(geometry, 0.289), None);
+        assert_eq!(WholeZoom::choose(geometry, 1.0 / 128.0), None);
     }
 
     #[test]

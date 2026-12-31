@@ -94,7 +94,8 @@ impl SmoothSource {
             let Some((mut scaled, hd)) = scaled else {
                 continue;
             };
-            if let Some(Some(name)) = self.names.get(index)
+            if hd_art
+                && let Some(Some(name)) = self.names.get(index)
                 && !lettered.is_empty()
             {
                 // A retail cameo's own name is covered first.

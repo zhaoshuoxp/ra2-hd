@@ -204,11 +204,29 @@ fn admit(state: &mut AppState) {
 }
 
 /// Apply `command`. As before VERA's own cheats, an untouched world's replay
-/// log is closed first and nothing is recorded after it.
+/// log is closed first and nothing is recorded after it; a command that is
+/// refused or has nothing to do leaves it open.
 fn send(state: &mut AppState, command: TrainerCommand) -> Result<(), &'static str> {
     use crate::app::match_runtime::{sim_tick, sim_tick_driver};
     sim_tick_driver::finish_threaded_frame(state);
     let match_state = &mut state.match_state;
+    let refusal = |error| match error {
+        crate::sim::cheats::DebugToolsError::Refused => "VERA:RA2HDTrainerRefused",
+        _ => "VERA:RA2HDTrainerUnavailable",
+    };
+    let acts = match_state
+        .sim_runtime
+        .runtime()
+        .ok_or("VERA:RA2HDTrainerUnavailable")
+        .and_then(|runtime| {
+            runtime
+                .simulation
+                .ra2hd_trainer_acts(&command, &runtime.resources.rules)
+                .map_err(refusal)
+        })?;
+    if !acts {
+        return Ok(());
+    }
     if match_state
         .sim_runtime
         .home_runtime()
@@ -223,13 +241,10 @@ fn send(state: &mut AppState, command: TrainerCommand) -> Result<(), &'static st
     let Some(runtime) = match_state.sim_runtime.write_sim(SimWrite::Command) else {
         return Err("VERA:RA2HDTrainerUnavailable");
     };
-    let result = runtime
+    runtime
         .simulation
-        .apply_ra2hd_trainer(&command, &runtime.resources.rules);
-    result.map_err(|error| match error {
-        crate::sim::cheats::DebugToolsError::Refused => "VERA:RA2HDTrainerRefused",
-        _ => "VERA:RA2HDTrainerUnavailable",
-    })
+        .apply_ra2hd_trainer(&command, &runtime.resources.rules)
+        .map_err(refusal)
 }
 
 fn selected(match_state: &MatchState) -> Vec<u64> {

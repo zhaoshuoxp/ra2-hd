@@ -3065,10 +3065,8 @@ impl App {
             _ if page == Some(ModalPage::Keyboard) => {
                 // In-game Keyboard is dispatched separately from InGameShell.
                 // Route its Noto glyphs to the same window pass before painting it.
-                let previous_raster = state
-                    .renderer
-                    .bit_font
-                    .uses_noto()
+                let font = &state.renderer.bit_font;
+                let previous_raster = (font.uses_noto() || font.hd_text())
                     .then(|| {
                         crate::app::presentation::window_ui::shell_raster(
                             &state.platform,
@@ -3857,7 +3855,7 @@ impl App {
                     let enabled = state.settings.whole_zoom();
                     let renderer = &mut state.renderer;
                     if let Some(pass) = renderer.upscale_pass.as_mut() {
-                        let whole = (enabled && settled)
+                        let whole = enabled
                             .then(|| {
                                 crate::render::upscale_pass::WholeZoom::choose(
                                     pass.geometry(),
@@ -3865,6 +3863,8 @@ impl App {
                                 )
                             })
                             .flatten();
+                        crate::render::hd_art::note_whole_zoom(whole.is_some());
+                        let whole = whole.filter(|_| settled);
                         pass.set_whole_zoom(&renderer.gpu, whole);
                     }
                 }

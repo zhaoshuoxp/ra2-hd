@@ -155,6 +155,7 @@ struct ViewCacheKey {
     frame_bounds: [i32; 4],
     scale_bits: u32,
     uses_noto: bool,
+    hd_text: bool,
     fetched_fonts: usize,
     catalog_revision: u64,
 }
@@ -175,6 +176,7 @@ impl ViewCacheKey {
             frame_bounds: round_rect(data.snapshot.frame_bounds),
             scale_bits: data.snapshot.scale.to_bits(),
             uses_noto: font.uses_noto(),
+            hd_text: font.hd_text(),
             fetched_fonts: crate::render::text_engine::fetched_fonts(),
             catalog_revision: crate::i18n::catalog_revision(),
         }

@@ -190,6 +190,9 @@ pub struct SkirmishShellChromeAtlas {
     /// VERA: whether it holds the wide pages' art above, which it builds only
     /// while `[VERA] WideMainMenu=` is on; identity like the style.
     pub wide: bool,
+    /// RA2 HD fork: built while the menus take the pack's pictures; identity
+    /// like the style.
+    pub hd: bool,
     /// The setup-family background pair, slot 0 at exactly 640 wide and slot 1
     /// otherwise: shared by offline Skirmish `0x102` and the LAN/WOL pages
     /// `0xBB/0xBC/0xBD/0xC2/0xC9`. YR style selects the Cooperative setup art
@@ -769,6 +772,7 @@ pub fn build_skirmish_shell_chrome_atlas(
         wide_shell_background,
         yr_original_style,
         wide,
+        hd: batch.hd_menus(),
         setup_backgrounds: setup_background_pair(yr_original_style, first, get),
         client_skirmish_background: get("client-skirmish-background"),
         launcher_warning_frames: labels.run("sdwrnanm.shp"),
