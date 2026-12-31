@@ -233,6 +233,8 @@ pub fn archive_directory(diagnostic: &Path) -> Option<PathBuf> {
 
 #[cfg(all(test, tests_app_leaf))]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     #[test]
