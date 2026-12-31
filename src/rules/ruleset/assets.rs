@@ -11,12 +11,54 @@ use crate::rules::weapon_type::WeaponType;
 
 use super::{RuleSet, TypeHandle};
 
+/// These five retail defenses opt out of the Behind marker (#6431). Check
+/// the art and footprint too, since mods can reuse the building IDs.
+fn is_stock_defense_turret(obj: &ObjectType) -> bool {
+    let (turret, foundation) = match obj.id.as_str() {
+        "YAGGUN" => ("YAGGUN", "1x1"),
+        "NALASR" => ("LASER", "1x1"),
+        "NAFLAK" => ("FLAKTUR", "1x1"),
+        "NASAM" => ("SAM", "1x1"),
+        "GTGCAN" => ("GTGCANTUR", "2x2"),
+        _ => return false,
+    };
+    obj.has_turret
+        && obj.turret_anim.as_deref() == Some(turret)
+        && obj.image == obj.id
+        && obj.foundation == foundation
+}
+
 impl RuleSet {
+    /// Whether Kratos plays once the fixed ART snapshot `art` is installed:
+    /// the same ART-only automatic switch [`Self::install_art_data`] applies
+    /// when the match binds ART, evaluated before that for startup settings
+    /// (multiplayer rules digest and rules parts).
+    pub fn kratos_with_art_ini(&self, art: &crate::rules::ini_parser::IniFile) -> bool {
+        self.kratos
+            || (self.kratos_auto_from_art
+                && crate::rules::art_data::ArtRegistry::kratos_anim_damage_key_in_ini(
+                    art,
+                    &self.anim_type_names,
+                )
+                .is_some())
+    }
+
     /// Bind ART metadata and project QueueingCell/DockingOffset and presentation.
     /// Building Foundation already came from the ordered native rules processor;
     /// binding assets cannot execute a ReadINI for a constructor-only type.
     pub fn install_art_data(&mut self, art: crate::rules::art_data::ArtRegistry) {
+        let kratos_art_key = if self.kratos_auto_from_art && !self.kratos {
+            art.kratos_anim_damage_key(&self.anim_type_names)
+        } else {
+            None
+        };
+        if let Some((section, key)) = kratos_art_key {
+            self.kratos = true;
+            log::info!("Kratos plays in this game: [{section}] {key} is a Kratos key");
+        }
         self.art_registry = art;
+        self.art_registry
+            .set_play_switches(self.phobos(), self.kratos());
         self.art_registry
             .apply_anim_type_read_states(&self.anim_type_art_read_states);
         self.art_registry
@@ -32,6 +74,7 @@ impl RuleSet {
         // Projectile ART is already projected from the per-pass registry owner.
         // A final-image reread here would lose omission/cache/default semantics.
         let ai_base_spacing = self.ai_base_spacing;
+        let fix_turret_markers = self.fixes_original_bugs();
         let mut dock_patched: u32 = 0;
         let mut buildings_checked: u32 = 0;
         for obj in self.object_list.iter_mut() {
@@ -51,6 +94,12 @@ impl RuleSet {
             }
             buildings_checked += 1;
             obj.hidden_occupancy = art.building_hidden_occupancy_profile(&obj.id, art_key);
+            // Keep the cell's self-cover check and the local Show Hidden
+            // option intact. Only marker eligibility changes.
+            if fix_turret_markers && is_stock_defense_turret(obj) {
+                obj.can_be_hidden = true;
+            }
+            obj.project_phobos_aircraft_docking_dir_default_to_pose_dir(art);
             // +EF0 and ToOverlay are supplied by the sole pass owner in
             // from_processed_rules. Repeating461225 here changes late
             // constructor-only types and loses retained state when
@@ -342,7 +391,7 @@ impl RuleSet {
         assets: &crate::assets::asset_manager::AssetManager,
         theater_ext: &str,
         theater_name: &str,
-    ) -> std::collections::BTreeSet<u8> {
+    ) -> std::collections::BTreeSet<crate::rules::overlay_types::OverlayId> {
         crate::rules::effect_asset_catalog::resolved_overlay_shp_ids(
             self.overlay_registry(),
             &self.effect_assets,
@@ -586,7 +635,9 @@ impl RuleSet {
         self.buildup_assets.insert_sell_rate_for_test(type_id, rate);
     }
 
-    /// Raw SHP header count used by `TerrainClass::AI` midpoint timing.
+    /// Raw SHP header count `TerrainClass::AI` reads: stock's spawner
+    /// midpoint, Phobos's animated `Stage` reset and the `Frames / 2`
+    /// collapse end.
     pub fn terrain_spawner_frame_count(&self, name: &str) -> Option<u16> {
         self.terrain_assets.frame_count(name)
     }

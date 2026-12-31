@@ -275,7 +275,7 @@ for house in &page[..count] {
 | `add_passenger(transport, passenger)` | 只要运输工具肯装，立刻登上 | v1 |
 | `set_property(target, prop, value)` | `set` 的动作形式 | v1 |
 | `modify(target, prop, op, value, frames, group) -> Modifier`、`remove_modifiers(target, group, prop)` | 修饰器的动作形式 | v1 |
-| `detonate_weapon(at, weapon, source)` | 在地格或对象上直接引爆一个武器，不产生抛射体 | v1 |
+| `detonate_weapon(at, weapon, source)` | 在地格或对象上直接完整引爆一个武器（伤害、辐射、碎片和弹头效果），没有飞行过程 | v1 |
 | `detonate_warhead(at, warhead, damage)` | 弹头的范围伤害 | v1 |
 | `fire_weapon(shooter, slot)`、`fire_weapon_at(shooter, slot, at)`、`fire_weapon_at_cell(shooter, slot, at)` | 让 0 号或 1 号武器立刻开火；不能开火时（装填中、超出射程）为 `Refused` | v1 |
 | `launch_super_weapon(house, kind, at)` | 发射该所属方的超级武器 | v1 |
@@ -291,7 +291,7 @@ for house in &page[..count] {
 
 **原版动作**（地图触发器动作，附录 5.2）的函数按作用命名：`reveal_all`、`play_speech("EVA...")`、`show_text(csf)`、`play_anim_at(waypoint, anim)`、`create_team(team)`、`reinforce_at(team, waypoint)`、`nuke_strike(waypoint)`、`lightning_storm_strike(waypoint, house)`、`create_building_at(waypoint, kind, house)`、`set_tech_level(kind, level)`、`super_weapon_set_charge(house, kind, percent)`、`change_house(target, house)`、`sell_building(target)`、`timer_set(seconds)`、`set_global(n)`、`force_trigger(id)`，还有大约 70 个；每个函数的文档注释写着它对应的原版动作编号。TeamType 用 `TypeRef::new(NameKind::TeamType, lookup(NameKind::TeamType, name)?)` 得到。
 
-`Action::run(kind, target, &params)` 和 `Action::run_text(kind, target, text)` 可以用原始的 `sys::ActionParams` 执行任意编号的动作；`Action::FIRE_WEAPON` ... `Action::SET_FACING` 是原子动作的编号。
+`Action::run(kind, target, &params)` 和 `Action::run_text(kind, target, text)` 可以用原始的 `sys::ActionParams` 执行任意编号的动作；`Action::FIRE_WEAPON` ... `Action::SET_FACING` 是原子动作的编号。上面的原版动作函数只接受 `Waypoint`；从 RFC 0.6.13 起，引擎在这个位置也接受地格或对象：在 SDK 的函数支持之前，请把该引用传给 `Action::run`，例如对一个地格执行动作 90（`LightningStrike`）。
 
 ## 任务与所属方指令
 
@@ -358,7 +358,7 @@ fn start() {
 | `.and(kind)` | 再加一个事件；所有事件都要发生 |
 | `.value(v)`、`.id(id)` | 最后加的那个事件的参数（原版事件的所属方下标或数量、类型 ID） |
 | `.where_prop(prop, op, value)`、`.where_other(..)`、`.where_house(..)`、`.where_var(var, op, value)` | 最后加的那个事件的筛选条件：针对主体、另一个对象、触发器的所属方、全局变量 |
-| `.bind(reference)` | 一个对象、一个 TechnoType（该类型的所有对象，包括之后造出的）、一个武器、弹头或抛射体类型（用于 `Fire`），或者一个地格（原版事件 25 和 26） |
+| `.bind(reference)` | 一个对象、一个 TechnoType（该类型的所有对象，包括之后造出的）、一个武器、弹头或抛射体类型（用于 `Fire`），或者一个地格（原版事件 25、26 和 31） |
 | `.house(house)` | 触发器的所属方，代替主体的所有者 |
 | `.once()` | 每个实例只触发一次 |
 | `.disabled()` | 创建时处于禁用状态 |
@@ -411,7 +411,8 @@ fn start() {
 | 原版事件 1..61（`ENTERED_BY`、`DESTROYED_BY_ANY_HOUSE`、`CREDITS_EXCEED`、`ELAPSED_TIME`、`COMES_NEAR_WAYPOINT`……） | `StockEvent`：`subject`、`other`、`house`、`bound_cell` | v1 |
 | Ares 事件 62..88 | `StockEvent` | 只在启用 Ares 时 |
 | `MISSION_CHANGED` | `MissionChangedEvent` | later：不会触发（`has_kind` 为 0） |
-| `HIT_BY_WARHEAD`、`SPAWN_FIRE`、`HIT_TARGET`、`PROJECTILE_INCOMING`、`HOUSE_TRANSFER`、`PRODUCTION_CANCELLED` | — | later：不会触发 |
+| `HIT_BY_WARHEAD`、`HIT_TARGET`、`PROJECTILE_INCOMING` | `&EventRecord`（[附录 4.3](../rfcs/0001-wasm-extension-modules-api.md)） | preview，RFC 0.6.14 |
+| `SPAWN_FIRE`、`HOUSE_TRANSFER`、`PRODUCTION_CANCELLED` | — | later：不会触发 |
 
 只来自 INI 的记录 `INI_ENTRY` 和 `INI_KEY` 不经过触发器投递（[INI 注册](#ini-注册)）。
 
@@ -535,16 +536,17 @@ let me = House(seat.unwrap_or(0)); // House(0) 表示没有座位
 | --- | --- | --- |
 | 读取：`get`、`get_many`、`find`、`var_get`、`rules_get`、名字、`has_kind`、`random`、`log` | 总是 | |
 | `order` | 自己的阵营 | 其他任何阵营 |
-| `set` | 自己阵营的 `ControlDomains`、自己单位的 `Mission`、自己触发器的 `Enabled` | 其他所有属性和对象 |
+| `set` | 自己阵营的 `ControlDomains`、`IgnorePrerequisites` 和 `InstantProduction`，自己单位的 `Mission`，自己触发器的 `Enabled` | 其他所有属性和对象 |
 | `trigger_create` | 所有动作都是 `Module` 投递、且不做决策的触发器 | 带其他动作，或带决策（`decide_key`） |
 | `trigger_remove`、`trigger_bind`、`trigger_unbind` | 自己的触发器 | 其他模块的触发器 |
-| `action`、`modify`、`unmodify`、`var_set`、`rules_set`、`ini_register`、`send_notify` | | 总是 |
+| `action` | 对自己阵营的 `AddMoney` | 其他所有动作 |
+| `modify`、`unmodify`、`var_set`、`rules_set`、`ini_register`、`send_notify` | | 总是 |
 
 mod 和地图的模块不能给机器人的阵营下指令、设置任务或认领领域。机器人可以在自己的阵营上写 `ControlDomains`，把某个领域交还给游戏 AI。
 
 **预算和内存。** 每个机器人每帧有 500,000 次运算，`[VeraWasm]` 的键和 `WasmBudget` 都改不了它；内存 32 MiB。`vera_init` 和 `on_scenario_start` 的一次性预算是 5,000,000。导出 `on_rules` 或声明了变量（`vera.vars`）的机器人不会被安排上座位，对局不会开始。
 
-**机器人停止时。** 陷阱、超出预算或无效调用会让这个机器人单独停止，所有机器在同一帧停止它。每名玩家都会看到机器人的文件、座位和原因。它的阵营保留全部四个领域并闲置：单位仍会自卫，但游戏 AI 不会接管。
+**机器人停止时。** 陷阱、超出预算或无效调用会让这个机器人单独停止，所有机器在同一帧停止它。每名玩家都会看到机器人的文件、座位和原因。它排在队列里的生产会被取消并退款，之后游戏 AI 接管它的阵营，一直打到对局结束；这个阵营仍是机器人的座位，其他模块不能认领它。
 
 **日志。** 机器人显示在聊天栏里的行会标明它：`first-bot.wasm (seat 2): ...`。它们和所有模块共用每帧 8 行的显示上限；日志文件全部保留。
 

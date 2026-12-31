@@ -6,7 +6,6 @@
 //! its constructor Location, outside occupancy, Logic and sustained sight.
 
 use super::{RevealOutcome, RevealPosition, Simulation};
-use crate::map::entities::EntityCategory;
 use crate::map::overlay_mark::{
     MarkCrateImages, OverlayMarkOutcome, OverlayMarkRequest, mark_overlay,
 };
@@ -44,7 +43,7 @@ pub(in crate::sim::world) fn refresh_building_walls(
     let Some(building) = substrate
         .entities
         .get(id)
-        .filter(|entity| entity.category() == EntityCategory::Structure)
+        .filter(|entity| entity.category().is_structure())
     else {
         return;
     };
@@ -142,7 +141,7 @@ impl Simulation {
         game_active: bool,
     ) -> Option<RevealOutcome> {
         let entity = self.substrate.entities.get(id)?;
-        if entity.category() != EntityCategory::Structure {
+        if !entity.category().is_structure() {
             return None;
         }
         if !self.object_type(entity.type_ref(), rules)?.wall {
@@ -169,27 +168,10 @@ impl Simulation {
         //4405A5 calls449440 even during ScenarioInit. Use the existing class
         //receiver, including its foundation/query order and scope admission.
         if !matches!(
-            super::super::object_entry::classify_object(
-                self.playfield_bounds(),
-                self.object_placement_scope_depth(),
-                &self.substrate.occupancy,
-                &self.substrate.raw_cell_occupation,
-                &self.substrate.entities, &self.substrate.slave_managers,
-                &self.interner,
-                &self.terrain_objects,
-                &self.session,
-                &self.debug_tools,
-                &self.fog,
-                &self.house_alliances,
-                &*self.team_script_vm,
-                &self.houses,
-                self.map.resolved_terrain.as_ref(),
-                self.map.overlay_grid.as_ref(),
-                &self.ares_firestorm,
-                rules,
+            self.entry_reads(rules).classify_object(
                 CellObjectMember::Entity(id),
                 cell,
-                InfantryEntryArgs::REPAIR,
+                InfantryEntryArgs::REPAIR
             ),
             Ok(0)
         ) {
@@ -207,33 +189,20 @@ impl Simulation {
             return rejected;
         }
         self.sell_owned_walls_before_building_unlimbo(id, (rx, ry), rules, registry, effects);
+        // Phobos overlay Unlimbo arm: a `CanBeBuiltOn` Terrain at the wall's
+        // cell is removed before the overlay mark so the shared cell list no
+        // longer has to carry both.
+        self.remove_buildable_terrain_under(id, rules);
         let Some(terrain) = self.map.resolved_terrain.as_ref() else {
             return rejected;
         };
         let cells = NativeCellQuery::canonical(terrain);
         //4407A0 repeats449440 AFTER sale, separately from Overlay's Track test.
         if !matches!(
-            super::super::object_entry::classify_object(
-                self.playfield_bounds(),
-                self.object_placement_scope_depth(),
-                &self.substrate.occupancy,
-                &self.substrate.raw_cell_occupation,
-                &self.substrate.entities, &self.substrate.slave_managers,
-                &self.interner,
-                &self.terrain_objects,
-                &self.session,
-                &self.debug_tools,
-                &self.fog,
-                &self.house_alliances,
-                &*self.team_script_vm,
-                &self.houses,
-                self.map.resolved_terrain.as_ref(),
-                self.map.overlay_grid.as_ref(),
-                &self.ares_firestorm,
-                rules,
+            self.entry_reads(rules).classify_object(
                 CellObjectMember::Entity(id),
                 cells.lookup_world(coord.x, coord.y),
-                InfantryEntryArgs::REPAIR,
+                InfantryEntryArgs::REPAIR
             ),
             Ok(0)
         ) {
@@ -316,7 +285,6 @@ impl Simulation {
                 &mut self.sound_events,
                 &mut self.lighting_sources,
                 &mut self.projectiles,
-                &mut self.waves,
                 &self.houses,
                 &mut self.map,
                 &mut self.dirty_cells,
@@ -368,20 +336,7 @@ impl Simulation {
             .as_mut()
             .unwrap()
             .set_wall_owner(rx, ry, owner);
-        crate::sim::radio::transmit_object_message_to_contact(
-            &mut self.substrate,
-            &self.interner,
-            &self.house_alliances,
-            &self.houses,
-            &self.ares_tunnels,
-            &self.terrain_objects,
-            self.map.resolved_terrain.as_ref(),
-            self.session.binary_frame(),
-            &mut self.lifecycle_test_events,
-            id,
-            crate::sim::radio::RadioMessage::Break,
-            rules,
-        );
+        self.transmit_object_message_to_contact(id, crate::sim::radio::RadioMessage::Break, rules);
         let mut context = UninitContext::new(rules).with_effects(effects);
         //44082D/440856 reread type/owner for the final0/final1 pair. No live
         //source, cached radius or567DA0 border belongs to this early arm.
@@ -485,27 +440,10 @@ impl Simulation {
         let coord = ground_pose::position_world_coord(&requested);
         let cell = cells.lookup_world(coord.x, coord.y);
         if !matches!(
-            super::super::object_entry::classify_object(
-                self.playfield_bounds(),
-                self.object_placement_scope_depth(),
-                &self.substrate.occupancy,
-                &self.substrate.raw_cell_occupation,
-                &self.substrate.entities, &self.substrate.slave_managers,
-                &self.interner,
-                &self.terrain_objects,
-                &self.session,
-                &self.debug_tools,
-                &self.fog,
-                &self.house_alliances,
-                &*self.team_script_vm,
-                &self.houses,
-                self.map.resolved_terrain.as_ref(),
-                self.map.overlay_grid.as_ref(),
-                &self.ares_firestorm,
-                rules,
+            self.entry_reads(rules).classify_object(
                 CellObjectMember::Entity(id),
                 cell,
-                InfantryEntryArgs::REPAIR,
+                InfantryEntryArgs::REPAIR
             ),
             Ok(0)
         ) {
@@ -578,8 +516,9 @@ impl Simulation {
         effects: &mut FrameEffects<'_>,
     ) {
         use crate::sim::build_site::{OVERLAY_GASAND, OVERLAY_GAWALL, OVERLAY_NAWALL};
-        const TOWER_WALLS: &[Option<u8>] = &[Some(OVERLAY_GASAND), Some(OVERLAY_GAWALL)];
-        const GATE_WALLS: &[Option<u8>] = &[
+        const TOWER_WALLS: &[Option<crate::rules::overlay_types::OverlayId>] =
+            &[Some(OVERLAY_GASAND), Some(OVERLAY_GAWALL)];
+        const GATE_WALLS: &[Option<crate::rules::overlay_types::OverlayId>] = &[
             Some(OVERLAY_GASAND),
             Some(OVERLAY_GAWALL),
             Some(OVERLAY_NAWALL),

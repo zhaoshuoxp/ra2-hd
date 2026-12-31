@@ -1,7 +1,6 @@
 //! Conceal / Limbo: the common Object Conceal transaction, Techno Limbo,
 //! factory-building limbo and kill-record closing.
 
-use crate::map::entities::EntityCategory;
 #[cfg(any(test, feature = "test-support"))]
 use crate::rules::ruleset::RuleSet;
 use crate::sim::house_tracking::HouseTracking;
@@ -12,7 +11,6 @@ use crate::sim::world::{ObjectSubstrate, Simulation};
 #[cfg(any(test, feature = "test-support"))]
 use super::LifecycleTestEvent;
 use super::{ConcealOutcome, LifecycleOutput, UninitContext};
-use crate::sim::anim_class::clear_building_damage_fire_slots;
 use crate::sim::ares_veterancy::update_ares_academy_membership;
 use crate::sim::bounty::flush_bounty_display;
 use crate::sim::combat::gattling::gattling_limbo;
@@ -20,14 +18,12 @@ use crate::sim::entity_store::EntityStore;
 use crate::sim::game_entity::limbo_ares_attach_effects;
 use crate::sim::house_threat::spatial_threat_before_limbo;
 use crate::sim::house_tracking::phobos_tracking_before_limbo;
-use crate::sim::movement::foot_stop_driver;
 use crate::sim::movement::locomotor_owner::locomotor_mark_all_occupation_bits;
 use crate::sim::passenger::open_topped_passengers_take_target;
 use crate::sim::radar_jammer::remove_radar_jammer;
 use crate::sim::sensor_lifecycle::remove_building_sensor_before_limbo;
 use crate::sim::sensor_lifecycle::remove_unit_sensors_at_current;
 use crate::sim::world::house_base::recalculate_house_base_geometry;
-use crate::sim::world::lifecycle::logic_objects::unregister_logic_object;
 use crate::sim::world::lifecycle::object_placement_scope_active;
 use crate::sim::world::lifecycle::placement::clear_building_base_reservation_and_repair;
 use crate::sim::world::lifecycle::placement::unmark_entity_remove;
@@ -51,9 +47,6 @@ impl Simulation {
             return if crate::sim::world::lifecycle::logic_objects::conceal_anim(
                 &mut self.substrate,
                 &mut self.terrain_objects,
-                &mut self.projectiles,
-                &mut self.waves,
-                self.map.smudge_grid.as_ref(),
                 stable_id,
             ) {
                 ConcealOutcome::Concealed
@@ -62,14 +55,7 @@ impl Simulation {
             };
         }
         if self.substrate.particle_systems.contains_key(stable_id) {
-            return if crate::sim::world::lifecycle::logic_objects::conceal_particle_system(
-                &mut self.substrate,
-                &mut self.terrain_objects,
-                &mut self.projectiles,
-                &mut self.waves,
-                self.map.smudge_grid.as_ref(),
-                stable_id,
-            ) {
+            return if self.substrate.withdraw_non_actor(stable_id) {
                 ConcealOutcome::Concealed
             } else {
                 ConcealOutcome::AlreadyConcealed
@@ -95,7 +81,7 @@ pub(crate) fn raise_factory_building_limbo(
     stable_id: u64,
 ) -> Option<bool> {
     let status = entities.status_mut(stable_id)?;
-    Some(std::mem::replace(&mut status.lifecycle_mut().in_limbo, true))
+    Some(status.lifecycle_mut().replace_in_limbo(true))
 }
 
 /// The end of [`raise_factory_building_limbo`]: the building, if
@@ -108,7 +94,7 @@ pub(crate) fn restore_factory_building_limbo(
     if let Some(prior) = prior
         && let Some(status) = entities.status_mut(stable_id)
     {
-        status.lifecycle_mut().in_limbo = prior;
+        status.lifecycle_mut().replace_in_limbo(prior);
     }
 }
 
@@ -126,7 +112,7 @@ impl Simulation {
             .or_else(|| {
                 self.substrate.voxel_anims.get(stable_id).map(|piece| {
                     let state = piece.lifecycle();
-                    (state.in_limbo, state.object_alive)
+                    (state.in_limbo(), state.object_alive())
                 })
             })
             .or_else(|| {
@@ -181,7 +167,7 @@ impl Simulation {
                 .or_else(|| {
                     self.substrate.voxel_anims.get(stable_id).map(|piece| {
                         let state = piece.lifecycle();
-                        (state.object_alive, state.cell_marked)
+                        (state.object_alive(), state.cell_marked())
                     })
                 })
                 .or_else(|| {
@@ -207,7 +193,7 @@ impl Simulation {
             .substrate
             .entities
             .get(stable_id)
-            .is_some_and(|entity| entity.category() == EntityCategory::Structure)
+            .is_some_and(|entity| entity.category().is_structure())
         {
             crate::sim::production::detach_building_factory(
                 &mut self.substrate.call_follow_ups,
@@ -358,14 +344,7 @@ impl Simulation {
             LifecycleTestEvent::ConcealVocBoundary,
         );
 
-        if unregister_logic_object(
-            &mut self.substrate,
-            &mut self.terrain_objects,
-            &mut self.projectiles,
-            &mut self.waves,
-            self.map.smudge_grid.as_ref(),
-            stable_id,
-        ) {
+        if self.substrate.logic.remove_first(stable_id) {
             #[cfg(any(test, feature = "test-support"))]
             trace_lifecycle_for_test(
                 &mut self.lifecycle_test_events,
@@ -407,9 +386,9 @@ impl Simulation {
             stable_id,
         );
         if let Some(status) = self.substrate.entities.status_mut(stable_id) {
-            status.lifecycle_mut().in_limbo = true;
+            status.lifecycle_mut().enter_limbo();
         } else if let Some(piece) = self.substrate.voxel_anims.get_mut(stable_id) {
-            piece.lifecycle_mut().in_limbo = true;
+            piece.lifecycle_mut().enter_limbo();
         } else {
             // Ordinary Particle base fields are null and Mark(REMOVE) has
             // no cell footprint; the same Object5F4D30 body still owns its
@@ -504,42 +483,16 @@ impl Simulation {
                 .substrate
                 .entities
                 .get(stable_id)
-                .is_some_and(|entity| entity.category() == EntityCategory::Structure)
+                .is_some_and(|entity| entity.category().is_structure())
             {
-                clear_building_damage_fire_slots(
-                    self.object_placement_scope_depth(),
-                    &mut self.substrate,
-                    &mut self.interner,
-                    &self.building_upgrade_art_names,
-                    &mut self.terrain_objects,
-                    &self.ore_growth_config,
-                    &mut self.ore_growth_state,
-                    &self.session,
-                    &mut self.scenario_rng,
-                    &mut self.native_unique_ids,
-                    &mut self.fog,
-                    &mut self.lifecycle_test_events,
-                    &mut self.sound_events,
-                    &mut self.projectiles,
-                    &mut self.waves,
-                    &mut self.expiry_listeners,
-                    &mut self.map.resolved_terrain,
-                    &self.map.shared_cell_dummy,
-                    &mut self.map.overlay_grid,
-                    &mut self.map.smudge_grid,
-                    &mut self.dirty_cells,
-                    &self.power_states,
-                    &mut self.alpha_shapes,
-                    stable_id,
-                    context.rules(),
-                );
+                self.clear_building_damage_fire_slots(stable_id, context.rules());
             }
             HouseTracking::unregister_factory(&mut self.substrate, &mut self.houses, stable_id);
             // Building445D99 follows Recount and precedes Techno Limbo.
             // The non-factory prerequisite path stops here: its strip
             // cancellation is decided only after this frame's Factory sweep.
             if let Some(entity) = self.substrate.entities.get(stable_id)
-                && entity.category() == EntityCategory::Structure
+                && entity.category().is_structure()
                 && let Some(house) = self.houses.get_mut(&entity.owner())
             {
                 house.request_tech_recheck();
@@ -563,7 +516,7 @@ impl Simulation {
             .entities
             .get_with_status(stable_id)
             .filter(|(entity, status)| {
-                entity.category() == EntityCategory::Structure && !status.in_limbo()
+                entity.category().is_structure() && !status.in_limbo()
             })
             .map(|(entity, _)| entity.owner())
         {
@@ -600,7 +553,7 @@ impl Simulation {
                 .entities
                 .get(stable_id)
                 .is_some_and(|entity| {
-                    entity.category() == EntityCategory::Infantry
+                    entity.category().is_infantry()
                         && self
                             .object_type(entity.type_ref(), context.rules())
                             .is_some_and(|object| object.teleporter)
@@ -617,7 +570,7 @@ impl Simulation {
             }
         }
         if let Some(entity) = self.substrate.entities.get_mut(stable_id)
-            && entity.category() == EntityCategory::Infantry
+            && entity.category().is_infantry()
         {
             if let Some(locomotor) = entity.locomotor.as_mut() {
                 locomotor.stop_movement_animation();
@@ -639,7 +592,7 @@ impl Simulation {
             .entities
             .get_with_status(stable_id)
             .is_some_and(|(entity, status)| {
-                entity.category() != EntityCategory::Structure && !status.in_limbo()
+                !entity.category().is_structure() && !status.in_limbo()
             });
         Self::foot_neighbors_before_limbo(
             &self.substrate,
@@ -659,35 +612,10 @@ impl Simulation {
                 .entities
                 .get_with_status(stable_id)
                 .is_some_and(|(entity, status)| {
-                    entity.category() != EntityCategory::Structure && !status.in_limbo()
+                    !entity.category().is_structure() && !status.in_limbo()
                 })
         {
-            let answer = foot_stop_driver(
-                self.playfield_bounds(),
-                self.playfield_size_height(),
-                self.object_placement_scope_depth(),
-                &mut self.substrate,
-                &mut self.interner,
-                &self.terrain_objects,
-                &self.session,
-                &self.debug_tools,
-                &mut self.scenario_rng,
-                &self.fog,
-                &self.house_alliances,
-                &mut self.lifecycle_test_events,
-                &mut self.sound_events,
-                &*self.team_script_vm,
-                &self.houses,
-                self.map.zone_grid.as_ref(),
-                &self.map.path_grid,
-                &self.map.resolved_terrain,
-                &self.map.shared_cell_dummy,
-                self.map.overlay_grid.as_ref(),
-                &self.ares_firestorm,
-                &self.trigger_runtime,
-                stable_id,
-                rules,
-            );
+            let answer = self.foot_stop_driver(stable_id, rules);
             self.apply_call_follow_ups(rules, context.effects());
             if let Err(cause) = answer {
                 log::debug!("Foot {stable_id} Limbo Stop_Driver: {cause}");
@@ -727,7 +655,7 @@ impl Simulation {
             .entities
             .get_with_status(stable_id)
             .is_some_and(|(entity, status)| {
-                entity.category() != EntityCategory::Structure && !status.in_limbo()
+                !entity.category().is_structure() && !status.in_limbo()
             })
         {
             self.sound_events
@@ -965,7 +893,7 @@ impl Simulation {
             // Helipad's docks leave its house's AirportDocks.
             let rules = context.rules();
             if let Some(entity) = self.substrate.entities.get(stable_id)
-                && entity.category() == EntityCategory::Structure
+                && entity.category().is_structure()
                 && entity.building_art.actually_placed()
                 && let Some(object) = self.object_type(entity.type_ref(), rules)
                 && object.helipad
@@ -986,7 +914,6 @@ impl Simulation {
             self.map.resolved_terrain.as_ref(),
             stable_id,
             context.rules(),
-            context.terrain(),
         );
         // BuildingClass owns this pass before the common TechnoClass Limbo can
         // clear committed type/cell facts or broadcast another expiry callback.
@@ -1016,14 +943,15 @@ impl Simulation {
         // Dead and InLimbo are independent native state. TechnoClass::Limbo
         // still reaches ObjectClass::Conceal for a stored dead object; the
         // latter's InLimbo branch alone decides whether Conceal is a no-op.
-        clear_building_base_reservation_and_repair(
-            &mut self.substrate,
-            &mut self.lifecycle_test_events,
-            &mut self.houses,
-            &self.map.resolved_terrain,
-            stable_id,
-            context.reborrow(),
-        );
+        if self.object_placement_scope_depth() == 0 {
+            clear_building_base_reservation_and_repair(
+                &mut self.substrate,
+                &mut self.lifecycle_test_events,
+                &mut self.houses,
+                &self.map.resolved_terrain,
+                stable_id,
+            );
+        }
         // 445AC6 tests GameActive before wall cleanup. The departing building
         // is still on the ground list here, with its current health.
         if game_active
@@ -1108,13 +1036,13 @@ impl Simulation {
                 .substrate
                 .entities
                 .get(stable_id)
-                .filter(|entity| entity.category() == EntityCategory::Unit)
+                .filter(|entity| entity.category().is_unit())
                 .and_then(|entity| entity.bunker.link().installed_in())
             && self
                 .substrate
                 .entities
                 .get(bunker)
-                .is_some_and(|building| building.category() == EntityCategory::Structure)
+                .is_some_and(|building| building.category().is_structure())
         {
             crate::sim::docking::bunker_link::clear_bunker(
                 self.object_placement_scope_depth(),
@@ -1153,7 +1081,7 @@ impl Simulation {
                 .substrate
                 .entities
                 .get(stable_id)
-                .is_some_and(|entity| entity.category() == EntityCategory::Structure)
+                .is_some_and(|entity| entity.category().is_structure())
         {
             self.ares_update_firewall_links(
                 stable_id,
@@ -1170,7 +1098,7 @@ impl Simulation {
             .substrate
             .entities
             .get(stable_id)
-            .filter(|entity| entity.category() == EntityCategory::Structure)
+            .filter(|entity| entity.category().is_structure())
             .and_then(|entity| {
                 let object = self.object_type(entity.type_ref(), rules)?;
                 Some((

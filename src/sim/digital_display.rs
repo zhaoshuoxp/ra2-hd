@@ -37,11 +37,8 @@ pub fn values_for_display(
                 .health(entity.stable_id())
                 .map_or(0, |h| h.current());
             let mut maximum = object.strength;
-            if entity
-                .seldom
-                .disguise
-                .as_ref()
-                .is_some_and(|d| d.is_disguised())
+            if !sim.session().is_observer_view()
+                && entity.active_disguise().is_some()
                 && !viewer.is_some_and(|viewer| {
                     sim.house_alliances()
                         .is_allied(sim.interner(), entity.owner(), viewer)
@@ -50,9 +47,7 @@ pub fn values_for_display(
                     .digital_display_health_fake_at_disguise()
                     .unwrap_or(rules.digital_display_globals().health_fake_at_disguise)
                 && let Some(disguise_type) = entity
-                    .seldom
-                    .disguise
-                    .as_ref()
+                    .disguise_state()
                     .and_then(|d| d.type_id())
                     .and_then(|type_id| sim.object_type(type_id, rules))
             {
@@ -84,7 +79,7 @@ pub fn values_for_display(
             (count, manager.max_control())
         }
         DigitalInfoType::Spawns => {
-            let manager = entity.spawn_manager()?;
+            let manager = sim.spawn_manager(entity.stable_id())?;
             if object.spawns.is_none() || object.spawns_number <= 0 {
                 return None;
             }
@@ -129,7 +124,7 @@ pub fn values_for_display(
             )
         }
         DigitalInfoType::Occupants => {
-            if entity.category() != crate::map::entities::EntityCategory::Structure
+            if !entity.category().is_structure()
                 || !object.can_be_occupied
             {
                 return None;
@@ -144,8 +139,8 @@ pub fn values_for_display(
                 return None;
             }
             (
-                if entity.gattling.value() != 0 {
-                    entity.gattling.stage() + 1
+                if sim.entities().gattling(entity.stable_id()).value() != 0 {
+                    sim.entities().gattling(entity.stable_id()).stage() + 1
                 } else {
                     0
                 },
@@ -186,7 +181,7 @@ pub fn values_for_display(
             (value, maximum)
         }
         DigitalInfoType::SpawnTimer => {
-            let manager = entity.spawn_manager()?;
+            let manager = sim.spawn_manager(entity.stable_id())?;
             if object.spawns.is_none() || object.spawns_number <= 0 {
                 return None;
             }
@@ -215,9 +210,9 @@ pub fn values_for_display(
             if !object.is_gattling {
                 return None;
             }
-            let stage = entity.gattling.stage();
+            let stage = sim.entities().gattling(entity.stable_id()).stage();
             let elite = entity.veterancy.rank_kind() == VeterancyRank::Elite;
-            let mut value = entity.gattling.value();
+            let mut value = sim.entities().gattling(entity.stable_id()).value();
             let mut maximum = object.gattling_stages.threshold(stage, elite);
             if stage > 0 {
                 let previous = object.gattling_stages.threshold(stage - 1, elite);
@@ -227,7 +222,7 @@ pub fn values_for_display(
             (value, maximum)
         }
         DigitalInfoType::ProduceCash => {
-            if entity.category() != crate::map::entities::EntityCategory::Structure
+            if !entity.category().is_structure()
                 || object.produce_cash_amount <= 0
             {
                 return None;
@@ -268,7 +263,7 @@ pub fn values_for_display(
             }
         }
         DigitalInfoType::SuperWeapon => {
-            if entity.category() != crate::map::entities::EntityCategory::Structure {
+            if !entity.category().is_structure() {
                 return None;
             }
             // `SuperWeapons=` is the Ares list; a game Ares does not play
@@ -303,7 +298,7 @@ pub fn values_for_display(
         DigitalInfoType::IronCurtain => {
             // `IsIronCurtained` (`0x0041BF40`) only tests the timer, so a Force
             // Shield counts too.
-            let state = entity.invulnerability.as_ref()?;
+            let state = entity.invulnerability()?;
             if !crate::sim::superweapon::invulnerability::is_invulnerable(Some(state), frame as u32)
             {
                 return None;
@@ -313,13 +308,13 @@ pub fn values_for_display(
         DigitalInfoType::TemporalLife => {
             // `TemporalTargetingMe` names the chain head; `WarpRemaining`
             // lives on that attacker's own TemporalClass link.
-            let head = entity.temporal.chain_head()?;
+            let head = entity.temporal().chain_head()?;
             let attacker = sim.entities().get(head)?;
-            let remaining = attacker.temporal.warp_remaining()?;
+            let remaining = attacker.temporal().warp_remaining()?;
             (remaining, object.strength.wrapping_mul(10))
         }
         DigitalInfoType::FactoryProcess => {
-            if entity.category() != crate::map::entities::EntityCategory::Structure {
+            if !entity.category().is_structure() {
                 return None;
             }
             let owner = entity.owner();

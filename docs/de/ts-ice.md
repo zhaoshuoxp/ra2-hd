@@ -12,6 +12,23 @@ Auf den Schneekarten von Firestorm war Eis zu sehen, das nachgibt. Eine schwere 
 
 **Arctic Circle 16 – Ice Passages** ist auch in Skirmish verfügbar. Seine 30 Startpositionen und Straßenbrücken stammen vom *Polarkreis 16*, hochgeladen von LingGuGu in die VERA-Kartenbibliothek. Die Eisvariante fügt jeder der drei zentralen Edelsteininseln eine Nord- und eine Südpassage sowie Kreuzungen an der Nordwest- und Südostflanke hinzu. Beide Karten funktionieren offline mit den Original-YR-Spieldaten. Das Windows-Installationsprogramm fügt das [Arctic map](../../data/Maps/Arctic_Circle_16_Ice_Passages.map) in `VERA20k/Maps` ein. Unter macOS und Linux kopiert das Spiel es beim ersten Start aus der App in den Ordner `Maps` des Profils. Sie können die Datei bearbeiten oder entfernen. Wählen Sie die Karte in Skirmish aus, um mit den Eisübergängen zu spielen. Die Karte aktiviert sie automatisch.
 
+Wählen Sie im Gefecht unter **Choose Map → Commander’s Choice** die Karte **Ice Crossings**.
+**Arctic Circle - Ice Crossings** behält die acht Startplätze, Brücken und
+Rohstoffvorkommen des Originals. Der See in der Mitte ist zugefroren und
+vier Eiswege verbinden die Ufer. Schwere Schiffe können Fahrrinnen brechen.
+Wenn diese wieder zufrieren, können Panzer auf dem dünnen Eis einbrechen.
+
+Ist die Originalkarte aus Yuri’s Revenge installiert, legt VERA einmalig
+`8_Arctic_Circle_Ice_Crossings.yrm` im Ordner `Maps` Ihres Profils an.
+Sie können die Variante bearbeiten oder löschen. Das Original bleibt spielbar.
+
+Wählen Sie auf Karten mit VERA-Eis **Crazy Ivan** aus und greifen Sie mit
+gedrückter **Strg**-Taste ein freies Eisfeld an. Sobald die rote Sprengladung
+erscheint, bringen Sie Ivan in Sicherheit. Nach der üblichen Zündzeit brechen
+im Umkreis von drei Feldern bis zu 29 zusammenhängende Eisfelder auf.
+Einheiten auf dem Eis können versinken. Bricht das Eis unter der Ladung
+vorher, geht die Ladung verloren.
+
 <a id="use-the-bundled-ice-in-a-map"></a>
 ## Benutze das gebündelte Eis in einer Karte
 
@@ -51,7 +68,7 @@ Im World-Altering Editor mit einem Yuri's Revenge-Profil:
 3. Öffnen Sie den Editor erneut und laden Sie eine Schneekarte. Wählen Sie im Kachelbrowser **VERA Ice 1**, **VERA Ice 2**, **VERA Ice 3** oder **VERA Ice Shore** aus. Speichern Sie Ihre Karte mit den Tasten oben. Sie können den Aufbau überprüfen, indem Sie das Beispiel „Ice Lake“ öffnen: Die zentrale Kreuzung sollte Eis an beiden Ufern und offene Tümpel abseits der Mitte zeigen.
 4. Legen Sie die fertige Karte in VERAs Ordner `Maps` ab. Teilen Sie einfach die Kartendatei mit anderen Spielern. VERA liefert das Bildmaterial beim Laden der Karte. Das [game files notice](../../LEGAL.md#game-files) deckt das gebündelte Kachelbild ab.
 
-Der Editor nummeriert Kacheln nach ihrer Befehl im Theater und unterstützt benannte MIX-Archive in seiner Dateimanagerkonfiguration. [World-Altering Editor terrain loader](https://github.com/CnCNet/WorldAlteringEditor/blob/83596ba0b1bdbb5ab6ac229b781c330aac0e4333/src/TSMapEditor/Rendering/TheaterGraphics.cs#L290-L363) · [Editor file configuration](https://github.com/CnCNet/WorldAlteringEditor/blob/83596ba0b1bdbb5ab6ac229b781c330aac0e4333/src/TSMapEditor/Config/Default/FileManagerConfig.ini)
+Der Editor nummeriert Kacheln nach ihrer Befehl im Theater und unterstützt benannte MIX-Archive in seiner Dateimanagerkonfiguration (`FileManagerConfig.ini` des World-Altering Editors).
 
 ## Benutze das Eistheater eines Mods
 

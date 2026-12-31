@@ -5,7 +5,6 @@
 
 use super::{CrewUnlimbo, DyingTransport, Simulation, ares_techno_crew_type};
 use crate::map::cell_index::NativeCellIdentity;
-use crate::map::entities::EntityCategory;
 use crate::map::resolved_terrain::NativeCellQuery;
 use crate::rules::overlay_types::OverlayTypeRegistry;
 use crate::rules::ruleset::RuleSet;
@@ -22,8 +21,7 @@ use crate::sim::rng::SimRng;
 use crate::sim::world::ObjectSubstrate;
 use crate::sim::world::WorldMap;
 use crate::sim::world::entity_object_type;
-use crate::sim::world::foot_can_enter;
-use crate::sim::world::owner_is_human;
+
 use crate::sim::world::techno_select;
 use crate::sim::world::{FrameEffects, RevealOutcome, SimSoundEvent, UninitContext};
 use crate::util::fixed_math::SimFixed;
@@ -109,7 +107,7 @@ impl Simulation {
         };
         status.on_bridge_mut().store(on_bridge);
         let prior_carrier = entity.passenger_role().carrier_link();
-        let infantry = entity.category() == EntityCategory::Infantry;
+        let infantry = entity.category().is_infantry();
         let airborne = point.z.wrapping_sub(floor) > 0xd0;
         let placed = if airborne {
             let context = UninitContext::new(rules).with_effects(effects);
@@ -225,7 +223,12 @@ impl Simulation {
                 effects,
             );
             if let Some(entity) = self.substrate.entities.get(id) {
-                let mission = if owner_is_human(&self.session, &self.houses, entity.owner()) {
+                let mission = if super::crew_takes_human_mission(
+                    &self.session,
+                    &self.houses,
+                    &self.ext_modules,
+                    entity.owner(),
+                ) {
                     super::MissionType::Guard
                 } else {
                     super::MissionType::Hunt
@@ -239,6 +242,7 @@ impl Simulation {
         if selected {
             techno_select(
                 &mut self.substrate.entities,
+                &self.substrate.spawn_managers,
                 &mut self.substrate.call_follow_ups,
                 &self.interner,
                 &self.session,
@@ -263,13 +267,11 @@ impl Simulation {
         rules: &RuleSet,
         effects: &mut FrameEffects<'_>,
     ) {
-        // A pilot never placed: no Wasm module `FatalDamage`
-        // (`record_the_kill`).
-        self.record_the_kill_by_warhead(
+        // A pilot never placed: no Wasm module `FatalDamage`.
+        self.record_the_kill(
             id,
             KillSource::Techno(dying.attacker),
-            KillCallback::Terminal,
-            -1,
+            KillCallback::Settled { warhead: -1 },
             UninitContext::new(rules).with_effects(effects),
         );
         self.discard_constructed_limbo(id, rules, effects);
@@ -296,7 +298,7 @@ impl Simulation {
         let open_topped = object.open_topped;
         let original_owner = unit.owner();
         let origin = ground_pose::position_world_coord(&unit.position);
-        if unit.category() == EntityCategory::Unit && open_topped {
+        if unit.category().is_unit() && open_topped {
             clear_all_in_open_transport(&mut self.substrate.entities, unit_id);
         }
         let release_crew = self
@@ -496,7 +498,7 @@ impl Simulation {
             return;
         };
         let chance = crew_rules.passenger_chances()[rank_index(unit.veterancy.raw())];
-        let unit_fallback = unit.category() == EntityCategory::Unit;
+        let unit_fallback = unit.category().is_unit();
         let cell =
             self.map.resolved_terrain.as_ref().map(|terrain| {
                 NativeCellQuery::canonical(terrain).lookup_world(origin.x, origin.y)
@@ -518,12 +520,7 @@ impl Simulation {
                             sim.scenario_rng.next_range_u32_inclusive(1, 100) as i32 <= chance
                         } else if chance < 0 && unit_fallback {
                             cell.is_some_and(|cell| {
-                                matches!(foot_can_enter(sim.playfield_bounds(), sim.object_placement_scope_depth(), &sim.substrate.occupancy, &sim.substrate.raw_cell_occupation, &sim.substrate.entities, &sim.substrate.slave_managers, &sim.interner, &sim.terrain_objects, &sim.session, &sim.debug_tools, &sim.fog, &sim.house_alliances, &*sim.team_script_vm, &sim.houses, sim.map.resolved_terrain.as_ref(), sim.map.overlay_grid.as_ref(), &sim.ares_firestorm,
-                            id,
-                            cell,
-                            crate::sim::movement::infantry_entry::InfantryEntryArgs::REPAIR,
-                            rules,
-                        ), Ok(0 | 2))
+                                matches!(sim.entry_reads(rules).foot_can_enter(id,cell,crate::sim::movement::infantry_entry::InfantryEntryArgs::REPAIR), Ok(0 | 2))
                             })
                         } else {
                             false

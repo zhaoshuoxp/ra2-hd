@@ -42,7 +42,6 @@ use crate::sim::world::CallFollowUps;
 #[cfg(all(test, tests_sim_h_o))]
 use crate::sim::world::Simulation;
 use crate::sim::world::WorldMap;
-use crate::sim::world::foot_can_enter;
 use crate::sim::world::gated::DebugTools;
 use crate::sim::world::lifecycle::ObjectPlacementScope;
 
@@ -578,7 +577,7 @@ pub(crate) fn scan_for_tiberium_within_elevation(
     let Some(entity) = entities.get(id) else {
         return Ok(None);
     };
-    let native = if entity.category() == crate::map::entities::EntityCategory::Structure {
+    let native = if entity.category().is_structure() {
         // A Building has storage, not a weed harvester arm: native
         // `TechnoClass::Scan_For_Tiberium @ 0x0070F8F0` reads only LandType 5.
         if field != HarvestField::Ore {
@@ -890,6 +889,7 @@ pub(crate) fn harvest_reach(
     rules: &RuleSet,
     id: u64,
 ) -> Option<HarvestReach> {
+    let in_tube = entities.active_tube(id).is_some();
     let (entity, status) = entities.get_with_status(id)?;
     // `CDQ; AND EDX,0xFF; ADD; SAR 8` (`0x004DCF3E..0x004DCF5D`).
     let cell = crate::util::lepton::lepton_to_cell_packed;
@@ -900,7 +900,6 @@ pub(crate) fn harvest_reach(
     // ground lookups can stamp shared Dummy; caching OnBridge per scan loses
     // both the head-height decision and the query order.
     let current = ground_pose::position_world_coord(&entity.position);
-    let in_tube = entity.active_tube().is_some();
     let source_on_bridge = ground_pose::navigation_should_be_on_bridge(
         &cells,
         if in_tube { current } else { navigation },
@@ -923,7 +922,7 @@ pub(crate) fn harvest_reach(
 /// playfield (`0x00578460(cell, 1)`); the mover can reach its zone
 /// ([`HarvestReach`]); it is Tiberium land; and the class's own
 /// Can_Enter_Cell answers MOVE_OK (`vt+0x1AC(cell, -1, -1, 0, 1)`,
-/// [`Simulation::foot_can_enter`](crate::sim::world::Simulation::foot_can_enter)). Answers the cell.
+/// [`EntryReadContext::foot_can_enter`](crate::sim::world::EntryReadContext::foot_can_enter)). Answers the cell.
 ///
 /// The zone and ground queries may stamp shared Dummy. Preserve native
 /// order: candidate playfield, campaign/current-player ground/shroud gate,
@@ -1015,7 +1014,7 @@ fn is_cell_harvestable(
         return None;
     }
     let cell = (packed.0 as u16, packed.1 as u16);
-    let code = foot_can_enter(
+    let code = crate::sim::world::entry_reads(
         playfield_bounds,
         object_placement_scope_depth,
         occupancy,
@@ -1033,10 +1032,12 @@ fn is_cell_harvestable(
         resolved_terrain,
         overlays,
         ares_firestorm,
+        rules,
+    )
+    .foot_can_enter(
         id,
         native_cell,
         crate::sim::movement::infantry_entry::InfantryEntryArgs::REPAIR,
-        rules,
     )
     .ok()?;
     (code == 0).then_some(cell)
@@ -1092,6 +1093,7 @@ mod tests {
             sim.substrate
                 .entities
                 .insert_with_hot_for_test(miner, miner_hot);
+            native::install_tube(&mut sim.substrate.entities, input, 1);
             sim.interner = crate::sim::intern::test_interner();
             let reach = harvest_reach(
                 &sim.substrate.entities,

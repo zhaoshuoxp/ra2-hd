@@ -51,7 +51,7 @@ pub fn registered_commands() -> &'static [CommandMetadata] {
 }
 
 /// Original gamemd registration only; the keyboard-page fixture compares it
-/// row for row, so VeraX's own commands stay outside it.
+/// row for row, so VERA's own commands stay outside it.
 #[cfg(any(test, feature = "test-support"))]
 pub fn retail_commands() -> &'static [CommandMetadata] {
     &RETAIL_COMMANDS
@@ -110,7 +110,7 @@ const CAMERA_COMMANDS: [CommandMetadata; 4] = [
 /// (`hotkeys::VERA_DEFAULT_KEYS`). Each name is the Options page's label for
 /// the same setting, but Thread Stats', Ferry's, Relation Colours' and the two
 /// Formation commands', which have none; each category literal is [`VERA_CATEGORY_KEY`].
-const SHORTCUT_COMMANDS: [CommandMetadata; 20] = [
+const SHORTCUT_COMMANDS: [CommandMetadata; 27] = [
     command!(
         HotkeyCommand::PerformanceStats,
         "PerformanceStats",
@@ -261,6 +261,62 @@ const SHORTCUT_COMMANDS: [CommandMetadata; 20] = [
         "VERA:CheatPanel",
         "VERA:HotkeyCategory",
         "VERA:CheatPanelDesc",
+        None
+    ),
+    command!(
+        HotkeyCommand::Copilot,
+        "Copilot",
+        "VERA:CopilotToggle",
+        "VERA:HotkeyCategory",
+        "VERA:CopilotToggleDesc",
+        None
+    ),
+    command!(
+        HotkeyCommand::CopilotBeacon,
+        "CopilotBeacon",
+        "VERA:CopilotBeacon",
+        "VERA:HotkeyCategory",
+        "VERA:CopilotBeaconDesc",
+        None
+    ),
+    command!(
+        HotkeyCommand::CopilotClearBeacon,
+        "CopilotClearBeacon",
+        "VERA:CopilotClearBeacon",
+        "VERA:HotkeyCategory",
+        "VERA:CopilotClearBeaconDesc",
+        None
+    ),
+    command!(
+        HotkeyCommand::CopilotBeaconPriority,
+        "CopilotBeaconPriority",
+        "VERA:CopilotBeaconPriority",
+        "VERA:HotkeyCategory",
+        "VERA:CopilotBeaconPriorityDesc",
+        None
+    ),
+    command!(
+        HotkeyCommand::CopilotPause,
+        "CopilotPause",
+        "VERA:CopilotPause",
+        "VERA:HotkeyCategory",
+        "VERA:CopilotPauseDesc",
+        None
+    ),
+    command!(
+        HotkeyCommand::CopilotDelegateAll,
+        "CopilotDelegateAll",
+        "VERA:CopilotDelegateAll",
+        "VERA:HotkeyCategory",
+        "VERA:CopilotDelegateAllDesc",
+        None
+    ),
+    command!(
+        HotkeyCommand::CopilotDelegateSelected,
+        "CopilotDelegateSelected",
+        "VERA:CopilotDelegateSelected",
+        "VERA:HotkeyCategory",
+        "VERA:CopilotDelegateSelectedDesc",
         None
     ),
     command!(

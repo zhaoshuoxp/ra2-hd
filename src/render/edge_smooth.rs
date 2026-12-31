@@ -8,19 +8,7 @@
 //! fog and the UI, so text and the sidebar stay sharp.
 //!
 //! Off unless `VERA20K_EDGE_SMOOTH=1` (read once); off leaves the frame
-//! byte-identical to upstream while the camera sits on whole world pixels.
-//!
-//! The same pass scrolls by target pixels: the world camera is rounded to
-//! whole world pixels (`BatchRenderer::update_cameras`), a step of `zoom`
-//! target pixels, so a moving view steps unevenly (at 200% and 165 Hz,
-//! 2 and 4 pixels in turn). The pass shifts the finished battlefield by the
-//! rounding's remainder in whole target pixels, reading inside the tactical
-//! rect (the edge pixels repeat for the remainder's width), with or without
-//! the smoothing. RA2 HD fork, phase 2: the shift runs after the objects'
-//! Extras (health strips, brackets), which then scroll with their objects;
-//! the smoothing stays before them. Later layers (lasers, beacons, the band
-//! box, fog, the UI) draw after it, unshifted: the fog edge can sit up to
-//! half a world pixel off.
+//! byte-identical to upstream.
 
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
@@ -77,10 +65,9 @@ pub struct EdgeSmoothPass {
 }
 
 impl EdgeSmoothPass {
-    /// Shift `target` (its render view `view`) by `shift` target pixels
-    /// inside `rect` (`[x, y, width, height]` in target pixels), smoothing
-    /// it when `smooth`. A copy comes first because a pass cannot read the
-    /// texture it draws to.
+    /// Smooth `target` (its render view `view`) inside `rect` (`[x, y,
+    /// width, height]` in target pixels). A copy comes first because a pass
+    /// cannot read the texture it draws to.
     #[allow(clippy::too_many_arguments)]
     pub fn encode(
         &self,
@@ -89,8 +76,6 @@ impl EdgeSmoothPass {
         target: &wgpu::Texture,
         view: &wgpu::TextureView,
         rect: [u32; 4],
-        shift: [f32; 2],
-        smooth: bool,
     ) {
         let [x, y, width, height] = rect;
         if width == 0 || height == 0 {
@@ -109,20 +94,14 @@ impl EdgeSmoothPass {
         if width == 0 || height == 0 {
             return;
         }
-        let params: [f32; 8] = [
-            shift[0],
-            shift[1],
-            if smooth { 1.0 } else { 0.0 },
-            0.0,
+        let params: [f32; 4] = [
             x as f32,
             y as f32,
             (x + width) as f32,
             (y + height) as f32,
         ];
-        // The parameters go in through the encoder, not the queue: a queue
-        // write lands before the whole submission, so a second pass in the
-        // same frame (the shift after the Extras, `draw_passes`) would hand
-        // its parameters to the first.
+        // Through the encoder, not the queue, whose writes land before the
+        // whole submission.
         let staging = wgpu::util::DeviceExt::create_buffer_init(
             device,
             &wgpu::util::BufferInitDescriptor {
@@ -131,7 +110,7 @@ impl EdgeSmoothPass {
                 usage: wgpu::BufferUsages::COPY_SRC,
             },
         );
-        encoder.copy_buffer_to_buffer(&staging, 0, &resources.params, 0, 32);
+        encoder.copy_buffer_to_buffer(&staging, 0, &resources.params, 0, 16);
         encoder.copy_texture_to_texture(
             target.as_image_copy(),
             resources.scratch.as_image_copy(),
@@ -222,7 +201,7 @@ impl EdgeSmoothPass {
         });
         let params = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Edge smoothing parameters"),
-            size: 32,
+            size: 16,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });

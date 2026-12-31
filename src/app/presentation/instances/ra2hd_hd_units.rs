@@ -9,47 +9,19 @@
 //!
 //! Nothing reaches `sim/`.
 
-use smol_str::SmolStr;
-
 use crate::render::batch::SpriteInstance;
-use crate::render::hd_voxel::HdVoxels;
 use crate::render::unit_atlas::{UnitSpriteEntry, UnitSpriteKey};
+use crate::rules::voxel_asset_catalog::LoadedVoxelModel;
 use crate::rules::voxel_frame_catalog::VxlLayer;
-use crate::rules::voxel_asset_catalog::{LoadedVoxelModel, VoxelPart};
 
-/// `part`'s VXL image, whatever its HVA frames.
-fn image(part: &VoxelPart) -> SmolStr {
-    part.identity().0.into()
-}
-
-/// A helicopter airframe's pictures, and its rotor sections (bit `n` for
-/// section `n`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct RotorBody {
-    pub pictures: usize,
-    pub sections: u64,
-    /// The model has no turret or barrel (the Siege Chopper's `Turret=yes`
-    /// draws none in flight), so the airframe's picture stands alone.
-    pub gunless: bool,
-}
-
-/// The pictures of `voxel`'s airframe, when its HVA spins rotor sections
-/// (`render::ra2hd_rotors::rotor_sections`); None for every other body
-/// (`hd_units::body_pictures` decides those).
-pub(super) fn rotor_body(hd: &HdVoxels, voxel: &LoadedVoxelModel) -> Option<RotorBody> {
-    let main = voxel.main()?;
-    let sections = crate::render::ra2hd_rotors::rotor_sections(main.vxl(), main.hva())
-        .into_iter()
-        .fold(0u64, |bits, section| bits | 1 << section);
-    if sections == 0 {
-        return None;
-    }
-    let pictures = hd.model([image(main), SmolStr::default()])?;
-    let gunless = voxel.auxiliary().is_none() && voxel.barrel().is_none() && voxel.indexed_count() == 0;
-    Some(RotorBody {
-        pictures,
-        sections,
-        gunless,
+/// The rotor sections of `voxel`'s body (bit `n` for section `n`): those its
+/// HVA moves between frames (`render::ra2hd_rotors::rotor_sections`). 0 for
+/// every other body.
+pub(super) fn rotor_sections(voxel: &LoadedVoxelModel) -> u64 {
+    voxel.main().map_or(0, |main| {
+        crate::render::ra2hd_rotors::rotor_sections(main.vxl(), main.hva())
+            .into_iter()
+            .fold(0u64, |bits, section| bits | 1 << section)
     })
 }
 

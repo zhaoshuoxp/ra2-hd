@@ -95,10 +95,19 @@ fn packed(path: &Path) -> Option<(PathBuf, Arc<Index>, (u32, u32))> {
 /// The bytes of `path`: the loose file, else its entry in the archive of its
 /// folder.
 pub fn read(path: &Path) -> Option<Vec<u8>> {
-    if let Ok(bytes) = std::fs::read(path) {
+    read_bounded(path, u64::MAX - 1)
+}
+
+/// [`read`], of at most `limit` bytes. A loose file may be an encrypted
+/// mod's (`util::content_crypt`).
+pub fn read_bounded(path: &Path, limit: u64) -> Option<Vec<u8>> {
+    if let Ok(bytes) = crate::util::content_crypt::read_bounded(path, limit) {
         return Some(bytes);
     }
     let (archive, index, (offset, size)) = packed(path)?;
+    if u64::from(size) > limit {
+        return None;
+    }
     let mut file = std::fs::File::open(&archive).ok()?;
     file.seek(SeekFrom::Start(index.body_start + u64::from(offset)))
         .ok()?;

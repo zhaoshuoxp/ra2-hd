@@ -1,4 +1,4 @@
-//! The external launch (docs/en/spawn.md): what a CnCNet `-SPAWN` or browser
+//! The external launch (docs/en/spawn.md): what a `-SPAWN` or browser
 //! launch keeps from its start to its report, and the local result of its
 //! match or of an online lobby match. The launch begins, fails, observes its
 //! match and runs its scripted actions through the operations here; the
@@ -6,6 +6,7 @@
 
 use crate::app::rules_parts::RulesParts;
 use crate::app::spawn_frame_cost::{FrameCost, Sample, Span};
+use crate::app::spawn_screen::SpawnScreen;
 use crate::util::time::Instant;
 
 /// How an external launch ended for the local player (docs/en/spawn.md). The
@@ -70,8 +71,11 @@ pub struct ExternalLaunchProgress {
     /// The spawn test switch `VERA20K_SPAWN_FRAME_COST`'s record
     /// (`spawn_frame_cost`), kept from the match's first frame on screen.
     pub frame_cost: Option<FrameCost>,
+    /// The spawn test switch `VERA20K_SPAWN_SCREEN_HZ`'s screen
+    /// (`spawn_screen`), from the match's first frame on screen.
+    pub screen: Option<SpawnScreen>,
     /// Every opposing playing participant had left or disconnected while
-    /// the local player was still in the match (see `cncnet::opponents_left`).
+    /// the local player was still in the match (see `spawn_launch::opponents_left`).
     pub opponents_left: bool,
     /// Scripted actions (docs/en/spawn.md "Scripted leave and resign") waiting
     /// to run, and which desktop test switches already fired.
@@ -230,6 +234,8 @@ pub struct ExternalLaunch {
     result_at: Option<Instant>,
     /// Frames, duration and opponent departure for the launch report.
     progress: ExternalLaunchProgress,
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+    rejoin: Option<crate::util::match_rejoin::LiveMatch>,
 }
 
 impl ExternalLaunch {
@@ -244,6 +250,29 @@ impl ExternalLaunch {
     pub fn begin(&mut self, progress: ExternalLaunchProgress) {
         self.external = true;
         self.progress = progress;
+    }
+
+    /// Only the player process with the agreed timing can make a launch
+    /// recoverable. A watcher or a game started outside the launcher cannot.
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+    pub fn confirm_rejoin(&mut self, match_id: &str, pings: &[i32]) {
+        use crate::util::match_rejoin::{DIRECTORY_ENV, LiveMatch};
+        if self.progress.watch || self.progress.match_id.as_deref() != Some(match_id) {
+            return;
+        }
+        if let Some(dir) = std::env::var_os(DIRECTORY_ENV) {
+            self.rejoin = LiveMatch::confirm(dir.into(), match_id, pings).ok();
+            if self.rejoin.is_none() {
+                log::warn!("Could not enable match recovery after a launcher restart");
+            }
+        }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+    pub fn keep_rejoin(&mut self, connected: impl FnOnce() -> bool) {
+        if let Some(rejoin) = &mut self.rejoin {
+            rejoin.heartbeat(connected);
+        }
     }
 
     /// The launch fails with `text`, unless it already failed: the first
@@ -292,6 +321,12 @@ impl ExternalLaunch {
         let Some((result, winners)) = decide() else {
             return;
         };
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+        if result != ExternalMatchResult::Disconnected
+            && let Some(rejoin) = self.rejoin.take()
+        {
+            rejoin.finish();
+        }
         self.result = Some(result);
         self.winners = winners;
         self.result_at = Some(Instant::now());
@@ -339,6 +374,7 @@ impl ExternalLaunch {
             log::info!("External launch: match on screen at frame {frame}");
             progress.match_started = Some(now);
             progress.frame_cost = FrameCost::requested();
+            progress.screen = SpawnScreen::requested();
             #[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
             crate::web::host::status("spawn:match_started");
         }
@@ -356,6 +392,12 @@ impl ExternalLaunch {
             log::info!("External launch: every opposing participant has left the match");
             progress.opponents_left = true;
         }
+    }
+
+    /// The screen the spawn test switch `VERA20K_SPAWN_SCREEN_HZ` gives the
+    /// launch's hidden window.
+    pub fn screen(&mut self) -> Option<&mut SpawnScreen> {
+        self.progress.screen.as_mut()
     }
 
     /// Start a span on the calling thread for the spawn test switch

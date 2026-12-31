@@ -51,6 +51,8 @@ fn generated_houses(rules: &RuleSet, native: &Value) -> Simulation {
                 commander: None,
                 ai_profile: crate::rules::vera_ai::AiProfile::Vera,
                 previous_vera: false,
+                bot_seat: false,
+                starting_credits: 10_000,
             }
         })
         .collect();

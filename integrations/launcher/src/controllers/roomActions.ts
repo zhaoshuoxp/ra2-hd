@@ -132,6 +132,9 @@ export function createRoomActions(deps: RoomActionsDeps) {
       randomMapMeta: state.online.room.randomMapMeta,
       stagingDigest: state.online.room.stagingDigest,
       seed: state.online.room.seed,
+      seedFromHostOptions: state.online.room.seedFromHostOptions,
+      autoReady: state.online.room.autoReady,
+      startSuppressedAutoReady: state.online.room.startSuppressedAutoReady,
       isQuickMatch: state.online.room.isQuickMatch,
       tournament: state.online.room.tournament,
     };
@@ -164,6 +167,9 @@ export function createRoomActions(deps: RoomActionsDeps) {
         state.online.room.randomMapMeta = prevOnlineRoom.randomMapMeta;
         state.online.room.stagingDigest = prevOnlineRoom.stagingDigest;
         state.online.room.seed = prevOnlineRoom.seed;
+        state.online.room.seedFromHostOptions = prevOnlineRoom.seedFromHostOptions;
+        state.online.room.autoReady = prevOnlineRoom.autoReady;
+        state.online.room.startSuppressedAutoReady = prevOnlineRoom.startSuppressedAutoReady;
         state.online.room.isQuickMatch = prevOnlineRoom.isQuickMatch;
         state.online.room.tournament = prevOnlineRoom.tournament;
         state.activeRoom.gameModeId = prevActiveRoom.gameModeId;
@@ -199,6 +205,9 @@ export function createRoomActions(deps: RoomActionsDeps) {
     state.online.room.hostOptions = null;
     state.online.room.roomProbe = null;
     state.online.room.seed = Math.floor(Math.random() * 0x7fffffff);
+    state.online.room.seedFromHostOptions = false;
+    state.online.room.autoReady = true;
+    state.online.room.startSuppressedAutoReady = false;
     if (boundMap) {
       state.online.room.localMapPath = boundMap.path;
       state.online.room.officialMapFileName = null;
@@ -271,6 +280,27 @@ export function createRoomActions(deps: RoomActionsDeps) {
   function triggerLobbyPrimary(id: string): void {
     const r = getDisplayLobbies().find((x) => x.id === id);
     if (!r) return;
+    if (r.otherVersion) {
+      showToast(
+        r.version
+          ? L(
+              `This game runs VERA20k v${r.version} (different from your version)`,
+              `该对局运行 VERA20k v${r.version}（与您的版本不同）`,
+              `Dieses Spiel läuft auf VERA20k v${r.version} (andere Version)`,
+              `เกมนี้ใช้ VERA20k v${r.version} (ต่างจากเวอร์ชันของคุณ)`,
+              `Trận này chạy VERA20k v${r.version} (khác phiên bản của bạn)`
+            )
+          : L(
+              'This game runs a different VERA20k version',
+              '该对局运行不同版本的 VERA20k',
+              'Dieses Spiel läuft auf einer anderen VERA20k-Version',
+              'เกมนี้ใช้ VERA20k คนละเวอร์ชัน',
+              'Trận này chạy phiên bản VERA20k khác'
+            ),
+        'warning'
+      );
+      return;
+    }
     if (r.isBotTakeover) {
       void takeOverBotLobby();
       return;
@@ -280,6 +310,19 @@ export function createRoomActions(deps: RoomActionsDeps) {
       return;
     }
     if (r.status === 'running') {
+      if (r.roomId === null) {
+        showToast(
+          L(
+            'This match is in progress and cannot be queued or watched.',
+            '该对局正在进行中，无法预约排队或观战。',
+            'Dieses Match läuft bereits und kann nicht vorgemerkt oder verfolgt werden.',
+            'แมตช์นี้กำลังแข่งขันอยู่ ไม่สามารถเข้าคิวหรือรับชมได้',
+            'Trận đấu này đang diễn ra và không thể xếp hàng hay xem.'
+          ),
+          'info'
+        );
+        return;
+      }
       const queueKey = r.roomId || r.id;
       const rName = localizeRoomTitle(r.name, r.nameZh, r.nameDe);
       if (state.queuedRunningIds.has(queueKey) || state.queuedRunningIds.has(r.id)) {
@@ -329,7 +372,7 @@ export function createRoomActions(deps: RoomActionsDeps) {
 
   function joinAsSpectator(id: string): void {
     const r = getDisplayLobbies().find((x) => x.id === id);
-    if (!r || r.status !== 'open' || r.isBotTakeover) return;
+    if (!r || r.status !== 'open' || r.isBotTakeover || r.otherVersion) return;
     if (isLiveOnline()) {
       if (!state.online.connected) {
         openOnlineAuthModal('signin');

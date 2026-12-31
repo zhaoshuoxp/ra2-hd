@@ -62,7 +62,6 @@ use crate::sim::scenario_session::ScenarioSession;
 use crate::sim::smudge_grid::SmudgeGrid;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::voxel_anim::VoxelAnimStore;
-use crate::sim::wave::WaveStore;
 use crate::sim::world::AlphaShapes;
 use crate::sim::world::CallFollowUps;
 use crate::sim::world::FrameChannel;
@@ -145,7 +144,6 @@ pub(super) fn mission_missile(
             &mut sim.lifecycle_test_events,
             &mut sim.sound_events,
             &mut sim.projectiles,
-            &mut sim.waves,
             &sim.houses,
             &mut sim.map.resolved_terrain,
             &sim.map.shared_cell_dummy,
@@ -194,7 +192,6 @@ pub(super) fn mission_missile(
                     &mut sim.lifecycle_test_events,
                     &mut sim.sound_events,
                     &mut sim.projectiles,
-                    &mut sim.waves,
                     &mut sim.map,
                     &mut sim.dirty_cells,
                     &mut sim.alpha_shapes,
@@ -493,7 +490,6 @@ fn emp_cannon(
                     &mut sim.lifecycle_test_events,
                     &mut sim.sound_events,
                     &mut sim.projectiles,
-                    &mut sim.waves,
                     &mut sim.map.resolved_terrain,
                     &sim.map.shared_cell_dummy,
                     &mut sim.map.overlay_grid,
@@ -729,15 +725,17 @@ fn emp_arc_pitch(
                 status.on_bridge(),
                 terrain,
             );
-            let tar_com = entities.attack_target_of(entity.stable_id()).and_then(|target| {
-                crate::sim::movement::ground_pose::target_get_coords(
-                    target,
-                    entities,
-                    voxel_anims,
-                    terrain_objects,
-                    cells.as_ref(),
-                )
-            });
+            let tar_com = entities
+                .attack_target_of(entity.stable_id())
+                .and_then(|target| {
+                    crate::sim::movement::ground_pose::target_get_coords(
+                        target,
+                        entities,
+                        voxel_anims,
+                        terrain_objects,
+                        cells.as_ref(),
+                    )
+                });
             crate::sim::projectile::launch::high_arc_root(
                 weapon.lobber,
                 ProjectileCoord::new(location.x, location.y, location.z),
@@ -1057,14 +1055,16 @@ fn emp_shot_report(
     id: u64,
     report: EmpShotReport<'_>,
 ) -> i32 {
-    if let Some(entity) = entities.get_mut(id) {
-        // This direct arm (`0x0044D48C..0x0044D4BB`) is not the FireAt tail
-        // Phobos hooks, so Phobos itself leaves it alone; VERA still applies
-        // `TurretRecoil.Suppress` here so a suppressing EMP weapon stays at
-        // rest, matching the key's documented per-weapon meaning.
-        if !report.weapon.turret_recoil_suppressed(rules.phobos()) {
-            entity.fire_voxel_recoil(report.has_turret);
-        }
+    // This direct arm (`0x0044D48C..0x0044D4BB`) is not the FireAt tail
+    // Phobos hooks, so Phobos itself leaves it alone; VERA still applies
+    // `TurretRecoil.Suppress` here so a suppressing EMP weapon stays at
+    // rest, matching the key's documented per-weapon meaning. The store
+    // arm wakes unconditionally, then gates on `has_turret` and presence.
+    if !report.weapon.turret_recoil_suppressed(rules.phobos()) {
+        entities.fire_voxel_recoil(id, report.has_turret);
+    } else {
+        // The old `get_mut` woke before the Suppress check; keep that.
+        entities.wake_voxel_recoil(id);
     }
     // Native divides by a zero Report count; Ares hook 44D4CA (10014130)
     // skips the sound then.
@@ -1108,7 +1108,6 @@ fn spawn_warning(
     lifecycle_test_events: &mut LifecycleTestEvents,
     sounds: &mut FrameChannel<SimSoundEvent>,
     projectiles: &mut ProjectileStore,
-    waves: &mut WaveStore,
     houses: &Houses,
     resolved_terrain: &mut Option<ResolvedTerrainGrid>,
     shared_cell_dummy: &SharedCellDummy,
@@ -1144,7 +1143,6 @@ fn spawn_warning(
         lifecycle_test_events,
         sounds,
         projectiles,
-        waves,
         resolved_terrain,
         shared_cell_dummy,
         overlay_grid,
@@ -1318,7 +1316,6 @@ fn missile_take_off(
     lifecycle_test_events: &mut LifecycleTestEvents,
     sounds: &mut FrameChannel<SimSoundEvent>,
     projectiles: &mut ProjectileStore,
-    waves: &mut WaveStore,
     map: &mut WorldMap,
     dirty_cells: &mut DirtyCells,
     alpha_shapes: &mut AlphaShapes,
@@ -1349,7 +1346,6 @@ fn missile_take_off(
             &mut *lifecycle_test_events,
             &mut *sounds,
             &mut *projectiles,
-            &mut *waves,
             &mut map.resolved_terrain,
             &map.shared_cell_dummy,
             &mut map.overlay_grid,
@@ -1412,7 +1408,6 @@ fn spawn_anim(
     lifecycle_test_events: &mut LifecycleTestEvents,
     sounds: &mut FrameChannel<SimSoundEvent>,
     projectiles: &mut ProjectileStore,
-    waves: &mut WaveStore,
     resolved_terrain: &mut Option<ResolvedTerrainGrid>,
     shared_cell_dummy: &SharedCellDummy,
     overlay_grid: &mut Option<OverlayGrid>,
@@ -1460,7 +1455,6 @@ fn spawn_anim(
         lifecycle_test_events,
         sounds,
         projectiles,
-        waves,
         resolved_terrain,
         shared_cell_dummy,
         overlay_grid,
@@ -1470,6 +1464,7 @@ fn spawn_anim(
         rules,
         descriptor,
         world,
+        None,
     ) {
         Ok(anim) => Some(anim),
         Err(error) => {

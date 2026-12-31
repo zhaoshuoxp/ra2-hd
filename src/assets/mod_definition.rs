@@ -37,6 +37,7 @@ pub struct ResourceConfig {
     pub archives: ArchiveNames,
     pub requires_ares: bool,
     pub requires_kratos: bool,
+    pub requires_phobos: bool,
     /// The existing launcher catalog of an imported client folder, shared
     /// with the provider and retained if its archive stack is recovered.
     pub client_install: Option<Arc<ClientInstall>>,
@@ -71,6 +72,24 @@ impl ResourceConfig {
         }
     }
 
+    /// A mod that declares `[Extensions] Phobos=yes` plays with Phobos on for
+    /// this launch. An explicit Off refuses it, as it refuses an Ares or
+    /// Kratos mod.
+    pub fn effective_phobos(
+        &self,
+        setting: crate::util::phobos_launch::PhobosSetting,
+    ) -> Result<crate::util::phobos_launch::PhobosSetting, String> {
+        use crate::util::phobos_launch::PhobosSetting;
+        match (self.requires_phobos, setting) {
+            (true, PhobosSetting::Off) => Err(
+                "This mod requires Phobos. Set Phobos to Auto or On in Options, restart, and choose the mod again."
+                    .into(),
+            ),
+            (true, PhobosSetting::Auto) => Ok(PhobosSetting::On),
+            _ => Ok(setting),
+        }
+    }
+
     pub fn effective_ares(&self, setting: AresSetting) -> Result<AresSetting, String> {
         match (self.requires_ares, setting) {
             (true, AresSetting::Off) => Err(
@@ -91,10 +110,14 @@ pub struct ModDefinition {
     pub about: Option<String>,
     pub terms: Option<String>,
     pub needs: Option<String>,
+    /// Optional HUD features for this launch. Player preferences take priority.
+    pub unit_command_panel: bool,
+    pub radar_coverage: bool,
     files: Option<IniRootConfig>,
     archives: ArchiveNames,
     requires_ares: bool,
     requires_kratos: bool,
+    requires_phobos: bool,
     explicit_loading: bool,
 }
 
@@ -114,6 +137,7 @@ impl ModDefinition {
             ));
         }
         let bytes = file_system::read(&path)
+            .and_then(|bytes| crate::util::content_crypt::decode(bytes, Some(FILE_LIMIT)))
             .map_err(|error| format!("Cannot read {}: {error}", path.display()))?;
         Self::parse(&String::from_utf8_lossy(&bytes))
             .map_err(|error| format!("{}: {error}", path.display()))
@@ -149,6 +173,18 @@ impl ModDefinition {
             let value = value.trim();
             match section.as_str() {
                 "mod" => definition.read_metadata(&key, value),
+                "hud" => {
+                    let setting = match key.as_str() {
+                        "unitcommandpanel" => &mut definition.unit_command_panel,
+                        "radarcoverage" => &mut definition.radar_coverage,
+                        _ => continue,
+                    };
+                    *setting = match value.to_ascii_lowercase().as_str() {
+                        "yes" | "true" | "on" | "1" => true,
+                        "no" | "false" | "off" | "0" => false,
+                        _ => return Err(format!("[HUD] {key} must be yes or no")),
+                    };
+                }
                 "files" => {
                     let files = definition.files.get_or_insert_with(stock_files);
                     let slot = match key.as_str() {
@@ -192,6 +228,8 @@ impl ModDefinition {
                         definition.requires_ares = required;
                     } else if key == "kratos" {
                         definition.requires_kratos = required;
+                    } else if key == "phobos" {
+                        definition.requires_phobos = required;
                     } else if required {
                         return Err(format!(
                             "This build does not support required extension '{key}'. Use a compatible build or mod."
@@ -243,6 +281,7 @@ impl ModDefinition {
             archives: self.archives.clone(),
             requires_ares: self.requires_ares,
             requires_kratos: self.requires_kratos,
+            requires_phobos: self.requires_phobos,
             client_install: None,
             mod_folder: None,
         }
@@ -270,11 +309,67 @@ mod tests {
     use super::*;
 
     #[test]
+    fn hud_defaults_are_independent_of_mod_name_and_loading_sections() {
+        let old = ModDefinition::parse("[Mod]\nName=VERA20k Extended\n").unwrap();
+        assert!(!old.unit_command_panel && !old.radar_coverage);
+        let hud = ModDefinition::parse(
+            "[hUd]\nUnitCommandPanel=On ; client only\nRADARCOVERAGE=0\nFutureSetting=auto\n",
+        )
+        .unwrap();
+        assert!(hud.unit_command_panel && !hud.radar_coverage);
+        assert!(!hud.declares_loading());
+        let radar = ModDefinition::parse("[HUD]\nRadarCoverage=true\n").unwrap();
+        assert!(radar.radar_coverage && !radar.unit_command_panel);
+        assert!(ModDefinition::parse("[HUD]\nUnitCommandPanel=maybe\n").is_err());
+    }
+
+    #[test]
+    fn encrypted_manifest_supplies_the_mod_name() {
+        use crate::util::content_crypt::testing::{install_xor, seal};
+        install_xor();
+        let dir = tempfile::tempdir().unwrap();
+        let bytes = seal(b"[Mod]\nName=Winter War\n", 8, 7);
+        std::fs::write(dir.path().join("mod.ini"), bytes).unwrap();
+        let definition = ModDefinition::read(dir.path()).unwrap();
+        assert_eq!(definition.name.as_deref(), Some("Winter War"));
+    }
+
+    #[test]
     fn unsupported_required_extensions_are_refused() {
         assert!(ModDefinition::parse("[Extensions]\nOtherEngine=yes\n").is_err());
         assert!(ModDefinition::parse("[Extensions]\nOtherEngine=no\n").is_ok());
         let kratos = ModDefinition::parse("[Extensions]\nKratos=yes\n").unwrap();
         assert!(kratos.resources(&IniRootConfig::default()).requires_kratos);
+        let phobos = ModDefinition::parse("[Extensions]\nPhobos=yes\n").unwrap();
+        let phobos_resources = phobos.resources(&IniRootConfig::default());
+        assert!(phobos_resources.requires_phobos);
+        assert_eq!(
+            phobos_resources
+                .effective_phobos(crate::util::phobos_launch::PhobosSetting::Auto)
+                .unwrap(),
+            crate::util::phobos_launch::PhobosSetting::On
+        );
+        assert_eq!(
+            phobos_resources
+                .effective_phobos(crate::util::phobos_launch::PhobosSetting::On)
+                .unwrap(),
+            crate::util::phobos_launch::PhobosSetting::On
+        );
+        assert!(
+            phobos_resources
+                .effective_phobos(crate::util::phobos_launch::PhobosSetting::Off)
+                .unwrap_err()
+                .contains("requires Phobos")
+        );
+        let phobos_no = ModDefinition::parse("[Extensions]\nPhobos=no\n").unwrap();
+        let phobos_no_resources = phobos_no.resources(&IniRootConfig::default());
+        assert!(!phobos_no_resources.requires_phobos);
+        assert_eq!(
+            phobos_no_resources
+                .effective_phobos(crate::util::phobos_launch::PhobosSetting::Off)
+                .unwrap(),
+            crate::util::phobos_launch::PhobosSetting::Off
+        );
         let definition = ModDefinition::parse("[Extensions]\nAres=yes\n").unwrap();
         assert!(
             definition

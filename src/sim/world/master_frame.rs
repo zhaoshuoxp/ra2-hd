@@ -21,7 +21,7 @@ use crate::sim::building_power::ares_refresh_temporal_factories;
 use crate::sim::combat::CombatLightRequest;
 use crate::sim::combat::ScreenShakeUpdate;
 use crate::sim::light_sources::LightingSources;
-use crate::sim::world::bridge_orchestrator::refresh_bridge_runtime_after_crate_mark;
+use crate::sim::world::bridge_orchestrator::refresh_bridges_after_crate_regeneration;
 use crate::sim::scenario_session::ScenarioSession;
 use crate::sim::world::FrameChannel;
 use crate::sim::world::SimFireEvent;
@@ -52,8 +52,6 @@ use crate::sim::world::sim_navigation_rebuild::finish_terrain_navigation_changes
 use crate::sim::world::sim_object_admission::debug_assert_factory_invariants;
 #[cfg(debug_assertions)]
 use crate::sim::world::sim_object_admission::debug_assert_lifecycle_consistent;
-#[cfg(debug_assertions)]
-use crate::sim::world::sim_object_admission::debug_assert_logic_membership_consistent;
 use crate::sim::world::sim_state_access::note_revision;
 use crate::sim::world::terrain_deformation::finish_terrain_dent;
 
@@ -237,6 +235,9 @@ struct LogicRequest<'a> {
     ingress: &'a [CommandEnvelope],
     lane: TickLane,
     poll_triggers: bool,
+    /// VERA: the dropship loadout phase holds the world; only the command
+    /// steps and the network tail run.
+    loadout_phase: bool,
 }
 
 impl Simulation {
@@ -385,6 +386,11 @@ impl Simulation {
         // RA2 HD fork: the trainer's frame work, before VERA's (topic 29).
         self.apply_ra2hd_trainer_at_frame(rules, overlay_registry, &mut effects.reborrow());
         self.apply_debug_tools(rules);
+        self.apply_debug_tools_tick(rules);
+        self.begin_dropship_phase();
+        if self.deliver_dropship_loadouts(rules, overlay_registry, effects) {
+            self.mission_spawned_entities = true;
+        }
         let mut inputs = FrameInputs::new(rules, overlay_registry, tick_ms, effects.reborrow());
         // A failed earlier frame never reached collection; drop its value.
         self.frame_sync_checksum = None;
@@ -417,6 +423,7 @@ impl Simulation {
             ingress: commands,
             lane,
             poll_triggers,
+            loadout_phase: self.dropship_phase_active(),
         };
         self.run_logic_suffix(&mut inputs, request, frame, 0, None, frame_clock)
     }
@@ -454,7 +461,8 @@ impl Simulation {
                 finish_trigger_modules = false;
                 // The module phase follows the native Trigger poll, including
                 // a poll that continues on return from Play_Movie.
-                if !self.ext_modules.is_empty() {
+                // Modules start with the battle, not with the loadout phase.
+                if !request.loadout_phase && !self.ext_modules.is_empty() {
                     self.run_ext_module_phase(
                         inputs.rules,
                         inputs.overlay_registry,
@@ -504,6 +512,11 @@ impl Simulation {
             ref mut effects,
             ..
         } = *inputs;
+        if request.loadout_phase
+            && !matches!(step, FrameStep::SessionCommands | FrameStep::AdmitCommands)
+        {
+            return Ok(());
+        }
         match step {
             FrameStep::SessionCommands => {
                 if request.lane == TickLane::Ordinary {
@@ -641,7 +654,6 @@ impl Simulation {
                 &mut self.sound_events,
                 &mut self.lighting_sources,
                 &mut self.projectiles,
-                &mut self.waves,
                 &self.houses,
                 &mut self.map,
                 &mut self.dirty_cells,
@@ -664,7 +676,6 @@ impl Simulation {
                         lifecycle_test_events: &mut self.lifecycle_test_events,
                         sound_events: &mut self.sound_events,
                         projectiles: &mut self.projectiles,
-                        waves: &mut self.waves,
                         map: &mut self.map,
                         dirty_cells: &mut self.dirty_cells,
                         alpha_shapes: &mut self.alpha_shapes,
@@ -674,7 +685,7 @@ impl Simulation {
             }
             FrameStep::IceSolidify => solidify_ice(
                 self.playfield_bounds(),
-                &self.substrate.entities,
+                &self.substrate,
                 &self.interner,
                 &self.session,
                 &mut self.scenario_rng,
@@ -699,6 +710,10 @@ impl Simulation {
                 // object pass; a limboed Ares initial payload is absent from
                 // the live walk, so this sweep is its only AutoDeath visit.
                 self.update_auto_death_objects_in_limbo(rules, effects);
+                if !self.map.ice_charges.is_empty() {
+                    frame.bridge_state_changed |=
+                        self.tick_ice_charges(rules, overlay_registry, effects);
+                }
                 Self::bomb_list_update(
                     &self.interner,
                     &mut self.substrate,
@@ -768,6 +783,7 @@ impl Simulation {
                     self.advance_live_object_pass(rules, overlay_registry, effects)?;
                 frame.ownership_changed |= object_pass.ownership_changed();
                 inputs.tube_turns = object_pass.tube_turns;
+                self.service_fuel(rules, effects);
                 frame.spawned_entities |= std::mem::take(&mut self.mission_spawned_entities);
                 frame.destroyed_structure |= object_pass.destroyed_structure;
                 frame.bridge_state_changed |= object_pass.bridge_state_changed;
@@ -789,7 +805,6 @@ impl Simulation {
                 &mut self.lifecycle_test_events,
                 &mut self.sound_events,
                 &mut self.projectiles,
-                &mut self.waves,
                 &self.houses,
                 &mut self.map.resolved_terrain,
                 &self.map.shared_cell_dummy,
@@ -999,7 +1014,6 @@ impl Simulation {
                         &mut self.sound_events,
                         &mut self.lighting_sources,
                         &mut self.projectiles,
-                        &mut self.waves,
                         &self.houses,
                         &mut self.map,
                         &mut self.dirty_cells,
@@ -1015,23 +1029,17 @@ impl Simulation {
                             error.to_string(),
                         )
                     })?;
-                    if regen.visible != 0 {
-                        // Native Mark mutates live CellClass land/zone/bridge
-                        // state synchronously. Rust's BridgeRuntimeState
-                        // records are a derived cache, so refresh them once
-                        // per pass that installed an overlay and let the
-                        // existing frame-boundary navigation seam republish;
-                        // this adds no RNG or ordering boundary.
-                        //
-                        // Deliberately not refreshed on a removal-only pass:
-                        // only a Mark can stamp bridge topology, and the
-                        // random placer refuses any cell that already carries
-                        // an overlay, so a crate can never sit on — or
-                        // un-stamp — a bridge piece under stock rules.
-                        frame.bridge_state_changed |= refresh_bridge_runtime_after_crate_mark(
+                    // Ordinary crates only need the incremental cell updates at
+                    // frame end. Rescan for tunnel changes and bridge stamps.
+                    if regen.visible != 0
+                        && let Some(grid) = self.map.overlay_grid.as_ref()
+                        && let Some(terrain) = self.map.resolved_terrain.as_ref()
+                    {
+                        frame.bridge_state_changed |= refresh_bridges_after_crate_regeneration(
                             self.playfield_bounds(),
                             self.playfield_size_height(),
-                            self.map.resolved_terrain.as_ref(),
+                            terrain,
+                            grid,
                             &mut self.map.bridge_state,
                         );
                     }
@@ -1051,18 +1059,21 @@ impl Simulation {
                 // visit, so every factory observes the wallet after that
                 // object's repair. The tank-bunker install runs in the
                 // bunker's Repair mission.
-                if rules.ares() {
+                if rules.ares() || !self.substrate.ares_temporal_factory_refresh().is_empty() {
                     ares_refresh_temporal_factories(&mut self.substrate, &self.interner, rules);
                     // The queue refreshes it left (BuildingExt::
                     // UpdateFactoryQueues `10013250`), before the sweep.
                     self.apply_call_follow_ups(rules, effects);
                 }
-                production::step_factories(
+                production::step_factories_for_frame(
                     &mut self.production,
                     &self.session,
                     &self.debug_tools,
                     &self.ext_modules,
                     &mut self.houses,
+                    rules
+                        .fixes_original_bugs()
+                        .then_some(&self.substrate.entities),
                 );
                 if rules.general.per_factory_queues {
                     production::publish_completed_per_factory_buildings(self, rules);
@@ -1103,6 +1114,10 @@ impl Simulation {
             ref mut effects,
             ..
         } = *inputs;
+        // The loadout phase runs no House update: straight to Queue_AI.
+        if cursor.is_none() && self.dropship_phase_active() {
+            return self.run_late_queue(inputs, frame);
+        }
         if cursor.is_none() {
             enter_frame_step(
                 &mut self.revision,
@@ -1123,7 +1138,8 @@ impl Simulation {
         let generated = match self.house_rung(
             rules,
             overlay_registry,
-            self.session.tick() > 0,
+            // The battle's first frame follows a closed loadout phase.
+            self.session.tick() > u64::from(self.session.dropship_loadouts().phase_length()),
             effects,
             cursor,
         ) {
@@ -1319,8 +1335,13 @@ impl Simulation {
             }
         };
         // Wasm modules' house orders follow the player commands in the same
-        // step (RFC 0001 section 6g). Without modules this does nothing.
-        if failure.is_none() && pass != Some(NetworkQueuePass::SkipDispatch) {
+        // step (RFC 0001 section 6g). Without modules this does nothing. While
+        // the players choose their dropship loadouts, neither these nor VERA
+        // AI's commanders play yet.
+        if failure.is_none()
+            && pass != Some(NetworkQueuePass::SkipDispatch)
+            && !self.dropship_phase_active()
+        {
             frame.spawned_entities |= self.run_ext_module_orders(rules, effects);
             if has_world_follow_ups(&self.substrate.anims, &self.substrate.discovery_follow_ups) {
                 self.apply_world_follow_ups(rules, effects);
@@ -1451,6 +1472,8 @@ impl Simulation {
             );
         }
 
+        // VERA: one completed frame of the dropship loadout phase.
+        self.step_dropship_phase(inputs.rules);
         // The separate Rust session tick has no direct native field; preserve
         // its existing post-debug-validation relation.
         self.session.complete_tick(execute_tick);
@@ -1606,6 +1629,8 @@ impl Simulation {
                         ingress: &[],
                         lane: TickLane::Ordinary,
                         poll_triggers: true,
+                        // A loadout phase polls no triggers, so plays no movie.
+                        loadout_phase: false,
                     };
                     self.run_logic_suffix(
                         &mut inputs,
@@ -1896,7 +1921,7 @@ impl Simulation {
         let tail = self.commit_frame_tail(inputs, frame.execute_tick);
         let mut frame = self.complete_or_suspend_frame(frame, tail, inputs, None);
         // This is the terminal match frame even when its native commit ran.
-        frame.tick.state_hash = Some(self.state_hash());
+        frame.tick.state_hash = Some(self.recording_hash());
         self.unit_voice_visit_interest.clear();
         collect_frame_output(
             &mut self.lifecycle_outputs,
@@ -1979,6 +2004,7 @@ fn collect_frame_output(
     let MasterFrameOutput {
         tick,
         admitted_commands,
+        actions,
         network_failure,
         network_waiting,
         outcome_waiting,
@@ -2041,6 +2067,7 @@ fn collect_frame_output(
         trigger_movie_waiting,
         network_failure,
         admitted_commands,
+        actions,
         tick,
         trigger_effects,
         lifecycle_outputs,
@@ -2141,6 +2168,7 @@ impl Simulation {
             return MasterFrameOutput {
                 tick,
                 admitted_commands: Vec::new(),
+                actions: Default::default(),
                 network_failure,
                 network_waiting,
                 outcome_waiting,
@@ -2208,25 +2236,16 @@ impl Simulation {
         );
         profile_phase!(OVERLAYS);
         #[cfg(debug_assertions)]
-        debug_assert_logic_membership_consistent(
-            &self.substrate.logic,
-            &self.substrate.entities,
-            &self.substrate.anims,
-            &self.substrate.voxel_anims,
-            &self.substrate.spotlights,
-            &self.substrate.particle_systems,
-            &self.terrain_objects,
-            &self.projectiles,
-            &self.waves,
-            self.map.smudge_grid.as_ref(),
-        );
+        self.substrate
+            .object_stores(
+                &self.terrain_objects,
+                &self.projectiles,
+                &self.waves,
+                self.map.smudge_grid.as_ref(),
+            )
+            .debug_assert_membership();
         #[cfg(debug_assertions)]
-        debug_assert_lifecycle_consistent(
-            &self.substrate.occupancy,
-            &self.substrate.entities,
-            &self.substrate.pending_delete,
-            self.map.resolved_terrain.as_ref(),
-        );
+        debug_assert_lifecycle_consistent(&self.substrate, self.map.resolved_terrain.as_ref());
         #[cfg(debug_assertions)]
         debug_assert_factory_invariants(&self.production, self.session.tick());
         profile_phase!(DEBUG_ASSERTS);
@@ -2239,14 +2258,11 @@ impl Simulation {
         if frame_committed {
             let game_options = *self.session.game_options();
             let binary_frame = self.session.binary_frame();
-            let (entities, interner) =
-                entities_mut_and_interner(&mut self.substrate.entities, &self.interner);
             animation::tick_non_dying_animations(
-                entities,
-                rules.animation_sequences(),
+                &mut self.substrate.entities,
                 rules,
                 &game_options,
-                interner,
+                &self.interner,
                 binary_frame,
             );
         }
@@ -2254,25 +2270,16 @@ impl Simulation {
         building_anim::finalize(&mut self.bale_events, &mut self.bunker_wall_events);
         profile_phase!(ANIMS);
         #[cfg(debug_assertions)]
-        debug_assert_logic_membership_consistent(
-            &self.substrate.logic,
-            &self.substrate.entities,
-            &self.substrate.anims,
-            &self.substrate.voxel_anims,
-            &self.substrate.spotlights,
-            &self.substrate.particle_systems,
-            &self.terrain_objects,
-            &self.projectiles,
-            &self.waves,
-            self.map.smudge_grid.as_ref(),
-        );
+        self.substrate
+            .object_stores(
+                &self.terrain_objects,
+                &self.projectiles,
+                &self.waves,
+                self.map.smudge_grid.as_ref(),
+            )
+            .debug_assert_membership();
         #[cfg(debug_assertions)]
-        debug_assert_lifecycle_consistent(
-            &self.substrate.occupancy,
-            &self.substrate.entities,
-            &self.substrate.pending_delete,
-            self.map.resolved_terrain.as_ref(),
-        );
+        debug_assert_lifecycle_consistent(&self.substrate, self.map.resolved_terrain.as_ref());
         profile_phase!(DEBUG_ASSERTS);
         // Native GameExit mode-0 victory/defeat branches skip both
         // ScoreDialog__FillEntries `0x5C9700` and `ScoreDialog__Run `0x5C9720`.
@@ -2293,7 +2300,8 @@ impl Simulation {
             || self
                 .state_hash_interval
                 .is_some_and(|frames| self.session.tick().is_multiple_of(frames.get())))
-        .then(|| self.state_hash());
+        .then(|| self.recording_hash());
+        let actions = self.take_frame_actions();
         profile_phase!(HASH);
         if let Some(clock) = frame_clock {
             let particles = clock.particles();
@@ -2309,6 +2317,7 @@ impl Simulation {
             outcome_waiting: false,
             trigger_movie_waiting: false,
             admitted_commands: commands,
+            actions,
             tick: TickResult {
                 tick: self.session.tick(),
                 frame_committed,

@@ -23,7 +23,7 @@ pub mod base64;
 pub mod bit_span;
 pub mod case_insensitive_path;
 pub mod config;
-pub mod dense_id_map;
+pub mod content_crypt;
 pub mod device_identity;
 pub mod direction;
 pub mod direction_tables;
@@ -37,6 +37,7 @@ pub mod gzip;
 pub mod import_status;
 pub mod ini_roots;
 pub mod ini_writer;
+pub mod input_device;
 pub mod kratos_launch;
 #[cfg(target_os = "android")]
 pub mod lan_network;
@@ -47,8 +48,12 @@ pub mod lepton;
 pub mod logging;
 pub mod lookup_hash;
 pub mod lzo;
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+pub mod match_rejoin;
 pub mod mod_actions;
+pub mod mod_library;
 pub mod mod_package;
+pub mod multi_mod_manifest;
 pub mod native_ballistics;
 pub mod native_color;
 pub mod native_coord;
@@ -62,6 +67,7 @@ pub mod npatch_launch;
 pub mod phobos_launch;
 pub mod pixel_conversion;
 pub mod platform_dir;
+pub mod play_profiles;
 pub mod prefetch;
 pub mod ra2_launch;
 // RA2 HD fork, phase 2: the playable RA2HD.app (util/ra2hd_app.rs).
@@ -88,6 +94,8 @@ pub mod native_file_time;
 pub mod native_file_name;
 
 pub mod native_affine;
+pub mod voxel_pose;
+pub mod voxel_slope;
 
 // Platform services retain the standard-library types on native targets.
 pub mod file_system;

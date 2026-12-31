@@ -1,7 +1,7 @@
 //! A building's damage fires: the eight AnimClass ownership slots and the
 //! producer that lights and clears them as the building's health changes.
 
-use super::{AnimDrawRuntime, AnimId, AnimWorldCoord, DAMAGE_FIRE_SLOT_COUNT, TRAILER_DRAW_FLAGS};
+use super::{AnimDrawRuntime, AnimWorldCoord, DAMAGE_FIRE_SLOT_COUNT, TRAILER_DRAW_FLAGS};
 use crate::map::resolved_terrain::ResolvedTerrainGrid;
 use crate::map::resolved_terrain::SharedCellDummy;
 use crate::rules::ruleset::RuleSet;
@@ -31,44 +31,6 @@ use crate::sim::world::SimSoundEvent;
 use crate::sim::world::Simulation;
 use crate::sim::world::gated::LifecycleTestEvents;
 
-/// A building's damage fires: the transition cache (`BuildingClass+0x5E8`),
-/// distinct from the generic damaged-art state, and the eight fixed AnimClass
-/// ownership slots (`+0x5C8..+0x5E4`). `BuildingClass::Update` calls the
-/// producer (or the `0x0043FCA4` recovery) before storing the cache
-/// (`0x0043FC92`, `0x0043FCBE`); an anim's expiry clears its slot.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct DamageFires {
-    pub(super) active: bool,
-    pub(super) anim_ids: [Option<AnimId>; 8],
-}
-
-impl DamageFires {
-    /// The cached transition state.
-    pub(crate) const fn is_active(&self) -> bool {
-        self.active
-    }
-
-    /// The eight slots.
-    pub(crate) const fn anim_ids(&self) -> &[Option<AnimId>; 8] {
-        &self.anim_ids
-    }
-
-    /// Install a fixture's slot.
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn set_slot_for_test(&mut self, slot: usize, id: Option<AnimId>) {
-        self.anim_ids[slot] = id;
-    }
-}
-
-/// An object that never lit a fire keeps no slots (`GameEntity::damage_fires`).
-impl crate::util::sparse::SparseDefault for DamageFires {
-    fn sparse_default() -> &'static Self {
-        static DEFAULT: std::sync::LazyLock<DamageFires> =
-            std::sync::LazyLock::new(DamageFires::default);
-        &DEFAULT
-    }
-}
-
 pub(crate) fn update_building_damage_fire(
     object_placement_scope_depth: u32,
     substrate: &mut ObjectSubstrate,
@@ -95,21 +57,24 @@ pub(crate) fn update_building_damage_fire(
     alpha_shapes: &mut AlphaShapes,
     building_id: u64,
     rules: &RuleSet,
+    houses: Option<&crate::sim::houses::Houses>,
 ) {
-    let Some((current, type_ref, position, prior_state, category)) =
-        substrate.entities.get_with_core(building_id).map(|(entity, core)| {
+    let prior_state = substrate.entities.damage_fires(building_id).is_active();
+    let Some((current, type_ref, position, category)) = substrate
+        .entities
+        .get_with_core(building_id)
+        .map(|(entity, core)| {
             (
                 core.health().current(),
                 entity.type_ref(),
                 entity.position,
-                entity.damage_fires.active,
                 entity.category(),
             )
         })
     else {
         return;
     };
-    if category != crate::map::entities::EntityCategory::Structure {
+    if !category.is_structure() {
         return;
     }
     let Some(object_type) = interner.object_type(type_ref, rules) else {
@@ -182,10 +147,7 @@ pub(crate) fn update_building_damage_fire(
             crate::sim::movement::ground_pose::building_render_order_parts(location, false, false);
 
         for slot in 0..DAMAGE_FIRE_SLOT_COUNT {
-            let occupied = substrate
-                .entities
-                .get(building_id)
-                .and_then(|entity| entity.damage_fires.anim_ids[slot]);
+            let occupied = substrate.entities.damage_fire_slot_id(building_id, slot);
             if occupied.is_some() {
                 break;
             }
@@ -235,7 +197,6 @@ pub(crate) fn update_building_damage_fire(
                 lifecycle_test_events,
                 sounds,
                 projectiles,
-                waves,
                 resolved_terrain,
                 shared_cell_dummy,
                 overlay_grid,
@@ -245,6 +206,7 @@ pub(crate) fn update_building_damage_fire(
                 rules,
                 descriptor,
                 world,
+                houses,
             ) {
                 Ok(id) => id,
                 // A map or mod can list a `DamageFireTypes=` entry with
@@ -263,10 +225,10 @@ pub(crate) fn update_building_damage_fire(
                 .anims
                 .get_mut(anim_id)
                 .expect("new damage fire")
-                .damage_fire_slot = Some((building_id, slot as u8));
-            if let Some(entity) = substrate.entities.get_mut(building_id) {
-                entity.damage_fires.anim_ids[slot] = Some(anim_id);
-            }
+                .enter_damage_fire_slot(building_id, slot as u8);
+            substrate
+                .entities
+                .fill_damage_fire_slot(building_id, slot, anim_id);
 
             let scaled = offset
                 .pixel_y
@@ -292,8 +254,10 @@ pub(crate) fn update_building_damage_fire(
     // Original43FC92 calls the producer (or43FCA4 recovery) before
     // 43FCBE stores5E8, including a producer's early slot/type exit.
     // Native replay: building_death_anims_joined.json, full target AI.
-    if let Some(entity) = substrate.entities.get_mut(building_id) {
-        entity.damage_fires.active = active;
+    if active || substrate.entities.damage_fires_is_stored(building_id) {
+        substrate
+            .entities
+            .store_damage_fire_transition(building_id, active);
     }
 }
 
@@ -335,7 +299,7 @@ impl Simulation {
 /// eight slots and null it; none of them writes5E8 here.
 /// The destructor follows owner expiry, so its Anims no longer need Rules
 /// for SetOwner's intermediate display resubmission.
-pub(crate) fn clear_building_damage_fire_slots(
+fn clear_building_damage_fire_slots(
     object_placement_scope_depth: u32,
     substrate: &mut ObjectSubstrate,
     interner: &mut StringInterner,
@@ -366,11 +330,7 @@ pub(crate) fn clear_building_damage_fire_slots(
         return;
     }
     for slot in 0..DAMAGE_FIRE_SLOT_COUNT {
-        let anim_id = substrate
-            .entities
-            .get(building_id)
-            .and_then(|entity| entity.damage_fires.anim_ids[slot]);
-        let Some(anim_id) = anim_id else {
+        let Some(anim_id) = substrate.entities.damage_fire_slot_id(building_id, slot) else {
             continue;
         };
         destroy_anim_with_context(
@@ -400,8 +360,8 @@ pub(crate) fn clear_building_damage_fire_slots(
             anim_id,
             rules,
         );
-        if let Some(entity) = substrate.entities.get_mut(building_id) {
-            entity.damage_fires.anim_ids[slot] = None;
-        }
+        substrate
+            .entities
+            .clear_damage_fire_slot_if_stored(building_id, slot);
     }
 }

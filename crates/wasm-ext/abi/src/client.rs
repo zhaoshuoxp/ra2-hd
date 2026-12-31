@@ -82,6 +82,11 @@ pub const CLIENT_IMPORTS: &[(&str, &str)] = &[
         "(key: ptr, key_len: i32, data: ptr, data_len: i32) -> status",
     ),
     ("client_status", "(ptr, len: i32) -> status"),
+    ("client_budget_left", "() -> i32"),
+    (
+        "client_rules_get",
+        "(sec: ptr, sec_len: i32, key: ptr, key_len: i32, out: ptr, cap: i32, len_out: ptr) -> status",
+    ),
 ];
 
 /// Client event kinds (appendix 4.6), the `kind` of a [`ClientEventRecord`].
@@ -100,6 +105,16 @@ pub mod client_event {
     /// An image or a button playing its picture file's animation once
     /// showed its last frame for its time (0.4.0): `reference` the node.
     pub const ART_ENDED: i32 = 9;
+    /// A left press on the draggable node `reference` became a drag.
+    /// `id` and `value` give the initial X and Y in screen pixels.
+    pub const DRAG_STARTED: i32 = 10;
+    /// The dragged node's pointer moved: `id` and `value` its X and Y now.
+    /// The moves of one frame come as one.
+    pub const DRAG_MOVED: i32 = 11;
+    /// The drag is over: `value` 1 when the button came up, 0 when the
+    /// pointer was taken away (a page over the match, another window, the
+    /// node hidden or gone).
+    pub const DRAG_ENDED: i32 = 12;
 }
 
 /// Client node kinds (appendix 7.10 `NodeKind`).
@@ -149,6 +164,13 @@ pub const CLIENT_CURSOR: i64 = 3;
 pub enum Source {
     Mod = 0,
     Map = 1,
+    /// Player-installed co-pilot (`Copilots/<name>.wasm`, RFC 0001 6i / 10).
+    Player = 2,
+}
+
+impl Source {
+    pub const COUNT: usize = 3;
+    pub const ALL: [Self; Self::COUNT] = [Self::Mod, Self::Map, Self::Player];
 }
 
 /// One client event before it is laid out for `client_on_events`. The
@@ -159,9 +181,11 @@ pub struct ClientEvent {
     pub kind: i32,
     /// `Notify`: the sending module's source; otherwise `Source::Mod` (0).
     pub source: Source,
-    /// Click, Hover, Dismiss: node; MapClick: cell reference; else 0.
+    /// Click, Hover, Dismiss, ArtEnded, the drags: node; MapClick: cell
+    /// reference; else 0.
     pub reference: i64,
-    /// Hotkey: hotkey ID; Notify: notify ID; else −1.
+    /// Hotkey: hotkey ID; Notify: notify ID; PlacementEnded: type ID;
+    /// DragStarted, DragMoved: X; else −1.
     pub id: i32,
     /// See appendix 4.6.
     pub value: i32,
@@ -280,4 +304,9 @@ pub trait ClientHost {
     /// removed when it has no elements. `Refused` over the limits or for a
     /// key the source may not use; `Invalid` for text that does not parse.
     fn status_template(&mut self, text: &str) -> Result<Status, Invalid>;
+    /// Raw INI string value of `[section] key=` from the match's merged rules
+    /// (`client_rules_get`), restricted to non-scenario rules sections.
+    /// `None` with `Ok` answers `NotFound`; hidden scenario/script sections
+    /// answer `Refused`.
+    fn rules_get(&mut self, section: &str, key: &str) -> Result<(Option<String>, Status), Invalid>;
 }

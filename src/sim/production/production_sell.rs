@@ -65,7 +65,6 @@ use crate::map::entities::EntityCategory;
 use crate::map::resolved_terrain::ResolvedTerrainGrid;
 use crate::rules::rule_policy::RulePolicy;
 use crate::rules::ruleset::RuleSet;
-use crate::sim::anim_class::clear_building_damage_fire_slots;
 use crate::sim::ares_tiberium_storage::ares_sale_storage_payout;
 use crate::sim::ares_transports::ares_kick_out_hospital_armory;
 use crate::sim::bomb::bomb_detonates_on_sell;
@@ -124,7 +123,9 @@ mod unit_sale_tests;
 /// A sale credits it with `full` clear (`TechnoClass vt+0x2BC` =
 /// `0x0070ADA0`, `0x0044A215`); a refinery's unplaceable free unit with `full`
 /// set (`0x00446E82`, `0x00446ED0`). `factors` are the House's
-/// ([`Simulation::house_cost_factors`]).
+/// ([`Simulation::house_cost_factors`]), already resolved for `object`'s
+/// restricted-plant factor. A bot seat's house (RFC 0001 6j) takes the human
+/// arm.
 pub(crate) fn type_refund(
     rules: &RuleSet,
     object: &crate::rules::object_type::ObjectType,
@@ -143,10 +144,14 @@ pub(crate) fn type_refund(
     let slot = object.factor_slot();
     let m1 = factors.country[slot];
     // Ares HouseClass_GetCostMult10041780 replaces 0x0050BEB0 here too.
+    // Phobos' 0x711FDF hook multiplies this FactoryPlant factor by the
+    // restricted-plant factor before the native refund formula reads it.
     let m2 = if rules.ares_form() {
-        factors.ares_factory_plant(slot, object.ares_production().factory_plant_multiplier())
+        factors.apply_restricted(
+            factors.ares_factory_plant(slot, object.ares_production().factory_plant_multiplier()),
+        )
     } else {
-        factors.factory_plant[slot]
+        factors.apply_restricted(factors.factory_plant[slot])
     };
     if object.soylent != 0 {
         return X87::ftol_i32_low_masked(X87::mul(
@@ -158,7 +163,7 @@ pub(crate) fn type_refund(
         X87::mul(X87::load_i32(rules.type_cost(object)), X87::load_f32(m2)),
         X87::load_f32(m1),
     ));
-    if house.uses_player_rules(policy) {
+    if house.uses_player_rules(policy) || house.bot_uses_player_economy(policy) {
         X87::ftol_i32_low_masked(X87::mul(X87::load_i32(value), X87::load_f32(pct)))
     } else {
         value
@@ -179,11 +184,17 @@ pub fn techno_refund(
     let entity = entities.get(id)?;
     let object = interner.object_type(entity.type_ref(), rules)?;
     let owner = entity.owner();
+    let house = houses.get(&owner)?;
+    // A free copy has no paid principal. This also covers the native
+    // grinder/repair sale receiver, even after an ownership change.
+    if rules.match_cheat().is_some_and(|p|p.any_mobile_clones()) && entity.is_match_free_clone() {
+        return Some(0);
+    }
     Some(type_refund(
         rules,
         object,
-        houses.get(&owner)?,
-        &Simulation::house_cost_factors(houses, owner)?,
+        house,
+        &house.cost_factors_for(object),
         session.rule_policy(),
         false,
     ))
@@ -356,7 +367,7 @@ pub fn player_unit_sale_type_admits(
             .and_then(|entity| interner.object_type(entity.type_ref(), rules)),
         entities
             .get(building_id)
-            .filter(|building| building.category() == EntityCategory::Structure)
+            .filter(|building| building.category().is_structure())
             .and_then(|building| interner.object_type(building.type_ref(), rules)),
     ) else {
         return false;
@@ -406,7 +417,7 @@ pub(crate) fn sell_after_owner_change(
         .substrate
         .entities
         .get(id)
-        .filter(|entity| entity.category() == EntityCategory::Structure)
+        .filter(|entity| entity.category().is_structure())
     else {
         return;
     };
@@ -416,7 +427,7 @@ pub(crate) fn sell_after_owner_change(
         || sim
             .houses
             .get(&owner)
-            .is_none_or(|house| house.uses_player_rules(sim.session.rule_policy()))
+            .is_none_or(|house| house.uses_player_economy_or_combat_rules(sim.session.rule_policy()))
         || sim
             .houses
             .get(&initial_owner)
@@ -443,7 +454,7 @@ pub(crate) fn sell_after_owner_change(
         let (Some(upgrade), Some(house), Some(factors)) = (
             upgrade,
             sim.houses.get(&owner),
-            Simulation::house_cost_factors(&sim.houses, owner),
+            upgrade.map(|upgrade| sim.houses[&owner].cost_factors_for(upgrade)),
         ) else {
             // Native dereferences a malformed top slot. Keep it intact,
             // without refunding it or starting the host's sale.
@@ -468,9 +479,7 @@ pub(crate) fn sell_after_owner_change(
             &mut sim.fog,
             &mut sim.sound_events,
             &mut sim.projectiles,
-            &mut sim.waves,
             &mut sim.expiry_listeners,
-            &sim.map,
             &mut sim.alpha_shapes,
             id,
             rules,
@@ -504,7 +513,7 @@ impl SellBackGates {
         id: u64,
     ) -> Option<Self> {
         let (entity, hot) = entities.get_with_hot(id)?;
-        if entity.category() != EntityCategory::Structure {
+        if !entity.category().is_structure() {
             return None;
         }
         let type_id = interner.resolve(entity.type_ref());
@@ -737,7 +746,7 @@ pub fn player_sell_type_admits(
     id: u64,
 ) -> bool {
     entities.get(id).is_some_and(|entity| {
-        entity.category() == EntityCategory::Structure
+        entity.category().is_structure()
             && interner
                 .object_type(entity.type_ref(), rules)
                 .is_some_and(|object| !object.unsellable || undeploys(rules, object))
@@ -781,7 +790,7 @@ pub fn can_sell_building(sim: &Simulation, rules: &RuleSet, id: u64) -> bool {
     } else {
         object.firestorm_wall
     };
-    entity.category() == EntityCategory::Structure
+    entity.category().is_structure()
         && entity.drain.draining_me().is_none()
         && !object.unsellable
         && (buildup_sale || wall_sale)
@@ -866,6 +875,7 @@ fn qualifying_undeploy(
             entity,
             owner_is_human(session, houses, entity.owner())
                 || entity.sale_admitted_delegated_redeploy(mission),
+            rules,
         )
 }
 
@@ -977,6 +987,7 @@ pub fn sell_stage_zero(
             &sim.map.resolved_terrain,
             &sim.map.shared_cell_dummy,
             sim.map.overlay_grid.as_ref(),
+            sim.map.zone_grid.as_ref(),
             &sim.ares_tunnels,
             sim.session.binary_frame(),
             id,
@@ -1040,9 +1051,7 @@ pub fn sell_stage_zero(
             &mut sim.fog,
             &mut sim.sound_events,
             &mut sim.projectiles,
-            &mut sim.waves,
             &mut sim.expiry_listeners,
-            &sim.map,
             &mut sim.alpha_shapes,
             id,
             rules,
@@ -1074,33 +1083,7 @@ pub fn sell_stage_zero(
         rules,
         frame_effects,
     );
-    clear_building_damage_fire_slots(
-        sim.object_placement_scope_depth(),
-        &mut sim.substrate,
-        &mut sim.interner,
-        &sim.building_upgrade_art_names,
-        &mut sim.terrain_objects,
-        &sim.ore_growth_config,
-        &mut sim.ore_growth_state,
-        &sim.session,
-        &mut sim.scenario_rng,
-        &mut sim.native_unique_ids,
-        &mut sim.fog,
-        &mut sim.lifecycle_test_events,
-        &mut sim.sound_events,
-        &mut sim.projectiles,
-        &mut sim.waves,
-        &mut sim.expiry_listeners,
-        &mut sim.map.resolved_terrain,
-        &sim.map.shared_cell_dummy,
-        &mut sim.map.overlay_grid,
-        &mut sim.map.smudge_grid,
-        &mut sim.dirty_cells,
-        &sim.power_states,
-        &mut sim.alpha_shapes,
-        id,
-        rules,
-    );
+    sim.clear_building_damage_fire_slots(id, rules);
 }
 
 /// Sell's stage-1 visit (`0x0044A2EE..0x0044A8DE`): OVER_OUT to every
@@ -1184,22 +1167,23 @@ fn sale_survivors(
     id: u64,
     frame_effects: &mut FrameEffects<'_>,
 ) -> bool {
-    let Some((skip, cells)) =
-        sim.substrate
-            .entities
-            .get_with_hot(id)
-            .and_then(|(entity, hot)| {
-                let object = sim.object_type(entity.type_ref(), rules)?;
-                Some((
-                    sale_archive(entity, hot.mission()) && undeploys(rules, object),
-            crate::sim::crew_survival::foundation_cells(
-                entity.position.rx(),
-                entity.position.ry(),
-                &object.foundation,
-            )
-            .collect::<Vec<_>>(),
-        ))
-    }) else {
+    let Some((skip, cells)) = sim
+        .substrate
+        .entities
+        .get_with_hot(id)
+        .and_then(|(entity, hot)| {
+            let object = sim.object_type(entity.type_ref(), rules)?;
+            Some((
+                sale_archive(entity, hot.mission()) && undeploys(rules, object),
+                crate::sim::crew_survival::foundation_cells(
+                    entity.position.rx(),
+                    entity.position.ry(),
+                    &object.foundation,
+                )
+                .collect::<Vec<_>>(),
+            ))
+        })
+    else {
         return false;
     };
     if skip {
@@ -1221,8 +1205,7 @@ fn sale_survivors(
     if rules.ares_form() {
         sim.ares_sell_tunnel(id, rules, registry, frame_effects);
     }
-    let passengers =
-        sim.eject_absorbed_passengers(rules, registry, id, None, &cells, frame_effects);
+    let passengers = sim.eject_absorbed_passengers(rules, registry, id, None, frame_effects);
     let garrison = crate::sim::passenger::garrison_eject::sell_building_occupants(
         sim,
         rules,
@@ -1331,12 +1314,11 @@ pub(crate) fn sell_complete(
     // may change the owner, detach the Tag or remove the receiver. The
     // retained sentinel also applies to their nested accounting callbacks.
     building.suppress_building_sale_loss();
-    // A sale is no death: no Wasm module `FatalDamage` (`record_the_kill`).
-    sim.record_the_kill_by_warhead(
+    // A sale is no death: no Wasm module `FatalDamage`.
+    sim.record_the_kill(
         id,
         KillSource::Techno(None),
-        KillCallback::Terminal,
-        -1,
+        KillCallback::Settled { warhead: -1 },
         context.reborrow(),
     );
     // Ares BuildingClass_Mi_Selling_DetonatePostBuildup (hook 0x44A1FF),

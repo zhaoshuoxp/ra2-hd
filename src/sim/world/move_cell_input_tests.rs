@@ -8,6 +8,7 @@ use crate::rules::ini_parser::IniFile;
 use crate::rules::ruleset::RuleSet;
 use crate::sim::bridge_state::{BridgeEndpointRecord, BridgeRecordKind};
 use crate::sim::intern::InternedId;
+use crate::sim::vision_fixtures::FogStateFixtures;
 use crate::sim::world::planning::encode_planning_order_record;
 use crate::sim::world::planning::planning_draw_graph;
 use crate::sim::world::sim_construction::intern_rule_type_ids;
@@ -235,7 +236,9 @@ fn infantry_and_unit_click_through_a_tunnel_but_jumpjet_infantry_cannot() {
                 sim.object_placement_scope_depth(),
                 &sim.substrate.occupancy,
                 &sim.substrate.raw_cell_occupation,
-                &sim.substrate.entities, &sim.substrate.slave_managers,
+                &sim.substrate.entities,
+                &sim.substrate.spawn_managers,
+                &sim.substrate.slave_managers,
                 &sim.interner,
                 &sim.terrain_objects,
                 &sim.session,
@@ -264,7 +267,9 @@ fn infantry_and_unit_click_through_a_tunnel_but_jumpjet_infantry_cannot() {
                 sim.object_placement_scope_depth(),
                 &sim.substrate.occupancy,
                 &sim.substrate.raw_cell_occupation,
-                &sim.substrate.entities, &sim.substrate.slave_managers,
+                &sim.substrate.entities,
+                &sim.substrate.spawn_managers,
+                &sim.substrate.slave_managers,
                 &sim.interner,
                 &sim.terrain_objects,
                 &sim.session,
@@ -293,6 +298,7 @@ fn infantry_and_unit_click_through_a_tunnel_but_jumpjet_infantry_cannot() {
                 &sim.substrate.occupancy,
                 &sim.substrate.raw_cell_occupation,
                 &sim.substrate.entities,
+                &sim.substrate.spawn_managers,
                 &sim.substrate.slave_managers,
                 &sim.interner,
                 &sim.terrain_objects,
@@ -320,7 +326,9 @@ fn infantry_and_unit_click_through_a_tunnel_but_jumpjet_infantry_cannot() {
             sim.object_placement_scope_depth(),
             &sim.substrate.occupancy,
             &sim.substrate.raw_cell_occupation,
-            &sim.substrate.entities, &sim.substrate.slave_managers,
+            &sim.substrate.entities,
+            &sim.substrate.spawn_managers,
+            &sim.substrate.slave_managers,
             &sim.interner,
             &sim.terrain_objects,
             &sim.session,
@@ -365,7 +373,9 @@ fn only_the_click_asks_can_enter_cell() {
             sim.object_placement_scope_depth(),
             &sim.substrate.occupancy,
             &sim.substrate.raw_cell_occupation,
-            &sim.substrate.entities, &sim.substrate.slave_managers,
+            &sim.substrate.entities,
+            &sim.substrate.spawn_managers,
+            &sim.substrate.slave_managers,
             &sim.interner,
             &sim.terrain_objects,
             &sim.session,
@@ -394,7 +404,9 @@ fn only_the_click_asks_can_enter_cell() {
         sim.object_placement_scope_depth(),
         &sim.substrate.occupancy,
         &sim.substrate.raw_cell_occupation,
-        &sim.substrate.entities, &sim.substrate.slave_managers,
+        &sim.substrate.entities,
+        &sim.substrate.spawn_managers,
+        &sim.substrate.slave_managers,
         &sim.interner,
         &sim.terrain_objects,
         &sim.session,
@@ -435,7 +447,9 @@ fn an_aircraft_click_keeps_a_river_cell() {
             sim.object_placement_scope_depth(),
             &sim.substrate.occupancy,
             &sim.substrate.raw_cell_occupation,
-            &sim.substrate.entities, &sim.substrate.slave_managers,
+            &sim.substrate.entities,
+            &sim.substrate.spawn_managers,
+            &sim.substrate.slave_managers,
             &sim.interner,
             &sim.terrain_objects,
             &sim.session,
@@ -462,7 +476,9 @@ fn an_aircraft_click_keeps_a_river_cell() {
         sim.object_placement_scope_depth(),
         &sim.substrate.occupancy,
         &sim.substrate.raw_cell_occupation,
-        &sim.substrate.entities, &sim.substrate.slave_managers,
+        &sim.substrate.entities,
+        &sim.substrate.spawn_managers,
+        &sim.substrate.slave_managers,
         &sim.interner,
         &sim.terrain_objects,
         &sim.session,
@@ -574,7 +590,9 @@ fn a_shrouded_aircraft_click_keeps_the_cell_when_its_fly_zone_is_split() {
         sim.object_placement_scope_depth(),
         &sim.substrate.occupancy,
         &sim.substrate.raw_cell_occupation,
-        &sim.substrate.entities, &sim.substrate.slave_managers,
+        &sim.substrate.entities,
+        &sim.substrate.spawn_managers,
+        &sim.substrate.slave_managers,
         &sim.interner,
         &sim.terrain_objects,
         &sim.session,
@@ -618,7 +636,9 @@ fn a_teleporter_keeps_a_cell_it_can_enter() {
             sim.object_placement_scope_depth(),
             &sim.substrate.occupancy,
             &sim.substrate.raw_cell_occupation,
-            &sim.substrate.entities, &sim.substrate.slave_managers,
+            &sim.substrate.entities,
+            &sim.substrate.spawn_managers,
+            &sim.substrate.slave_managers,
             &sim.interner,
             &sim.terrain_objects,
             &sim.session,
@@ -645,7 +665,9 @@ fn a_teleporter_keeps_a_cell_it_can_enter() {
         sim.object_placement_scope_depth(),
         &sim.substrate.occupancy,
         &sim.substrate.raw_cell_occupation,
-        &sim.substrate.entities, &sim.substrate.slave_managers,
+        &sim.substrate.entities,
+        &sim.substrate.spawn_managers,
+        &sim.substrate.slave_managers,
         &sim.interner,
         &sim.terrain_objects,
         &sim.session,
@@ -689,6 +711,7 @@ fn a_jumpjet_infantry_no_move_searches_near_the_object_in_any_zone() {
             &sim.substrate.occupancy,
             &sim.substrate.raw_cell_occupation,
             &sim.substrate.entities,
+            &sim.substrate.spawn_managers,
             &sim.substrate.slave_managers,
             &sim.substrate.voxel_anims,
             &sim.interner,
@@ -891,4 +914,157 @@ impl Simulation {
             rules
         ));
     }
+}
+
+#[cfg(tests_sim_world_c_o)]
+#[test]
+fn fogged_enemy_building_admits_cell_attack_rung_under_fog_of_war() {
+    use crate::rules::ini_parser::IniFile;
+    use crate::sim::components::DriveCoord;
+    use crate::sim::vision::{FoggedDrawKind, FoggedDrawRecord, FrozenBuilding};
+
+    let rules = RuleSet::from_ini(&IniFile::from_str(
+        "[BuildingTypes]\n0=TARGET\n1=IMMUNE\n[TARGET]\nLegalTarget=yes\n[IMMUNE]\nLegalTarget=no\n\
+         [InfantryTypes]\n0=E1\n1=ENG\n\
+         [E1]\nStrength=100\nPrimary=M60\n\
+         [ENG]\nStrength=75\n\
+         [M60]\nDamage=15\nROF=20\nRange=5\nWarhead=SA\n\
+         [SA]\nVerses=100%,100%,100%,100%,100%,100%,100%,100%,100%,100%,100%\n",
+    ))
+    .unwrap();
+    let mut sim = Simulation::new();
+    let local = sim.interner.intern("Local");
+    let enemy = sim.interner.intern("Enemy");
+    let ally = sim.interner.intern("Ally");
+    let one_way_hostile = sim.interner.intern("Hostile");
+    sim.houses
+        .register(crate::sim::house_state::HouseState::new(
+            local, 0, None, true, 0, 10,
+        ));
+    sim.houses
+        .register(crate::sim::house_state::HouseState::new(
+            enemy, 1, None, false, 0, 10,
+        ));
+    sim.houses
+        .register(crate::sim::house_state::HouseState::new(
+            ally, 2, None, false, 0, 10,
+        ));
+    sim.houses
+        .register(crate::sim::house_state::HouseState::new(
+            one_way_hostile,
+            3,
+            None,
+            false,
+            0,
+            10,
+        ));
+    // Only alliances in the viewing house’s direction count.
+    sim.house_alliances_mut_for_test()
+        .entry("LOCAL".to_owned())
+        .or_default()
+        .insert("ALLY".to_owned());
+    sim.house_alliances_mut_for_test()
+        .entry("HOSTILE".to_owned())
+        .or_default()
+        .insert("LOCAL".to_owned());
+    sim.session.set_current_house_for_test(Some(local));
+    sim.session.game_options_mut_for_test().fog_of_war = true;
+    resolve_type_handles(&mut sim.interner, &mut sim.rule_handles, &rules);
+
+    let armed = sim.spawn_object("E1", "Local", 4, 4, 0, &rules).unwrap();
+    let unarmed = sim.spawn_object("ENG", "Local", 4, 5, 0, &rules).unwrap();
+
+    let enemy_cell = (10, 10);
+    let hidden_cell = (11, 10);
+    let ally_cell = (12, 10);
+    let one_way_hostile_cell = (12, 11);
+    let own_cell = (13, 10);
+    let empty_cell = (14, 10);
+
+    let target = sim.interner.intern("TARGET");
+    let immune = sim.interner.intern("IMMUNE");
+    let frozen = |owner, visible| FrozenBuilding {
+        owner,
+        location: DriveCoord {
+            x: 10 * 256 + 128,
+            y: 10 * 256 + 128,
+            z: 0,
+        },
+        level: 0,
+        visible,
+        records: vec![FoggedDrawRecord {
+            kind: FoggedDrawKind::Building,
+            type_ref: target,
+            frame: 0,
+            no_zshape: false,
+            z_adjust: 0,
+        }],
+    };
+    sim.fog
+        .insert_frozen_building(local, 1001, vec![enemy_cell], frozen(enemy, true));
+    sim.fog
+        .insert_frozen_building(local, 1002, vec![hidden_cell], frozen(enemy, false));
+    sim.fog
+        .insert_frozen_building(local, 1003, vec![ally_cell], frozen(ally, true));
+    sim.fog.insert_frozen_building(
+        local,
+        1005,
+        vec![one_way_hostile_cell],
+        frozen(one_way_hostile, true),
+    );
+    sim.fog
+        .insert_frozen_building(local, 1004, vec![own_cell], frozen(local, true));
+
+    let mut invalid = frozen(enemy, true);
+    invalid.records[0].type_ref = immune;
+    sim.fog
+        .insert_frozen_building(local, 1006, vec![(15, 10)], invalid);
+    sim.fog
+        .insert_frozen_building(enemy, 1007, vec![enemy_cell], frozen(enemy, true));
+    assert!(!sim.cell_attack_rung_admits(Some(local), armed, (15, 10), &rules, None));
+    assert!(!sim.cell_attack_rung_admits(Some(enemy), armed, enemy_cell, &rules, None));
+    assert!(!sim.cell_attack_rung_admits(None, armed, enemy_cell, &rules, None));
+    assert!(!sim.cell_attack_rung_admits_with(
+        &sim.control_projection(),
+        armed,
+        enemy_cell,
+        &rules,
+        None,
+    ));
+
+    assert!(
+        sim.cell_attack_rung_admits(Some(local), armed, enemy_cell, &rules, None),
+        "visible fogged enemy building admits Attack rung under FogOfWar"
+    );
+    assert!(
+        !sim.cell_attack_rung_admits(Some(local), unarmed, enemy_cell, &rules, None),
+        "unarmed unit never admits Attack rung"
+    );
+    assert!(
+        !sim.cell_attack_rung_admits(Some(local), armed, hidden_cell, &rules, None),
+        "non-visible fogged building does not admit Attack rung"
+    );
+    assert!(
+        !sim.cell_attack_rung_admits(Some(local), armed, ally_cell, &rules, None),
+        "fogged one-way allied building does not admit Attack rung"
+    );
+    assert!(
+        sim.cell_attack_rung_admits(Some(local), armed, one_way_hostile_cell, &rules, None),
+        "fogged building of a house only one-way allied to Local still admits Attack rung"
+    );
+    assert!(
+        !sim.cell_attack_rung_admits(Some(local), armed, own_cell, &rules, None),
+        "fogged own building does not admit Attack rung"
+    );
+    assert!(
+        !sim.cell_attack_rung_admits(Some(local), armed, empty_cell, &rules, None),
+        "empty cell without fogged building does not admit Attack rung"
+    );
+
+    // Turning FogOfWar off disables the fogged-building scan.
+    sim.session.game_options_mut_for_test().fog_of_war = false;
+    assert!(
+        !sim.cell_attack_rung_admits(Some(local), armed, enemy_cell, &rules, None),
+        "FogOfWar off disables fogged-building scan"
+    );
 }

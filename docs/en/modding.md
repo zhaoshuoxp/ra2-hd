@@ -9,6 +9,7 @@ and never change your original game installation.
 
 | Goal | Go to |
 | --- | --- |
+| Download a mod without leaving the game | [Downloading mods in-game](#downloading-mods-in-game-get-mods) |
 | Make your first mod in two minutes | [Quick start: make your first mod](#quick-start-make-your-first-mod) |
 | See what VERA20k supports and how it differs from `gamemd.exe` | [At a glance: VERA20k vs. original game](#at-a-glance-vera20k-vs-original-game) |
 | Find your `Mods`, `Maps`, and game folders | [Where files live](#where-files-live) |
@@ -17,20 +18,77 @@ and never change your original game installation.
 | Add maps, map-wide INI layers, or custom campaigns | [Add a map](#add-a-map) · [Add to every map](#add-to-every-map) |
 | Use Ares, Phobos, NPatch, Kratos, or Wasm modules | [Extensions and custom code](#extensions-and-custom-code) |
 | Set metadata, custom filenames, or extension requirements | [`mod.ini`](#modini) |
-| Install, select, or port a classic RA2 / CnCNet mod | [Installing, selecting, and porting mods](#installing-selecting-and-porting-mods) |
+| Install, select, or port a classic RA2 / external client mod | [Installing, selecting, and porting mods](#installing-selecting-and-porting-mods) |
 | Play a mod over LAN or online | [Playing with others](#playing-with-others) |
-| Verify and share a mod, or troubleshoot problems | [Verifying and sharing your mod](#verifying-and-sharing-your-mod) · [Troubleshooting](#troubleshooting) |
+| Share a mod, or troubleshoot problems | [Sharing your mod](#sharing-your-mod) · [Troubleshooting](#troubleshooting) |
 | Browse every modding reference page | [More detail](#more-detail) |
 
 ---
 
+<a id="try-the-trade-center-mod"></a>
+## Try VERA20k Extended
+
+Open **Options → Mods**, choose **VERA20k Extended** and press **Use This Mod**.
+Start a local skirmish with any faction. Select a unit to open its command
+panel. Select several types to see the commands they share. Click a portrait to
+select just that type.
+
+After building a War Factory, put down a powered **Oil Refinery** ($1,500)
+and train a **Fuel Truck** ($600). Leave room by the two front edges. The
+truck starts empty and parks beside the refinery to load. Each captured
+Oil Derrick boosts production by 50%, up to two. The refinery works without one.
+
+Leave trucks on **Auto** to visit vehicles at 90% fuel or less, or select
+**Hold** to supply passing vehicles from one spot. Click the amber low-fuel
+warning to select vehicles at 20% or less. Parked vehicles burn 30% of their
+cruising rate. An empty tank cuts speed to a quarter until a refill.
+
+Build an Allied War Factory and a Battle Lab to produce **Skywarden** for $900.
+Keep your radar powered. Select the vehicle to steer its beam, adjust the arc
+or change its scan mode. Ground sweeps take four seconds. **Air Track** follows
+up to three aircraft continuously, with a separate beam for each contact.
+Extended uses a GLB model with a smoothly turning antenna. The standalone
+Skywarden mod keeps its voxel model.
+
+Turn on **Fog of War** before starting the match and build a **Spy Satellite
+Uplink**. The satellite scans a different strip every game minute. The fog
+lifts for six seconds at each point. A faint blue tint on the minimap shows
+the area in view. Keep the base powered to receive the scan. With fog off,
+the uplink reveals the whole map as usual.
+
+Build a power plant, an Ore Refinery and an Airforce Command HQ. The **Treasury**
+then appears on the buildings tab. It costs $1,500, uses 25 power and has 750 HP
+with steel armour. Only Allied countries can build one.
+
+Select your Treasury to open the bond market. Drag the drawer up to
+open a floating window, or drag its title bar back to the command bar to dock it.
+Use **Market** to lend or borrow and **Holdings** to sell a bond or repay a loan.
+You can hold six contracts. They stay with you if the bank is sold or captured.
+
+The fixed rate applies for the entire term. **None** in the floating column
+means fixed only. A number, including **+0.0%**, adds the current market rate
+to the fixed rate. That part can change during the term. Both rates are per
+game minute on face value. The price of a fixed bond generally rises when
+market rates fall. Holding it to maturity returns its face value.
+
+Choose **No mod** to return to the original game. The game installs the release copy
+in `Mods/VERA20kExtended` once. It leaves existing copies of Extended and the
+older `Mods/BullionVault` installation alone.
+
+To restore a deleted copy or replace an older one, choose **Open Mods Folder**, then quit
+the game. Show hidden files in that folder, rename or delete `VERA20kExtended` if it is
+still there, delete `.VERA20kExtended.installed`, and start the game again. A renamed copy
+still opens the saves made with it.
+You can also import the release ZIP as a **New mod** with **Add Mod**.
+See [the mod source and build instructions](https://github.com/YuriPlanet/vera20k/tree/main/tools/bullion_vault).
+
 ## Quick start: make your first mod
 
-The fastest way to start is **New Mod** inside the game. It copies the original game's core
-INI files into a fresh mod folder for you, so you don't need any extra tools.
+The fastest way to start is **Make Your Own** inside the game. It copies the original game's
+core INI files into a fresh mod folder for you, so you don't need any extra tools.
 
-1. Start VERA20k and open **Options → Mods → New Mod** (see [Start a new mod](#start-a-new-mod)
-   for details on what it creates).
+1. Start VERA20k and open **Options → Mods → Add Mod → Make Your Own** (see
+   [Start a new mod](#start-a-new-mod) for details on what it creates).
 2. Open the new mod's folder, rename it if you like (for example `Mods/MyMod`), and open its
    `rulesmd.ini` in a plain text editor. Find `[E1]` (the GI) and change a couple of keys:
 
@@ -41,8 +99,8 @@ INI files into a fresh mod folder for you, so you don't need any extra tools.
    ```
 
    > **Important:** A mod's `rulesmd.ini` or `artmd.ini` replaces the entire original file.
-   > Always edit a full copy (like the one **New Mod** creates), never a file containing only
-   > your changed section. To layer a small INI snippet onto every Skirmish and online map
+   > Always edit a full copy (like the one **Make Your Own** creates), never a file containing
+   > only your changed section. To layer a small INI snippet onto every Skirmish and online map
    > without copying `rulesmd.ini`, see [Add to every map](#add-to-every-map).
 
 3. Back in **Options → Mods**, select your mod and press **Use This Mod**. VERA20k restarts
@@ -84,7 +142,7 @@ INI files into a fresh mod folder for you, so you don't need any extra tools.
 **Only partly:**
 
 - **Menus.** You can replace menu artwork (`widescreen/`, `ra2ts_l.bik`/`ra2ts_s.bik`,
-  CnCNet client theme PNGs), but you cannot rearrange menu widgets.
+  external client theme PNGs), but you cannot rearrange menu widgets.
 - **The match screen.** With an [interface layout](interface-layout.md) (`veraui.ini`), you
   can place the sidebar on any edge, move or hide the command bar and sidebar parts, change
   sidebar size and build-grid columns, reposition messages, timers, banners, and tooltips,
@@ -139,7 +197,7 @@ never modified.
 | What you can put here | What it does |
 | --- | --- |
 | `Mods/<YourMod>/` | One subfolder per mod. See [The Mods folder](#the-mods-folder). |
-| `Maps/` | Loose `.map`, `.yrm`, or `.mpr` files added to Skirmish (create the folder if absent). Online downloaded maps land here too. Mods with their own CnCNet client catalog use that catalog instead. |
+| `Maps/` | Loose `.map`, `.yrm`, or `.mpr` files added to Skirmish (create the folder if absent). Online downloaded maps land here too. Mods with their own external client catalog use that catalog instead. |
 | `vera20k.<language>.ini` | Adds a language or edits VERA20k UI text; optional `vera20k.<language>.subtitles.txt` and `vera20k.<language>.cameos` localize movie subtitles and sidebar cameos. See [translating](../../src/i18n/README.md). |
 | `veraui.ini` | Player's own match-screen layout (layered on top of any mod's layout). See [interface layout](interface-layout.md#a-players-own-layout). |
 | `musics/` | Custom background music (`music.ini` + `.wav`, `.aud`, or `.opus`). See [Opus sounds and music](opus-audio.md#custom-music). |
@@ -195,14 +253,15 @@ folder — so any mod made to drop into a YR install works from its own folder h
 | `mod.ini` | Optional display metadata, custom INI/archive filenames, and `[Extensions]` requirements. See [`mod.ini`](#modini). |
 | `strings.ini`, `strings.<language>.ini` | Overrides individual game texts without replacing `ra2md.csf`. Client-only. See [Changing the game's text](#changing-the-games-text). |
 | `veraui.ini` | Custom match HUD layout and `[VeraStatus]` unit overlays. Client-only. See [interface layout](interface-layout.md). |
+| `veraprofile.json` | Legacy [Play Profile](play-profiles.md). The game ignores this file when loading a mod. |
 | Modern media (`.png`/`.webp`, `.glb`, `.opus`, `.webm`) | Replaces classic sprites, models, audio, and fullscreen/radar movies. See [Art, 3D models, audio, movies, and UI](#art-3d-models-audio-movies-and-ui). |
 | `hd_art/pack/` | Client-only 2x/4x HD battlefield and sidebar art pack. See [HD art](hd-art.md). |
 | `widescreen/` | Widescreen menu, loading, and score screen PNGs. See [widescreen pictures](widescreen.md). |
-| Loose maps (`.yrm`, `.mpr`) | Listed in Skirmish while the mod is active. (Loose `.map` files in a mod folder aren't auto-listed unless named in a `.pkt` or CnCNet client catalog; see [Add a map](#add-a-map).) |
+| Loose maps (`.yrm`, `.mpr`) | Listed in Skirmish while the mod is active. (Loose `.map` files in a mod folder aren't auto-listed unless named in a `.pkt` or external client catalog; see [Add a map](#add-a-map).) |
 | `campaigns/<series>/campaign.ini` | Authored single-player or co-op/multiplayer campaign series. See [campaign manifests](campaign-manifest.md). |
 | `rules.wasm`, `ui.wasm` | Sandboxed Wasm simulation or client UI modules. See [Wasm modules](wasm-modules/guide.md). |
 | Non-game `.ini` files *only* | When a folder holds no game-readable files besides non-game `.ini` files (and allowed notes/metadata), those INIs merge onto every Skirmish and online map. See [Add to every map](#add-to-every-map). |
-| `mod-files.txt` | Checksum list generated by VERA20k so players can verify their copy. See [Check a mod's files](#check-a-mods-files). |
+| `mod-files.txt` | Checksum list of the mod's files, so others can tell whether their copy is complete. See [A mod's file list](#a-mods-file-list). |
 
 **Unmodded baseline (No mod) and safety notes:**
 
@@ -251,7 +310,8 @@ launch (with or without a mod), so keep mod work in `Mods/` instead.
 
 ### Start a new mod
 
-Open **Options → Mods** and press **New Mod**:
+Open **Options → Mods → Add Mod** and press **Make Your Own**. If a mod is highlighted in the
+list, choose **New mod** first.
 
 - VERA20k creates `Mods/New Mod` (`New Mod 2`, …, up to `New Mod 99` if taken) on desktop,
   or asks you for a folder name first on Android.
@@ -262,15 +322,15 @@ Open **Options → Mods** and press **New Mod**:
 
 Until you edit those copies, the new mod plays identically to the original game. Press
 **Open Folder** (desktop) to edit them, rename the folder if you want, then
-[pick the mod](#pick-a-mod). To start over, delete the folder and press **New Mod** again.
-**New Mod** never overwrites an existing folder and never touches your original install.
+[pick the mod](#pick-a-mod). To start over, delete the folder and press **Make Your Own** again.
+It never overwrites an existing folder and never touches your original install.
 
 > Returning users: the older `VERARULES.INI` personal-rules file has been retired in favor of
-> **New Mod** (see [personal-rules.md](personal-rules.md)).
+> **Make Your Own** (see [personal-rules.md](personal-rules.md)).
 
 ### Inspecting and extracting original files
 
-- **Core INIs (no extra tools):** **New Mod** already copies the six main INI files.
+- **Core INIs (no extra tools):** **Make Your Own** already copies the six main INI files.
 - **Windows GUI tool:** XCC Mixer can browse and extract any file from `.mix` archives
   (`rulesmd.ini` is normally inside `expandmd01.mix`; `artmd.ini` is inside `localmd.mix`
   nested in `ra2md.mix`).
@@ -309,15 +369,13 @@ mod folder. As in `gamemd.exe`, rules inside a map file override the mod's rules
 
 Key things VERA20k adds for rules and AI modders:
 
-- **VERA AI vs. original AI:** A mod that supplies its own `rulesmd.ini` automatically uses
-  the **original game AI** so custom tech trees and build orders stay safe. To opt into
-  VERA AI, set `[General] VeraAI=yes` (conversely, a mod without `rulesmd.ini` gets VERA AI
-  unless it sets `[General] VeraAI=no`). See [VERA AI](vera-ai.md#who-plays-it).
-- **INI directives (`[#include]` and `$Inherits`):** When Ares is active at startup (via
-  `ares.mix`, `mod.ini` `[Extensions] Ares=yes`, or Ares set to **On**), you can modularize
-  large INIs with `[#include]` and `$Inherits` section inheritance, and debug expansions with
-  `asset ini-expand`. (In non-Ares games, those directives are ignored; Phobos `[$Include]`
-  is not enabled yet.) See [INI directives](ini-directives.md).
+- **Computer opponents** use your mod’s AI scripts at Easy, Medium and Brutal.
+  Selecting [VERA AI](vera-ai.md#which-rules-apply) explicitly starts the adaptive
+  commander. The legacy `[General] VeraAI=` setting only affects historical controllers.
+- **INI directives** let a mod extend the player's own files. Every build supports
+  `[$Include]` and `$Inherits=`. VERA20k Extended lists `rulesmd.ini` first and its own
+  `vault-rules.ini` second so the bank can use the existing rules. When Ares is active,
+  `[#include]` works in documents without `[$Include]`. See [INI directives](ini-directives.md).
 - **Large-map & AI rules keys:**
   - `[General] AINearestEnemy=yes` — makes free-for-all AI pick the nearest enemy instead of
     ganging up on the human player ([ai-nearest-enemy.md](ai-nearest-enemy.md)).
@@ -458,7 +516,7 @@ Rules for map additions:
   also scans subfolders in your custom maps directory.
 - **Mod-specific maps:** Put loose `.yrm` or `.mpr` files directly in that mod's folder (or
   the game folder). Loose `.map` files in a mod folder aren't auto-scanned unless listed in a
-  `.pkt` or CnCNet client catalog — name them `.yrm`/`.mpr` or put them in `Maps/`. As in
+  `.pkt` or external client catalog — name them `.yrm`/`.mpr` or put them in `Maps/`. As in
   the original game, a map can override any rule for that match.
 - **Downloads & deduplication:** New map exports and online downloads save as `.map`. If you
   already have an identical file (including `.yrm` or `.mpr`), VERA20k reuses it under its
@@ -496,12 +554,11 @@ has an **Auto / On / Off** switch under the main menu's **Options → Extensions
 
 | Extension | In official builds? | How it turns on (under **Auto**) | Reference |
 | --- | --- | --- | --- |
-| **Ares** | Yes (ported features) | `mod.ini` `[Extensions] Ares=yes`, selected mod's `ares.mix`, CnCNet `ares.dll` + `ares.dll.inj`, `[General] Ares=yes`, or Ares-only keys | [ares.md](ares.md) |
-| **Phobos** | Yes (ported subset; unported parts not compiled) | `[General] Phobos=yes` or supported Phobos keys *(note: `Phobos.dll` is ignored)* | [phobos.md](phobos.md) |
+| **Ares** | Yes (ported features) | `mod.ini` `[Extensions] Ares=yes`, selected mod's `ares.mix`, client-folder `ares.dll` + `ares.dll.inj`, `[General] Ares=yes`, or Ares-only keys | [ares.md](ares.md) |
+| **Phobos** | Yes (ported subset; unported parts not compiled) | `mod.ini` `[Extensions] Phobos=yes`, `[General] Phobos=yes`, or supported Phobos keys *(note: `Phobos.dll` is ignored)* | [phobos.md](phobos.md) |
 | **NPatch** | Yes (ported features + NPExt bug fixes) | Individual NPatch keys / superweapon actions activate their own features; `[General] NPatch=yes` (or **On**) also enables the NPExt bug fixes | [npatch.md](npatch.md) |
 | **Kratos** | Yes (5 features: `*CrawlingFLH`, `ShowMeTheMoney`, `AAOnly`, `NoMoneyNoTalk`/`DontNeedMoney`, `Wreck`) | `mod.ini` `[Extensions] Kratos=yes`, `[General] Kratos=yes`, or Kratos keys | [kratos.md](kratos.md) |
 | **RA2 Mode** | Yes (desktop & Android) | Main-menu edition toggle (desktop), **Options → Experimental → RA2 Mode** (Android), or `-ra2` CLI flag; classic RA2 mods also auto-detect their INI family | [ra2-mode.md](ra2-mode.md) |
-| **VeraX** | Not enabled in builds | — | [verax.md](verax.md) |
 
 ### Sandboxed Wasm modules (`0.x` preview)
 
@@ -552,6 +609,28 @@ Needs=0.4.8
   `VERA.INI`, explains why and starts unmodded. Leave it out unless your mod depends on a
   newer engine feature.
 
+Mods can opt into the same unit controls and local skirmish radar as Extended.
+Both default to off. These presentation defaults follow the selected mod even
+if its folder is renamed. Explicit settings under `[VERA]` in `VERA.INI` take
+precedence. A radar vehicle also needs `Radar=yes` on its unit type.
+
+```ini
+[HUD]
+UnitCommandPanel=yes
+RadarCoverage=yes
+```
+
+An unarmed radar vehicle with `Turret=yes` and `TurretSpins=no` can set
+`Radar.Arc=120` to use Skywarden’s directional controls. The 120°, 90° and 60° arcs reach 30, 36 and 45 cells on the ground.
+Ground range changes gradually as the arc adjusts. Air Track searches out to
+45, 54 and 67.5 cells respectively. Auto uses the extra range for established
+air tracks. Radar buildings keep their 30-cell radius.
+
+Extended also sets `SpySatPasses=yes` under `[General]` in its rules INI.
+This applies to buildings with `SpySat=yes` in matches with Fog of War.
+The scan follows the match clock even when the local radar display is off.
+The setting defaults to off and campaigns retain their usual visibility rules.
+
 To use custom INI/catalog filenames, archive prefixes, or startup extension requirements, add
 loading sections (these fictional names show the format; your mod must supply the named files):
 
@@ -573,6 +652,7 @@ MoviePrefix=movies_example
 [Extensions]
 Ares=yes
 Kratos=no
+Phobos=no
 ```
 
 - **`[Files]`** selects INI roots and catalogs (`Rules`, `Art`, `AI`, `Sound`, `Eva`,
@@ -584,17 +664,17 @@ Kratos=no
   `Multiplayer`, `Theme`, `MoviePrefix`) while keeping their order and fallback rules. Omitted
   keys keep stock names; it never scans for arbitrary extra archives.
 - **`[Extensions]`** declares startup extension requirements. Currently supported keys are
-  **`Ares`** and **`Kratos`**:
-  - `Ares=yes` or `Kratos=yes` promotes the player's **Auto** setting to **On** for this
-    launch without altering saved options; if the player set that extension to **Off**, VERA20k
-    refuses the mod and explains how to turn it back on.
+  **`Ares`**, **`Kratos`**, and **`Phobos`**:
+  - `Ares=yes`, `Kratos=yes`, or `Phobos=yes` promotes the player's **Auto** setting to **On**
+    for this launch without altering saved options; if the player set that extension to **Off**,
+    VERA20k refuses the mod and explains how to turn it back on.
   - `no` (the default) declares no requirement — it does not force an extension off.
   - **Watch out:** Unlike `[Mod]`, `[Files]`, and `[Archives]` (where unknown keys are
     ignored), every key in `[Extensions]` is checked as a boolean, and **any unrecognized key
-    set to `yes`/`true`/`1` (including `Phobos=yes` or `NPatch=yes`) refuses the mod**.
-    Phobos and NPatch turn on automatically from `[General]` or their INI keys instead.
+    set to `yes`/`true`/`1` (such as `NPatch=yes`) refuses the mod**.
+    NPatch turns on automatically from `[General]` or its INI keys instead.
 - Adding any `[Files]`, `[Archives]`, or `[Extensions]` section disables automatic classic RA2
-  and CnCNet client folder detection so your manifest has full control. Invalid values refuse
+  and external client folder detection so your manifest has full control. Invalid values refuse
   the mod. Restart VERA20k after changing `mod.ini`.
 
 ---
@@ -630,10 +710,45 @@ Command-line flags override `VERA.INI` for one launch (handy for desktop shortcu
 | `-ra2` | Starts in Red Alert 2 mode (original RA2 INI/archive family). |
 | `--probe --mod MyMod` | Prints rules/mod compatibility info headlessly (see [external launches](spawn.md)). |
 
+#### Downloading mods in-game (`Get Mods`)
+
+On Windows, macOS and Linux, **Options → Mods → Get Mods** lists mods, opponent bots
+and co-pilots. For a mod, follow these steps.
+
+1. Select a mod to see its size, its maker, what it does and its terms, then press
+   **Download**. The button stays dark if you already have that version or a newer one, and
+   for a mod that needs a newer VERA20k.
+2. VERA20k checks the file, installs it in its own folder in `Mods/` and asks whether to play
+   it now. **Restart** starts it; **Later** keeps it for **Use This Mod**.
+
+- After a short break in the connection the download continues by itself. When it stops, or
+  you press **Cancel**, press **Download** again and it continues where it was. `Mods/` keeps
+  the latest unfinished download, in a file whose name starts with `.vera20k-download-`.
+- **New version** marks a mod you have an older version of. The new one gets a folder of its
+  own, and the old one stays until you delete it.
+
+#### Downloading bots and co-pilots
+
+Choose **Download** for a bot or co-pilot in **Get Mods**, then open **Skirmish**.
+Each download is a single checked WebAssembly file. You can use it without restarting
+or changing your active mod.
+
+- **Bot** takes a computer seat. Choose it in that seat's AI list. Bots go in `Bots/`.
+- **Co-pilot** helps you play your own side. Choose it in the **Co-pilot** menu, which
+  appears for installed modules, saved selections or an active automation permission.
+  **Off** clears the selection.
+- The same menu has a separate **Allow Automation** switch. It starts off. Turning it on
+  lets client modules issue automatic orders, including other modules in that game.
+  Choosing or clearing a co-pilot leaves this permission unchanged.
+
+Changed your mind during a module download? **Cancel** discards the unfinished file.
+Updates keep the old version. Choose the new version in Skirmish when you want to switch.
+
 #### Importing mods in-game (`Add Mod`)
 
 On both desktop and Android, **Options → Mods → Add Mod** imports ZIP archives or extracted
-folders without copying files by hand:
+folders without copying files by hand. (Its **Make Your Own** starts a new mod instead: see
+[Start a new mod](#start-a-new-mod).)
 
 1. Open **Options → Mods → Add Mod**. If a mod is already highlighted, choose **New mod** or
    **Add parts to `<mod>`**.
@@ -666,20 +781,20 @@ without merging them by hand — either as ZIPs (`Mods/My Mod/01 Base.zip`,
   in install order.
 - Pick the containing mod in **Options → Mods** as usual; VERA20k assembles its files for the
   launch and leaves the parts in place.
-- Top-level `mod.ini`, `veraui.ini`, `strings.ini`, `strings.<tag>.ini`, and `mod-files.txt`
-  beside the parts override copies inside the parts.
+- Top-level `mod.ini`, `veraui.ini`, `veraprofile.json`, `strings.ini`, `strings.<tag>.ini`,
+  and `mod-files.txt` beside the parts override copies inside the parts.
 - Limits: up to 32 parts, 50,000 entries, and 8 GiB total. Folder-only packages (with no ZIPs)
   must contain **at least 2** part subfolders (at least one holding game files), with no loose
   game files or standard asset folders (such as `ini/` or `maps/`) at top level.
 
-### Porting a classic RA2 mod or CnCNet client folder
+### Porting a classic RA2 mod or external client folder
 
 - **Classic Red Alert 2 mods:** Keep original filenames (`rules.ini`, `art.ini`, `ai.ini`,
   `mpmodes.ini`, `expand00.mix`–`expand99.mix`) with no `*md.ini` counterparts. VERA20k
   automatically loads the RA2 file family for Skirmish — even if the mod replaces only part of
   it (for example, shipping `rules.ini` and `mpmodes.ini` while falling back to the installed
   game's `ai.ini`). See [INI roots and archive names](ini-roots.md).
-- **Extracted CnCNet client folders:** Drop the folder containing
+- **Extracted external client folders:** Drop the folder containing
   `Resources/ClientDefinitions.ini` and the game archives directly into `Mods/` and select it:
   - Uses the client's `MPMapsPath` catalog for offline Skirmish maps and modes. (Missing or
     unreadable catalogs leave those maps unavailable; client-only forced options, random maps,
@@ -722,7 +837,7 @@ Multiplayer matches check compatibility before starting so every player stays in
 | Category | What it covers |
 | --- | --- |
 | **Must match** | VERA20k version & build, map, effective gameplay INIs (shared by the host on LAN, pinned to the official release in VERA Online rooms, or matched locally in direct `-SPAWN`/campaigns), active extensions (**Ares**, **Phobos**, **NPatch**, **Kratos**, **RA2 Mode**), `mod.ini` loading declarations, theater INIs & terrain tiles (when using a mod), and every mod file not listed as client-only below (including `.mix` archives, `.wav`/`.aud`/`.opus` audio, `.pal` palettes, `.glb` models, `rules.wasm`, and `ui.wasm`). |
-| **Host decides** *(need not match locally)* | **Terrain Deformation**, **Superweapon Limit**, **Building Production Queue**, **No Harvester Auto-Attack**, **Upgrade Crate Limit**, **Extra Upgrade Crates**, `WasmBudget`, and Wasm client automation. *(**Original AI** is offline-only and never affects network matches; direct `-SPAWN` launches always play without the Building Production Queue.)* |
+| **Host decides** *(need not match locally)* | **Terrain Deformation**, **Superweapon Limit**, **Building Production Queue**, **No Harvester Auto-Attack**, **Upgrade Crate Limit**, **Extra Upgrade Crates**, **Unit Rebalance**, **Dropships**, `WasmBudget`, and Wasm client automation. *Direct `-SPAWN` launches always play without the Building Production Queue and Dropships.* |
 | **Client-only** *(ignored in mod comparison)* | Top-level `mod.ini` (display metadata only — keep loading declarations identical!), `veraui.ini`, `mod-files.txt`, `strings.ini`, `strings.<language>.ini`, top-level `hd_art/` folder, OS junk files (`.hidden`, `Thumbs.db`, `desktop.ini`, `__MACOSX`), and ASCII-named presentation/doc files anywhere in the mod: text (`.csf`), fonts (`.fnt`), movies (`.bik`, `.webm`, `.vqa`), screen pictures (`.pcx`, `.png`, `.webp`, `.jpg`, `.jpeg`, `.bmp`, `.gif`, `.ico`, `mouse.sha`), and docs (`.txt`, `.md`, `.pdf`, `.rtf`, `.htm`, `.html`, `.url`, `.log`). |
 
 Important multiplayer details:
@@ -772,37 +887,33 @@ and stock mode INIs in the game folder), so before queueing you only need:
 
 ---
 
-## Verifying and sharing your mod
-
-### Check a mod's files
-
-Select a mod in **Options → Mods** and press **Check Files**. VERA20k hashes the mod's files
-(or assembled parts) and shows the file count plus a short **code** such as `4F2A-91C3`. Two
-copies with the same code hold identical gameplay-compared data files (it ignores the same
-client-only files as [Playing with others](#playing-with-others), though the file count and
-list still include presentation files). Also keep `mod.ini` loading declarations in sync.
-
-- **For mod authors:** Press **Make File List** before publishing, and **Update File List**
-  after changes. This writes `mod-files.txt` (`VERA20K mod files 1`, followed by one
-  `<sha256> <bytes> <path>` line per file). Top-level `mod.ini`, `veraui.ini`, `strings.ini`,
-  `strings.<language>.ini`, `mod-files.txt`, top-level `hd_art/`, and OS junk files are
-  omitted. Don't edit it by hand.
-- **For players:** When `mod-files.txt` is present, **Check Files** reports whether your copy
-  matches the author's release and how many files are changed, missing, or extra; `logs/ra2.log`
-  names each one.
-- Online play never trusts `mod-files.txt` — it always hashes the actual files on disk.
-
-### Sharing your mod
+## Sharing your mod
 
 - Package only the files you created or changed inside one folder (or ordered ZIP parts).
   Players install it via **Options → Mods → Add Mod** or by dropping it into `Mods/`.
 - Fill in `Terms=` in `mod.ini` so the Mods menu tells players what they may do with your work.
-- Run **Make File List** ([Check a mod's files](#check-a-mods-files)) before sharing so players
-  can verify complete downloads.
 - Never bundle retail game files with VERA20k or your mod — everyone needs their own copy of
   Red Alert 2: Yuri's Revenge.
 - If you distribute a modified VERA20k binary, you must share its source code and give it your
   own name. See the [legal notice](../../LEGAL.md).
+
+### A mod's file list
+
+A mod can carry a `mod-files.txt`, a list of its files, so others can tell whether their copy is
+complete. It is optional. VERA20k reads the list but doesn't write one, so let the script that
+packs your mod make it
+([example](https://github.com/YuriPlanet/vera20k/blob/main/tools/bullion_vault/package.py)):
+
+- The first line is `VERA20K mod files 1`. Every other line is one file:
+  `<sha256> <bytes> <path>`, with `/` between folders.
+- Leave out top-level `mod.ini`, `veraui.ini`, `veraprofile.json`, `strings.ini`,
+  `strings.<language>.ini`, `mod-files.txt` and `hd_art/`, and OS junk files.
+- Make the list again after every change, or delete it, even one that an older VERA20k wrote for
+  you. An outdated list makes the log report your own changes.
+- When a player opens a multiplayer menu with the mod in use, VERA20k compares their copy with
+  the list. `logs/ra2.log` names each changed, missing or unlisted file, and a launcher can show
+  the same as `mod_check` ([rules parts](spawn.md#rules-parts)).
+- Online play never trusts the list: it always hashes the actual files on disk.
 
 ---
 
@@ -826,10 +937,10 @@ list still include presentation files). Also keep `mod.ini` loading declarations
 - **Missing folder or newer `Needs=` version:** VERA20k starts unmodded and explains why on the
   main menu. Pick **No mod → Use This Mod** to clear the notice.
 - **Invalid `mod.ini`:** Fix the reported loading key (remember `[Extensions]` rejects unknown
-  keys set to `yes`, including `Phobos=yes` and `NPatch=yes`) and restart.
-- **Required Ares or Kratos turned Off:** Open **Options → Extensions**, switch Ares or Kratos
-  to **Auto** or **On**, restart, and pick the mod again. Refusal never overwrites your saved
-  preference.
+  keys set to `yes`, such as `NPatch=yes`) and restart.
+- **Required Ares, Kratos, or Phobos turned Off:** Open **Options → Extensions**, switch that
+  extension to **Auto** or **On**, restart, and pick the mod again. Refusal never overwrites your
+  saved preference.
 - **Crash or hang on startup:** If VERA20k cannot finish starting with a mod, the next launch
   automatically skips the mod once so you always get back to the menu. Start once more to retry
   after fixing the mod.
@@ -850,7 +961,8 @@ tell us on [Discord](https://discord.gg/kmjRUn5m5F) or
 
 - [INI roots and archive names](ini-roots.md): complete `mod.ini` `[Files]` / `[Archives]` tables and CLI inspection.
 - [INI directives](ini-directives.md): `[#include]`, `$Inherits`, and `asset ini-expand`.
-- [Personal rules](personal-rules.md): why `VERARULES.INI` was retired in favor of **New Mod**.
+- [Multi-Mod Mode](multi-mod-mode.md): experimental ordered multi-mod composition into one ephemeral `ActiveMod`, including sequential Wasm execution.
+- [Personal rules](personal-rules.md): why `VERARULES.INI` was retired in favor of **Make Your Own**.
 
 ### Art, audio, movies, text, and UI
 
@@ -877,7 +989,7 @@ tell us on [Discord](https://discord.gg/kmjRUn5m5F) or
 
 ### Extensions and Wasm modules
 
-- Extensions & editions: [Ares](ares.md), [Phobos](phobos.md), [NPatch](npatch.md), [Kratos](kratos.md), [VeraX](verax.md), and [RA2 Mode](ra2-mode.md).
+- Extensions & editions: [Ares](ares.md), [Phobos](phobos.md), [NPatch](npatch.md), [Kratos](kratos.md), and [RA2 Mode](ra2-mode.md).
 - [Wasm modules index](wasm-modules/README.md), [guide](wasm-modules/guide.md), [status](wasm-modules/status.md):
   - Rust: [simulation tutorial](wasm-modules/rust-tutorial.md), [UI tutorial](wasm-modules/rust-ui-tutorial.md), [SDK reference](wasm-modules/rust-sdk.md).
   - TypeScript: [simulation tutorial](wasm-modules/ts-tutorial.md), [UI tutorial](wasm-modules/ts-ui-tutorial.md), [SDK reference](wasm-modules/ts-sdk.md).

@@ -341,7 +341,7 @@ pub fn check_build_need(
     let money = available_money(houses, owner);
     let types = EconomyTypes::of(interner, session, rules, house);
     if house.tracking().resource_destinations() > 0 {
-        if refinery_under_construction(entities, interner, rules, house) {
+        if refinery_under_construction(entities, interner, rules, house, owner) {
             return false;
         }
         let Some(harvester) = types.harvester else {
@@ -412,12 +412,16 @@ fn ra2_check_build_need(
     let refineries = ids(&economy.refineries);
     if economy.has_refinery(interner, house) {
         let construction = MissionId::from_known(MissionType::Construction);
-        if entities.iter_with_hot().any(|(_, building, hot)| {
-            building.category() == EntityCategory::Structure
-                && building.owner() == owner
-                && hot.mission().current() == construction
-                && refineries.contains(&Some(building.type_ref()))
-        }) {
+        if entities
+            .owned_ids(owner, EntityCategory::Structure)
+            .iter()
+            .any(|&id| {
+                entities.get_with_hot(id).is_some_and(|(building, hot)| {
+                    hot.mission().current() == construction
+                        && refineries.contains(&Some(building.type_ref()))
+                })
+            })
+        {
             return false;
         }
         let choice = house.ai_unit_choices().get(UnitChoiceKind::Unit);
@@ -460,7 +464,24 @@ fn refinery_under_construction(
     interner: &StringInterner,
     rules: &RuleSet,
     house: &HouseState,
+    owner: InternedId,
 ) -> bool {
+    // A commander may place its refinery after every other house opened.
+    // The original global prefix can miss it before the free miner appears.
+    if house.plays_commander() {
+        return entities
+            .owned_ids(owner, EntityCategory::Structure)
+            .iter()
+            .any(|&id| {
+                entities.get_with_hot(id).is_some_and(|(b, hot)| {
+                    hot.mission().current().known() == Some(MissionType::Construction)
+                        && rules
+                            .build_refinery_types
+                            .iter()
+                            .any(|ty| interner.get(ty) == Some(b.type_ref()))
+                })
+            });
+    }
     let refineries: Vec<InternedId> = rules
         .build_refinery_types
         .iter()
@@ -468,13 +489,18 @@ fn refinery_under_construction(
         .filter_map(|id| interner.get(id))
         .collect();
     let construction = MissionId::from_known(MissionType::Construction);
-    entities
-        .iter_with_hot()
-        .filter(|(_, entity, _)| entity.category() == EntityCategory::Structure)
-        .take(house.base_projection().buildings().len())
-        .any(|(_, building, hot)| {
-            hot.mission().current() == construction && refineries.contains(&building.type_ref())
-        })
+    for index in 0..house.base_projection().buildings().len() {
+        let Some(id) = entities.building_registry_at(index) else {
+            break;
+        };
+        let Some((building, hot)) = entities.get_with_hot(id) else {
+            continue;
+        };
+        if hot.mission().current() == construction && refineries.contains(&building.type_ref()) {
+            return true;
+        }
+    }
+    false
 }
 
 /// The Balance (`Factory+0x60`) still owed by house `owner`'s first factory
@@ -667,9 +693,22 @@ fn sell_node(
     effects: &mut FrameEffects<'_>,
 ) {
     let node = sim.houses[&owner].base_plan().nodes()[index];
-    let building = node_building(&sim.substrate, owner, &node)
-        .filter(|&id| rules.ra2() || can_sell_building(sim, rules, id));
-    if let Some(id) = building {
+    let building = node_building(&sim.substrate, owner, &node);
+    // The fallback for a satisfied wall node also removes it from the
+    // plan. A protected bunker must keep its node and earn no refund.
+    if building.is_some_and(|id| {
+        crate::sim::house_strategy::keeps_manned_bunker(
+            &sim.substrate.entities,
+            &sim.interner,
+            &sim.houses,
+            &sim.type_tech_levels,
+            rules,
+            id,
+        )
+    }) {
+        return;
+    }
+    if let Some(id) = building.filter(|&id| rules.ra2() || can_sell_building(sim, rules, id)) {
         sell_back(sim, rules, id, SellOrder::Computer, registry, effects);
         let gate = sim
             .substrate
@@ -782,8 +821,36 @@ fn restart_production(
         }
         Rebuild::Refinery(building) | Rebuild::WarFactory(building) => building,
     };
+    let planned = sim.computer_rebuild(rules, owner, |sim| {
+        plan_rebuild(
+            sim,
+            rules,
+            owner,
+            building,
+            matches!(rebuild, Rebuild::WarFactory(_)),
+            slot_zero,
+            registry,
+        )
+    });
+    if planned && let Some(house) = sim.houses.get_mut(&owner) {
+        house.ai_production_mut().set_mode(1);
+    }
+    planned
+}
+
+/// The node and the building choice of [`restart_production`].
+fn plan_rebuild(
+    sim: &mut Simulation,
+    rules: &RuleSet,
+    owner: InternedId,
+    building: &ObjectType,
+    war_factory: bool,
+    slot_zero: Option<BasePlanNode>,
+    registry: Option<&OverlayTypeRegistry>,
+) -> bool {
     let index = match find_node(
         &sim.substrate,
+        &sim.interner,
         &sim.session,
         &mut sim.houses,
         sim.map.overlay_grid.as_ref(),
@@ -814,9 +881,8 @@ fn restart_production(
         .first()
         .and_then(|id| rules.object_in_category(ObjectCategory::Building, id))
         .map(|refinery| refinery.base_plan_type_index);
-    let drop_later_same_type = rules.ra2()
-        || (matches!(rebuild, Rebuild::WarFactory(_))
-            && refinery_first == Some(node.type_or_control));
+    let drop_later_same_type =
+        rules.ra2() || (war_factory && refinery_first == Some(node.type_or_control));
     let Some(house) = sim.houses.get_mut(&owner) else {
         return true;
     };
@@ -854,4 +920,3 @@ fn restart_production(
 #[cfg(all(test, tests_sim_a_b))]
 #[path = "ai_build_need_tests.rs"]
 mod tests;
-

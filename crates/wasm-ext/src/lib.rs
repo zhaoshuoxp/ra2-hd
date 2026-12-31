@@ -6,7 +6,7 @@
 //!
 //! A simulation module (`rules.wasm`) is checked, compiled and called under
 //! an operation budget, and reaches the game only through [`SimHost`]. It
-//! covers `frame`, `random`, `log`, `has_kind`, `lookup`, `name_of`, `get`,
+//! covers `frame`, `budget_left`, `random`, `log`, `has_kind`, `lookup`, `name_of`, `get`,
 //! `get_many`, `set`, `modify`, `unmodify`, `var_get`, `var_set`, `find`,
 //! `action`, the four `trigger_*` imports, `rules_get`, `rules_set` and
 //! `order`, `ini_register` and `send_notify`, calls `on_rules`, delivers
@@ -22,11 +22,14 @@
 //! takes a trailing `out` pointer for the value and returns the status. Stable
 //! Rust lowers a returned pair to a hidden result pointer and AssemblyScript
 //! has no multi-value imports, so neither official SDK language could import
-//! the RFC's `(value, status)` signatures. `frame` cannot fail and returns its
-//! value directly. See [`IMPORTS`].
+//! the RFC's `(value, status)` signatures. `frame` and `budget_left` cannot
+//! fail and return their values directly. See [`IMPORTS`].
 
 mod client_host;
 mod client_module;
+mod copilot_host;
+mod decoder_host;
+mod decoder_module;
 mod host;
 mod instrument;
 mod module;
@@ -36,7 +39,7 @@ mod native;
 mod browser;
 
 pub use vera20k_wasm_ext_abi::{
-    ATOMIC_ACTIONS, ActionParams, Area, CLAUSE_COST, Clause, ClauseSubject, ClientEvent,
+    ATOMIC_ACTIONS, ActionParams, Area, CLAUSE_COST, COPILOT_IMPORT_MODULE, COPILOT_IMPORTS, Clause, ClauseSubject, ClientEvent,
     ClientEventRecord, ClientHost, DELIVERED_EVENTS, DOMAIN_ABILITIES, DOMAIN_ALL, DOMAIN_FORCES,
     DOMAIN_PRODUCTION, DOMAIN_SUPER_WEAPONS, DecideRecord, ENGAGE_ILLEGAL, ENGAGE_NO_DAMAGE,
     ENGAGE_OK, ENGAGE_OUT_OF_RANGE, ENTRY_COST, EventRecord, Export, FACTORY_KINDS,
@@ -49,14 +52,17 @@ pub use vera20k_wasm_ext_abi::{
     NAME_PROJECTILE, NAME_PROPERTY, NAME_STRING, NAME_SUPER_WEAPON, NAME_TEAM_TYPE,
     NAME_TECHNO_TYPE, NAME_VARIABLE, NAME_VOXEL_ANIM, NAME_WARHEAD, NAME_WEAPON, NodeInit, Op,
     Order, PAGE_BYTES, PROPERTIES, Query, SCAN_COST, SCOPE_CELLS, SCOPE_HOUSES, SCOPE_MODIFIERS,
-    SCOPE_OBJECTS, SCOPE_SUPER_WEAPONS, SCOPE_TYPES, SCOPES, SIM_IMPORT_MODULE, SKIPS_PER_OP,
-    STOCK_ACTIONS, STOCK_EVENTS, SimHost, Source, Status, TABLE_ACTION, TABLE_NAME_KIND,
-    TABLE_PROPERTY, TABLE_SCOPE, TriggerDef, VarDecl, VarScope, Visibility, action_kind_id,
-    action_kind_name, client, decide, event_kind_id, ini_name_valid, notify_id, property_id,
-    property_name, refuse_reason, triggers,
+    SCOPE_OBJECTS, SCOPE_PROJECTILES, SCOPE_SUPER_WEAPONS, SCOPE_TYPES, SCOPES,
+    SIM_IMPORT_MODULE, SKIPS_PER_OP, STOCK_ACTIONS, STOCK_EVENTS, SimHost, Source, Status,
+    TABLE_ACTION, TABLE_NAME_KIND, TABLE_PROPERTY, TABLE_SCOPE, TriggerDef, VarDecl, VarScope,
+    Visibility, action_kind_id, action_kind_name, client, command_issuer, decide, decoder,
+    event_kind_id, ini_name_valid, notify_id, property_id, property_name, refuse_reason,
+    standard_only_property,
+    routine_kind, triggers,
 };
 
 pub use client_module::ClientModuleOn;
+pub use decoder_module::DecoderModuleOn;
 pub use module::{MAX_BATCH, SimModuleOn};
 pub mod sections;
 
@@ -74,6 +80,14 @@ pub type ClientModule = ClientModuleOn<native::Embedded>;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub type ClientModule = ClientModuleOn<browser::Browser>;
 
+/// A content decoder on this platform's runtime, as [`SimModule`] is.
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+pub type DecoderModule = DecoderModuleOn<native::Embedded>;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub type DecoderModule = DecoderModuleOn<browser::Browser>;
+
+#[cfg(test)]
+mod decoder_tests;
 #[cfg(test)]
 mod sandbox_tests;
 

@@ -2,7 +2,6 @@
 //! building stands on (`0x004405BC..0x00440770`, `0x00440A6D..0x00440B01`),
 //! on the flat two-house arena. The rules text is this fixture's own.
 
-use crate::map::entities::EntityCategory;
 use crate::rules::art_data::ArtRegistry;
 use crate::rules::ini_parser::IniFile;
 use crate::rules::overlay_types::OverlayTypeRegistry;
@@ -29,8 +28,8 @@ const ART: &str = "[TOWER]\nFoundation=1x1\n[GATE]\nFoundation=1x1\n[POST]\nFoun
      [FENCE]\nFoundation=1x1\n[GAWALL]\nFoundation=1x1\nToOverlay=GAWALL\n\
      [MODWALL]\nFoundation=1x1\nToOverlay=MODWALL\n";
 
-const GAWALL: u8 = 2;
-const MODWALL: u8 = 3;
+const GAWALL: crate::rules::overlay_types::OverlayId = 2;
+const MODWALL: crate::rules::overlay_types::OverlayId = 3;
 
 fn arena() -> (Simulation, RuleSet, OverlayTypeRegistry) {
     arena_from(RULES)
@@ -278,7 +277,9 @@ fn destroying_the_only_supporting_tower_disconnects_a_damaged_wall() {
 
 /// Places `ty` for the human house on its own GAWALL at (10, 10), beside a
 /// second own wall at (11, 10), and returns the two cells' overlays.
-fn overlays_after_placing_on_own_wall(ty: &str) -> [Option<u8>; 2] {
+fn overlays_after_placing_on_own_wall(
+    ty: &str,
+) -> [Option<crate::rules::overlay_types::OverlayId>; 2] {
     let (mut sim, rules, registry) = arena();
     let owner = sim.interner.get("Americans").unwrap();
     let grid = sim.map.overlay_grid.as_mut().unwrap();
@@ -351,7 +352,7 @@ fn a_laser_fence_post_removes_its_owners_fence_building_in_its_cell() {
             .substrate
             .entities
             .get(id)
-            .is_some_and(|entity| entity.category() == EntityCategory::Structure),
+            .is_some_and(|entity| entity.category().is_structure()),
         CellObjectMember::Terrain(_) => false,
     })
     .collect();

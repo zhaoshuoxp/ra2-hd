@@ -5,7 +5,9 @@
 //! after.
 
 use crate::render::locomotor_visual::HighTerrainLift;
+use crate::sim::scenario_session::ScenarioSession;
 use crate::util::config::GameConfig;
+use crate::util::play_profiles::ActiveModProfile;
 
 /// The loaded `VERA.INI`, read-only after start-up.
 pub struct Config {
@@ -14,6 +16,9 @@ pub struct Config {
     /// fails. Set once at process start from `GameConfig::load()`; not
     /// mutated afterwards.
     game_config: Option<GameConfig>,
+    /// Active mod context (and optional mod-shipped `veraprofile.json`) for
+    /// Play Profiles, read once at start-up and immutable for the launch.
+    active_mod_profile: Option<ActiveModProfile>,
     /// Keep external option writers out until this game session closes.
     #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     profile_lock: Option<std::fs::File>,
@@ -24,9 +29,15 @@ impl Config {
     pub fn new(game_config: Option<GameConfig>) -> Self {
         Self {
             game_config,
+            active_mod_profile: None,
             #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
             profile_lock: None,
         }
+    }
+
+    pub fn with_active_mod_profile(mut self, active_mod_profile: Option<ActiveModProfile>) -> Self {
+        self.active_mod_profile = active_mod_profile;
+        self
     }
 
     #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
@@ -41,11 +52,39 @@ impl Config {
         self.game_config.as_ref()
     }
 
-    /// Client presentation preference; the simulation never reads this option.
-    pub fn translucent_fog_enabled(&self) -> bool {
+    /// Active mod context and optional shipped Play Profile for this launch.
+    pub fn active_mod_profile(&self) -> Option<&ActiveModProfile> {
+        self.active_mod_profile.as_ref()
+    }
+
+    /// The room or skirmish sets the default for every player. The local
+    /// preference can still enable translucent rendering in other games.
+    pub fn translucent_fog_enabled(&self, session: &ScenarioSession) -> bool {
+        let match_fog = session.uses_match_fog();
+        self.game_config.as_ref().map_or(match_fog, |config| {
+            config.graphics.translucent_shroud(match_fog)
+        })
+    }
+
+    /// Share the visibility decision across selection, objects, effects and radar.
+    pub fn fog_conceals_objects(&self, session: &ScenarioSession) -> bool {
+        let match_fog = session.uses_match_fog();
+        self.game_config.as_ref().map_or(match_fog, |config| {
+            config.graphics.conceals_objects(match_fog, session.game_options().fog_of_war)
+        })
+    }
+
+    /// The local skirmish radar overlay is a presentation setting.
+    pub fn radar_coverage_enabled(&self) -> bool {
         self.game_config
             .as_ref()
-            .is_some_and(|config| config.graphics.translucent_fog)
+            .is_some_and(|config| config.graphics.radar_coverage == Some(true))
+    }
+
+    pub fn unit_command_panel_enabled(&self) -> bool {
+        self.game_config
+            .as_ref()
+            .is_some_and(|config| config.graphics.unit_command_panel == Some(true))
     }
 
     /// Where buildings on high terrain draw and are picked (`[VERA]
@@ -70,6 +109,16 @@ impl Config {
         self.game_config
             .as_ref()
             .is_some_and(|config| config.gameplay.pause_on_focus_loss)
+    }
+
+    /// Replay segment retention policy (`[VERA] CompressReplays`,
+    /// `ReplayKeepSegments`, `ReplayKeepPlain`). Without a config the
+    /// compatibility default applies (compress on, 20/5).
+    pub fn replay_config(&self) -> crate::util::config::ReplayConfig {
+        self.game_config
+            .as_ref()
+            .map(|config| config.replay)
+            .unwrap_or_default()
     }
 }
 

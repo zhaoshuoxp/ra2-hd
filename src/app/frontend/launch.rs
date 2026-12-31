@@ -25,32 +25,61 @@ use crate::app::diagnostics::replay_video::REPLAY_VIDEO_FLAG;
 #[cfg(feature = "video")]
 pub use crate::app::diagnostics::replay_video::ReplayVideoRequest;
 
-/// Standalone replay verification runs before window, audio, profile or online
-/// service startup. Retail bytes are opened read-only by the existing loader.
+/// Standalone replay verification and conversion run before window, audio,
+/// profile or online service startup. Retail bytes are opened read-only by the
+/// existing loader.
 pub fn try_replay_verify<I>(args: I) -> Option<Result<i32>>
 where
     I: IntoIterator<Item = OsString>,
 {
     let mut args = args.into_iter();
-    if args.next().as_deref() != Some(OsStr::new("--replay-verify")) {
-        return None;
-    }
+    let convert = match args.next()?.to_str()? {
+        "--replay-verify" => false,
+        "--replay-convert" => true,
+        _ => return None,
+    };
     Some((|| {
-        let path = PathBuf::from(args.next().context("--replay-verify needs a replay file")?);
+        let usage = if convert {
+            "usage: vera20k --replay-convert <recording> <new.vrep> --ra2-dir <retail-directory>"
+        } else {
+            "usage: vera20k --replay-verify <recording> --ra2-dir <retail-directory>"
+        };
+        let path = PathBuf::from(args.next().context(usage)?);
+        let output = if convert {
+            Some(PathBuf::from(args.next().context(usage)?))
+        } else {
+            None
+        };
         ensure!(
             args.next().as_deref() == Some(OsStr::new("--ra2-dir")),
-            "usage: vera20k --replay-verify <replay.json> --ra2-dir <retail-directory>"
+            usage
         );
-        let retail_dir = PathBuf::from(args.next().context("--ra2-dir needs a retail directory")?);
-        ensure!(
-            args.next().is_none(),
-            "unexpected replay verification argument"
-        );
+        let retail_dir = PathBuf::from(args.next().context(usage)?);
+        ensure!(args.next().is_none(), usage);
+        if let Some(output) = &output {
+            ensure!(output.extension() == Some(OsStr::new("vrep")), usage);
+            ensure!(!output.exists(), "{} already exists", output.display());
+        }
+        // These modes precede desktop initialization. The player's profile
+        // supplies the bots a recording names, as in the game itself: the one
+        // `--settings-dir` selects, else the usual one. Never the replay's
+        // own directory.
+        let profile = match crate::util::config::requested_settings_dir() {
+            Some(profile) => Some(profile.to_owned()),
+            None => crate::util::config::default_settings_dir().ok(),
+        };
+        if let Some(profile) = profile {
+            crate::bot_files::set_bots_dir(Some(profile.join("Bots")));
+        }
         let replay = crate::sim::replay::ReplayLog::load(&path)?;
-        let map_sha256 = replay.standalone_startup()?.map_sha256();
-        let map_beside = map_beside_replay(&path, &replay.header.map_name, map_sha256)?;
-        let receipt =
-            crate::headless_scenario::verify_replay(&retail_dir, &replay, map_beside.as_deref())?;
+        let map = replay_map_file(&path, &replay)?;
+        let receipt = match &output {
+            #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+            Some(output) => {
+                crate::headless_scenario::pack_replay(&retail_dir, replay, map.as_deref(), output)?
+            }
+            _ => crate::headless_scenario::verify_replay(&retail_dir, &replay, map.as_deref())?,
+        };
         println!("{}", serde_json::to_string(&receipt)?);
         Ok(0)
     })())
@@ -167,7 +196,8 @@ pub fn headless_command(args: Vec<OsString>) -> Option<Result<String>> {
 /// one JSON object describing what a spawn launch on this installation is
 /// checked against, then exit. Headless: no logger, window or audio. `--mod
 /// <folder>` and `--no-mod` choose the mod as they do for that launch, `--ares
-/// <Auto|On|Off>` the Ares setting spawn.ini's `[Settings] Ares=` will, and
+/// <Auto|On|Off>` the Ares setting spawn.ini's `[Settings] Ares=` will,
+/// `--phobos <Auto|On|Off>` the Phobos setting `[Settings] Phobos=` will, and
 /// `--lang <tag>` the interface language for probed names and briefings.
 /// `vera20k --probe --version` prints what `--version` does: a launcher asks
 /// that way because a build from before `--version` refuses the probe
@@ -222,18 +252,16 @@ where
                 stdin,
             );
         }
-        let ares = match args.iter().position(|arg| arg == OsStr::new("--ares")) {
-            Some(at) => {
-                let setting = args
-                    .get(at + 1)
-                    .and_then(|value| value.to_str())
-                    .and_then(crate::util::ares_launch::AresSetting::parse)
-                    .context("\"--ares\" needs Auto, On or Off")?;
-                args.drain(at..=at + 1);
-                Some(setting)
-            }
-            None => None,
-        };
+        let ares = take_probe_setting(
+            &mut args,
+            "--ares",
+            crate::util::ares_launch::AresSetting::parse,
+        )?;
+        let phobos = take_probe_setting(
+            &mut args,
+            "--phobos",
+            crate::util::phobos_launch::PhobosSetting::parse,
+        )?;
         let probe = parse_probe_args(args.into_iter())?;
         // docs/en/spawn.md "Start probe" and "Art check".
         if let Some(spawn) = probe.start.as_deref() {
@@ -242,6 +270,7 @@ where
                 spawn,
                 mod_switch.as_ref(),
                 ares,
+                phobos,
             )?;
             return Ok(serde_json::to_string(&report)?);
         }
@@ -250,6 +279,7 @@ where
                 probe.ra2_dir.as_deref(),
                 mod_switch.as_ref(),
                 ares,
+                phobos,
             )?;
             return Ok(serde_json::to_string(&report)?);
         }
@@ -263,12 +293,33 @@ where
             probe.map.as_deref(),
             mod_switch.as_ref(),
             ares,
+            phobos,
             probe.room.as_deref(),
             service_url,
             probe.lang.as_deref(),
         )?;
         Ok(serde_json::to_string(&report)?)
     })())
+}
+
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+fn take_probe_setting<T>(
+    args: &mut Vec<OsString>,
+    flag: &str,
+    parse: impl Fn(&str) -> Option<T>,
+) -> Result<Option<T>> {
+    match args.iter().position(|arg| arg == OsStr::new(flag)) {
+        Some(at) => {
+            let setting = args
+                .get(at + 1)
+                .and_then(|value| value.to_str())
+                .and_then(parse)
+                .with_context(|| format!("{flag:?} needs Auto, On or Off"))?;
+            args.drain(at..=at + 1);
+            Ok(Some(setting))
+        }
+        None => Ok(None),
+    }
 }
 
 /// `--probe`'s paths and options: the game folder, the map, an optional
@@ -440,7 +491,7 @@ fn parse_generate_map_args(
 pub enum AppLaunchMode {
     /// Ordinary launch, carrying whatever the retail switch table decided.
     Interactive(RetailStartupOptions),
-    /// CnCNet's offline launch contract; configuration is read before creating a window.
+    /// External `-SPAWN` launch contract; configuration is read before creating a window.
     Spawn(RetailStartupOptions),
     /// Watch a strictly reconstructed recording through the normal renderer.
     Replay(ReplayLaunchRequest),
@@ -470,6 +521,19 @@ pub struct ReplayLaunchRequest {
     /// its own session owns the encoder and the frame loop.
     #[cfg(feature = "video")]
     pub(crate) video: Option<ReplayVideoRequest>,
+}
+
+/// The map file to load instead of the installed one: the map a packed
+/// recording carries, else [`map_beside_replay`].
+pub(crate) fn replay_map_file(
+    path: &Path,
+    replay: &crate::sim::replay::ReplayLog,
+) -> Result<Option<String>> {
+    let startup = replay.standalone_startup()?;
+    if let Some(map) = replay.embedded_map() {
+        return Ok(Some(map.to_owned()));
+    }
+    map_beside_replay(path, startup.map_name(), startup.map_sha256())
 }
 
 /// The replay's own folder, then the one above it. A `-SPAWN` launch keeps
@@ -546,8 +610,7 @@ fn parse_replay_args(args: Vec<OsString>) -> Result<AppLaunchMode> {
     };
     ensure!(args.next().is_none(), "unexpected replay argument");
     let (replay, replay_sha256) = crate::sim::replay::ReplayLog::load_bound(&path)?;
-    let map_sha256 = replay.standalone_startup()?.map_sha256();
-    let map_beside = map_beside_replay(&path, &replay.header.map_name, map_sha256)?;
+    let map_beside = replay_map_file(&path, &replay)?;
     Ok(AppLaunchMode::Replay(ReplayLaunchRequest {
         map_beside,
         replay: std::sync::Arc::new(replay),
@@ -837,6 +900,89 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires installed retail assets"]
+    fn checkpoint_plays_from_local_history() {
+        crate::test_fixture::on_game_stack(|| {
+            use crate::app::{match_diagnostics::MatchDiagnosticsState, recent_replays};
+            use crate::headless_scenario as headless;
+            use crate::sim::replay::{ReplayLaunchInput, SkirmishCheckpoint};
+            use crate::skirmish_launch::{AiDifficulty, LaunchCountry};
+
+            let retail = PathBuf::from(std::env::var_os("RA2_DIR").unwrap());
+            let map = "XMP03T4.MAP";
+            let launch =
+                headless::battle_session(map, &[(LaunchCountry::Russia, AiDifficulty::Easy)]);
+            let mut scene = headless::load_session(&retail, map, 1, launch.clone()).unwrap();
+            let log =
+                headless::record_authored_match(&mut scene, ReplayLaunchInput::Slots(&launch), 5)
+                    .unwrap();
+            let start = log.checkpoint(&mut scene.runtime.simulation).unwrap();
+            let fresh =
+                headless::load_replay_start(&retail, map, start.standalone_startup().unwrap())
+                    .unwrap();
+            let checkpoint = SkirmishCheckpoint::bind(
+                fresh.runtime,
+                start,
+                &fresh.source,
+                fresh.map.ini.content_hash(),
+            )
+            .unwrap();
+            let (recorded, replay) = headless::record_checkpoint(&checkpoint, 6).unwrap();
+            let root = test_directory("checkpoint");
+            let path = root.join("replay_tick11_123.json");
+            replay
+                .write_json(&mut std::fs::File::create(&path).unwrap())
+                .unwrap();
+            let entries = recent_replays::list(&root);
+            assert_eq!(entries.len(), 1);
+            let AppLaunchMode::Replay(request) = parse_launch_args([
+                OsString::from("--replay"),
+                entries[0].path.clone().into_os_string(),
+                OsString::from("--ra2-dir"),
+                retail.clone().into_os_string(),
+            ])
+            .unwrap() else {
+                panic!("expected replay playback")
+            };
+            let mut loaded = headless::load_replay_start(
+                &retail,
+                map,
+                request.replay.standalone_startup().unwrap(),
+            )
+            .unwrap();
+            crate::sim::replay::prepare_authored_replay_world(&mut loaded.runtime.simulation);
+            let mut client = MatchDiagnosticsState::default();
+            client.begin_playback(request.replay, None, request.replay_sha256);
+            client
+                .install_playback(
+                    &mut loaded.runtime,
+                    &loaded.source,
+                    loaded.map.ini.content_hash(),
+                )
+                .unwrap();
+            assert_eq!(loaded.sim().session().tick(), 5);
+            while client.playback_can_advance() {
+                client
+                    .playback_and_observations_mut()
+                    .0
+                    .unwrap()
+                    .advance(
+                        &mut loaded.runtime,
+                        &mut crate::sim::world::FrameEffects::empty(),
+                    )
+                    .unwrap();
+            }
+            let result = client
+                .playback_verification(&loaded.runtime)
+                .unwrap()
+                .unwrap();
+            assert_eq!(result.checked_hashes, 6);
+            assert_eq!(result.final_state_hash, recorded.simulation.state_hash());
+            std::fs::remove_dir_all(root).unwrap();
+        });
+    }
+
+    #[test]
     fn rendered_replay_routes_exact_values_and_requires_standalone_startup_and_new_output() {
         let root = test_directory("replay-cd-values");
         let path = root.join("record-cd.json");
@@ -982,8 +1128,9 @@ mod tests {
         assert_eq!(request.map_ticks(), Some(30));
         assert!(!request.is_radar_profile());
         assert_eq!(request.ares_setting(), None);
+        assert_eq!(request.phobos_setting(), None);
         let mut off = args.clone();
-        off.extend(["--ares".into(), "off".into()]);
+        off.extend(["--ares".into(), "off".into(), "--phobos".into(), "on".into()]);
         let AppLaunchMode::TacticalCapture(request) = parse_launch_args(off.clone()).unwrap()
         else {
             panic!("wrong capture lifecycle");
@@ -992,8 +1139,55 @@ mod tests {
             request.ares_setting(),
             Some(crate::util::ares_launch::AresSetting::Off)
         );
+        assert_eq!(
+            request.phobos_setting(),
+            Some(crate::util::phobos_launch::PhobosSetting::On)
+        );
         off.extend(["--ares".into(), "On".into()]);
         assert!(parse_launch_args(off).is_err());
+        let mut bad_phobos = args.clone();
+        bad_phobos.extend([
+            "--phobos".into(),
+            "on".into(),
+            "--phobos".into(),
+            "off".into(),
+        ]);
+        assert!(parse_launch_args(bad_phobos).is_err());
+
+        let mut probe_args = vec![
+            OsString::from("--ares"),
+            OsString::from("on"),
+            OsString::from("--phobos"),
+            OsString::from("off"),
+            OsString::from("--art-check"),
+        ];
+        assert_eq!(
+            take_probe_setting(
+                &mut probe_args,
+                "--ares",
+                crate::util::ares_launch::AresSetting::parse,
+            )
+            .unwrap(),
+            Some(crate::util::ares_launch::AresSetting::On)
+        );
+        assert_eq!(
+            take_probe_setting(
+                &mut probe_args,
+                "--phobos",
+                crate::util::phobos_launch::PhobosSetting::parse,
+            )
+            .unwrap(),
+            Some(crate::util::phobos_launch::PhobosSetting::Off)
+        );
+        assert_eq!(probe_args, vec![OsString::from("--art-check")]);
+        assert!(
+            take_probe_setting(
+                &mut vec![OsString::from("--phobos"), OsString::from("maybe")],
+                "--phobos",
+                crate::util::phobos_launch::PhobosSetting::parse,
+            )
+            .is_err()
+        );
         std::fs::create_dir(&output).unwrap();
         assert!(parse_launch_args(args).is_err());
         std::fs::remove_dir(&output).unwrap();

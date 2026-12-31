@@ -32,7 +32,6 @@ import {
   sendLobbyCommand,
   takePendingDeepLinks,
   type DeepLinkAction,
-  type RetailArchiveStatus,
 } from './backend/tauriBridge';
 import { createAudioAndPresenceController } from './controllers/audioAndPresenceController';
 import { createEngineController } from './controllers/engineController';
@@ -47,8 +46,17 @@ import { createUpdatesController } from './controllers/updatesController';
 import { initSpinningEarth, type EarthController } from './earth/spinningEarth';
 import { clampAudioVolume } from './features/audioCues';
 import { normalizeAvatarId, saveLocalPreviewAvatarId } from './features/avatars';
-import { closeColorPickerMenuIfDetached } from './features/colorPicker';
-import { closeCustomSelectMenuIfDetached, installCustomSelects } from './features/customSelect';
+import {
+  captureOpenColorPicker,
+  closeColorPickerMenuIfDetached,
+  restoreOrCloseColorPicker,
+} from './features/colorPicker';
+import {
+  captureOpenCustomSelect,
+  closeCustomSelectMenuIfDetached,
+  installCustomSelects,
+  restoreOrCloseCustomSelect,
+} from './features/customSelect';
 import { saveLocalRecentMaps } from './features/mapLibraryTools';
 import { DEFAULT_MENU_MUSIC_VOLUME, clampMenuMusicVolume } from './features/menuMusic';
 import { resolvePageRecipient } from './features/onlineCompat';
@@ -63,13 +71,13 @@ import type { SettingsTab } from './features/settingsModal';
 import { updateLiveDownloadProgressDom } from './features/updateModal';
 import { detectSystemUiLang, normalizeUiLang, type UiLang } from './i18n/translations';
 import type { ChatMessage, HostMapDraft } from './state/catalog';
+import { applyManualInstallDetection, programSelection, selectGameProgram } from './state/gameProgram';
 import { hydrateSkirmishSetup, persistConfig, recordRecentMap } from './state/persistence';
 import { hydratePreferences, isPage, pages } from './state/playPreferences';
 import { L, hasActiveRoom, isLiveOnline, state } from './state/store';
 import {
   applyUiScale,
   normalizeBackdropMode,
-  normalizePathForCompare,
   preserveFocusedInputSelection,
   restoreScrollPositions,
   setStageDelegation,
@@ -115,7 +123,7 @@ import {
   toggleUiLang as toggleUiLangWithCtx,
   type ChromeViewContext,
 } from './views/chrome';
-import { renderLeaderboard } from './views/leaderboard';
+import { patchLeaderboardStatsDom, renderLeaderboard } from './views/leaderboard';
 import { renderMapLibrary } from './views/mapLibrary';
 import { createAuthAndPlayerModals, type OnlineAuthTab } from './views/modals/authAndPlayerModals';
 import { createCommandAndSettingsModals } from './views/modals/commandAndSettingsModals';
@@ -152,6 +160,7 @@ function syncEarthBackdropState(): void {
 function getPreflightSnapshot(): PreflightEngineSnapshot {
   return {
     veraBin: state.engine.veraBin,
+    rejectedVeraBin: state.engine.rejectedVeraBin,
     ra2Dir: state.engine.ra2Dir,
     ra2Valid: state.engine.ra2Valid,
     versionStr: state.engine.versionStr,
@@ -161,35 +170,6 @@ function getPreflightSnapshot(): PreflightEngineSnapshot {
     backdropMode: state.engine.backdropMode,
     backdropPaused: earthCtrl?.isPaused() ?? false,
   };
-}
-
-function applyManualInstallDetection(
-  det: {
-    ra2Dir: string | null;
-    ra2Valid: boolean;
-    isAppBundle: boolean;
-    veraDataDir: string | null;
-    retailArchives?: RetailArchiveStatus[];
-  } | null
-): void {
-  if (!det) return;
-  state.engine.isAppBundle = Boolean(state.engine.veraBin && det.isAppBundle);
-  state.engine.veraDataDir = det.veraDataDir;
-  if (!state.engine.ra2Dir) {
-    state.engine.ra2Valid = false;
-    state.engine.retailArchives = [];
-    return;
-  }
-  const sameRa2 =
-    Boolean(det.ra2Dir) &&
-    normalizePathForCompare(det.ra2Dir) === normalizePathForCompare(state.engine.ra2Dir);
-  if (sameRa2) {
-    state.engine.ra2Valid = det.ra2Valid;
-    state.engine.retailArchives = det.retailArchives ?? [];
-  } else {
-    state.engine.ra2Valid = false;
-    state.engine.retailArchives = [];
-  }
 }
 
 function hostRoomWithMap(draft: HostMapDraft): void {
@@ -289,6 +269,16 @@ function maybeEndLobbyVisit(): void {
   }
 }
 
+// The game may have outlived the previous launcher. This process won't
+// receive its exit event, so check again once the player returns here.
+function checkForInterruptedGame(): void {
+  if (!isLiveOnline() || state.online.connected || state.online.rejoining ||
+      state.online.signInBusy || state.online.rejoinOffer || state.engine.running) return;
+  void onlineCtrl.refreshRejoinOffer().then((found) => {
+    if (found) renderAll();
+  });
+}
+
 function maybeVisitLobbyIfSeated(targetSub: string): void {
   if (targetSub === 'room') {
     if (state.chatChannel === 'room') {
@@ -297,6 +287,7 @@ function maybeVisitLobbyIfSeated(targetSub: string): void {
     return;
   }
   if (targetSub === 'lobbies') {
+    checkForInterruptedGame();
     maybeStartLobbyVisit();
   }
 }
@@ -508,7 +499,39 @@ async function handleDeepLinkAction(action: DeepLinkAction, replayed = false): P
     }
     const existing = getDisplayLobbies().find((x) => x.id === action.matchId);
     if (existing) {
-      authModals.openWatchLaunchModal(existing.id);
+      if (existing.status === 'watch') {
+        authModals.openWatchLaunchModal(existing.id);
+      } else if (existing.otherVersion) {
+        showToast(
+          existing.version
+            ? L(
+                `This game runs VERA20k v${existing.version} (different from your version)`,
+                `该对局运行 VERA20k v${existing.version}（与您的版本不同）`,
+                `Dieses Spiel läuft auf VERA20k v${existing.version} (andere Version)`,
+                `เกมนี้ใช้ VERA20k v${existing.version} (ต่างจากเวอร์ชันของคุณ)`,
+                `Trận này chạy VERA20k v${existing.version} (khác phiên bản của bạn)`
+              )
+            : L(
+                'This game runs a different VERA20k version',
+                '该对局运行不同版本的 VERA20k',
+                'Dieses Spiel läuft auf einer anderen VERA20k-Version',
+                'เกมนี้ใช้ VERA20k คนละเวอร์ชัน',
+                'Trận này chạy phiên bản VERA20k khác'
+              ),
+          'warning'
+        );
+      } else {
+        showToast(
+          L(
+            'This match is not watchable.',
+            '该对局无法观战。',
+            'Dieses Match kann nicht angesehen werden.',
+            'แมตช์นี้ไม่สามารถรับชมได้',
+            'Trận đấu này không thể xem trực tiếp.'
+          ),
+          'info'
+        );
+      }
     } else {
       void onlineCtrl.triggerRealWatchMatch(action.matchId);
     }
@@ -539,6 +562,8 @@ const engineCtrl = createEngineController({
   applyLobbyEvents: (ev) => onlineCtrl.applyLobbyEvents(ev),
   applyLobbySnapshot: (snap) => onlineCtrl.applyLobbySnapshot(snap),
   ensureMyProfileLoaded: (force) => onlineCtrl.ensureMyProfileLoaded(force),
+  abandonUnstartedMatch: (matchId) => onlineCtrl.abandonUnstartedMatch(matchId),
+  leaveQuickMatchRoom: (match) => onlineCtrl.leaveQuickMatchRoom(match),
 });
 
 const dropAndStartupCtrl = createFileDropAndStartupController({
@@ -553,7 +578,6 @@ const dropAndStartupCtrl = createFileDropAndStartupController({
 const updatesCtrl = createUpdatesController({
   renderChrome: () => renderChrome(),
   refreshEngineProbe: (silent) => engineCtrl.refreshEngineProbe(silent),
-  resetLastVersionProbedBin: () => engineCtrl.resetLastVersionProbedBin(),
 });
 
 const onlineCtrl = createOnlineController({
@@ -602,7 +626,7 @@ const authModals = createAuthAndPlayerModals({
   performSignOut: () => onlineCtrl.performSignOut(),
   toggleChatDrawer: (force) => toggleChatDrawer(force),
   triggerRealSkirmishLaunch: () => engineCtrl.triggerRealSkirmishLaunch(),
-  triggerRealWatchMatch: (matchId) => onlineCtrl.triggerRealWatchMatch(matchId),
+  triggerRealWatchMatch: (matchId, password) => onlineCtrl.triggerRealWatchMatch(matchId, password),
 });
 
 const mapModals = createMapModals({
@@ -650,7 +674,6 @@ const commandModals = createCommandAndSettingsModals({
   setUiLang: (lang) => setUiLang(lang),
   toggleUiLang: () => toggleUiLang(),
   togglePlanetView: () => togglePlanetView(),
-  applyManualInstallDetection,
   importDroppedOrPickedMaps: (paths) => dropAndStartupCtrl.importDroppedOrPickedMaps(paths),
   handleDeepLinkAction,
   refreshEngineProbe: (silent) => engineCtrl.refreshEngineProbe(silent),
@@ -696,9 +719,13 @@ function getPreflightBannerHandlers(): PreflightBannerHandlers {
   return {
     onAutoDetect: () => {
       const { veraBin, ra2Dir } = state.engine;
-      void detectInstall(veraBin, ra2Dir).then((det) => {
-        if (!det || veraBin !== state.engine.veraBin || ra2Dir !== state.engine.ra2Dir) return;
-        state.engine.veraBin = det.veraBin;
+      const selection = programSelection();
+      void detectInstall(veraBin, ra2Dir).then(async (det) => {
+        if (!det || selection !== programSelection() || ra2Dir !== state.engine.ra2Dir) return;
+        if (!await selectGameProgram(det.veraBin, () => ra2Dir === state.engine.ra2Dir)) {
+          renderAll();
+          return;
+        }
         state.engine.ra2Dir = det.ra2Dir;
         applyManualInstallDetection(det);
         state.hdPreviewFailed.clear();
@@ -734,9 +761,14 @@ function getPreflightBannerHandlers(): PreflightBannerHandlers {
     onPickBin: () => {
       void pickVeraBinaryDialog().then(async (picked) => {
         if (!picked) return;
-        state.engine.veraBin = picked;
+        if (!await selectGameProgram(picked)) {
+          renderAll();
+          return;
+        }
+        const { ra2Dir } = state.engine;
         await persistConfig();
-        const det = await detectInstall(state.engine.veraBin, state.engine.ra2Dir).catch(() => null);
+        const det = await detectInstall(picked, ra2Dir).catch(() => null);
+        if (state.engine.veraBin !== picked || state.engine.ra2Dir !== ra2Dir) return;
         applyManualInstallDetection(det);
         renderAll();
         void engineCtrl.refreshEngineProbe(true);
@@ -829,9 +861,32 @@ function renderSocialList(q: string): void {
 function applyLiveTickDomPatches(flags: LiveTickDirtyFlags): void {
   const stage = document.getElementById('main-stage');
   let needsFullRender = false;
+  let chromePatched = false;
+  const patchChromeOnce = () => {
+    if (!chromePatched) {
+      chromePatched = true;
+      patchChromeTelemetryDom(chromeCtx);
+    }
+  };
+
+  if (flags.snapshotDirty) {
+    patchChromeOnce();
+    if (state.subTab === 'lobbies' || state.subTab === 'watch') {
+      needsFullRender = true;
+    } else if (state.subTab === 'leaderboard' && stage) {
+      patchLeaderboardStatsDom(stage);
+    }
+  }
+
+  if (flags.membersDirty) {
+    patchChromeOnce();
+    if (state.playersOpen) {
+      renderSocialList((document.getElementById('social-filter') as HTMLInputElement | null)?.value || '');
+    }
+  }
 
   if (flags.roomLiveDirty) {
-    patchChromeTelemetryDom(chromeCtx);
+    patchChromeOnce();
     if (state.subTab === 'room') {
       if (!stage || !patchRoomStudioLiveDom(stage)) {
         needsFullRender = true;
@@ -842,7 +897,7 @@ function applyLiveTickDomPatches(flags: LiveTickDirtyFlags): void {
   }
 
   if (flags.qmLiveDirty) {
-    patchChromeTelemetryDom(chromeCtx);
+    patchChromeOnce();
     if (state.subTab === 'quickmatch') {
       if (!patchQuickMatchLiveDom()) {
         needsFullRender = true;
@@ -851,7 +906,7 @@ function applyLiveTickDomPatches(flags: LiveTickDirtyFlags): void {
   }
 
   if (flags.ladderRatingsDirty) {
-    patchChromeTelemetryDom(chromeCtx);
+    patchChromeOnce();
     if (state.chatOpen) {
       patchChatSenderBadgesDom();
     }
@@ -913,9 +968,17 @@ function renderAll(): void {
     }
     renderChrome();
     const stage = document.getElementById('main-stage');
-    const nextViewKey = `${state.topSection}:${state.subTab}:${state.subTab === 'maps' ? state.mapLibView : ''}`;
+    const nextViewKey = `${state.topSection}:${state.subTab}:${
+      state.subTab === 'maps'
+        ? state.mapLibView
+        : state.subTab === 'room'
+          ? state.activeRoom.id
+          : ''
+    }`;
     const sameView = Boolean(stage && lastRenderedViewKey === nextViewKey);
     const savedScroll = stage && sameView ? snapshotScrollPositions(stage) : null;
+    const openSelectSnap = stage && sameView ? captureOpenCustomSelect(stage) : null;
+    const openColorSnap = stage && sameView ? captureOpenColorPicker(stage) : null;
     lastRenderedViewKey = nextViewKey;
     if (stage) {
       stage.dataset.view = state.subTab;
@@ -965,6 +1028,8 @@ function renderAll(): void {
           publishHostOptions: (upload) => onlineCtrl.publishHostOptions(upload),
           sendGuestChoice: (obs) => onlineCtrl.sendGuestChoice(obs),
           syncGuestMapAndReady: (rev, opts, retry) => onlineCtrl.syncGuestMapAndReady(rev, opts, retry),
+          retryMapUpload: () => onlineCtrl.retryMapUpload(),
+          toggleGuestReady: () => onlineCtrl.toggleGuestReady(),
           startOnlineRoomMatch: () => onlineCtrl.startOnlineRoomMatch(),
           triggerResumeOnlineMatch: () => onlineCtrl.triggerResumeOnlineMatch(),
           openLaunchMatchModal: (custom) => authModals.openLaunchMatchModal(custom),
@@ -1088,7 +1153,6 @@ function renderAll(): void {
       } else {
         renderSkirmishPreview(stage, {
           renderAll,
-          setOriginalAi: engineCtrl.setOriginalAi,
           getPreflightSnapshot,
           getPreflightBannerHandlers,
           addSkirmishAiToTeam: (teamIdx, maxSeats, diff) =>
@@ -1109,8 +1173,8 @@ function renderAll(): void {
         stage.scrollTop = 0;
         stage.scrollLeft = 0;
       }
-      closeCustomSelectMenuIfDetached();
-      closeColorPickerMenuIfDetached();
+      restoreOrCloseCustomSelect(stage, openSelectSnap);
+      restoreOrCloseColorPicker(stage, openColorSnap);
     }
 
     renderChatDrawer();
@@ -1368,6 +1432,7 @@ function wireStaticListeners(): void {
     });
     window.addEventListener('focus', () => {
       audioCtrl.setLauncherWindowFocused(true);
+      checkForInterruptedGame();
       earthCtrl?.setPaused('window-blur', false);
     });
     dropAndStartupCtrl.wireWindowDragDropListeners();
@@ -1471,6 +1536,9 @@ async function boot(): Promise<void> {
   });
   await onEngineExited((exitEvent) => {
     engineCtrl.handleEngineExit(exitEvent);
+    if (exitEvent.mode === 'online' && !exitEvent.watch && !state.online.resumableMatch) {
+      void onlineCtrl.refreshRejoinOffer().then(() => renderAll());
+    }
     document.querySelector('[data-game-options]')?.dispatchEvent(new Event('engine-exit'));
   });
   if (typeof onNativeDragDropEvent === 'function') {
@@ -1515,11 +1583,12 @@ async function boot(): Promise<void> {
   }
 
   if (cfg) {
-    state.engine.veraBin = cfg.veraBin;
+    state.engine.restoringVeraBin = cfg.veraBin;
     state.engine.ra2Dir = cfg.ra2Dir;
     state.engine.customMapsDir = cfg.customMapsDir ?? null;
     state.engine.hideOnLaunch = cfg.hideOnLaunch ?? false;
     state.engine.autoCheckUpdates = cfg.autoCheckUpdates ?? true;
+    state.engine.shareLauncherCounts = cfg.shareLauncherCounts === true;
     state.engine.skippedEngineVersion = cfg.skippedEngineVersion ?? null;
     state.engine.skippedLauncherVersion = cfg.skippedLauncherVersion ?? null;
     state.engine.discordRpcEnabled = cfg.discordRpcEnabled ?? false;
@@ -1618,8 +1687,10 @@ async function boot(): Promise<void> {
     audioCtrl.creditsRollController.syncMusicDisplay();
   }
 
-  const { veraBin, ra2Dir } = state.engine;
-  const detecting = detectInstall(veraBin, ra2Dir).catch(() => null);
+  const { ra2Dir } = state.engine;
+  const selection = programSelection();
+  const savedBin = cfg ? cfg.veraBin : state.engine.veraBin;
+  const detecting = detectInstall(savedBin, ra2Dir).catch(() => null);
   let installKnown = false;
   window.setTimeout(() => {
     if (installKnown) return;
@@ -1627,14 +1698,17 @@ async function boot(): Promise<void> {
     void dropAndStartupCtrl.revealWhenReady();
   }, APP_REVEAL_INSTALL_WAIT_MS);
   const det = await detecting;
-  installKnown = true;
-  // Detection can finish after the window opens. Never replace a newer manual choice,
-  // or label a stale saved path as ready based on a different detected folder.
-  if (det && veraBin === state.engine.veraBin && ra2Dir === state.engine.ra2Dir) {
-    state.engine.veraBin = det.veraBin;
-    state.engine.ra2Dir = det.ra2Dir;
-    applyManualInstallDetection(det);
+  // The player can change the retail folder while the program is being
+  // verified. Only a newer program selection supersedes the version check.
+  if (selection === programSelection()) {
+    const candidate = det ? det.veraBin : savedBin;
+    const result = await selectGameProgram(candidate);
+    if (det && result !== undefined && ra2Dir === state.engine.ra2Dir) {
+      state.engine.ra2Dir = det.ra2Dir;
+      applyManualInstallDetection(det);
+    }
   }
+  installKnown = true;
   engineCtrl.syncAchievementsNow({ notify: false });
   renderAll();
   void dropAndStartupCtrl.revealWhenReady();
@@ -1643,6 +1717,10 @@ async function boot(): Promise<void> {
     state.qm.pool = null;
     const existingLobbyStatus = await fetchLobbyStatus(state.online.lobbyUrl).catch(() => null);
     if (existingLobbyStatus) onlineCtrl.applyLobbyStatus(existingLobbyStatus);
+    if (await onlineCtrl.refreshRejoinOffer()) {
+      if (!urlView) setTopSection('multiplayer', 'lobbies');
+      renderAll();
+    }
   }
 
   await Promise.all([
@@ -1679,6 +1757,7 @@ async function boot(): Promise<void> {
   if (isLiveOnline()) {
     telemetryPollTimer = setInterval(() => {
       if (!state.online.connected) {
+        if (state.subTab === 'lobbies') checkForInterruptedGame();
         void fetchLobbyStats(state.online.lobbyUrl)
           .then((st) => {
             if (st) {
@@ -1785,6 +1864,7 @@ export const __test = {
   applyResolvedQuickMatchSetup: onlineCtrl.applyResolvedQuickMatchSetup,
   resolveRoomRandomPicksBeforeStart: onlineCtrl.resolveRoomRandomPicksBeforeStart,
   syncGuestMapAndReady: onlineCtrl.syncGuestMapAndReady,
+  toggleGuestReady: onlineCtrl.toggleGuestReady,
   startOnlineRoomMatch: onlineCtrl.startOnlineRoomMatch,
   publishHostOptions: onlineCtrl.publishHostOptions,
   syncAchievementsNow: engineCtrl.syncAchievementsNow,

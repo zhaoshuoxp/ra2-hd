@@ -19,10 +19,11 @@ cd "$repo"
 fork="${RA2HD_FORK:-$(git rev-parse --abbrev-ref HEAD)}"
 # Upstream's READMEs: the fork keeps its own, README.md in Simplified
 # Chinese (the repository's front page) and README.en.md in English, and
-# drops upstream's translations (owner, 2026-12-10).
+# drops upstream's translations (owner, 2026-12-10), which are in
+# docs/readme/ since v0.5.4 (at the root before it).
 own_readmes="README.md README.en.md"
-dropped_readmes="README.zh-CN.md README.ar.md README.de.md README.es.md README.ko.md README.ru.md README.sv.md
-  README.th.md README.tr.md README.vi.md README.zh-TW.md"
+dropped_readmes="docs/readme/README.*.md README.zh-CN.md README.ar.md README.de.md README.es.md README.ko.md
+  README.ru.md README.sv.md README.th.md README.tr.md README.vi.md README.zh-TW.md"
 bench="${RA2HD_BENCH:-$HOME/RA2HD-Phase2-Bench}"
 runs="${RA2HD_RUNS:-$HOME/RA2HD/phase1/work/runs.noindex/sync}"
 # Tests of the files the fork changes (tools/ra2hd/README.md, "Topics").
@@ -141,10 +142,15 @@ git merge --no-ff --no-commit "$upstream" > /dev/null || true
 for file in $own_readmes; do
   git checkout --quiet "$fork" -- "$file"
 done
+# A name may be a pattern: git matches it against the index (where a dropped
+# file upstream changed is a conflict), the shell against the files.
+set -f
 for file in $dropped_readmes; do
   git rm --quiet --cached --ignore-unmatch -- "$file"
-  rm -f -- "$file"
 done
+set +f
+# shellcheck disable=SC2086
+rm -f -- $dropped_readmes
 message="Merge upstream VERA20K $upstream ($(git rev-parse --short "$upstream^{commit}")) into the RA2 HD fork"
 printf '%s\n' "$message" > "$(git rev-parse --git-path MERGE_MSG)"
 if [ -z "$(git diff --name-only --diff-filter=U)" ]; then

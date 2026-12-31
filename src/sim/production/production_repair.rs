@@ -86,15 +86,6 @@ use crate::sim::world::gated::LifecycleTestEvents;
 use crate::sim::world::house_is_human_player;
 use crate::sim::world::lifecycle::ObjectPlacementScope;
 
-/// A building's repair byte, `BuildingClass+0x6E8`: the repair step pays for
-/// each `RepairStep=` of health while it is on. The constructor clears it;
-/// [`toggle_repair`] switches it and the repair step (`0x00450813..0x004509BB`)
-/// stops it when the owner cannot pay or the building is whole.
-/// `BuildingClass::ChangeOwner` stops it without a sound (`0x00448CE8`,
-/// [`Self::stop_on_capture`]). The other reader is the wrench
-/// `TechnoClass::DrawExtras` draws over a repairing building.
-pub use vera20k_sim_world::sim::production::{AiSellRepair, RepairByte};
-
 /// ToggleRepair's control argument. No caller passes any other value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RepairControl {
@@ -140,7 +131,7 @@ pub(crate) fn toggle_repair(
     let Some((entity, health)) = substrate.entities.get_mut_with_health(id) else {
         return false;
     };
-    if entity.category() != EntityCategory::Structure {
+    if !entity.category().is_structure() {
         return false;
     }
     match control {
@@ -229,7 +220,7 @@ pub(crate) fn engineer_repair(
         return false;
     };
     health.set(strength);
-    let is_structure = entity.category() == EntityCategory::Structure;
+    let is_structure = entity.category().is_structure();
     if let Some(est) = substrate.entities.estimated_health_mut(id) {
         est.reset(strength);
     }
@@ -304,7 +295,7 @@ fn wrench_admits(
     let Some((entity, core)) = entities.get_with_core(id) else {
         return false;
     };
-    if entity.category() != EntityCategory::Structure || core.health().current() == 0 {
+    if !entity.category().is_structure() || core.health().current() == 0 {
         return false;
     }
     let Some(object) = entity_object_type(interner, entity, rules) else {
@@ -478,7 +469,7 @@ pub fn repair_remaining(
 /// `BuildingClass::UpdateRepairAndPower @ 0x00450630`, in the building's
 /// LogicVector visit. A building of an owner whose CurrentIQ (`+0x24C`)
 /// reaches `[IQ] RepairSell=`, on neither Construction nor Selling
-/// ([`GameEntity::constructing_or_selling`]), that the house can repair
+/// (`MissionCom::is_constructing_or_selling`), that the house can repair
 /// ([`can_repair_building`]) takes the computer's low-credit sale while the
 /// owner's available money is below `[AI] CreditReserve=` (`0x00450781`),
 /// else the computer's auto-repair start (`0x004506B2`). Every building then
@@ -508,6 +499,7 @@ pub(crate) fn update_repair_and_power(
     power_states: &PowerStates,
     alpha_shapes: &mut AlphaShapes,
     triggers: &TriggerRuntime,
+    debug_tools: &crate::sim::world::gated::DebugTools,
     rules: &RuleSet,
     id: u64,
     registry: Option<&crate::rules::overlay_types::OverlayTypeRegistry>,
@@ -538,7 +530,10 @@ pub(crate) fn update_repair_and_power(
             ) {
                 return;
             }
-        } else {
+        } else if !crate::sim::cheats::debug_flags_for(session, debug_tools, houses, owner).auto_repair
+        {
+            // Custom IQ rules can enable this paid start for a human house.
+            // Keep the low-credit sale decision independent of the trainer.
             auto_repair_start(
                 &mut *substrate,
                 &*interner,
@@ -615,6 +610,7 @@ impl Simulation {
             &self.power_states,
             &mut self.alpha_shapes,
             &self.trigger_runtime,
+            &self.debug_tools,
             rules,
             id,
             registry,
@@ -831,7 +827,7 @@ pub(crate) fn repair_step(
             && !rules.ares_repair_stop_on_insufficient_funds()
             && houses
                 .get(&owner)
-                .is_some_and(|house| house.uses_player_rules(session.rule_policy()));
+                .is_some_and(|house| house.uses_player_economy_or_combat_rules(session.rule_policy()));
         if !keeps_repairing && let Some(entity) = substrate.entities.get_mut(id) {
             entity.building.repairing.stop();
         }

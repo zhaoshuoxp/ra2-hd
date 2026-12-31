@@ -102,7 +102,6 @@
 
 use super::ObjectAiCtx;
 use super::target_scan::{can_fire_at, fire_error_at, select_weapon, weapon_at_index};
-use crate::map::entities::EntityCategory;
 use crate::rules::ruleset::RuleSet;
 use crate::sim::ammo::TechnoAmmo;
 use crate::sim::building_art::requested_damage_state;
@@ -121,6 +120,10 @@ use crate::sim::world::ObjectSubstrate;
 use crate::sim::world::Simulation;
 use crate::sim::world::world_spawn::structure_start_facing_applies;
 
+pub use vera20k_sim_world::sim::world::building_missions_state::{
+    BuildingDelayedFire, DelayedFire, PendingBuildingFire, PrismSupport,
+};
+
 #[path = "ares_prism_forwarding.rs"]
 mod ares_prism_forwarding;
 use crate::map::resolved_terrain::ResolvedTerrainGrid;
@@ -129,6 +132,7 @@ use crate::sim::anim_class::anim_owner_coords;
 use crate::sim::ares_transports::ares_kick_out_hospital_armory;
 use crate::sim::ares_tunnel::AresTunnels;
 use crate::sim::building_art::aim_building_turret_anim;
+use crate::sim::building_art::begin_building_turret_anim_firing;
 use crate::sim::building_art::clear_building_anim_slot;
 use crate::sim::building_art::set_building_anim_slot;
 use crate::sim::building_art::update_super_weapon_anims;
@@ -172,117 +176,9 @@ use crate::sim::world::lifecycle::ObjectPlacementScope;
 use crate::sim::world::planning::PlanningState;
 use crate::sim::world::planning::planning_enter_idle;
 use crate::sim::world::world_spawn::building_enter_idle_mode;
-pub(crate) use ares_prism_forwarding::AresPrismForwarding;
 pub(crate) use ares_prism_forwarding::ares_prism_breaks_support;
 pub(crate) use ares_prism_forwarding::ares_prism_change_owner;
 pub(crate) use ares_prism_forwarding::ares_prism_shot_damage_add;
-
-/// A building's delayed fire (`BuildingClass+0x704` mode, `+0x714`
-/// countdown, `+0x708..+0x710` payload), armed by Mission_Attack and served by
-/// ProcessDelayedFire (`0x004503F0`) when the countdown ends.
-///
-/// A shot captures no target: expiry reads the building's live
-/// `attack_target`, with the weapon Mission_Attack saved.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct PendingBuildingFire {
-    /// Signed native timer value, clamped to zero by ProcessDelayedFire after
-    /// its pre-decrement.
-    remaining_ticks: i32,
-    fire: DelayedFire,
-}
-
-impl PendingBuildingFire {
-    /// A fire `remaining_ticks` frames from its end.
-    pub(crate) const fn new(remaining_ticks: i32, fire: DelayedFire) -> Self {
-        Self {
-            remaining_ticks,
-            fire,
-        }
-    }
-
-    /// The countdown (`+0x714`).
-    pub const fn remaining_ticks(self) -> i32 {
-        self.remaining_ticks
-    }
-
-    /// What it fires (`+0x704` mode, `+0x708..+0x710` payload).
-    pub const fn fire(self) -> DelayedFire {
-        self.fire
-    }
-}
-
-/// What a delayed fire does when its countdown ends.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum DelayedFire {
-    /// Mode 1: FireAt the live target with the saved weapon (`+0x708`).
-    Weapon(WeaponSlot),
-    /// Mode 2: a Prism support beam (`0x0044ABD0`) to the master's weapon-0
-    /// FLH as it stood at recruitment (`+0x708..+0x710`, world leptons).
-    SupportBeam {
-        to: crate::sim::projectile::ProjectileCoord,
-    },
-}
-
-impl std::hash::Hash for PendingBuildingFire {
-    /// A weapon shot folds as the pre-support latch did (countdown, then the
-    /// slot); a support beam folds a third tag and its point.
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.remaining_ticks.hash(state);
-        match self.fire {
-            DelayedFire::Weapon(slot) => slot.hash(state),
-            DelayedFire::SupportBeam { to } => {
-                2isize.hash(state);
-                to.hash(state);
-            }
-        }
-    }
-}
-
-/// The building's delayed-fire slot: `None` until Mission_Attack arms it
-/// ([`Self::arm`]); ProcessDelayedFire counts it down and ends it
-/// ([`Self::count_down`]).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(transparent)]
-pub struct BuildingDelayedFire {
-    pending: Option<PendingBuildingFire>,
-}
-
-impl BuildingDelayedFire {
-    /// The armed fire.
-    pub const fn pending(self) -> Option<PendingBuildingFire> {
-        self.pending
-    }
-
-    /// The countdown (`+0x714`): zero while no fire is armed, the
-    /// constructor's value and the one every end leaves.
-    pub(crate) fn remaining_ticks(self) -> i32 {
-        self.pending.map_or(0, |pending| pending.remaining_ticks)
-    }
-
-    /// Mission_Attack's arm: `fire` ends `delay` frames on.
-    fn arm(&mut self, delay: i32, fire: DelayedFire) {
-        self.pending = Some(PendingBuildingFire::new(delay, fire));
-    }
-
-    /// ProcessDelayedFire's countdown (`0x00450401..0x00450419`): an armed
-    /// fire's `+0x714` drops by one, a signed pre-decrement. At zero or below
-    /// it ends, clearing the mode (`0x00450452`, `0x004504D7`), and answers
-    /// what it fires.
-    fn count_down(&mut self) -> Option<DelayedFire> {
-        let pending = self.pending.as_mut()?;
-        pending.remaining_ticks = pending.remaining_ticks.wrapping_sub(1);
-        if pending.remaining_ticks > 0 {
-            return None;
-        }
-        self.pending.take().map(|pending| pending.fire)
-    }
-
-    /// Install a fixture's fire.
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn set_for_test(&mut self, pending: Option<PendingBuildingFire>) {
-        self.pending = pending;
-    }
-}
 
 /// An unarmed HasStupidGuardMode building's Guard return (`0x004497F4`).
 const STUPID_GUARD_DELAY: i32 = 100;
@@ -379,12 +275,21 @@ pub fn update_animation(
     );
     // 451234..45128C, the tail before the ready admission: the turret
     // animation in slot 9 takes its frame from the heading.
+    // Phobos `BuildingExt::GetTurretFrame` reads the power/stuff state when
+    // the hook runs, after the building body step above.
+    let low_power = substrate
+        .entities
+        .get(id)
+        .is_some_and(|entity| !entity.building_art.stuff_enabled() || !entity.building_online());
     aim_building_turret_anim(
-        &substrate.entities,
+        &mut substrate.entities,
         &mut substrate.anims,
         session.binary_frame(),
         id,
         has_turret,
+        object,
+        low_power,
+        rules.phobos(),
     );
 }
 
@@ -435,11 +340,29 @@ pub(super) fn dispatch(
     ctx: &mut ObjectAiCtx<'_>,
     bridge_state_changed: &mut bool,
 ) {
-    let Some(slot) = sim.substrate.entities.slot_of(id) else {
+    let Some(mut slot) = sim.substrate.entities.slot_of(id) else {
         return;
     };
     let current = sim.substrate.entities.mission_at(slot).current().known();
     let now = sim.session.binary_frame();
+    if rules.phobos()
+        && current == Some(MissionType::Repair)
+        && {
+            let core = sim.substrate.entities.core_at(slot);
+            core.status().is_active() && core.is_alive()
+        }
+        && crate::sim::docking::airfield_reload::periodic_repairs_for_dock(
+            sim,
+            rules,
+            id,
+            &mut ctx.effects,
+        )
+    {
+        let Some(refreshed) = sim.substrate.entities.slot_of(id) else {
+            return;
+        };
+        slot = refreshed;
+    }
     if !sim.substrate.entities.mission_handler_due_at(slot, now) {
         return;
     }
@@ -639,11 +562,7 @@ fn mission_construction(
 /// (`0x0044D89C`). Native admits the shared absorber scan when either
 /// `UnitAbsorb=` (`Type+0x16AE`) or `InfantryAbsorb=` (`+0x16AF`) is set
 /// (`0x0044D8A7..0x0044D8DF`); the later success tail independently checks
-/// `InfantryAbsorb` (`0x0044DBA9..0x0044DBB7`). VERA runs that scan for
-/// `InfantryAbsorb=` only.
-///
-/// Residual: a loaded `UnitAbsorb=`-only building stops here without running
-/// the scan, so its vehicles stay inside. No retail type sets `UnitAbsorb=`.
+/// `InfantryAbsorb` (`0x0044DBA9..0x0044DBB7`).
 ///
 /// A `WeaponsFactory=` (`+0x16BD`)
 /// then takes its own arm; the factory arm below uses the shared Techno Door,
@@ -712,7 +631,7 @@ fn mission_unload(
         .passenger_role()
         .cargo()
         .is_some_and(|cargo| !cargo.is_empty());
-    if object.infantry_absorb && holds_passengers {
+    if (object.infantry_absorb || object.unit_absorb) && holds_passengers {
         return Some(
             crate::sim::transport_unload::building_mission_unload_absorber(
                 sim,
@@ -722,12 +641,13 @@ fn mission_unload(
             ),
         );
     }
-    if object.unit_absorb && holds_passengers {
-        return None;
-    }
     if object.weapons_factory {
         return Some(mission_factory_unload(sim, id, rules, ctx));
     }
+    // Native's absorber arm only runs for an absorb building with cargo; any
+    // other loaded building falls through to the DeployFire hook. An empty
+    // `Passengers=` capacity never blocks it either.
+    let deploy_fire = rules.phobos() && object.building_deploy_fire_admitted();
     toggle_gap_supercharge(
         &mut sim.substrate,
         &sim.interner,
@@ -741,6 +661,9 @@ fn mission_unload(
         id,
         rules,
     );
+    if deploy_fire {
+        return Some(mission_building_deploy_fire(sim, id, rules, ctx));
+    }
     let now = sim.session.binary_frame();
     let readiness = LiveReadyInputProvider { rules };
     let _ = mission_queue_exact(
@@ -758,6 +681,128 @@ fn mission_unload(
         &readiness,
     );
     Some(1)
+}
+
+/// Phobos `BuildingClass_Mission_Unload_DeployFire` (hook `0x0044E371`): after
+/// the factory, passenger and GapGenerator arms, a `DeployFire` building fires
+/// its `DeployFireWeapon` (or `SelectWeapon` when the type leaves it at -1) at
+/// its own cell. `ILLEGAL` and a successful `FireOnce` shot force Guard;
+/// every other fire error retries after `DeployFireDelay` or the native
+/// `RandomRanged(0, 2) + 14`. The hook's `SkipGameCode` (`0x44E37F`) is the
+/// function epilogue, so it skips stock's Queue_Mission(Guard); the mission
+/// stays Unload and this returns the delay to the dispatch epilogue.
+fn mission_building_deploy_fire(
+    sim: &mut Simulation,
+    id: u64,
+    rules: &RuleSet,
+    ctx: &mut ObjectAiCtx<'_>,
+) -> i32 {
+    let Some((deploy_fire_weapon, deploy_fire_delay)) = sim
+        .substrate
+        .entities
+        .get(id)
+        .and_then(|entity| sim.object_type(entity.type_ref(), rules))
+        .map(|object| (object.deploy_fire_weapon, object.deploy_fire_delay()))
+    else {
+        force_building_guard(&mut sim.substrate, &sim.session, id);
+        return 1;
+    };
+    let Some((rx, ry)) = sim.substrate.entities.get(id).and_then(|entity| {
+        crate::sim::deploy::building_own_map_cell(entity, sim.map.resolved_terrain.as_ref())
+    }) else {
+        force_building_guard(&mut sim.substrate, &sim.session, id);
+        return 1;
+    };
+    let target = TargetKind::Cell(rx, ry);
+    if sim.substrate.entities.attack_target_of(id) != Some(target) {
+        let _ = sim.assign_target_represented(id, Some(target), rules, &mut ctx.effects);
+    }
+    let weapon_index = if deploy_fire_weapon >= 0 {
+        deploy_fire_weapon
+    } else {
+        select_weapon(
+            &sim.substrate.entities,
+            &sim.interner,
+            &sim.terrain_objects,
+            &sim.house_alliances,
+            sim.map.resolved_terrain.as_ref(),
+            sim.map.overlay_grid.as_ref(),
+            sim.session.binary_frame(),
+            rules,
+            id,
+            Some(target),
+        )
+    };
+    let code = fire_error_at(
+        &sim.substrate.occupancy,
+        &sim.substrate.entities,
+        &sim.substrate.spawn_managers,
+        &sim.bombs,
+        &sim.substrate.voxel_anims,
+        &sim.interner,
+        &sim.terrain_objects,
+        &sim.session,
+        &sim.fog,
+        &sim.house_alliances,
+        &sim.active_wave_links,
+        &sim.houses,
+        sim.map.resolved_terrain.as_ref(),
+        sim.map.overlay_grid.as_ref(),
+        &sim.power_states,
+        rules,
+        id,
+        Some(target),
+        weapon_index,
+        true,
+    );
+    if code == FireError::Illegal {
+        force_building_guard(&mut sim.substrate, &sim.session, id);
+        return 1;
+    }
+    let fire_once = code == FireError::Ok
+        && weapon_at_index(
+            &sim.substrate.entities,
+            &sim.interner,
+            rules,
+            id,
+            weapon_index,
+        )
+        .is_some_and(|weapon| weapon.fire_once);
+    let fired = if code == FireError::Ok {
+        let before = sim.fire_events.len();
+        let _ = sim.commit_fire_visit(
+            crate::sim::combat::world_fire::FireVisit::Direct {
+                id,
+                target,
+                weapon_index,
+            },
+            rules,
+            ctx.overlay_registry,
+            &mut ctx.effects,
+        );
+        sim.fire_events.len() > before
+    } else {
+        false
+    };
+    if fire_once && fired {
+        force_building_guard(&mut sim.substrate, &sim.session, id);
+        return 1;
+    }
+    // Phobos returns the delay to the caller, which schedules the next
+    // dispatch, instead of stock's epilogue that queues Guard.
+    let delay = deploy_fire_delay
+        .unwrap_or_else(|| sim.scenario_rng.next_range_u32_inclusive(0, 2) as i32 + 14);
+    delay
+}
+
+/// `ForceMission(Mission::Guard)` for the ILLEGAL and FireOnce exits: unlike
+/// Queue it replaces the current mission without asking Ready_To_Commence.
+fn force_building_guard(substrate: &mut ObjectSubstrate, session: &ScenarioSession, id: u64) {
+    let _ = substrate.mission_assign_exact(
+        id,
+        MissionId::from_known(MissionType::Guard),
+        session.binary_frame(),
+    );
 }
 
 ///WeaponsFactory arm44DCB9..44E293 of the sole Building44D880 receiver.
@@ -820,50 +865,8 @@ fn mission_factory_unload(
             mission.set_handler_state(if naval { 4 } else { 1 });
             //44DDBF/44DE16: use the existing animation lifetime owner. The
             //original ART readers leave both names empty for stock GAWEAP.
-            clear_building_anim_slot(
-                &mut sim.substrate,
-                &mut sim.terrain_objects,
-                &mut sim.fog,
-                &mut sim.sound_events,
-                &mut sim.projectiles,
-                &mut sim.waves,
-                &mut sim.expiry_listeners,
-                sim.map.smudge_grid.as_ref(),
-                &mut sim.alpha_shapes,
-                id,
-                18,
-            );
-            let _ = set_building_anim_slot(
-                sim.object_placement_scope_depth(),
-                &mut sim.substrate,
-                &mut sim.interner,
-                &sim.building_upgrade_art_names,
-                &mut sim.terrain_objects,
-                &sim.ore_growth_config,
-                &mut sim.ore_growth_state,
-                &sim.session,
-                &mut sim.scenario_rng,
-                &mut sim.native_unique_ids,
-                &mut sim.fog,
-                &mut sim.lifecycle_test_events,
-                &mut sim.sound_events,
-                &mut sim.projectiles,
-                &mut sim.waves,
-                &mut sim.expiry_listeners,
-                &mut sim.map.resolved_terrain,
-                &sim.map.shared_cell_dummy,
-                &mut sim.map.overlay_grid,
-                &mut sim.map.smudge_grid,
-                &mut sim.dirty_cells,
-                &sim.power_states,
-                &mut sim.alpha_shapes,
-                id,
-                8,
-                damaged,
-                false,
-                0,
-                rules,
-            );
+            sim.clear_building_anim_slot(id, 18);
+            let _ = sim.set_building_anim_slot(id, 8, damaged, false, 0, rules);
             //Draw-dirty and activation sound remain presentation dependencies.
         }
         1 => {
@@ -1249,6 +1252,25 @@ pub fn mission_guard(
             );
             return GuardVisit::Done(1);
         }
+        // Phobos hook 0x4496FB (`Ext/Building/Hooks.cpp:1278..1312`): the
+        // armed return reads the type's `GuardRetryDelay=` (a
+        // `Nullable<PartialVector2D<int>>`), falls back to
+        // `[General] BuildingGuardRetryDelay=`, and only when neither is set
+        // runs the stock `AARate * 900 + Random(0, 2)`. A single value draws
+        // nothing; a range draws the Scenario RNG.
+        let custom_retry = if rules.phobos() {
+            obj.guard_retry_delay()
+                .or(rules.phobos_globals.building_guard_retry_delay)
+        } else {
+            None
+        };
+        if let Some(range) = custom_retry {
+            return GuardVisit::Done(if range.is_single() {
+                range.low
+            } else {
+                rng.next_range_i32_inclusive(range.low, range.high)
+            });
+        }
         // `0x004497AF..0x004497DA`: the AARate delay.
         let frames = rules.mission_control.aa_rate_frames(current);
         return GuardVisit::Done(rate_delay(&mut *rng, frames, 1));
@@ -1487,6 +1509,7 @@ fn mission_attack(
     let mut code = fire_error_at(
         &sim.substrate.occupancy,
         &sim.substrate.entities,
+        &sim.substrate.spawn_managers,
         &sim.bombs,
         &sim.substrate.voxel_anims,
         &sim.interner,
@@ -1520,6 +1543,7 @@ fn mission_attack(
         code = fire_error_at(
             &sim.substrate.occupancy,
             &sim.substrate.entities,
+            &sim.substrate.spawn_managers,
             &sim.bombs,
             &sim.substrate.voxel_anims,
             &sim.interner,
@@ -1637,6 +1661,11 @@ pub fn attack_arm(
 ) -> i32 {
     match code {
         FireError::Ok => {
+            // Phobos `BuildingClass_Mission_Attack_TurretAnim` (`0x44B6C7`):
+            // start the firing block before the native FireAt call at
+            // `0x44B6D0`, which `fire_arm` makes. A delayed-fire weapon that
+            // skips FireAt still shows its pre-fire frames.
+            begin_building_turret_anim_firing(&mut sim.substrate, &sim.interner, rules, id);
             fire_arm(
                 &mut sim.substrate,
                 &mut sim.interner,
@@ -1862,41 +1891,6 @@ fn waits(entities: &EntityStore, id: u64) -> bool {
     })
 }
 
-/// `BuildingClass+0x664`, the supporters a Prism master has recruited for its
-/// next shot. The constructor clears it (`0x0043B895`); Mission_Attack counts
-/// each recruit (`0x0044B4D7`, [`Self::recruit`]); the shot's bonus
-/// (`0x004504CD`), a support beam (`0x0044ACCA`) and Mission_Attack's
-/// null-target and drop tails (`0x0044AF9F`, `0x0044B0ED`) reset it
-/// ([`Self::reset`]). The laser's Prism arm reads it through the fire path.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(transparent)]
-pub struct PrismSupport {
-    count: i32,
-}
-
-impl PrismSupport {
-    /// The recruited supporters.
-    pub(crate) const fn count(self) -> i32 {
-        self.count
-    }
-
-    /// Mission_Attack's recruit (`0x0044B4D7`); a native dword, so it wraps.
-    fn recruit(&mut self) {
-        self.count = self.count.wrapping_add(1);
-    }
-
-    /// `+0x664 = 0`.
-    fn reset(&mut self) {
-        self.count = 0;
-    }
-
-    /// Install a fixture's count.
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn set_for_test(&mut self, count: i32) {
-        self.count = count;
-    }
-}
-
 /// `+0x664 = 0`, the Prism support count, after both tails' SetTarget(0).
 fn clear_support_count(substrate: &mut ObjectSubstrate, id: u64) {
     if let Some(entity) = substrate.entities.get_mut(id) {
@@ -2046,35 +2040,41 @@ pub fn gattling_idle(
     let mut advance_anim_steps = 0u8;
     // Only a Gattling type, or an empty count it refills, changes anything.
     // Ares reloads by its own clock, so there every refilling type is taken.
-    let Some(entity) = substrate.entities.get_mut_if(id, |entity| {
-        obj.is_gattling
-            || (refills && (rules.ares() || entity.ammo().is_some_and(TechnoAmmo::is_empty)))
-    }) else {
-        return;
-    };
-    if obj.is_gattling && entity.gattling.value() > 0 {
-        advance_anim_steps += 1;
-    }
+    // Pre-decay value, read from the column before the hand-out: reads
+    // never wake, and the decay below runs only after the borrow drops.
+    let pre_decay_positive = obj.is_gattling && substrate.entities.gattling(id).value() > 0;
     // Building Update43FE8E..43FEB8: after TechnoAI/mission and the first
     // Gattling step, exactly zero refills from the live type. No timer or
     // rearm mutation; Hospital/Armory retain their depleted count.
     // Ares 3.0 BuildingClass_Update_Reload (100478E0, hook 0x43FE8E) calls
     // TechnoClass::Reload (vt+0x424) there instead, with its clock and
     // `ReloadAmount`.
-    if refills {
-        if rules.ares() {
-            entity.reload_techno_ammo(obj, now, rules.ares());
-        } else if let Some(ammo) = entity.ammo_mut() {
-            ammo.refill_empty_from_type(obj.ammo);
+    let elite = {
+        let Some(entity) = substrate.entities.get_mut_if(id, |entity| {
+            obj.is_gattling
+                || (refills && (rules.ares() || entity.ammo().is_some_and(TechnoAmmo::is_empty)))
+        }) else {
+            return;
+        };
+        if pre_decay_positive {
+            advance_anim_steps += 1;
         }
-    }
+        if refills {
+            if rules.ares() {
+                entity.reload_techno_ammo(obj, now, rules.ares());
+            } else if let Some(ammo) = entity.ammo_mut() {
+                ammo.refill_empty_from_type(obj.ammo);
+            }
+        }
+        is_elite(entity)
+    };
     if obj.is_gattling && effective_mission != Some(MissionId::from_known(MissionType::Attack)) {
         let since = now.wrapping_sub(last_fire_frame as i32);
+        let mut post_positive = pre_decay_positive;
         if since > rules.general.guard_area_targeting_delay.wrapping_add(5) {
-            let elite = is_elite(entity);
-            entity.gattling.idle_decay(&obj.gattling_stages, elite);
+            post_positive = substrate.entities.idle_decay_gattling(id, &obj.gattling_stages, elite);
         }
-        if entity.gattling.value() > 0 {
+        if post_positive {
             advance_anim_steps += 1;
         }
     }
@@ -2224,11 +2224,31 @@ fn fire_arm(
         );
         return;
     }
+    let burst_index = substrate
+        .entities
+        .get(id)
+        .map_or(0, |entity| entity.seldom.weapon_burst.index());
     match rules
         .art()
         .resolve_metadata_entry(&obj.id, &obj.image)
         .filter(|art| art.is_anim_delayed_fire)
     {
+        Some(art) if rules.phobos() && burst_index != 0 && !art.is_anim_delayed_burst => {
+            // Phobos `IsAnimDelayedBurst=false`: `CurrentBurstIndex != 0`
+            // jumps straight to `FireAt` (`0x0044B6C4`), skipping the charge
+            // for later shots of a burst. The first shot (`burst_index == 0`)
+            // still takes the stock delayed arm; a Prism tower returned above
+            // and never reaches this branch. With Phobos off the ART value is
+            // retained but stock behaviour charges every shot.
+            substrate
+                .call_follow_ups
+                .push(CallFollowUp::BuildingFireAt {
+                    id,
+                    weapon,
+                    target: Some(target),
+                    registry: ctx.overlay_registry.is_some(),
+                });
+        }
         Some(art) => {
             let slot = WeaponSlot::from_index(weapon);
             arm_delayed_fire(
@@ -2317,17 +2337,14 @@ fn arm_delayed_fire(
         return;
     };
     entity.building.pending_building_fire.arm(delay, fire);
-    let damaged =
-        requested_damage_state(*health, obj.strength, rules.general.condition_yellow);
+    let damaged = requested_damage_state(*health, obj.strength, rules.general.condition_yellow);
     clear_building_anim_slot(
         &mut *substrate,
         &mut *terrain_objects,
         &mut *fog,
         &mut *sounds,
         &mut *projectiles,
-        &mut *waves,
         &mut *expiry_listeners,
-        smudge_grid_slot.as_ref(),
         &mut *alpha_shapes,
         id,
         ACTIVE_ANIM_SLOT,
@@ -2619,6 +2636,7 @@ pub(super) fn process_delayed_fire(
     } else if let Some(shot) = stock_delayed_fire(
         &sim.substrate.occupancy,
         &mut sim.substrate.entities,
+        &sim.substrate.spawn_managers,
         &sim.bombs,
         &sim.substrate.voxel_anims,
         &sim.interner,
@@ -2645,6 +2663,7 @@ pub(super) fn process_delayed_fire(
 fn stock_delayed_fire(
     occupancy: &OccupancyGrid,
     entities: &mut EntityStore,
+    spawn_managers: &crate::sim::spawn_manager::SpawnManagerStore,
     bombs: &crate::sim::bomb::BombList,
     voxel_anims: &VoxelAnimStore,
     interner: &StringInterner,
@@ -2678,6 +2697,7 @@ fn stock_delayed_fire(
             let fires = fire_error_at(
                 occupancy,
                 entities,
+                spawn_managers,
                 bombs,
                 voxel_anims,
                 interner,
@@ -2844,6 +2864,7 @@ fn aim_turret(
 pub fn range_drop(
     occupancy: &OccupancyGrid,
     entities: &EntityStore,
+    spawn_managers: &crate::sim::spawn_manager::SpawnManagerStore,
     bombs: &crate::sim::bomb::BombList,
     call_follow_ups: &mut CallFollowUps,
     voxel_anims: &VoxelAnimStore,
@@ -2885,6 +2906,7 @@ pub fn range_drop(
     if can_fire_at(
         occupancy,
         entities,
+        spawn_managers,
         bombs,
         voxel_anims,
         interner,
@@ -2908,7 +2930,7 @@ pub fn range_drop(
         && entities
             .get_with_status(target_id)
             .is_some_and(|(target, target_status)| {
-                target.category() == EntityCategory::Aircraft
+                target.category().is_aircraft()
                     && !crate::sim::movement::air_movement::is_low_flying(
                         target,
                         target_status,
@@ -2948,6 +2970,7 @@ pub fn range_drop(
 pub fn building_admits_target(
     occupancy: &OccupancyGrid,
     entities: &EntityStore,
+    spawn_managers: &crate::sim::spawn_manager::SpawnManagerStore,
     bombs: &crate::sim::bomb::BombList,
     voxel_anims: &VoxelAnimStore,
     interner: &StringInterner,
@@ -2967,7 +2990,7 @@ pub fn building_admits_target(
     let Some(entity) = entities.get(id) else {
         return true;
     };
-    if entity.category() != EntityCategory::Structure {
+    if !entity.category().is_structure() {
         return true;
     }
     if entities
@@ -3005,6 +3028,7 @@ pub fn building_admits_target(
     can_fire_at(
         occupancy,
         entities,
+        spawn_managers,
         bombs,
         voxel_anims,
         interner,

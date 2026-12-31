@@ -590,19 +590,21 @@ fn brutal_vera_replaces_a_capped_harvester_with_the_next_legal_unit() {
         .set(UnitChoiceKind::Unit, harvester);
     house.vera_commander_mut().unwrap().plan_mut_for_test().unit = vec![harvester, tank];
     crate::sim::ai_unit_choice::choose(
-        &f.sim.substrate.entities,
+        &crate::sim::ai_unit_choice::TeamDemand::new(
+            &*f.sim.team_script_vm,
+            &f.sim.substrate.entities,
+            f.owner,
+        ),
         &f.sim.interner,
         &f.sim.type_tech_levels,
         &f.sim.production,
         &f.sim.session,
         &f.sim.debug_tools,
         &mut f.sim.scenario_rng,
-        &*f.sim.team_script_vm,
         &mut f.sim.houses,
         &f.sim.trigger_runtime,
         &f.sim.ext_modules,
         &f.rules,
-        f.owner,
         UnitChoiceKind::Unit,
     );
     assert_eq!(
@@ -830,10 +832,10 @@ fn a_script_veto_advances_the_commander_to_a_permitted_order() {
                 },
                 raise_event: |_, _, _, _| {},
                 apply_offer: |_, _, _, _, _, _| {},
-                take_due_orders: |_, _, _, _, _, _, _| Vec::new(),
-                raise_command_outcome: |_, _, _, _, _| {},
+                take_due_orders: |_, _, _, _, _, _, _, _| Vec::new(),
+                raise_command_outcome: |_, _, _, _, _, _| {},
                 receive_message: |_, _, _, _, _, _| Ok(()),
-                restore: |_, _, _, _| Ok(()),
+                restore: |_, _, _, _, _| Ok(()),
             };
         f.sim.attach_ext_driver(&VETO_DRIVER);
         let (tank, next) = (
@@ -1359,7 +1361,7 @@ fn ares_serial_ai_queues_hold_a_second_war_factory_until_the_exit() {
         .and_then(|factory| factory.object())
         .and_then(|object| object.entity_id)
         .unwrap();
-    exit_produced_object(
+    super::super::production_queue::exit_produced_object(
         &mut f.sim,
         &f.rules,
         weap_1,
@@ -1400,14 +1402,7 @@ fn parallel_reservation_survives_product_expiry_and_state_roundtrip() {
         !ai_limit_holds(&f, second),
         "pointer expiry does not release the reservation"
     );
-    crate::sim::production::validate_restored_factory_state(
-        &f.sim.substrate.entities,
-        &f.sim.substrate.slave_managers,
-        &f.sim.interner,
-        &f.sim.production,
-        &f.rules,
-    )
-    .unwrap();
+    f.sim.validate_restored_factory_state(&f.rules).unwrap();
     let saved = serde_json::to_string(f.sim.houses[&f.owner].ai_production()).unwrap();
     let state_hash = f.sim.state_hash();
     {

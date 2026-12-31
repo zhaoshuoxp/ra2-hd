@@ -24,7 +24,6 @@
 //! No arm draws random numbers, writes a timer or detaches anything; the
 //! Tag events may run trigger actions.
 
-use crate::map::entities::EntityCategory;
 use crate::rules::object_type::{ObjectCategory, ObjectType};
 use crate::rules::ruleset::RuleSet;
 use crate::rules::superweapon_type::TechnoTypeReference;
@@ -41,7 +40,7 @@ use crate::sim::world::FrameChannel;
 use crate::sim::world::TypeTechLevels;
 use crate::sim::world::gated::DebugTools;
 use crate::sim::world::house_is_human_player;
-use crate::sim::world::{CallFollowUp, SimSoundEvent, Simulation};
+use crate::sim::world::{CallFollowUp, SimSoundEvent};
 
 #[cfg(all(test, tests_sim_p_s))]
 #[path = "reverse_engineering_tests.rs"]
@@ -72,7 +71,7 @@ pub(crate) fn ares_entered_grinder(
         return;
     };
     let victim_owner = entity.owner();
-    let vehicle = entity.category() == EntityCategory::Unit;
+    let vehicle = entity.category().is_unit();
     let Some(victim_type) = interner.object_type(entity.type_ref(), rules) else {
         return;
     };
@@ -243,7 +242,9 @@ pub(crate) fn refund_ground_hijacker(
     };
     let (Some(house), Some(factors)) = (
         houses.get(&owner),
-        Simulation::house_cost_factors(&*houses, owner),
+        houses
+            .get(&owner)
+            .map(|house| house.cost_factors_for(hijacker)),
     ) else {
         return;
     };

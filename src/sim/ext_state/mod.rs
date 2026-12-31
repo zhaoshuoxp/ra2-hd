@@ -12,12 +12,12 @@
 use std::any::Any;
 use std::hash::{Hash, Hasher};
 
-use vera20k_wasm_ext_abi::{Limits, ModuleState, PAGE_BYTES};
+use vera20k_wasm_ext_abi::{ModuleState, PAGE_BYTES};
 
 use crate::rules::ini_parser::IniFile;
 use crate::rules::overlay_types::OverlayTypeRegistry;
 use crate::rules::ruleset::RuleSet;
-use crate::sim::command::{CommandEnvelope, CommandRefusal};
+use crate::sim::command::{CommandEnvelope, CommandRefusal, CommandSender};
 use crate::sim::entity_store::EntityStore;
 use crate::sim::houses::Houses;
 use crate::sim::intern::{InternedId, StringInterner};
@@ -25,6 +25,8 @@ use crate::sim::rng::SimRng;
 use crate::sim::scenario_session::ScenarioSession;
 use crate::sim::trigger_runtime::TriggerRuntime;
 use crate::sim::world::{FrameEffects, Simulation};
+
+pub use vera20k_sim_world::sim::ext_state::ext_state_state::ModuleSource;
 
 pub mod claims;
 pub mod client_outbox;
@@ -39,6 +41,8 @@ pub mod motion;
 pub mod order_types;
 pub mod paths;
 pub mod projectiles;
+pub mod recorded;
+pub mod routines;
 pub mod unit_ai;
 pub mod vars;
 
@@ -48,16 +52,18 @@ pub use client_outbox::{ClientNotify, ClientOutbox, ClientSimEvent};
 pub(crate) use control::{
     crush_allowed_ask, deploy_allowed_ask, destination_set_answer, destination_set_ask,
     fire_allowed_ask, harvest_cell_answer, harvest_cell_ask, module_decides_deploy,
-    module_target_before, retaliate_ask,
+    module_target_before, retaliate_ask, target_changed_answer, target_changed_ask,
 };
 pub(crate) use decide::{
     CommandAdmission, command_admission, command_allowed_asks, defeat_ask,
-    module_grants_production, module_refuses_production, production_queued_ask,
+    module_grants_production, module_refuses_production, obeying_actors, production_queued_ask,
 };
 pub use decide::{DecideAsk, Decided};
+pub(crate) use event_types::ModuleShot;
 pub use event_types::{ModuleEvent, ModuleOffer};
 pub(crate) use event_types::{
-    raise_module_global_stock_event, raise_module_line_events, raise_module_super_weapon_launched,
+    module_bridge_offers, raise_module_global_stock_event, raise_module_line_events,
+    raise_module_super_weapon_launched,
 };
 pub use held::{ext_module_door, ext_module_image, ext_module_images};
 pub(crate) use held::{ext_module_forbids, ext_module_ignores_prerequisites};
@@ -154,56 +160,21 @@ pub const fn cell_ref(x: u16, y: u16) -> i64 {
     (REF_CELL << REF_KIND_SHIFT) | ((x as i64) << 16) | y as i64
 }
 
-/// Where a module came from (RFC section 2); mod modules run first, then
-/// the map's, then the bots in seat order.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
-)]
-pub enum ModuleSource {
-    Mod,
-    Map,
-    /// The bot module on computer seat `n` (the launch seat's
-    /// `raw_slot_index`), RFC 0001 6j: it plays that seat's house only.
-    Bot(u8),
-}
-
-impl ModuleSource {
-    /// The sandbox limits of a module from this source.
-    #[inline]
-    pub const fn limits(self) -> Limits {
-        match self {
-            Self::Mod => Limits::MOD,
-            Self::Map => Limits::MAP,
-            Self::Bot(_) => Limits::BOT,
-        }
-    }
-
-    /// Whether it is a seat's bot module.
-    #[inline]
-    pub const fn is_bot(self) -> bool {
-        matches!(self, Self::Bot(_))
-    }
-
-    /// The source in random-stream seeds: mod 0 and map 1 as before bots
-    /// existed, the bot on seat `n` 2 + `n`.
-    #[inline]
-    pub const fn tag(self) -> u64 {
-        match self {
-            Self::Mod => 0,
-            Self::Map => 1,
-            Self::Bot(seat) => 2 + seat as u64,
-        }
-    }
-
-    /// The client modules' source (RFC 10); a bot has none.
-    #[inline]
-    pub const fn client_source(self) -> Option<vera20k_wasm_ext_abi::Source> {
-        match self {
-            Self::Mod => Some(vera20k_wasm_ext_abi::Source::Mod),
-            Self::Map => Some(vera20k_wasm_ext_abi::Source::Map),
-            Self::Bot(_) => None,
-        }
-    }
+/// How often a bot helped its own house (RFC 0001 6j) with the calls that
+/// change its economy or production rules, for headless evaluations
+/// (`sim-bench --bot`) to show what a result rests on. Only calls that
+/// returned `Ok` count, and of the writes only those of a non-zero value. Neither saved nor hashed: a loaded game counts
+/// from its load.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BotHelp {
+    /// `AddMoney` actions on its house.
+    pub add_money: u64,
+    /// The credits those actions asked for, a negative amount subtracting.
+    pub add_money_credits: i64,
+    /// `set` of `IgnorePrerequisites` to 1 on its house.
+    pub ignore_prerequisites: u64,
+    /// `set` of `InstantProduction` to a non-zero mask on its house.
+    pub instant_production: u64,
 }
 
 /// One module as a save holds it.
@@ -429,9 +400,17 @@ pub trait ExtRuntimeBackend: Send + Sync {
     fn is_empty(&self) -> bool;
     fn status(&self) -> Vec<(ModuleSource, Option<String>)>;
     fn last_frame_ops(&self) -> Vec<u64>;
-    fn snapshot_slots(&self) -> Vec<SavedSlot>;
+    /// Each bot's [`BotHelp`] so far, in slot order; bots that never
+    /// helped their house are left out.
+    fn bot_help(&self) -> Vec<(ModuleSource, BotHelp)>;
+    fn snapshot_slots(&self) -> Result<Vec<SavedSlot>, String>;
+    /// Runtime-only diagnostics; not a deterministic guest read or saved state.
+    fn record_order_receipt(&mut self, _receipt: OrderReceipt) {}
     fn slot_checksum_digests(&self) -> Vec<u32>;
     fn hash_slots(&self, hasher: &mut dyn Hasher);
+    fn hash_bot_orders(&self, hasher: &mut dyn Hasher);
+    /// Every waiting order, in the order [`Self::hash_bot_orders`] reads them.
+    fn waiting_orders(&self) -> Vec<order_types::PendingOrder>;
     fn as_any(&self) -> &dyn Any;
     fn as_any_mut(&mut self) -> &mut dyn Any;
 }
@@ -491,18 +470,66 @@ impl ExtRuntimeSlot {
     }
 }
 
-/// [`ExtDriverVTable::take_due_orders`]: takes the orders the modules
-/// issued that are due in this command step (its binary frame and tick), as
-/// the commands each house's player would send.
+/// Runtime-local correlation for an accepted synchronous bot order. Native
+/// observers must scope the key to their current match/runtime. No guest
+/// can supply source or house; neither this key nor the journal is saved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OrderTicket {
+    pub source: ModuleSource,
+    pub house: usize,
+    pub frame: u32,
+    pub ordinal: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DispatchState { NotDispatched, ReceiverResults, Cancelled }
+
+/// Counts are actual native command outcomes, not production/combat effects.
+/// Requested is the accepted actor count (or one for a house-wide request).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OrderReceipt {
+    pub ticket: OrderTicket,
+    pub dispatch_frame: u32,
+    pub requested: usize,
+    pub applied: usize,
+    pub refused: usize,
+    pub state: DispatchState,
+}
+impl OrderReceipt {
+    pub fn note(&mut self, applied: usize, refused: usize) {
+        self.applied = self.applied.saturating_add(applied);
+        self.refused = self.refused.saturating_add(refused);
+        if applied != 0 || refused != 0 { self.state = DispatchState::ReceiverResults; }
+    }
+}
+
+/// One group drained from a module's order queue. Refused groups describe
+/// commands that were accepted earlier but failed admission before execution.
+/// They are receipt inputs only and must never reach the command receiver.
+/// This is transient dispatch data, not part of a saved slot or guest ABI.
+pub enum DueModuleOrder {
+    /// Transient receipt delimiters; never part of the saved PendingOrder.
+    ReceiptBegin(OrderReceipt),
+    ReceiptEnd,
+    Ready(Vec<CommandEnvelope>),
+    Refused(Vec<CommandEnvelope>, CommandRefusal),
+    /// Context query is re-run in the authoritative world immediately
+    /// before the ordinary command receiver. No new native command kind.
+    ContextEntry { actor: u64, target: u64, command: CommandEnvelope },
+}
+
+/// [`ExtDriverVTable::take_due_orders`]: takes due orders as ready command
+/// groups or pre-dispatch refusals in deterministic order.
 pub type TakeDueOrdersFn = fn(
     &EntityStore,
     &StringInterner,
+    &ScenarioSession,
     &mut Houses,
     &mut ExtModules,
     u32,
     u64,
     &RuleSet,
-) -> Vec<Vec<CommandEnvelope>>;
+) -> Vec<DueModuleOrder>;
 
 /// [`ExtDriverVTable::receive_message`]: hands a `Command::ModuleMessage`
 /// from a house's player to the module of the given source.
@@ -527,11 +554,13 @@ pub struct ExtDriverVTable {
         &mut Simulation,
         &RuleSet,
         &mut FrameEffects<'_>,
+        CommandSender,
         &CommandEnvelope,
         Result<(), CommandRefusal>,
     ),
     pub receive_message: ReceiveMessageFn,
     pub restore: fn(
+        &ScenarioSession,
         &mut EntityStore,
         &mut Houses,
         &mut TriggerRuntime,
@@ -565,6 +594,9 @@ impl ExtDriverSlot {
 /// operations below and the owner stores they hand out.
 #[derive(Default)]
 pub struct ExtModules {
+    recorded: recorded::RecordedBots,
+    // Scoped to checkpoint encoding. Ordinary player saves retain their modules.
+    checkpoint_encoding: bool,
     /// The live modules (`vera20k-sim-ext`'s runtime behind
     /// [`ExtRuntimeBackend`]); empty until a module is installed.
     runtime: ExtRuntimeSlot,
@@ -615,13 +647,16 @@ pub struct ExtModules {
     /// (`Simulation::write_live_rule`): the phase's end gives every house's
     /// builds the new rate once. Never saved: a save falls between phases.
     live_rates_pending: bool,
+    /// Transient spatial-grid and per-frame visibility scratch buffers for
+    /// `Simulation::step_ext_module_routines`. Never saved or hashed.
+    routine_scratch: routines::RoutineScratch,
 }
 
 /// What a save holds: the modules, the modifiers and the variable values
 /// (the declarations come back from the module bytes).
 #[derive(serde::Serialize, serde::Deserialize)]
-struct SavedExtModules {
-    slots: Vec<SavedSlot>,
+struct SavedExtModules<Slots = Vec<SavedSlot>> {
+    slots: Slots,
     modifiers: ModifierStore,
     vars: VarValues,
     #[serde(default)]
@@ -643,15 +678,34 @@ struct SavedExtModules {
 
 impl serde::Serialize for ExtModules {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let slots = self
-            .runtime
-            .get()
-            .map_or_else(Vec::new, ExtRuntimeBackend::snapshot_slots);
+        let mut slots = self
+            .snapshot_slots()
+            .map_err(<S::Error as serde::ser::Error>::custom)?;
+        if self.checkpoint_encoding {
+            for slot in &mut slots {
+                slot.bytes = crate::util::sha256::sha256_bytes(&slot.bytes).to_vec();
+            }
+        }
+        // The load-time ID validator walks the serialized fields before the
+        // runtime is installed. Borrow the decoded slots, including their
+        // pending orders, instead of discarding them or starting guest code.
+        let slots = if self.pending.is_empty() {
+            slots.as_slice()
+        } else {
+            if self.runtime.is_active() || self.checkpoint_encoding {
+                return Err(serde::ser::Error::custom("unrestored extension slots"));
+            }
+            self.pending.as_slice()
+        };
         SavedExtModules {
             slots,
             modifiers: self.modifiers.clone(),
             vars: self.vars.values().clone(),
-            rules_ini: self.rules_ini.clone(),
+            rules_ini: if self.checkpoint_encoding {
+                None
+            } else {
+                self.rules_ini.clone()
+            },
             held: self.held.clone(),
             ini: self.ini.clone(),
             claims: self.claims.clone(),
@@ -666,7 +720,7 @@ impl serde::Serialize for ExtModules {
 
 impl<'de> serde::Deserialize<'de> for ExtModules {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let saved = SavedExtModules::deserialize(deserializer)?;
+        let saved: SavedExtModules = SavedExtModules::deserialize(deserializer)?;
         Ok(Self {
             pending: saved.slots,
             modifiers: saved.modifiers,
@@ -699,9 +753,73 @@ impl Clone for ExtModules {
 }
 
 impl ExtModules {
+    fn snapshot_slots(&self) -> Result<Vec<SavedSlot>, String> {
+        self.runtime
+            .get()
+            .map_or_else(|| Ok(Vec::new()), ExtRuntimeBackend::snapshot_slots)
+    }
+
+    /// What the bots did, while a recording captures or plays it.
+    #[inline]
+    pub fn recorded_bots(&self) -> &recorded::RecordedBots {
+        &self.recorded
+    }
+
+    #[inline]
+    pub fn recorded_bots_mut(&mut self) -> &mut recorded::RecordedBots {
+        &mut self.recorded
+    }
+
+    /// Until [`Self::end_checkpoint_encoding`], serializing writes module
+    /// digests in place of module code and leaves out the merged rules, both
+    /// of which the restoring launch supplies.
+    pub(crate) fn begin_checkpoint_encoding(&mut self) {
+        self.checkpoint_encoding = true;
+    }
+
+    /// Back to the encoding player saves use.
+    pub(crate) fn end_checkpoint_encoding(&mut self) {
+        self.checkpoint_encoding = false;
+    }
+
+    /// Only the trusted local launch supplies executable code. Check every
+    /// slot before the driver can instantiate any of them.
+    pub(crate) fn bind_checkpoint_modules(&mut self, fresh: &Self) -> anyhow::Result<()> {
+        let trusted = fresh.snapshot_slots().map_err(anyhow::Error::msg)?;
+        anyhow::ensure!(
+            self.pending.len() == trusted.len()
+                && self.rules_ini.is_none()
+                && self.claims.matches_checkpoint_roster(&fresh.claims)
+                && self.automation_allowed == fresh.automation_allowed,
+            "checkpoint module seats differ"
+        );
+        for (slot, local) in self.pending.iter_mut().zip(trusted) {
+            anyhow::ensure!(
+                slot.source == local.source
+                    && slot.name == local.name
+                    && slot.memory_seats == local.memory_seats
+                    && slot.frame_budget == local.frame_budget
+                    && slot.seat_budget == local.seat_budget
+                    && (slot.disabled.is_none() || self.claims.seats(slot.source) == 0)
+                    && slot.rng.valid_checkpoint()
+                    && slot.bytes == crate::util::sha256::sha256_bytes(&local.bytes),
+                "checkpoint module identity or budget differs"
+            );
+            slot.bytes = local.bytes;
+        }
+        self.controller = fresh.controller;
+        self.rules_ini = fresh.rules_ini.clone();
+        Ok(())
+    }
+
     #[inline]
     pub fn is_empty(&self) -> bool {
-        !self.runtime.is_active()
+        !self.runtime.is_active() && !self.recorded.playing()
+    }
+
+    /// A decoded world cannot be saved as a live match before restore.
+    pub fn has_pending_slots(&self) -> bool {
+        !self.pending.is_empty()
     }
 
     /// The live runtime `vera20k-sim-ext` plugs in.
@@ -713,6 +831,12 @@ impl ExtModules {
     #[inline]
     pub fn runtime_mut(&mut self) -> &mut ExtRuntimeSlot {
         &mut self.runtime
+    }
+
+    pub(crate) fn record_order_receipt(&mut self, receipt: OrderReceipt) {
+        if let Some(backend) = self.runtime.backend.as_deref_mut() {
+            backend.record_order_receipt(receipt);
+        }
     }
 
     pub(crate) fn modifiers_mut(&mut self) -> &mut ModifierStore {
@@ -727,9 +851,9 @@ impl ExtModules {
 
     /// What a stopped module leaves (RFC section 3; its completed effects
     /// stay): its house domain claims go back to the native AI (RFC 6i),
-    /// unless it is a seat's bot, whose house stands idle with them (RFC
-    /// 6j); its waiting client messages and its triggers go; `reason` is
-    /// kept in the log and shown to the players (`ExtModuleStopped`).
+    /// a seat's bot's too, so the native AI plays on its house (RFC 6j);
+    /// its waiting client messages and its triggers go; `reason` is kept in
+    /// the log and shown to the players (`ExtModuleStopped`).
     pub fn retire_source(
         &mut self,
         triggers: &mut TriggerRuntime,
@@ -739,10 +863,9 @@ impl ExtModules {
         source: ModuleSource,
         reason: String,
     ) {
-        if !source.is_bot() {
-            self.claims.release(source);
-        }
+        self.claims.release(source);
         self.messages.clear(source);
+        self.held.remove_routines_of(source);
         self.keep_log(reason.clone());
         triggers.module_triggers_mut().remove_source(source);
         trigger_effects
@@ -763,6 +886,33 @@ impl ExtModules {
         &self.held
     }
 
+    pub(crate) fn held_mut(&mut self) -> &mut held::ActionHeld {
+        &mut self.held
+    }
+
+    /// Attaches an engine-side micro routine (`AttachRoutine`, 1043).
+    pub fn attach_routine(&mut self, object: u64, routine: routines::HeldRoutine) -> bool {
+        self.held.attach_routine(object, routine)
+    }
+
+    /// Detaches an engine-side micro routine (`DetachRoutine`, 1044).
+    pub fn detach_routine(
+        &mut self,
+        object: u64,
+        kind: Option<routines::RoutineKind>,
+        origin: ModuleSource,
+    ) -> bool {
+        self.held.detach_routine(object, kind, origin)
+    }
+
+    pub(crate) fn take_routine_scratch(&mut self) -> routines::RoutineScratch {
+        std::mem::take(&mut self.routine_scratch)
+    }
+
+    pub(crate) fn restore_routine_scratch(&mut self, scratch: routines::RoutineScratch) {
+        self.routine_scratch = scratch;
+    }
+
     /// Registered INI names and the string table ([`ini_names`]).
     pub fn ini(&self) -> &ini_names::IniNames {
         &self.ini
@@ -775,6 +925,11 @@ impl ExtModules {
     /// House domain claims ([`claims`]).
     pub fn claims(&self) -> &claims::DomainClaims {
         &self.claims
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn claims_mut_for_test(&mut self) -> &mut claims::DomainClaims {
+        &mut self.claims
     }
 
     /// Per-projectile module data and paths ([`projectiles`]).
@@ -841,6 +996,12 @@ impl ExtModules {
         self.rules_ini = Some(rules_ini);
     }
 
+    /// The merged rules text kept for `rules_get`, when simulation modules are
+    /// installed.
+    pub fn rules_ini(&self) -> Option<&IniFile> {
+        self.rules_ini.as_ref()
+    }
+
     /// Lends the merged rules text out for one module call, which cannot
     /// read it through `self` while it holds the world;
     /// [`Self::return_rules_ini`] puts it back.
@@ -876,6 +1037,14 @@ impl ExtModules {
         self.runtime
             .get()
             .map_or_else(Vec::new, ExtRuntimeBackend::last_frame_ops)
+    }
+
+    /// Each bot's [`BotHelp`] so far, in slot order; bots that never
+    /// helped their house are left out.
+    pub fn bot_help(&self) -> Vec<(ModuleSource, BotHelp)> {
+        self.runtime
+            .get()
+            .map_or_else(Vec::new, ExtRuntimeBackend::bot_help)
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -960,11 +1129,13 @@ impl ExtModules {
         let motions = (!self.motions.is_empty()).then(|| fnv1a(self.motions.state_bytes()));
         let messages = (!self.messages.is_empty()).then(|| fnv1a(self.messages.state_bytes()));
         // The house production controls (0.3.0), which CanBuild and the
-        // Factory sweep read.
+        // Factory sweep read, and attached micro routines (0.6.5).
         let controls = self.held.house_controls_bytes().map(fnv1a);
+        let routines = self.held.routines_bytes().map(|bytes| fnv1a(bytes.into_iter()));
         modules
             .chain(held.then(|| fnv1a(self.held_state_bytes())))
             .chain(controls)
+            .chain(routines)
             .chain(ini)
             .chain(claims)
             .chain(projectiles)
@@ -1067,6 +1238,32 @@ pub(crate) fn forget_ext_module_object(ext_modules: &mut ExtModules, stable_id: 
     ext_modules.motions.end_push(stable_id);
 }
 
+fn allocate_module_handle(
+    session: &ScenarioSession,
+    triggers: &TriggerRuntime,
+    modules: &mut ExtModules,
+) -> Option<u64> {
+    let frame = u64::from(session.binary_frame());
+    if frame >> (45 - MODULE_HANDLE_FRAME_SHIFT) != 0 {
+        return None;
+    }
+    let first = MODULE_HANDLE_BIT | frame << MODULE_HANDLE_FRAME_SHIFT;
+    let frame_handles = first..=first | ((1 << MODULE_HANDLE_FRAME_SHIFT) - 1);
+    let live = triggers
+        .module_triggers()
+        .last_handle_in(frame_handles.clone())
+        .max(modules.modifiers.last_handle_in(frame_handles.clone()));
+    let handle = modules
+        .next_module_handle
+        .max(live.map_or(first, |last| last + 1))
+        .max(first);
+    if !frame_handles.contains(&handle) {
+        return None;
+    }
+    modules.next_module_handle = handle + 1;
+    Some(handle)
+}
+
 impl Simulation {
     /// A new trigger or modifier handle ([`MODULE_HANDLE_BIT`]): this
     /// frame's next one, and past every live handle of the frame, as the
@@ -1080,31 +1277,7 @@ impl Simulation {
     /// that loads the save draws alike. Draws no object serial. `None` once
     /// this frame has made 65,536 handles, or from frame 2^29 on.
     pub fn allocate_module_handle(&mut self) -> Option<u64> {
-        let frame = u64::from(self.session.binary_frame());
-        if frame >> (45 - MODULE_HANDLE_FRAME_SHIFT) != 0 {
-            return None;
-        }
-        let first = MODULE_HANDLE_BIT | frame << MODULE_HANDLE_FRAME_SHIFT;
-        let frame_handles = first..=first | ((1 << MODULE_HANDLE_FRAME_SHIFT) - 1);
-        let live = self
-            .trigger_runtime
-            .module_triggers()
-            .last_handle_in(frame_handles.clone())
-            .max(
-                self.ext_modules
-                    .modifiers
-                    .last_handle_in(frame_handles.clone()),
-            );
-        let handle = self
-            .ext_modules
-            .next_module_handle
-            .max(live.map_or(first, |last| last + 1))
-            .max(first);
-        if !frame_handles.contains(&handle) {
-            return None;
-        }
-        self.ext_modules.next_module_handle = handle + 1;
-        Some(handle)
+        allocate_module_handle(&self.session, &self.trigger_runtime, &mut self.ext_modules)
     }
 
     /// Shows `text`, a Wasm module's log line or load notice, to the
@@ -1182,6 +1355,23 @@ impl Simulation {
         }
     }
 
+    /// A module's write to a bullet's `Target`
+    /// ([`module_projectile::retarget`]).
+    ///
+    /// [`module_projectile::retarget`]: crate::sim::combat::module_projectile::retarget
+    pub fn retarget_module_projectile(&mut self, id: u64, reference: i64) -> bool {
+        crate::sim::combat::module_projectile::retarget(
+            &mut self.projectiles,
+            &self.substrate.logic,
+            &self.substrate.entities,
+            &self.terrain_objects,
+            self.map.resolved_terrain.as_ref(),
+            &self.map.shared_cell_dummy,
+            id,
+            reference,
+        )
+    }
+
     /// Raise an object event for bound module triggers and client forwarding.
     #[inline]
     pub fn raise_module_event(
@@ -1213,24 +1403,34 @@ impl Simulation {
         }
     }
 
-    /// Raise `Commanded` / `OrderRefused` for an executed player or module command.
+    /// Raise `Commanded` / `OrderRefused` / `OrderSucceeded` for an executed
+    /// player or module command.
     #[inline]
     pub(crate) fn raise_module_command_outcome(
         &mut self,
         rules: &RuleSet,
         frame_effects: &mut FrameEffects<'_>,
+        sender: CommandSender,
         command: &CommandEnvelope,
         outcome: Result<(), CommandRefusal>,
     ) {
-        let kind = match outcome {
-            Ok(()) => vera20k_wasm_ext_abi::triggers::EVENT_COMMANDED,
-            Err(_) => vera20k_wasm_ext_abi::triggers::EVENT_ORDER_REFUSED,
+        let listens = match outcome {
+            Ok(()) => {
+                self.trigger_runtime
+                    .module_listens(vera20k_wasm_ext_abi::triggers::EVENT_COMMANDED)
+                    || self
+                        .trigger_runtime
+                        .module_listens(vera20k_wasm_ext_abi::triggers::EVENT_ORDER_SUCCEEDED)
+            }
+            Err(_) => self
+                .trigger_runtime
+                .module_listens(vera20k_wasm_ext_abi::triggers::EVENT_ORDER_REFUSED),
         };
-        if !self.trigger_runtime.module_listens(kind) {
+        if !listens {
             return;
         }
         if let Some(vtable) = self.ext_driver.vtable() {
-            (vtable.raise_command_outcome)(self, rules, frame_effects, command, outcome);
+            (vtable.raise_command_outcome)(self, rules, frame_effects, sender, command, outcome);
         }
     }
 
@@ -1241,7 +1441,7 @@ impl Simulation {
         binary_frame: u32,
         next_serial: u64,
         rules: &RuleSet,
-    ) -> Vec<Vec<CommandEnvelope>> {
+    ) -> Vec<DueModuleOrder> {
         if self.ext_modules.is_empty() {
             return Vec::new();
         }
@@ -1249,6 +1449,7 @@ impl Simulation {
             Some(vtable) => (vtable.take_due_orders)(
                 &self.substrate.entities,
                 &self.interner,
+                &self.session,
                 &mut self.houses,
                 &mut self.ext_modules,
                 binary_frame,
@@ -1290,6 +1491,7 @@ impl Simulation {
                 );
             };
             return (vtable.restore)(
+                &self.session,
                 &mut self.substrate.entities,
                 &mut self.houses,
                 &mut self.trigger_runtime,

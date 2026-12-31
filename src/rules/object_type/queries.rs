@@ -2,6 +2,7 @@
 //! render and UI read from a parsed type (weapons, voices and sounds, pips,
 //! factory roles, extension keys), plus the projections `RuleSet` stamps in.
 
+use crate::rules::ini_parser::ini_value::PartialIntPair;
 use crate::rules::ini_parser::{IniSection, is_native_none_type_name};
 use crate::rules::locomotor_type::LocomotorKind;
 use crate::rules::sound_ini::SoundRegistry;
@@ -16,6 +17,33 @@ use super::{BuildCategory, DOCK_CONTACT_LIMIT, FactoryType, HouseMasks, Infantry
 use super::{InfantryInfiltration, InfantryPips, ObjectCategory, ObjectType, PipScale};
 
 impl ObjectType {
+    /// A storage building has capacity but no production or field pump.
+    pub fn is_fuel_reserve(&self) -> bool {
+        self.category == ObjectCategory::Building
+            && self.fuel_cargo > 0
+            && self.fuel_production == 0
+            && self.fuel_radius == 0
+            && !self.fuel_well
+    }
+
+    /// Phobos per-type targeting cadence for `kind` and the owner's side, or
+    /// `None` when the type leaves the key unset and inherits `[General]`.
+    #[inline]
+    pub fn targeting_delay(
+        &self,
+        kind: crate::rules::targeting_delay::TargetingDelayKind,
+        human: bool,
+    ) -> Option<i32> {
+        self.targeting_delays.delays.delay(kind, human)
+    }
+
+    /// Phobos `TechnoTypeExt::DistributeTargetingFrame`; `None` inherits
+    /// `[General] DistributeTargetingFrame=`.
+    #[inline]
+    pub fn distribute_targeting_frame(&self) -> Option<bool> {
+        self.targeting_delays.distribute_targeting_frame
+    }
+
     /// Phobos `TechnoTypeExt::SelfHealGainType`, resolved to the stock arm it
     /// replaces. An absent key keeps the original class default: Infantry and
     /// organic Units use the infantry arm; other Units use the unit arm;
@@ -37,6 +65,128 @@ impl ObjectType {
     #[inline]
     pub fn threat_coefficients(&self) -> super::threat_coefficients::ThreatCoefficients {
         self.threat_coefficients
+    }
+
+    /// Phobos `TechnoTypeExt::ChronoTrigger`: whether the Teleport delay
+    /// scales with distance. With Phobos off, or when the type leaves the key
+    /// unset, this is `[General] ChronoTrigger=`.
+    pub fn chrono_trigger(&self, rules: &crate::rules::ruleset::RuleSet) -> bool {
+        if !rules.phobos() {
+            return rules.general.chrono_trigger;
+        }
+        self.phobos_chrono_trigger
+            .unwrap_or(rules.general.chrono_trigger)
+    }
+
+    /// Phobos `TechnoTypeExt::ChronoDistanceFactor`, defaulting to
+    /// `[General] ChronoDistanceFactor=`.
+    pub fn chrono_distance_factor(&self, rules: &crate::rules::ruleset::RuleSet) -> i32 {
+        if !rules.phobos() {
+            return rules.general.chrono_distance_factor;
+        }
+        self.phobos_chrono_distance_factor
+            .unwrap_or(rules.general.chrono_distance_factor)
+    }
+
+    /// Phobos `TechnoTypeExt::ChronoMinimumDelay`, defaulting to
+    /// `[General] ChronoMinimumDelay=`.
+    pub fn chrono_minimum_delay(&self, rules: &crate::rules::ruleset::RuleSet) -> i32 {
+        if !rules.phobos() {
+            return rules.general.chrono_minimum_delay;
+        }
+        self.phobos_chrono_minimum_delay
+            .unwrap_or(rules.general.chrono_minimum_delay)
+    }
+
+    /// Phobos `TechnoTypeExt::ChronoRangeMinimum`, defaulting to
+    /// `[General] ChronoRangeMinimum=`.
+    pub fn chrono_range_minimum(&self, rules: &crate::rules::ruleset::RuleSet) -> i32 {
+        if !rules.phobos() {
+            return rules.general.chrono_range_minimum;
+        }
+        self.phobos_chrono_range_minimum
+            .unwrap_or(rules.general.chrono_range_minimum)
+    }
+
+    /// Phobos `TechnoTypeExt::ChronoDelay` (native `0x719973`): the post-warp
+    /// lock stored at `+0x284`; unset follows `[General] ChronoDelay=`.
+    pub fn chrono_delay(&self, rules: &crate::rules::ruleset::RuleSet) -> i32 {
+        if !rules.phobos() {
+            return rules.general.chrono_delay;
+        }
+        self.phobos_chrono_delay
+            .unwrap_or(rules.general.chrono_delay)
+    }
+
+    /// Phobos `TechnoTypeExt::ChronoSpherePreDelay` (native `0x7197E4`):
+    /// frames before a Chronosphere warp starts. Phobos off keeps the stock
+    /// 60-frame state-0 timer.
+    pub fn chrono_sphere_pre_delay(&self, rules: &crate::rules::ruleset::RuleSet) -> i32 {
+        if !rules.phobos() {
+            return 60;
+        }
+        self.phobos_chrono_sphere_pre_delay
+            .unwrap_or(rules.general.phobos_chrono_sphere_pre_delay)
+    }
+
+    /// Phobos `TechnoTypeExt::ChronoSphereDelay` (native `0x719BD9`): extra
+    /// warp-in frames after the Chronosphere state machine. Phobos off has
+    /// none.
+    pub fn chrono_sphere_delay(&self, rules: &crate::rules::ruleset::RuleSet) -> i32 {
+        if !rules.phobos() {
+            return 0;
+        }
+        self.phobos_chrono_sphere_delay
+            .unwrap_or(rules.general.phobos_chrono_sphere_delay)
+    }
+
+    /// Phobos departure animations: `Chronoshift.WarpOut` first for a
+    /// Chronosphere warp, then `WarpOut`. `None` means the stock
+    /// `[General] WarpOut=`. Multiple names pick one draw in the caller.
+    pub fn warp_out_anims(
+        &self,
+        rules: &crate::rules::ruleset::RuleSet,
+        chronoshift: bool,
+    ) -> Option<&[String]> {
+        if !rules.phobos() {
+            return None;
+        }
+        let chronoshift_list = if chronoshift {
+            (!self.phobos_chronoshift_warp_out.is_empty())
+                .then_some(self.phobos_chronoshift_warp_out.as_slice())
+        } else {
+            None
+        };
+        chronoshift_list
+            .or((!self.phobos_warp_out.is_empty()).then_some(self.phobos_warp_out.as_slice()))
+    }
+
+    /// Phobos arrival animations: `Chronoshift.WarpIn` first for a
+    /// Chronosphere warp, then `WarpIn`. `None` means the stock global:
+    /// `[General] WarpOut=` with Phobos off, `[General] WarpIn=` with it on.
+    pub fn warp_in_anims(
+        &self,
+        rules: &crate::rules::ruleset::RuleSet,
+        chronoshift: bool,
+    ) -> Option<&[String]> {
+        if !rules.phobos() {
+            return None;
+        }
+        let chronoshift_list = if chronoshift {
+            (!self.phobos_chronoshift_warp_in.is_empty())
+                .then_some(self.phobos_chronoshift_warp_in.as_slice())
+        } else {
+            None
+        };
+        chronoshift_list
+            .or((!self.phobos_warp_in.is_empty()).then_some(self.phobos_warp_in.as_slice()))
+    }
+
+    /// Phobos `TechnoTypeExt::WarpAway`: the Temporal erasure list. `None`
+    /// leaves Ares' warhead key and the stock `[General] WarpAway=` in charge.
+    pub fn warp_away_anims(&self, rules: &crate::rules::ruleset::RuleSet) -> Option<&[String]> {
+        (rules.phobos() && !self.phobos_warp_away.is_empty())
+            .then_some(self.phobos_warp_away.as_slice())
     }
 
     /// Phobos `TechnoTypeExt::MakesWake`: whether the active locomotor leaves a
@@ -204,6 +354,51 @@ impl ObjectType {
     /// Phobos UnitType `BurstPerTurret=`.
     pub fn burst_per_turret(&self) -> i32 {
         self.weapon_offsets.burst_per_turret()
+    }
+
+    /// Phobos `MultiWeapon=`: active when `phobos` is on, `MultiWeapon=yes`,
+    /// `WeaponCount > 0`, and the type is neither `IsGattling` nor `Gunner`.
+    #[inline]
+    pub fn uses_multi_weapon(&self, phobos: bool) -> bool {
+        phobos && self.multi_weapon && self.weapon_count > 0 && !self.is_gattling && !self.gunner
+    }
+
+    /// Number of leading weapon slots evaluated by Phobos `MultiWeapon`
+    /// selection and guard range (`MultiWeapon.SelectCount=`, default 2,
+    /// bounded by `WeaponCount` and `weapon_record_count()`).
+    #[inline]
+    pub fn multi_weapon_select_count(&self) -> usize {
+        let count_limit = usize::try_from(self.weapon_count.max(0))
+            .unwrap_or(0)
+            .min(self.weapon_record_count());
+        usize::try_from(self.multi_weapon_select_count.max(0))
+            .unwrap_or(0)
+            .min(count_limit)
+    }
+
+    /// The secondary list uses zero-based indices even though weapon keys start at one.
+    #[inline]
+    pub fn multi_weapon_is_secondary(&self, weapon_index: i32) -> bool {
+        weapon_index >= 0 && self.multi_weapon_is_secondary.contains(&weapon_index)
+    }
+
+    /// Phobos `ParseBurstFLHs`: authored per-burst FLH override for
+    /// `(weapon_index, use_elite, burst_index)`.
+    #[inline]
+    pub fn burst_flh(
+        &self,
+        weapon_index: i32,
+        use_elite: bool,
+        burst_index: i32,
+    ) -> Option<crate::rules::flh::Flh> {
+        self.weapon_offsets
+            .burst_flh(weapon_index, use_elite, burst_index)
+    }
+
+    /// Authored base and elite `Burst.FLH` tables, for the simulation config digest.
+    #[inline]
+    pub fn burst_flh_entries(&self) -> (&[(usize, usize, [i32; 3])], &[(usize, usize, [i32; 3])]) {
+        self.weapon_offsets.burst_flh_entries()
     }
 
     /// Phobos ART `AlternateFLH.OnTurret=` (`Ext/TechnoType/Body.cpp:1365`);
@@ -598,6 +793,28 @@ impl ObjectType {
         self.reveal_to_all_radius
     }
 
+    /// Phobos `BuildingTypeExt::DeployFireDelay`: the configured gap between
+    /// building deploy-fire attempts, or `None` for the native
+    /// `RandomRanged(0, 2) + 14`.
+    pub fn deploy_fire_delay(&self) -> Option<i32> {
+        self.deploy_fire_delay
+    }
+
+    /// Phobos `BuildingClass_Mission_Unload_DeployFire` reaches its arm only
+    /// when the building is neither a `GapGenerator=`, nor a `Factory=` (whose
+    /// primary-factory self action owns the click). An absorber building with
+    /// actual cargo runs the stock absorber arm ahead of it; other passengers
+    /// and an empty `Passengers=` capacity do not block DeployFire.
+    pub fn building_deploy_fire_admitted(&self) -> bool {
+        self.deploy_fire && !self.gap_generator && !self.has_factory()
+    }
+
+    /// Phobos `BuildingTypeExt::NoAlphaImageOnBuildup`: the per-type answer,
+    /// or `None` to inherit `[AudioVisual] NoAlphaImageOnBuildup=`.
+    pub fn no_alpha_image_on_buildup(&self) -> Option<bool> {
+        self.no_alpha_image_on_buildup
+    }
+
     /// Ares `SpyEffect.RevealProduction`, which the status text asks.
     pub fn spy_reveals_production(&self) -> bool {
         self.infiltration.reveal_production
@@ -614,6 +831,18 @@ impl ObjectType {
     #[inline]
     pub fn building_type_ext(&self) -> &crate::rules::ares_building_type::BuildingTypeExtRules {
         &self.building_type_ext
+    }
+
+    /// Whether an engineer may enter to repair this building: when Ares is
+    /// active, honors `BuildingTypeExt::EngineerRepairable` (defaulting to
+    /// `Repairable=`); otherwise returns `Repairable=` directly.
+    #[inline]
+    pub fn is_engineer_repairable(&self, ares: bool) -> bool {
+        if ares {
+            self.building_type_ext.engineer_repairable(self.repairable)
+        } else {
+            self.repairable
+        }
     }
 
     /// BuildingTypeExt `Fake=`, which DrawExtraInfo (Ares 10015F10, hook
@@ -894,6 +1123,20 @@ impl ObjectType {
             .or(rules.general.parasite_allow_water_exit)
     }
 
+    /// Phobos `BuildingRadioLink.SyncOwner`: the type's nullable value, else
+    /// `[General]`'s. True keeps the stock take-along. Only a game with Phobos
+    /// switched on reads the key; the stock answer is true.
+    pub fn building_radio_link_sync_owner(
+        &self,
+        rules: &crate::rules::ruleset::RuleSet,
+    ) -> bool {
+        if !rules.phobos() {
+            return true;
+        }
+        self.phobos_building_radio_link_sync_owner
+            .unwrap_or(rules.general.phobos_building_radio_link_sync_owner)
+    }
+
     /// Phobos `TiltsWhenCrushes.Vehicles`: the type's value, else the stock
     /// `TiltsWhenCrushes=` byte. Only a game with Phobos switched on reads the
     /// Phobos key; without it the stock byte answers as before.
@@ -1022,6 +1265,27 @@ impl ObjectType {
         self.health_bar_hide
     }
 
+    /// Resolved Kratos `HealthText.*` settings for this type.
+    pub fn kratos_health_text(&self) -> &crate::rules::kratos_health_text::HealthTextData {
+        &self.kratos_health_text
+    }
+
+    /// Kratos `BuildingRange.*` for this type (buildings only; other
+    /// categories hold the defaults).
+    pub fn kratos_building_range(
+        &self,
+    ) -> &crate::rules::kratos_building_range::KratosBuildingRangeData {
+        &self.kratos_building_range
+    }
+
+    /// Kratos `AircraftAttitude.*` for this type (aircraft only; other
+    /// categories hold the defaults).
+    pub fn kratos_aircraft_attitude(
+        &self,
+    ) -> &crate::rules::kratos_aircraft_attitude::KratosAircraftAttitudeData {
+        &self.kratos_aircraft_attitude
+    }
+
     /// Phobos `HealthBar.HidePips=`.
     pub fn health_bar_hide_pips(&self) -> bool {
         self.health_bar_hide_pips
@@ -1089,6 +1353,36 @@ impl ObjectType {
         self.bunker_damage_multiplier
     }
 
+    /// Phobos `BuildingTypeExt::BuildingOccupyROFMult`; `None` inherits
+    /// `[CombatDamage] OccupyROFMultiplier=`.
+    pub fn occupy_rof_multiplier(&self) -> Option<f32> {
+        self.occupy_rof_multiplier
+    }
+
+    /// Phobos `BuildingTypeExt::BuildingBunkerROFMult`; `None` inherits
+    /// `[CombatDamage] BunkerROFMultiplier=`.
+    pub fn bunker_rof_multiplier(&self) -> Option<f32> {
+        self.bunker_rof_multiplier
+    }
+
+    /// Phobos `BuildingTypeExt::BunkerWallsUpSound`; `None` inherits
+    /// `[AudioVisual] BunkerWallsUpSound=`.
+    /// `Some(None)` explicitly silences the cue.
+    pub fn bunker_walls_up_sound(&self) -> Option<Option<&str>> {
+        self.bunker_walls_up_sound
+            .as_ref()
+            .map(|cue| cue.as_deref())
+    }
+
+    /// Phobos `BuildingTypeExt::BunkerWallsDownSound`; `None` inherits
+    /// `[AudioVisual] BunkerWallsDownSound=`.
+    /// `Some(None)` explicitly silences the cue.
+    pub fn bunker_walls_down_sound(&self) -> Option<Option<&str>> {
+        self.bunker_walls_down_sound
+            .as_ref()
+            .map(|cue| cue.as_deref())
+    }
+
     /// Phobos `TechnoTypeExt::OpenTopped_DamageMultiplier`; `None` inherits
     /// `[CombatDamage] OpenToppedDamageMultiplier=`.
     pub fn open_topped_damage_multiplier(&self) -> Option<f32> {
@@ -1151,6 +1445,17 @@ impl ObjectType {
     /// Phobos `StartFacing.Random=`; `None` inherits the rules global.
     pub fn start_facing_random(&self) -> Option<bool> {
         self.start_facing_random
+    }
+
+    /// Phobos `GuardRetryDelay=`; `None` inherits
+    /// `[General] BuildingGuardRetryDelay=`, then the stock AARate delay.
+    pub const fn guard_retry_delay(&self) -> Option<PartialIntPair> {
+        self.guard_retry_delay
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_guard_retry_delay_for_test(&mut self, delay: Option<PartialIntPair>) {
+        self.guard_retry_delay = delay;
     }
 
     /// Native fixed-ART ShadowIndex, retained by the ordered Type reader.
@@ -1354,6 +1659,27 @@ impl ObjectType {
     /// loss; 1.0 is the stock curve.
     pub const fn power_plant_damage_factor(&self) -> f64 {
         self.power_plant_damage_factor
+    }
+
+    /// Phobos `ExcludeFromMultipleFactoryBonus=`.
+    pub const fn exclude_from_multiple_factory_bonus(&self) -> bool {
+        self.exclude_from_multiple_factory_bonus
+    }
+
+    /// Phobos `FactoryPlant.AllowTypes=`, in authored order.
+    pub fn factory_plant_allow_types(&self) -> &[String] {
+        &self.factory_plant_allow_types
+    }
+
+    /// Phobos `FactoryPlant.DisallowTypes=`, in authored order.
+    pub fn factory_plant_disallow_types(&self) -> &[String] {
+        &self.factory_plant_disallow_types
+    }
+
+    /// Phobos `FactoryPlant.MaxCount=`; a negative value means no per-type
+    /// limit.
+    pub const fn factory_plant_max_count(&self) -> i32 {
+        self.factory_plant_max_count
     }
 
     /// Building GetSensorRange4566B0. The caller supplies retained+268 and
@@ -1808,6 +2134,17 @@ impl ObjectType {
         // ctor710FA5=-1. Unknown/empty later reads retain a valid override.
         self.mind_cleared_sound = section
             .and_then(|section| sounds.read_rules_reference(section, "MindClearedSound", None));
+        if self.category == ObjectCategory::Building {
+            let wall_cue = |key| {
+                section.and_then(|section| {
+                    crate::rules::phobos_switch::phobos_read(|| {
+                        SoundRegistry::read_nullable_reference(Some(sounds), section, key)
+                    })
+                })
+            };
+            self.bunker_walls_up_sound = wall_cue("BunkerWallsUpSound");
+            self.bunker_walls_down_sound = wall_cue("BunkerWallsDownSound");
+        }
         // The Ares TypeExt sound keys bind only for Rules read the Ares way.
         if !crate::rules::ares_switch::ares_way() {
             return;
@@ -1911,6 +2248,7 @@ impl ObjectType {
             .promotion_sounds
             .iter()
             .chain(&self.cloak_sounds)
+            .chain([&self.bunker_walls_up_sound, &self.bunker_walls_down_sound])
             .flatten();
         let airstrike_voices = [false, true]
             .into_iter()
@@ -2061,11 +2399,13 @@ impl ObjectType {
     /// Phobos `AircraftTypeClass_CanUseWaypoint` (`0x0041CB50` vtable
     /// `0x7E2908`): an Aircraft accepts planning waypoints only with
     /// extended missions; Infantry and Vehicle types keep the stock true.
-    pub fn can_use_waypoint(&self, extended: bool) -> bool {
+    /// A Building follows Phobos `[General] BuildingWaypoints=` (the
+    /// `BuildingTypeClass_CanUseWaypoint` vtable `0x7E4610`), default false.
+    pub fn can_use_waypoint(&self, extended: bool, buildings: bool) -> bool {
         match self.category {
             ObjectCategory::Aircraft => extended,
             ObjectCategory::Infantry | ObjectCategory::Vehicle => true,
-            _ => false,
+            ObjectCategory::Building => buildings,
         }
     }
 
@@ -2271,8 +2611,9 @@ impl ObjectType {
     /// an aircraft in dock contact slot `slot`. A slot without its own
     /// `AircraftDockingDirN` falls back to `AircraftDockingDir`/slot 0, as the
     /// documentation defines those keys; an unknown or absent contact also
-    /// reads slot 0. `None` means the building has no override and the
-    /// aircraft's own `LandingDir` applies.
+    /// reads slot 0. `None` means the building has no explicit override and
+    /// the docking-default branch decides between `LandingDir`/`PoseDir` and
+    /// the building's current facing.
     pub fn phobos_aircraft_docking_dir(&self, slot: Option<usize>) -> Option<u8> {
         let slot_zero = self.phobos_aircraft_docking_dirs.first().copied().flatten();
         match slot {
@@ -2284,6 +2625,26 @@ impl ObjectType {
                 .or(slot_zero),
             None => slot_zero,
         }
+    }
+
+    /// Phobos `AircraftDockingDir.DefaultToPoseDir=` (BuildingType ART):
+    /// whether a dock landing with no explicit `AircraftDockingDir*` falls
+    /// through to the aircraft's `LandingDir`/`PoseDir` (`true`, the default)
+    /// instead of the building's current `PrimaryFacing` (`false`). The
+    /// building's ART key overrides the `[AudioVisual]` value in `global`.
+    pub fn phobos_aircraft_docking_dir_default_to_pose_dir(&self, global: bool) -> bool {
+        self.phobos_aircraft_docking_dir_default_to_pose_dir
+            .unwrap_or(global)
+    }
+
+    /// Store this building's ART `AircraftDockingDir.DefaultToPoseDir=` value.
+    pub(crate) fn project_phobos_aircraft_docking_dir_default_to_pose_dir(
+        &mut self,
+        art: &crate::rules::art_data::ArtRegistry,
+    ) {
+        self.phobos_aircraft_docking_dir_default_to_pose_dir = art
+            .resolve_metadata_entry(&self.id, &self.image)
+            .and_then(|entry| entry.phobos_aircraft_docking_dir_default_to_pose_dir);
     }
 
     /// BuildingType virtual used by the Building receive-damage prelude and
@@ -2303,6 +2664,17 @@ impl ObjectType {
             return considered_vehicle;
         }
         self.undeploys_into.is_some() && self.foundation.dimensions() == (1, 1)
+    }
+
+    /// Mobile search arrays steer their own unarmed turret. Only vehicles
+    /// that opt into a directional sector use the separate selection group.
+    pub fn is_directional_radar(&self) -> bool {
+        self.category == ObjectCategory::Vehicle
+            && self.radar
+            && self.radar_arc < 360
+            && self.has_turret
+            && !self.turret_spins
+            && self.weapon_list.iter().all(Option::is_none)
     }
 
     /// BuildingType::ReadINI at 0x0046108A negates a negative `Power=`
@@ -2404,5 +2776,19 @@ impl ObjectType {
     /// `10041560`): a `CloningFacility=` building answers true.
     fn ares_cloning_facility(&self) -> bool {
         self.production.cloning_facility()
+    }
+
+    /// Phobos `DroppodTypeClass` values this type authored.
+    pub fn phobos_drop_pod(&self) -> &crate::rules::object_type::PhobosDropPod {
+        &self.phobos_drop_pod
+    }
+
+    /// Replace this type's `DroppodTypeClass` values with those a reached
+    /// Rules pass read.
+    pub(crate) fn project_phobos_drop_pod(
+        &mut self,
+        drop_pod: crate::rules::object_type::PhobosDropPod,
+    ) {
+        self.phobos_drop_pod = drop_pod;
     }
 }

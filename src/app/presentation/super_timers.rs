@@ -29,6 +29,7 @@ use crate::rules::ruleset::RuleSet;
 use crate::sim::intern::InternedId;
 use crate::sim::superweapon::SuperTimerView;
 use crate::ui::game_screen::GameScreen;
+use crate::ui::shell::geom::RectPx;
 
 /// Frames to a timer line's second (`0x88888889`, `sar 3`: a truncating
 /// divide).
@@ -447,6 +448,45 @@ impl TimerDock {
         true
     }
 
+    /// Only displace visible timer rows when the panel covers their actual
+    /// footprint. Move their controls and hit boxes with the text.
+    fn avoid_panel(
+        &mut self,
+        texts: &mut [(String, TextPlace, [u8; 3])],
+        panel: RectPx,
+        top: i32,
+    ) {
+        let fills = texts.iter().map(|(_, place, _)| {
+            let [x, y, w, h] = place.fill;
+            RectPx::new(x, y, w, h)
+        });
+        let Some(stack) = RectPx::around(fills.chain(self.toggle_rect)) else {
+            return;
+        };
+        let overlap = panel.intersect(stack);
+        if overlap.w == 0 || overlap.h == 0 {
+            return;
+        }
+        // Prefer the right edge. If the stack is too tall, put it beside
+        // the panel. Never push the top row out of the safe area.
+        let above = panel.y - 3 - stack.h;
+        let beside = panel.x - 3 - stack.w;
+        let (dx, dy) = if above < top && beside >= 0 {
+            (beside - stack.x, 0)
+        } else {
+            (0, (above.max(top) - stack.y).min(0))
+        };
+        for (_, place, _) in texts {
+            place.x += dx;
+            place.y += dy;
+            place.fill[0] += dx;
+            place.fill[1] += dy;
+        }
+        for rect in self.toggle_rect.iter_mut().chain(&mut self.scroll_rows) {
+            *rect = rect.translate(dx, dy);
+        }
+    }
+
     /// Native line order and placement remain untouched while `compact` is
     /// off, and through six Supers. Beyond that, keep local Supers first and
     /// page the remaining ready-first rows. Scenario/blackout lines retain
@@ -663,7 +703,7 @@ pub(crate) fn update_super_timers(
     });
     let scenario = sim.session().scenario_timer_view();
     let grouped = settings.grouped_super_timers();
-    let local = sim.session().current_house();
+    let local = sim.session().active_player_view_house();
     // Teams are the match's REAL launch teams, kept for the whole game in the
     // app-owned SkirmishLaunchSession. Do not infer them from
     // sim.house_alliances(): MakeAlly/MakeEnemy, triggers and the Paranoid AI
@@ -765,6 +805,12 @@ pub(crate) fn update_super_timers(
     let alliances = sim.house_alliances();
     let local_name = local.map(|house| sim.interner().resolve(house));
     let team_rgb = |row: &TeamSuperRow| {
+        // In any observer view there is no "own" side: keep each team's
+        // representative house colour instead of painting unteamed blue and
+        // named teams red.
+        if local.is_none() {
+            return house_rgb(Some(row.representative));
+        }
         let same_team = match (row.team, local_team) {
             (TeamKey::Named(team), Some(own)) => team == own,
             (TeamKey::Unteamed, None) => true,
@@ -871,6 +917,7 @@ pub(crate) fn update_super_timers(
     let fallback_dock_inset = 0;
     let ([view_w, view_h], top_inset) =
         timer_view_box(field, [frame_w, frame_h], touch_rects, fallback_dock_inset);
+    let panel = match_state.match_presentation.unit_panel().bounds();
     let font = &renderer.bit_font;
     let timer_lines: Vec<_> = lines.iter().map(|(line, _, _)| *line).collect();
     // The grouped lines are few; they replace the compact dock's paging.
@@ -939,6 +986,13 @@ pub(crate) fn update_super_timers(
         }
         shown.push((label, label_at, *rgb));
         shown.push((time, time_at, time_rgb));
+    }
+    if let Some(panel) = panel {
+        dock.avoid_panel(
+            &mut shown,
+            panel.translate(field[0].saturating_neg(), field[1].saturating_neg()),
+            top_inset,
+        );
     }
     let toggle = dock.toggle_rect.map(|rect| (rect, dock.expanded));
     *next_flip_slot = next_flip_ms;

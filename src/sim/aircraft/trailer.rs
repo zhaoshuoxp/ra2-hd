@@ -1,4 +1,3 @@
-use crate::map::entities::EntityCategory;
 use crate::map::resolved_terrain::ResolvedTerrainGrid;
 use crate::map::resolved_terrain::SharedCellDummy;
 use crate::rules::ruleset::RuleSet;
@@ -17,7 +16,6 @@ use crate::sim::rng::SimRng;
 use crate::sim::scenario_session::ScenarioSession;
 use crate::sim::smudge_grid::SmudgeGrid;
 use crate::sim::terrain_object::TerrainObjectStore;
-use crate::sim::wave::WaveStore;
 use crate::sim::world::AlphaShapes;
 use crate::sim::world::FrameChannel;
 use crate::sim::world::ObjectSubstrate;
@@ -41,7 +39,6 @@ pub(crate) fn emit_aircraft_trailer(
     lifecycle_test_events: &mut LifecycleTestEvents,
     sounds: &mut FrameChannel<SimSoundEvent>,
     projectiles: &mut ProjectileStore,
-    waves: &mut WaveStore,
     resolved_terrain: &mut Option<ResolvedTerrainGrid>,
     shared_cell_dummy: &SharedCellDummy,
     overlay_grid: &mut Option<OverlayGrid>,
@@ -50,11 +47,12 @@ pub(crate) fn emit_aircraft_trailer(
     alpha_shapes: &mut AlphaShapes,
     id: u64,
     rules: &RuleSet,
+    houses: Option<&crate::sim::houses::Houses>,
 ) -> Result<(), String> {
     let Some(entity) = substrate.entities.get(id) else {
         return Ok(());
     };
-    if entity.category() != EntityCategory::Aircraft {
+    if !entity.category().is_aircraft() {
         return Ok(());
     }
     let coord = AnimWorldCoord::from(position_world_coord(&entity.position));
@@ -94,7 +92,6 @@ pub(crate) fn emit_aircraft_trailer(
         lifecycle_test_events,
         sounds,
         projectiles,
-        waves,
         resolved_terrain,
         shared_cell_dummy,
         overlay_grid,
@@ -105,6 +102,7 @@ pub(crate) fn emit_aircraft_trailer(
         descriptor,
         coord,
         AnimConstructorInput::Runtime,
+        houses,
     )
     .map(|_| ())
     .map_err(|error| format!("AircraftClass::AI414F42 trailer: {error}"))

@@ -118,7 +118,7 @@ fn aircraft_lift_notice_damage_matches_original_controls() {
         entity
             .position
             .set_exact_z_leptons_for_test(Some(input["z"].as_i64().unwrap() as i32));
-        entity.lift.set_swap_active_for_test(lifted);
+        entity.lift_mut().set_swap_active_for_test(lifted);
         if input["credit"].as_bool().unwrap() {
             entity
                 .seldom
@@ -230,7 +230,7 @@ fn aircraft_drop_landing_uses_original_wheel_controls() {
             .set_foot_occupation_enabled_for_test(falling, false);
         let entity = sim.substrate.entities.get_mut(falling).unwrap();
         entity.position.set_exact_z_leptons_for_test(Some(5));
-        entity.lift.set_swap_active_for_test(true);
+        entity.lift_mut().set_swap_active_for_test(true);
         entity
             .seldom
             .drop_credit
@@ -409,7 +409,7 @@ fn magnetron_temporary_bullet_state_matches_original_construction() {
             assert_eq!(bullet.arm_timer().duration(), state["timers"][3]);
             assert_eq!(bullet.proximity_reference(), ProjectileCoord::new(0, 0, 0));
             assert_eq!(bullet.last_distance_half(), 0);
-            assert!(!bullet.in_logic_vector() && state["in_logic"] == false);
+            assert!(!sim.in_logic_vector(bullet.id()) && state["in_logic"] == false);
             assert!(!bullet.on_bridge() && state["on_bridge"] == false);
             assert_eq!(sim.substrate.display.layer_of(id), None);
             assert!(
@@ -427,13 +427,7 @@ fn magnetron_temporary_bullet_state_matches_original_construction() {
                     expected["after_detonate"]["source"].is_null()
                 );
             }
-            destroy_unfired_projectile(
-                &sim.substrate.display,
-                &mut sim.substrate.call_follow_ups,
-                &mut sim.substrate.pending_delete,
-                &sim.projectiles,
-                id,
-            );
+            destroy_unfired_projectile(&mut sim.substrate, &sim.projectiles, id);
             sim.apply_call_follow_ups_for_test(&rules);
             assert!(sim.projectiles.get(id).is_none());
             assert!(!sim.substrate.logic.as_slice().contains(&id));
@@ -546,7 +540,7 @@ fn magnetron_temporary_bullet_tails_match_original_rng_lights_and_ids() {
             expected["impact"][1].as_i64().unwrap() as i32,
             expected["impact"][2].as_i64().unwrap() as i32,
         );
-        sim.commit_logic_projectile_detonations(
+        sim.commit_projectile_detonations(
             &rules,
             None,
             &[ProjectileDetonation {
@@ -606,13 +600,7 @@ fn magnetron_temporary_bullet_tails_match_original_rng_lights_and_ids() {
             sim.scenario_rng.native_state_hex(),
             expected["rng_after"]["scenario"]
         );
-        destroy_unfired_projectile(
-            &sim.substrate.display,
-            &mut sim.substrate.call_follow_ups,
-            &mut sim.substrate.pending_delete,
-            &sim.projectiles,
-            id,
-        );
+        destroy_unfired_projectile(&mut sim.substrate, &sim.projectiles, id);
         sim.apply_call_follow_ups_for_test(&rules);
         assert!(sim.projectiles.get(id).is_none());
     }
@@ -655,7 +643,15 @@ fn sound_name(index: i64) -> &'static str {
     }
 }
 
-fn rules_for(input: &serde_json::Value) -> RuleSet {
+fn rules_for(input: &serde_json::Value, category: EntityCategory) -> RuleSet {
+    let (registry, locomotor) = match category {
+        EntityCategory::Aircraft => (
+            "[AircraftTypes]\n0=TEST\n[VehicleTypes]\n0=VICTIM",
+            "4A582746",
+        ),
+        EntityCategory::Unit => ("[VehicleTypes]\n0=VICTIM\n1=TEST", "4A582741"),
+        _ => unreachable!("crash fixture needs an aircraft or a ground vehicle"),
+    };
     let mut sounds = String::new();
     let land = int(input, "land_sound", 12);
     if land != -1 {
@@ -668,11 +664,10 @@ fn rules_for(input: &serde_json::Value) -> RuleSet {
     let mut rules = RuleSet::from_ini(&IniFile::from_str(&format!(
         "[General]\nFlightLevel=1500\n\
          [AudioVisual]\nConditionRed=0.25\nImpactLandSound=RulesLand\nImpactWaterSound=RulesWater\n\
-         [AircraftTypes]\n0=TEST\n[VehicleTypes]\n0=VICTIM\n1=GROUND\n[Animations]\n0=SGRYSMK1\n\
+         {registry}\n[Animations]\n0=SGRYSMK1\n\
          [TEST]\nStrength={}\nSpeed={}\nLandable=yes\nPrimary=CrashGun\n\
-         Locomotor={{4A582746-9839-11D1-B709-00A024DDAFD1}}\n{sounds}{}\n\
+         Locomotor={{{locomotor}-9839-11D1-B709-00A024DDAFD1}}\n{sounds}{}\n\
          [VICTIM]\nStrength=1000\nArmor=none\n\
-         [GROUND]\nStrength=150\nSpeed=5\nLocomotor={{4A582741-9839-11D1-B709-00A024DDAFD1}}\n\
          [CrashGun]\nDamage=150\nWarhead=CrashWH\n\
          [CrashWH]\nCellSpread=1\nVerses=100%,100%,100%,100%,100%,100%,100%,100%,100%,100%,100%\n\
          [Clear]\nTrack=100%\n",
@@ -701,7 +696,11 @@ fn rules_for(input: &serde_json::Value) -> RuleSet {
 /// One aircraft in the oracle's airborne state over a flat 70x70 map whose
 /// MapSize is 64x64 (the oracle's `In_Bounds` diamond).
 fn fixture(input: &serde_json::Value) -> (Simulation, RuleSet) {
-    let mut rules = rules_for(input);
+    crash_fixture(input, EntityCategory::Aircraft)
+}
+
+fn crash_fixture(input: &serde_json::Value, category: EntityCategory) -> (Simulation, RuleSet) {
+    let mut rules = rules_for(input, category);
     // The existing native crash component supplies an admitted voxel body;
     // this headless fixture does not execute an asset loader.
     rules.supply_loaded_voxel_for_test("TEST");
@@ -732,7 +731,7 @@ fn fixture(input: &serde_json::Value) -> (Simulation, RuleSet) {
         .set_binary_frame_for_test(int(input, "frame", 1000) as u32);
     sim.scenario_rng = SimRng::new(int(input, "seed", 1) as u64);
     assert_eq!(sim.substrate.allocate_stable_id(), 1);
-    insert_entity(&mut sim, 1, EntityCategory::Aircraft);
+    insert_entity(&mut sim, 1, category);
     sim.substrate.entities.get_mut(1).unwrap().locomotor = Some(LocomotorState::from_object_type(
         rules.object("TEST").unwrap(),
         0,
@@ -775,27 +774,31 @@ fn fixture(input: &serde_json::Value) -> (Simulation, RuleSet) {
     entity
         .crash
         .set_crashing_for_test(int(input, "crashing", 1) != 0);
-    let loco = entity.locomotor.as_mut().unwrap();
-    loco.set_fly_target_height(int(input, "target_height", 1500) as i32);
-    loco.fly_runtime_mut()
-        .unwrap()
-        .set_current_speed_for_test(SimFixed::from_bits(int(input, "speed_bits", 65536) as i32));
-    if int(input, "moving", 1) != 0 {
-        let destination = input["destination"].as_array().map_or(
-            DriveCoord {
-                x: 64 * 256,
-                y: 52 * 256,
-                z: 1500,
-            },
-            |a| DriveCoord {
-                x: a[0].as_i64().unwrap() as i32,
-                y: a[1].as_i64().unwrap() as i32,
-                z: a[2].as_i64().unwrap() as i32,
-            },
-        );
+    if category.is_aircraft() {
+        let loco = entity.locomotor.as_mut().unwrap();
+        loco.set_fly_target_height(int(input, "target_height", 1500) as i32);
         loco.fly_runtime_mut()
             .unwrap()
-            .retain_destination(destination, None, || 0);
+            .set_current_speed_for_test(
+                SimFixed::from_bits(int(input, "speed_bits", 65536) as i32),
+            );
+        if int(input, "moving", 1) != 0 {
+            let destination = input["destination"].as_array().map_or(
+                DriveCoord {
+                    x: 64 * 256,
+                    y: 52 * 256,
+                    z: 1500,
+                },
+                |a| DriveCoord {
+                    x: a[0].as_i64().unwrap() as i32,
+                    y: a[1].as_i64().unwrap() as i32,
+                    z: a[2].as_i64().unwrap() as i32,
+                },
+            );
+            loco.fly_runtime_mut()
+                .unwrap()
+                .retain_destination(destination, None, || 0);
+        }
     }
     sim.add_entity_occupancy(1);
     (sim, rules)
@@ -905,14 +908,7 @@ fn crash_spin_multiplier_scales_the_written_rates_only() {
             &rules,
             &mut crate::sim::world::FrameEffects::default(),
         ));
-        let state = sim
-            .substrate
-            .entities
-            .get(1)
-            .unwrap()
-            .rocking
-            .as_ref()
-            .expect("Crash writes the spin");
+        let state = sim.substrate.entities.rocking(1).expect("Crash writes the spin");
         (
             state.vel_sideways().to_num::<f32>(),
             state.vel_forwards().to_num::<f32>(),
@@ -971,35 +967,27 @@ fn the_crash_spin_multiplier_folds_before_the_f32_store() {
 #[test]
 fn crash_spin_multiplier_does_not_scale_a_ground_crash() {
     let call = |extra: &str| {
-        let (mut sim, rules) = fixture(&serde_json::json!({
-            "health": 150,
-            "crashing": 0,
-            "seed": 7,
-            "type_extra": extra,
-        }));
+        let (mut sim, rules) = crash_fixture(
+            &serde_json::json!({
+                "health": 150,
+                "crashing": 0,
+                "seed": 7,
+                "type_extra": extra,
+            }),
+            EntityCategory::Unit,
+        );
         let owner = sim.substrate.entities.get(1).unwrap().owner();
         sim.houses
             .register(crate::sim::house_state::HouseState::new(
                 owner, 0, None, true, 0, 10,
             ));
-        let ground = rules.object("GROUND").unwrap();
-        let entity = sim.substrate.entities.get_mut(1).unwrap();
-        entity.set_category_for_test(EntityCategory::Unit);
-        entity.locomotor = Some(LocomotorState::from_object_type(ground, 0));
         assert!(sim.foot_crash(
             1,
             None,
             &rules,
             &mut crate::sim::world::FrameEffects::default(),
         ));
-        let state = sim
-            .substrate
-            .entities
-            .get(1)
-            .unwrap()
-            .rocking
-            .as_ref()
-            .expect("Crash writes the spin");
+        let state = sim.substrate.entities.rocking(1).expect("Crash writes the spin");
         (
             state.vel_sideways().to_num::<f32>(),
             state.vel_forwards().to_num::<f32>(),
@@ -1035,7 +1023,7 @@ fn crash_spin_multiplier_at_or_below_zero_skips_the_spin_and_draws() {
             &mut crate::sim::world::FrameEffects::default(),
         ));
         assert!(
-            sim.substrate.entities.get(1).unwrap().rocking.is_none(),
+            sim.substrate.entities.rocking(1).is_none(),
             "{multiplier} skips the spin state"
         );
         assert_eq!(
@@ -1146,4 +1134,66 @@ fn campaign_player_controlled_house_hears_voice_crashing() {
         event,
         super::SimSoundEvent::VocAt { sound_id, audible_to: None, .. } if sound_id.name_in(&rules) == "OrcaFalls"
     )));
+}
+
+/// A Fly wreck past the map's `Size=` diamond: the fall block drops it only
+/// over a cell `MapClass::In_Bounds` admits (`0x004CD748`), so natively it
+/// never reaches the ground and stays, still crashing, for good. Under Fix
+/// Original Gameplay Bugs (`RuleSet::lands_off_map_fly_wreck`) it meets its
+/// impact at once and is removed; over the map it falls the same frames
+/// either way.
+#[test]
+fn fix_original_bugs_lands_a_fly_wreck_off_the_map() {
+    use crate::sim::combat::combat_aoe::AreaDamageReceiver;
+    let frames_to_land = |fix: bool, off_map: bool| {
+        let (mut sim, mut rules) =
+            fixture(&serde_json::json!({"health": 150, "crashing": 0, "moving": 0}));
+        rules.general.fix_original_bugs = fix;
+        let soviets = sim.interner.intern("Soviets");
+        let warhead = sim.interner.intern("CrashWH");
+        let hit = crate::sim::combat::EntityDamageEvent::area(
+            1,
+            200,
+            0,
+            crate::sim::combat::RAD_NO_ATTACKER,
+            Some(soviets),
+            warhead,
+        );
+        sim.commit_noncombat_aoe_receivers(
+            &rules,
+            None,
+            &[AreaDamageReceiver::Entity(hit)],
+            &mut crate::sim::world::FrameEffects::default(),
+        );
+        assert!(sim.substrate.entities.get(1).unwrap().crash.is_crashing());
+        if off_map {
+            // The diamond's far diagonal x + y = 64 + 2 * 10 = 84 is short of
+            // the wreck's cell (52, 52).
+            sim.playfield_size_height = Some(10);
+            assert!(!sim.map_cell_in_bounds((52, 52)));
+        }
+        let grid = crate::sim::pathfinding::PathGrid::test_all_passable(70, 70);
+        for frame in 1..=600 {
+            sim.advance_tick(&[], Some(&rules), Some(&grid), None, 67);
+            if !sim
+                .substrate
+                .entities
+                .hot_of(1)
+                .is_some_and(|hot| hot.status().lifecycle().object_alive())
+            {
+                return Some(frame);
+            }
+        }
+        assert!(sim.substrate.entities.get(1).unwrap().crash.is_crashing());
+        None
+    };
+    let on_map = frames_to_land(false, false).expect("a wreck over the map lands");
+    assert_eq!(frames_to_land(true, false), Some(on_map));
+    assert_eq!(
+        frames_to_land(false, true),
+        None,
+        "off: the original's wreck stays"
+    );
+    let off_map = frames_to_land(true, true).expect("on: the wreck off the map lands");
+    assert!(off_map <= 2, "on: lands at once, frame {off_map}");
 }

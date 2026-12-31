@@ -26,7 +26,6 @@ use crate::sim::scenario_session::ScenarioSession;
 use crate::sim::teams::TeamRoster;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::vision::FogState;
-use crate::sim::world::foot_can_enter;
 use crate::sim::world::gated::DebugTools;
 
 /// How far a class's Scatter jitters its start octant either way: one
@@ -161,6 +160,7 @@ pub(super) fn foot_scatter_neighbor(
     start: i32,
     rules: &RuleSet,
 ) -> Result<Option<(u16, u16)>, String> {
+    let active_tube = entities.active_tube(id);
     let Some((foot, status)) = entities.get_with_status(id) else {
         return Ok(None);
     };
@@ -171,7 +171,7 @@ pub(super) fn foot_scatter_neighbor(
     let Some(bounds) = playfield_bounds else {
         return Ok(None);
     };
-    let navigation = super::foot_coordinate::navigation_coordinate(foot, Some(terrain))?;
+    let navigation = super::foot_coordinate::navigation_coordinate(foot, active_tube, Some(terrain))?;
     let seed = ((navigation.x / 256) as i16, (navigation.y / 256) as i16);
     let on_bridge = status.on_bridge();
     let destination = select_neighbor(seed, start, |candidate, direction| {
@@ -193,12 +193,13 @@ pub(super) fn foot_scatter_neighbor(
             height,
             previous_cell: None,
         };
-        if foot_can_enter(
+        if crate::sim::world::entry_reads(
             playfield_bounds,
             object_placement_scope_depth,
             occupancy,
             raw_occupation,
-            entities, slave_managers,
+            entities,
+            slave_managers,
             interner,
             terrain_objects,
             session,
@@ -210,11 +211,10 @@ pub(super) fn foot_scatter_neighbor(
             resolved_terrain,
             overlays,
             ares_firestorm,
-            id,
-            cell,
-            args,
             rules,
-        )? != 0
+        )
+        .foot_can_enter(id, cell, args)?
+            != 0
         {
             return Ok(None);
         }

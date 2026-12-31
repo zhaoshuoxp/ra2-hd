@@ -93,7 +93,7 @@ fn assert_retail_embedded_shadow(expected_type: &str, expected_frame_count: u16)
     let art = rules.art().resolve_metadata_entry(type_id, &object.image);
     let occupants = entity.passenger_role().occupants().count();
     let hot = sim.entities().hot_of(entity.stable_id()).unwrap();
-    let body_frame = if entity.category() == crate::map::entities::EntityCategory::Unit {
+    let body_frame = if entity.category().is_unit() {
         i32::from(
             crate::sim::animation::resolve_shp_vehicle_body_frame(
                 rules
@@ -193,13 +193,7 @@ fn assert_retail_embedded_shadow(expected_type: &str, expected_frame_count: u16)
     let body_entry = *atlas.get(&body_key).expect("retail body frame atlas entry");
     // The native draw decision is made for this spawned entity by the same
     // admission owner used by the tactical builder, not a test-supplied state.
-    let mut observer = observer_draw_context(
-        sim.client_world(),
-        entity,
-        Some(owner_name),
-        Some(owner_id),
-        Some(rules),
-    );
+    let mut observer = observer_draw_context(sim.client_world(), entity, Some(owner_id), rules);
     observer.drawn_voxel = Some(false);
     let decision = tactical_entity_admission(
         TacticalEntityPurpose::Drawing,
@@ -218,7 +212,7 @@ fn assert_retail_embedded_shadow(expected_type: &str, expected_frame_count: u16)
         entity,
         crate::render::locomotor_visual::HighTerrainLift::Native,
     );
-    let structure = entity.category() == crate::map::entities::EntityCategory::Structure;
+    let structure = entity.category().is_structure();
     let (screen_x, screen_y) = if structure {
         crate::render::locomotor_visual::building_art_anchor(raw_screen.0, raw_screen.1)
     } else {
@@ -284,7 +278,7 @@ fn assert_retail_embedded_shadow(expected_type: &str, expected_frame_count: u16)
 
     // Read the actual selected atlas frame's index mask. A populated pixel
     // edits RGB565/Z; a zero index remains a hole in the same real frame.
-    let page = &atlas.page(page_index).expect("shadow atlas page").texture;
+    let page = atlas.pages().get(page_index).expect("shadow atlas page");
     let source_size = [
         shadow.instance.size[0].round() as u32,
         shadow.instance.size[1].round() as u32,
@@ -388,7 +382,6 @@ fn assert_retail_embedded_shadow(expected_type: &str, expected_frame_count: u16)
             parent,
             vec![super::draw_plan_lowering::PlannedBuildingPieceInstance {
                 kind: BuildingPieceKind::Shadow,
-                z_bias: 0,
                 policy,
                 target: shadow.target,
                 instance: shadow.instance,

@@ -8,7 +8,8 @@ group on unless the `test-focus` feature narrows the build to the named ones
 (src/test_group_cfgs.rs). tools.cargo_run picks the group from a test filter.
 See tools/README.md ("Test groups"). Standard library only; Python >= 3.11.
 
-    python -m tools.group_tests check    every test module names its own group
+    python -m tools.group_tests check    every test module names its own group, and
+                                         the low crates stay low (LOW_CRATES)
     python -m tools.group_tests tag      write each test module's group cfg
     python -m tools.group_tests list     groups, prefixes and test module counts
     python -m tools.group_tests lend MODULE GROUP
@@ -37,10 +38,12 @@ SHARED_MARK = '// shared by test groups'
 _ATTRIBUTE = re.compile(r'#\[cfg\(')
 _MOD = re.compile(r'\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*[;{]')
 _TOP_MOD = re.compile(r'^(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*[;{]', re.M)
-_MOD_DECL_IN_ROOT = re.compile(
-    r'((?:^[ \t]*#\[[^\]]*\][ \t]*\n)*)[ \t]*(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*([;{])',
-    re.M,
-)
+_ATTR_LINE = r'^[ \t]*#\[[^\]]*\][ \t]*\n'
+_MOD_ITEM = r'[ \t]*(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*'
+_MOD_HEAD = f'((?:{_ATTR_LINE})*){_MOD_ITEM}'
+_MOD_DECL_IN_ROOT = re.compile(_MOD_HEAD + r'([;{])', re.M)
+_ATTRIBUTED_MOD = re.compile(f'((?:{_ATTR_LINE})+){_MOD_ITEM};', re.M)
+_SCOPE_TOKEN = re.compile(r'//[^\n]*|"(?:[^"\\]|\\[\s\S])*(?:"|\Z)|' + _MOD_HEAD + r'\{|[{}]', re.M)
 _PATH_STRING = re.compile(r'\bpath\s*=\s*"([^"]+)"')
 _GROUP_TERM = re.compile(r'tests_\w+|any\(\s*tests_\w+(?:\s*,\s*tests_\w+)*\s*,?\s*\)')
 # rustfmt's defaults: max_width and attr_fn_like_width.
@@ -147,44 +150,32 @@ def manifests(root: Path) -> dict[str, tuple[str, str, dict]]:
     return found
 
 
-def _enclosing_inline_mods_with_paths(text: str, offset: int) -> list[tuple[str, str | None]]:
-    """(name, explicit_path) of open inline `mod <name> {` blocks containing OFFSET."""
-    stack: list[tuple[int, str, str | None]] = []
-    depth = 0
-    pos = 0
-    mod_open = re.compile(r'((?:^[ \t]*#\[[^\]]*\][ \t]*\n)*)[ \t]*(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*\{', re.M)
-    while pos < offset:
-        ch = text[pos]
-        if ch == '/' and pos + 1 < offset and text[pos + 1] == '/':
-            nl = text.find('\n', pos)
-            pos = offset if nl < 0 else nl + 1
-            continue
-        if ch == '"':
-            pos += 1
-            while pos < offset and text[pos] != '"':
-                pos += 2 if text[pos] == '\\' else 1
-            pos += 1
-            continue
-        match = mod_open.match(text, pos)
-        if match and match.end() <= offset:
-            depth += 1
-            paths = _PATH_STRING.findall(match.group(1))
-            stack.append((depth, match.group(2), paths[-1] if paths else None))
-            pos = match.end()
-            continue
-        if ch == '{':
-            depth += 1
-        elif ch == '}':
-            if stack and stack[-1][0] == depth:
-                stack.pop()
-            depth = max(0, depth - 1)
-        pos += 1
-    return [(name, explicit) for _, name, explicit in stack]
+class InlineModules:
+    """Track enclosing modules in a single pass over a crate root, in source order."""
 
+    def __init__(self, text: str):
+        self.tokens = _SCOPE_TOKEN.finditer(text)
+        self.token = next(self.tokens, None)
+        self.stack: list[tuple[int, str, str | None]] = []
+        self.depth = self.offset = 0
 
-def _enclosing_inline_mods(text: str, offset: int) -> list[str]:
-    """Names of open inline `mod <name> {` blocks containing byte/char OFFSET."""
-    return [name for name, _ in _enclosing_inline_mods_with_paths(text, offset)]
+    def at(self, offset: int) -> list[tuple[str, str | None]]:
+        if offset < self.offset:
+            raise ValueError('Module offsets must be in source order')
+        self.offset = offset
+        while (token := self.token) is not None and token.end() <= offset:
+            if token[2]:
+                self.depth += 1
+                paths = _PATH_STRING.findall(token[1])
+                self.stack.append((self.depth, token[2], paths[-1] if paths else None))
+            elif token[0] == '{':
+                self.depth += 1
+            elif token[0] == '}':
+                if self.stack and self.stack[-1][0] == self.depth:
+                    self.stack.pop()
+                self.depth = max(0, self.depth - 1)
+            self.token = next(self.tokens, None)
+        return [(name, path) for _, name, path in self.stack]
 
 
 def _inline_base_dir(root_dir: Path, enclosing: list[tuple[str, str | None]]) -> Path:
@@ -207,11 +198,12 @@ def _root_ownership(root: Path, crate_root: str, text: str) -> tuple[frozenset[s
         except ValueError:
             return None
 
+    scope = InlineModules(text)
     for match in _MOD_DECL_IN_ROOT.finditer(text):
         attrs, name, kind = match.group(1), match.group(2), match.group(3)
         if kind != ';':
             continue
-        enclosing = _enclosing_inline_mods_with_paths(text, match.start(2))
+        enclosing = scope.at(match.start(2))
         base_dir = _inline_base_dir(root_dir, enclosing)
         paths = _PATH_STRING.findall(attrs)
         if paths:
@@ -249,14 +241,11 @@ def _root_ownership(root: Path, crate_root: str, text: str) -> tuple[frozenset[s
         if not file_path.is_file():
             continue
         file_text = file_path.read_text(encoding='utf-8')
-        if not _PATH_STRING.search(file_text):
+        if 'path' not in file_text or '#[' not in file_text:
             continue
         parent_dir = Path(rel_file).parent
-        for match in _MOD_DECL_IN_ROOT.finditer(file_text):
-            attrs, kind = match.group(1), match.group(3)
-            if kind != ';':
-                continue
-            for rel_target in _PATH_STRING.findall(attrs):
+        for match in _ATTRIBUTED_MOD.finditer(file_text):
+            for rel_target in _PATH_STRING.findall(match[1]):
                 rel_posix = norm_rel(root / parent_dir / rel_target)
                 if rel_posix and rel_posix not in seen:
                     seen.add(rel_posix)
@@ -328,6 +317,66 @@ def undiscovered(root: Path, crates: dict[str, Crate]) -> list[str]:
         data = tomllib.loads(path.read_text(encoding='utf-8'))
         if 'test-groups' in data.get('package', {}).get('metadata', {}):
             found.append(relative)
+    return found
+
+
+# The crates each of these may be built on, through any number of path
+# dependencies, so an edit to any other never rebuilds it. Tests may use more.
+LOW_CRATES = {
+    'vera20k-values': set(),
+    'vera20k-wasm-ext-abi': {'vera20k-values'},
+    'vera20k-rules': {'vera20k-assets', 'vera20k-util', 'vera20k-values'},
+    'vera20k-map': {'vera20k-assets', 'vera20k-rules', 'vera20k-util', 'vera20k-values'},
+    'vera20k-sim-command': {'vera20k-util', 'vera20k-values'},
+    'vera20k-sim-base': {'vera20k-assets', 'vera20k-map', 'vera20k-rules', 'vera20k-sim-execution',
+                         'vera20k-sim-storage', 'vera20k-util', 'vera20k-values'},
+    'vera20k-net': {'vera20k-relay-protocol', 'vera20k-sim-command', 'vera20k-util', 'vera20k-values'},
+}
+# The renderer reads the world, never the crates that run, save or load it.
+LOW_CRATES['vera20k-render'] = LOW_CRATES['vera20k-sim-base'] | {
+    'vera20k-gui', 'vera20k-i18n', 'vera20k-render-voxel', 'vera20k-sim-base', 'vera20k-sim-bridge',
+    'vera20k-sim-command', 'vera20k-sim-pathfinding', 'vera20k-sim-tracks', 'vera20k-sim-world',
+    'vera20k-skirmish-launch', 'vera20k-ui', 'vera20k-wasm-ext-abi'}
+
+
+def layer_problems(root: Path) -> list[str]:
+    """The low crates whose production build reaches a crate above their layer."""
+    workspace = tomllib.loads((root / 'Cargo.toml').read_text(encoding='utf-8')).get('workspace', {})
+    shared = workspace.get('dependencies', {})
+    packages: dict[str, tuple[Path, list[Path]]] = {}  # name -> (manifest, manifests it is built on)
+
+    def read(manifest: Path) -> str:
+        data = tomllib.loads(manifest.read_text(encoding='utf-8'))
+        name = data['package']['name']
+        if name not in packages:
+            tables = [data, *data.get('target', {}).values()]
+            below = []
+            for key, entry in (item for table in tables for kind in ('dependencies', 'build-dependencies')
+                               for item in table.get(kind, {}).items()):
+                base = manifest.parent
+                if isinstance(entry, dict) and entry.get('workspace'):
+                    base, entry = root, shared.get(key)
+                if isinstance(entry, dict) and 'path' in entry:
+                    below.append((base / entry['path'] / 'Cargo.toml').resolve())
+            packages[name] = manifest, below
+        return name
+
+    found = []
+    for member in workspace.get('members', []):
+        manifest = root / member / 'Cargo.toml'
+        if not manifest.is_file() or (name := read(manifest.resolve())) not in LOW_CRATES:
+            continue
+        via = {name: name}
+        queue = [name]
+        for package in queue:
+            for below in packages[package][1]:
+                if (reached := read(below)) in via:
+                    continue
+                via[reached] = f'{via[package]} -> {reached}'
+                queue.append(reached)
+                if reached not in LOW_CRATES[name]:
+                    found.append(f'{(Path(member) / "Cargo.toml").as_posix()}: {name} must not be built on '
+                                 f'{reached} ({via[reached]})')
     return found
 
 
@@ -477,6 +526,7 @@ def test_modules(root: Path, crates: dict[str, Crate]) -> list[TestMod]:
                 continue
             package, base = crate.package, module_path(relative)
         text = path.read_bytes().decode('utf-8')
+        scope = InlineModules(text) if is_root else None
         for match in _ATTRIBUTE.finditer(text):
             start = match.start()
             indent = text[text.rfind('\n', 0, start) + 1:start]
@@ -501,7 +551,7 @@ def test_modules(root: Path, crates: dict[str, Crate]) -> list[TestMod]:
             name = _MOD.match(text, position)
             if not name:
                 continue
-            mod_base = '::'.join(_enclosing_inline_mods(text, start)) if is_root else base
+            mod_base = '::'.join(name for name, _ in scope.at(start)) if scope else base
             found.append(TestMod(path, start, end, text.count('\n', 0, start) + 1, indent, terms,
                                  SHARED_MARK in trailer,
                                  f'{mod_base}::{name.group(1)}' if mod_base else name.group(1), package))
@@ -655,7 +705,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f'{crate.package:20} {group:22} {counts.get((crate.package, group), 0):5}  {owned}')
             print(f'{crate.package:20} {"(shared)":22} {counts.get((crate.package, None), 0):5}')
         return 0
-    found = problems(root, crates)
+    found = problems(root, crates) + layer_problems(root)
     for problem in found:
         print(problem, file=sys.stderr)
     return 1 if found else 0

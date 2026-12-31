@@ -41,8 +41,6 @@ use crate::sim::teams::TeamRoster;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::voxel_anim::VoxelAnimStore;
 use crate::sim::world::gated::DebugTools;
-use crate::sim::world::object_entry::building_can_enter;
-use crate::sim::world::object_entry::mover_can_enter;
 use crate::sim::world::sim_map_services::map_size_diamond;
 use crate::sim::world::world_commands::local_takes_rally_point_with;
 use crate::sim::world::world_orders::control_projection;
@@ -137,14 +135,8 @@ impl Simulation {
     /// (`0x004DC8D3`) and clears it before returning (`0x004DCE6B`), and it
     /// asks What_Action only for a waypoint from those empty paths.
     ///
-    /// Not modelled, each answering another action where native reaches it:
-    /// the attack rungs (`0x007008A6..0x00700AB4`), which callers ask first
-    /// (Ctrl's forced shot, and [`Self::cell_attack_rung_admits`]); the fogged-object scans; and
-    /// DirectRocker (`+0x2A8`, `0x00700617`), which nothing in retail sets.
-    /// The harvest rungs' FogOfWar scan (`0x0074052A..0x0074056C`) needs a fog
-    /// record of WhatAmI 0x14 (Overlay), which only FoggedObjectClass's overlay
-    /// constructor (`0x004D0980`) makes, and nothing calls it. The rungs then
-    /// read the live Cell, as here.
+    /// Callers check forced and unforced attacks first. Retail leaves
+    /// DirectRocker disabled. Harvest queries read the live cell because overlays have no fog records.
     pub fn cell_move_action(
         &self,
         viewer: InternedId,
@@ -159,6 +151,7 @@ impl Simulation {
             &self.substrate.occupancy,
             &self.substrate.raw_cell_occupation,
             &self.substrate.entities,
+            &self.substrate.spawn_managers,
             &self.substrate.slave_managers,
             &self.interner,
             &self.terrain_objects,
@@ -221,20 +214,15 @@ impl Simulation {
 /// (`0x004DC8D3`) and clears it before returning (`0x004DCE6B`), and it
 /// asks What_Action only for a waypoint from those empty paths.
 ///
-/// Not modelled, each answering another action where native reaches it:
-/// the attack rungs (`0x007008A6..0x00700AB4`), which callers ask first
-/// (Ctrl's forced shot, and [`Self::cell_attack_rung_admits`]); the fogged-object scans; and
-/// DirectRocker (`+0x2A8`, `0x00700617`), which nothing in retail sets.
-/// The harvest rungs' FogOfWar scan (`0x0074052A..0x0074056C`) needs a fog
-/// record of WhatAmI 0x14 (Overlay), which only FoggedObjectClass's overlay
-/// constructor (`0x004D0980`) makes, and nothing calls it. The rungs then
-/// read the live Cell, as here.
+/// Callers check forced and unforced attacks first. Retail leaves
+/// DirectRocker disabled. Harvest queries read the live cell because overlays have no fog records.
 pub fn cell_move_action(
     playfield_bounds: Option<PlayfieldBounds>,
     object_placement_scope_depth: u32,
     occupancy: &OccupancyGrid,
     raw_occupation: &RawCellOccupationGrid,
     entities: &EntityStore,
+    spawn_managers: &crate::sim::spawn_manager::SpawnManagerStore,
     slave_managers: &crate::sim::slave_manager::SlaveManagerStore,
     interner: &StringInterner,
     terrain_objects: &TerrainObjectStore,
@@ -259,6 +247,7 @@ pub fn cell_move_action(
         occupancy,
         raw_occupation,
         entities,
+        spawn_managers,
         slave_managers,
         interner,
         terrain_objects,
@@ -295,7 +284,9 @@ impl Simulation {
             self.object_placement_scope_depth(),
             &self.substrate.occupancy,
             &self.substrate.raw_cell_occupation,
-            &self.substrate.entities, &self.substrate.slave_managers,
+            &self.substrate.entities,
+            &self.substrate.spawn_managers,
+            &self.substrate.slave_managers,
             &self.interner,
             &self.terrain_objects,
             &self.session,
@@ -323,6 +314,7 @@ pub fn cell_move_action_with(
     occupancy: &OccupancyGrid,
     raw_occupation: &RawCellOccupationGrid,
     entities: &EntityStore,
+    spawn_managers: &crate::sim::spawn_manager::SpawnManagerStore,
     slave_managers: &crate::sim::slave_manager::SlaveManagerStore,
     interner: &StringInterner,
     terrain_objects: &TerrainObjectStore,
@@ -352,13 +344,15 @@ pub fn cell_move_action_with(
     if rules.ares() && status.is_offline() {
         return Ok(MoveAction::None);
     }
-    if entity.category() == EntityCategory::Structure {
+    if entity.category().is_structure() {
         return building_cell_move_action(
             playfield_bounds,
             object_placement_scope_depth,
             occupancy,
             raw_occupation,
-            entities, slave_managers,
+            entities,
+            spawn_managers,
+            slave_managers,
             interner,
             terrain_objects,
             session,
@@ -393,9 +387,17 @@ pub fn cell_move_action_with(
         Some(terrain),
         Some(&cells),
     );
-    let controllable =
-        local_techno_controllable_with(entities, interner, session, houses, control, id, rules);
-    let mut action = if entity.berserk.is_active()
+    let controllable = local_techno_controllable_with(
+        entities,
+        spawn_managers,
+        interner,
+        session,
+        houses,
+        control,
+        id,
+        rules,
+    );
+    let mut action = if entities.berserk_is_active(id)
         || status.is_warped_out()
         || entity.is_warping_in()
         || !controllable
@@ -408,12 +410,13 @@ pub fn cell_move_action_with(
             query,
             rules,
             || {
-                mover_can_enter(
+                crate::sim::world::entry_reads(
                     playfield_bounds,
                     object_placement_scope_depth,
                     occupancy,
                     raw_occupation,
-                    entities, slave_managers,
+                    entities,
+                    slave_managers,
                     interner,
                     terrain_objects,
                     session,
@@ -425,11 +428,13 @@ pub fn cell_move_action_with(
                     resolved_terrain,
                     overlays,
                     ares_firestorm,
+                    rules,
+                )
+                .mover_can_enter(
                     id,
                     clicked,
                     InfantryEntryArgs::REPAIR,
                     EntryQueryMode::CheckLocomotor,
-                    rules,
                 )
             },
         )?
@@ -546,6 +551,7 @@ fn building_cell_move_action(
     occupancy: &OccupancyGrid,
     raw_occupation: &RawCellOccupationGrid,
     entities: &EntityStore,
+    spawn_managers: &crate::sim::spawn_manager::SpawnManagerStore,
     slave_managers: &crate::sim::slave_manager::SlaveManagerStore,
     interner: &StringInterner,
     terrain_objects: &TerrainObjectStore,
@@ -566,7 +572,15 @@ fn building_cell_move_action(
     rules: &RuleSet,
 ) -> Result<MoveAction, String> {
     if !local_takes_rally_point_with(
-        entities, interner, session, houses, control, id, viewer, rules,
+        entities,
+        spawn_managers,
+        interner,
+        session,
+        houses,
+        control,
+        id,
+        viewer,
+        rules,
     ) {
         return Ok(MoveAction::None);
     }
@@ -596,12 +610,13 @@ fn building_cell_move_action(
         query,
         rules,
         || {
-            building_can_enter(
+            crate::sim::world::entry_reads(
                 playfield_bounds,
                 object_placement_scope_depth,
                 occupancy,
                 raw_occupation,
-                entities, slave_managers,
+                entities,
+                slave_managers,
                 interner,
                 terrain_objects,
                 session,
@@ -613,10 +628,9 @@ fn building_cell_move_action(
                 resolved_terrain,
                 overlays,
                 ares_firestorm,
-                id,
-                clicked,
                 rules,
             )
+            .building_can_enter(id, clicked)
         },
     )
 }
@@ -856,10 +870,11 @@ impl Simulation {
     /// - 0 for a berserk or warped object (`0x00700609`, `0x00700731`,
     ///   `0x00700743`), and the rung needs a human player's object
     ///   (`0x007008AC`) holding a current weapon (vt+0x3F4, `0x007008BD`);
-    /// - the Cell must hold a LegalTarget overlay (`0x0070092E..0x0070093E`)
+    /// - on tactical hover, FogOfWar can supply a legal enemy building from the
+    ///   viewer's last sighting. Otherwise the cell must hold a legal overlay
     ///   or be a destroyable cliff (`0x00486900`) for a warhead without
     ///   `Fire=` (`0x00700908..0x00700924`);
-    /// - then it attacks with no overlay (the cliff), a live veinhole monster,
+    /// - then it attacks with no overlay, a live veinhole monster,
     ///   or a Wall overlay its owner (`CellClass+0x50`) is not allied with
     ///   (`0x0070097E`), when the warhead has `Wall=`, or `Wood=` against an
     ///   `Armor=wood` overlay (`0x007009C8..0x007009F1`);
@@ -868,14 +883,10 @@ impl Simulation {
     ///   then the same tail. The tails match, so it admits here.
     ///
     /// The planning rung before it (`0x00700840`) never answers in YR; see
-    /// [`Self::cell_move_action`]. Residuals: the fogged-object scan
-    /// behind the scenario's FogOfWar flag
-    /// (`0x00700761..0x0070080F`: a fogged enemy building admits the rung)
-    /// and the veinhole monster (`0x00700990`, no VERA owner) are not
-    /// modelled. The scan's fogged-overlay arm never fires: no overlay fog
-    /// record exists (`0x004D0980` has no caller).
+    /// [`Self::cell_move_action`]. The veinhole monster is not modelled.
     pub fn cell_attack_rung_admits(
         &self,
+        fog_viewer: Option<InternedId>,
         id: u64,
         cell: (u16, u16),
         rules: &RuleSet,
@@ -888,6 +899,7 @@ impl Simulation {
             &self.session,
             &self.house_alliances,
             &self.houses,
+            fog_viewer.map(|viewer| (&self.fog, viewer)),
             self.map.resolved_terrain.as_ref(),
             self.map.overlay_grid.as_ref(),
             id,
@@ -905,10 +917,11 @@ impl Simulation {
 /// - 0 for a berserk or warped object (`0x00700609`, `0x00700731`,
 ///   `0x00700743`), and the rung needs a human player's object
 ///   (`0x007008AC`) holding a current weapon (vt+0x3F4, `0x007008BD`);
-/// - the Cell must hold a LegalTarget overlay (`0x0070092E..0x0070093E`)
+/// - on tactical hover, FogOfWar can supply a legal enemy building from the
+///   viewer's last sighting. Otherwise the cell must hold a legal overlay
 ///   or be a destroyable cliff (`0x00486900`) for a warhead without
 ///   `Fire=` (`0x00700908..0x00700924`);
-/// - then it attacks with no overlay (the cliff), a live veinhole monster,
+/// - then it attacks with no overlay, a live veinhole monster,
 ///   or a Wall overlay its owner (`CellClass+0x50`) is not allied with
 ///   (`0x0070097E`), when the warhead has `Wall=`, or `Wood=` against an
 ///   `Armor=wood` overlay (`0x007009C8..0x007009F1`);
@@ -917,12 +930,8 @@ impl Simulation {
 ///   then the same tail. The tails match, so it admits here.
 ///
 /// The planning rung before it (`0x00700840`) never answers in YR; see
-/// [`Self::cell_move_action`]. Residuals: the fogged-object scan
-/// behind the scenario's FogOfWar flag
-/// (`0x00700761..0x0070080F`: a fogged enemy building admits the rung)
-/// and the veinhole monster (`0x00700990`, no VERA owner) are not
-/// modelled. The scan's fogged-overlay arm never fires: no overlay fog
-/// record exists (`0x004D0980` has no caller).
+/// [`Self::cell_move_action`]. The veinhole monster is not modelled.
+#[allow(clippy::too_many_arguments)]
 pub fn cell_attack_rung_admits(
     entities: &EntityStore,
     interner: &StringInterner,
@@ -930,6 +939,7 @@ pub fn cell_attack_rung_admits(
     session: &ScenarioSession,
     alliances: &HouseAlliances,
     houses: &Houses,
+    fog: Option<(&crate::sim::vision::FogState, InternedId)>,
     terrain: Option<&ResolvedTerrainGrid>,
     overlays: Option<&crate::sim::overlay_grid::OverlayGrid>,
     id: u64,
@@ -937,11 +947,16 @@ pub fn cell_attack_rung_admits(
     rules: &RuleSet,
     registry: Option<&OverlayTypeRegistry>,
 ) -> bool {
+    let fog = fog.filter(|&(_, viewer)| {
+        !session.is_observer_view()
+            && crate::sim::world::effective_fog_of_war(session, houses, Some(viewer))
+    });
     cell_attack_rung_admits_with(
         entities,
         interner,
         terrain_objects,
         alliances,
+        fog,
         terrain,
         overlays,
         session.binary_frame(),
@@ -962,11 +977,13 @@ impl Simulation {
         rules: &RuleSet,
         registry: Option<&OverlayTypeRegistry>,
     ) -> bool {
+        // Re-evaluate orders on release without the hover-only fog scan.
         cell_attack_rung_admits_with(
             &self.substrate.entities,
             &self.interner,
             &self.terrain_objects,
             &self.house_alliances,
+            None,
             self.map.resolved_terrain.as_ref(),
             self.map.overlay_grid.as_ref(),
             self.session.binary_frame(),
@@ -979,11 +996,46 @@ impl Simulation {
     }
 }
 
+fn fogged_enemy_building_on_cell(
+    fog: &crate::sim::vision::FogState,
+    viewer: InternedId,
+    cell: (u16, u16),
+    alliances: &HouseAlliances,
+    interner: &StringInterner,
+    rules: &RuleSet,
+) -> bool {
+    let Some(ids) = fog.fogged_object_cells().get(&(viewer, cell.0, cell.1)) else {
+        return false;
+    };
+    ids.iter().any(|fog_id| {
+        fog.fogged_objects()
+            .get(fog_id)
+            .and_then(|record| record.drawing.as_ref())
+            .is_some_and(|frozen| {
+                frozen.visible
+                    && !alliances.is_allied(interner, viewer, frozen.owner)
+                    && frozen
+                        .records
+                        .first()
+                        .and_then(|record| {
+                            interner.object_type_in_category(
+                                record.type_ref,
+                                crate::rules::object_type::ObjectCategory::Building,
+                                rules,
+                            )
+                        })
+                        .is_none_or(|building| building.legal_target)
+            })
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn cell_attack_rung_admits_with(
     entities: &EntityStore,
     interner: &StringInterner,
     terrain_objects: &TerrainObjectStore,
     alliances: &HouseAlliances,
+    fog: Option<(&crate::sim::vision::FogState, InternedId)>,
     resolved_terrain: Option<&ResolvedTerrainGrid>,
     overlays: Option<&crate::sim::overlay_grid::OverlayGrid>,
     binary_frame: u32,
@@ -996,7 +1048,7 @@ pub fn cell_attack_rung_admits_with(
     let Some((entity, status)) = entities.get_with_status(id) else {
         return false;
     };
-    if entity.berserk.is_active()
+    if entities.berserk_is_active(id)
         || status.is_warped_out()
         || entity.is_warping_in()
         || !control.can_order(entity.owner())
@@ -1011,6 +1063,10 @@ pub fn cell_attack_rung_admits_with(
     ) else {
         return false;
     };
+    let remembered_target = fog.is_some_and(|(fog, viewer)| {
+        !(entity.category().is_structure() && object.undeploys_into.is_some())
+            && fogged_enemy_building_on_cell(fog, viewer, cell, alliances, interner, rules)
+    });
     let warhead = rules.weapon_warhead(weapon);
     let overlay_cell = overlays.map(|grid| grid.cell(cell.0, cell.1));
     let overlay = overlay_cell
@@ -1019,8 +1075,9 @@ pub fn cell_attack_rung_admits_with(
     let cliff = resolved_terrain
         .is_some_and(|terrain| terrain.is_destroyable_cliff(cell.0, cell.1))
         && !warhead.is_some_and(|warhead| warhead.fire);
+    let legal = remembered_target || cliff || overlay.is_some_and(|overlay| overlay.legal_target);
     let attack_rung = match overlay {
-        _ if !(overlay.is_some_and(|overlay| overlay.legal_target) || cliff) => false,
+        _ if !legal => false,
         None => true,
         Some(overlay) => {
             let enemy_owned = overlay_cell
@@ -1128,7 +1185,12 @@ pub fn fires_at_terrain(
         rules,
         entity,
         object,
-        &combat_weapon::attacker_facts(entity, entities.mission_at(slot), object),
+        &combat_weapon::attacker_facts_with_gattling_stage(
+            entity,
+            entities.mission_at(slot),
+            object,
+            entities.gattling_at(slot).stage(),
+        ),
         Some(target),
         entities,
         terrain_objects,
@@ -1154,11 +1216,7 @@ pub fn fires_at_terrain(
         // Infantry's vt+0xD0 answers the current player for no worn
         // house (`0x005226C0`); the asker's owner stands in for it.
         TargetKind::Entity(target_id) => entities.get(target_id).is_some_and(|target| {
-            target
-                .seldom
-                .disguise
-                .as_ref()
-                .is_some_and(|disguise| disguise.is_disguised())
+            target.active_disguise().is_some()
                 && target
                     .disguise_house(true, Some(entity.owner()), false)
                     .is_none()
@@ -1251,7 +1309,7 @@ pub fn foot_cell_shroud_action(
     rules: &RuleSet,
 ) -> Option<MoveAction> {
     let entity = entities.get(id)?;
-    if entity.category() == EntityCategory::Structure {
+    if entity.category().is_structure() {
         return None;
     }
     let object = interner.object_type(entity.type_ref(), rules)?;
@@ -1304,7 +1362,9 @@ impl Simulation {
             self.object_placement_scope_depth(),
             &self.substrate.occupancy,
             &self.substrate.raw_cell_occupation,
-            &self.substrate.entities, &self.substrate.slave_managers,
+            &self.substrate.entities,
+            &self.substrate.spawn_managers,
+            &self.substrate.slave_managers,
             &self.interner,
             &self.terrain_objects,
             &self.session,
@@ -1353,6 +1413,7 @@ pub fn cell_click_destination(
     occupancy: &OccupancyGrid,
     raw_occupation: &RawCellOccupationGrid,
     entities: &EntityStore,
+    spawn_managers: &crate::sim::spawn_manager::SpawnManagerStore,
     slave_managers: &crate::sim::slave_manager::SlaveManagerStore,
     interner: &StringInterner,
     terrain_objects: &TerrainObjectStore,
@@ -1379,6 +1440,7 @@ pub fn cell_click_destination(
         occupancy,
         raw_occupation,
         entities,
+        spawn_managers,
         slave_managers,
         interner,
         terrain_objects,
@@ -1418,6 +1480,7 @@ impl Simulation {
             &self.substrate.occupancy,
             &self.substrate.raw_cell_occupation,
             &self.substrate.entities,
+            &self.substrate.spawn_managers,
             &self.substrate.slave_managers,
             &self.interner,
             &self.terrain_objects,
@@ -1448,6 +1511,7 @@ pub fn cell_click_destination_with(
     occupancy: &OccupancyGrid,
     raw_occupation: &RawCellOccupationGrid,
     entities: &EntityStore,
+    spawn_managers: &crate::sim::spawn_manager::SpawnManagerStore,
     slave_managers: &crate::sim::slave_manager::SlaveManagerStore,
     interner: &StringInterner,
     terrain_objects: &TerrainObjectStore,
@@ -1474,6 +1538,7 @@ pub fn cell_click_destination_with(
         occupancy,
         raw_occupation,
         entities,
+        spawn_managers,
         slave_managers,
         interner,
         terrain_objects,
@@ -1579,6 +1644,7 @@ pub fn cell_click_flashes_move(
     occupancy: &OccupancyGrid,
     raw_occupation: &RawCellOccupationGrid,
     entities: &EntityStore,
+    spawn_managers: &crate::sim::spawn_manager::SpawnManagerStore,
     slave_managers: &crate::sim::slave_manager::SlaveManagerStore,
     interner: &StringInterner,
     terrain_objects: &TerrainObjectStore,
@@ -1603,6 +1669,7 @@ pub fn cell_click_flashes_move(
         occupancy,
         raw_occupation,
         entities,
+        spawn_managers,
         slave_managers,
         interner,
         terrain_objects,
@@ -1639,7 +1706,9 @@ impl Simulation {
             self.object_placement_scope_depth(),
             &self.substrate.occupancy,
             &self.substrate.raw_cell_occupation,
-            &self.substrate.entities, &self.substrate.slave_managers,
+            &self.substrate.entities,
+            &self.substrate.spawn_managers,
+            &self.substrate.slave_managers,
             &self.interner,
             &self.terrain_objects,
             &self.session,
@@ -1667,6 +1736,7 @@ pub fn cell_click_flashes_move_with(
     occupancy: &OccupancyGrid,
     raw_occupation: &RawCellOccupationGrid,
     entities: &EntityStore,
+    spawn_managers: &crate::sim::spawn_manager::SpawnManagerStore,
     slave_managers: &crate::sim::slave_manager::SlaveManagerStore,
     interner: &StringInterner,
     terrain_objects: &TerrainObjectStore,
@@ -1692,6 +1762,7 @@ pub fn cell_click_flashes_move_with(
         occupancy,
         raw_occupation,
         entities,
+        spawn_managers,
         slave_managers,
         interner,
         terrain_objects,
@@ -1785,7 +1856,7 @@ pub fn foot_object_shroud_action(
     rules: &RuleSet,
 ) -> Option<MoveAction> {
     let entity = entities.get(id)?;
-    if entity.category() == EntityCategory::Structure
+    if entity.category().is_structure()
         || session.game_mode() != crate::sim::scenario_session::ScenarioGameMode::Campaign
     {
         return None;
@@ -1857,7 +1928,9 @@ impl Simulation {
             self.object_placement_scope_depth(),
             &self.substrate.occupancy,
             &self.substrate.raw_cell_occupation,
-            &self.substrate.entities, &self.substrate.slave_managers,
+            &self.substrate.entities,
+            &self.substrate.spawn_managers,
+            &self.substrate.slave_managers,
             &self.substrate.voxel_anims,
             &self.interner,
             &self.terrain_objects,
@@ -1919,6 +1992,7 @@ pub fn foot_object_class_action(
     occupancy: &OccupancyGrid,
     raw_occupation: &RawCellOccupationGrid,
     entities: &EntityStore,
+    spawn_managers: &crate::sim::spawn_manager::SpawnManagerStore,
     slave_managers: &crate::sim::slave_manager::SlaveManagerStore,
     voxel_anims: &VoxelAnimStore,
     interner: &StringInterner,
@@ -1943,7 +2017,9 @@ pub fn foot_object_class_action(
         object_placement_scope_depth,
         occupancy,
         raw_occupation,
-        entities, slave_managers,
+        entities,
+        spawn_managers,
+        slave_managers,
         voxel_anims,
         interner,
         terrain_objects,
@@ -1980,7 +2056,9 @@ impl Simulation {
             self.object_placement_scope_depth(),
             &self.substrate.occupancy,
             &self.substrate.raw_cell_occupation,
-            &self.substrate.entities, &self.substrate.slave_managers,
+            &self.substrate.entities,
+            &self.substrate.spawn_managers,
+            &self.substrate.slave_managers,
             &self.substrate.voxel_anims,
             &self.interner,
             &self.terrain_objects,
@@ -2009,6 +2087,7 @@ pub fn foot_object_class_action_with(
     occupancy: &OccupancyGrid,
     raw_occupation: &RawCellOccupationGrid,
     entities: &EntityStore,
+    spawn_managers: &crate::sim::spawn_manager::SpawnManagerStore,
     slave_managers: &crate::sim::slave_manager::SlaveManagerStore,
     voxel_anims: &VoxelAnimStore,
     interner: &StringInterner,
@@ -2035,13 +2114,15 @@ pub fn foot_object_class_action_with(
     let Some(object) = interner.object_type(entity.type_ref(), rules) else {
         return action;
     };
-    if entity.category() == EntityCategory::Aircraft {
+    if entity.category().is_aircraft() {
         return aircraft_object_class_action(
             playfield_bounds,
             object_placement_scope_depth,
             occupancy,
             raw_occupation,
-            entities, slave_managers,
+            entities,
+            spawn_managers,
+            slave_managers,
             voxel_anims,
             interner,
             terrain_objects,
@@ -2078,7 +2159,14 @@ pub fn foot_object_class_action_with(
         (EntityCategory::Unit | EntityCategory::Infantry, MoveAction::None)
             if human
                 && local_techno_controllable_with(
-                    entities, interner, session, houses, control, id, rules,
+                    entities,
+                    spawn_managers,
+                    interner,
+                    session,
+                    houses,
+                    control,
+                    id,
+                    rules,
                 ) =>
         {
             MoveAction::NoMove
@@ -2111,10 +2199,7 @@ fn worn_as_terrain(
 ) -> bool {
     entities.get(target).is_some_and(|target| {
         target
-            .seldom
-            .disguise
-            .as_ref()
-            .filter(|disguise| disguise.is_disguised())
+            .active_disguise()
             .and_then(|disguise| disguise.type_id())
             .is_some_and(|worn| {
                 rules
@@ -2132,6 +2217,7 @@ fn aircraft_object_class_action(
     occupancy: &OccupancyGrid,
     raw_occupation: &RawCellOccupationGrid,
     entities: &EntityStore,
+    spawn_managers: &crate::sim::spawn_manager::SpawnManagerStore,
     slave_managers: &crate::sim::slave_manager::SlaveManagerStore,
     voxel_anims: &VoxelAnimStore,
     interner: &StringInterner,
@@ -2167,7 +2253,9 @@ fn aircraft_object_class_action(
             object_placement_scope_depth,
             occupancy,
             raw_occupation,
-            entities, slave_managers,
+            entities,
+            spawn_managers,
+            slave_managers,
             interner,
             terrain_objects,
             session,
@@ -2228,7 +2316,7 @@ pub fn object_coords_cell(
     terrain: Option<&ResolvedTerrainGrid>,
     target: u64,
 ) -> Option<(u16, u16)> {
-    let cells = terrain.map(NativeCellQuery::canonical);
+    let cells = terrain.map(NativeCellQuery::isolated);
     let coords = ground_pose::target_get_coords(
         TargetKind::Entity(target),
         entities,
@@ -2276,6 +2364,7 @@ pub fn object_move_click(
     occupancy: &OccupancyGrid,
     raw_occupation: &RawCellOccupationGrid,
     entities: &EntityStore,
+    spawn_managers: &crate::sim::spawn_manager::SpawnManagerStore,
     slave_managers: &crate::sim::slave_manager::SlaveManagerStore,
     voxel_anims: &VoxelAnimStore,
     interner: &StringInterner,
@@ -2303,7 +2392,9 @@ pub fn object_move_click(
         object_placement_scope_depth,
         occupancy,
         raw_occupation,
-        entities, slave_managers,
+        entities,
+        spawn_managers,
+        slave_managers,
         voxel_anims,
         interner,
         terrain_objects,
@@ -2344,7 +2435,9 @@ impl Simulation {
             self.object_placement_scope_depth(),
             &self.substrate.occupancy,
             &self.substrate.raw_cell_occupation,
-            &self.substrate.entities, &self.substrate.slave_managers,
+            &self.substrate.entities,
+            &self.substrate.spawn_managers,
+            &self.substrate.slave_managers,
             &self.substrate.voxel_anims,
             &self.interner,
             &self.terrain_objects,
@@ -2376,6 +2469,7 @@ pub fn object_move_click_with(
     occupancy: &OccupancyGrid,
     raw_occupation: &RawCellOccupationGrid,
     entities: &EntityStore,
+    spawn_managers: &crate::sim::spawn_manager::SpawnManagerStore,
     slave_managers: &crate::sim::slave_manager::SlaveManagerStore,
     voxel_anims: &VoxelAnimStore,
     interner: &StringInterner,
@@ -2399,7 +2493,7 @@ pub fn object_move_click_with(
     rules: &RuleSet,
 ) -> Result<Option<TargetKind>, String> {
     let entity = entities.get(id).ok_or("Move click receiver disappeared")?;
-    if entity.category() == EntityCategory::Structure {
+    if entity.category().is_structure() {
         return Err("a building answers ClickedAction through its own class".into());
     }
     let object = interner
@@ -2410,7 +2504,9 @@ pub fn object_move_click_with(
         object_placement_scope_depth,
         occupancy,
         raw_occupation,
-        entities, slave_managers,
+        entities,
+        spawn_managers,
+        slave_managers,
         voxel_anims,
         interner,
         terrain_objects,
@@ -2440,7 +2536,7 @@ pub fn object_move_click_with(
         },
         MoveAction::Move => false,
     };
-    if refused || entity.berserk.is_active() {
+    if refused || entities.berserk_is_active(id) {
         return Ok(None);
     }
     let map = click_map(
@@ -2475,7 +2571,16 @@ pub fn object_move_click_with(
     {
         return Ok(None);
     }
-    if !local_techno_controllable_with(entities, interner, session, houses, control, id, rules) {
+    if !local_techno_controllable_with(
+        entities,
+        spawn_managers,
+        interner,
+        session,
+        houses,
+        control,
+        id,
+        rules,
+    ) {
         return Ok(None);
     }
     let raised = DriveCoord {
@@ -2486,7 +2591,7 @@ pub fn object_move_click_with(
     // raised-coordinate shroud rejection, before navigation queries.
     if ((object.movement_zone == MovementZone::Subterranean
         && !rules.general.allow_shrouded_subterannean_moves())
-        || entity.category() == EntityCategory::Aircraft)
+        || entity.category().is_aircraft())
         && crate::sim::vision::coordinate_is_shrouded(&map.cells, raised, &open)?
     {
         return Ok(None);
@@ -2503,7 +2608,7 @@ pub fn object_move_click_with(
     let click = FootObjectClick {
         target: ((navigation.x / 256) as i16, (navigation.y / 256) as i16),
         no_move: action == MoveAction::NoMove,
-        infantry: entity.category() == EntityCategory::Infantry,
+        infantry: entity.category().is_infantry(),
         force_move_key,
         mover: click_mover(entities, resolved_terrain, id, object)?,
     };
@@ -2557,6 +2662,7 @@ fn click_mover(
     id: u64,
     object: &crate::rules::object_type::ObjectType,
 ) -> Result<ClickMover, String> {
+    let in_tube = entities.active_tube(id).is_some();
     let (entity, status) = entities
         .get_with_status(id)
         .ok_or("Move click receiver disappeared")?;
@@ -2565,10 +2671,10 @@ fn click_mover(
         coordinate: foot_navigation_coordinate(entities, terrain, id)?,
         marked: status.cell_marked(),
         on_bridge: status.on_bridge(),
-        in_tube: entity.active_tube().is_some(),
+        in_tube,
         special_type: object.movement_zone == MovementZone::Subterranean
-            || entity.category() == EntityCategory::Aircraft
-            || (entity.category() == EntityCategory::Infantry && object.jumpjet),
+            || entity.category().is_aircraft()
+            || (entity.category().is_infantry() && object.jumpjet),
         movement_zone: object.movement_zone,
         speed_type: object.speed_type,
     })

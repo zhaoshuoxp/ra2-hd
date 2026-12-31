@@ -67,8 +67,18 @@
 //! the watchers' Houses are observers. The run reports each House's defeat
 //! as it happens and stops once the match is decided.
 //!
+//! `--ai-report-dir <dir>` (skirmish only) writes a structured AI match record:
+//! `meta.json`, `samples.jsonl` (economy, power, population, rosters, factories,
+//! teams and base plans at `--ai-sample-every` ticks, default one simulated
+//! second), `events.jsonl` (AI decision reason codes with tick and details),
+//! `summary.json`, and model-readable `digest.json` / `digest.md`. The record
+//! is observation only and leaves replay determinism and state hashes intact.
+//!
 //! `--difficulty hard,vera` seats Westwood Brutal and the adaptive VERA AI.
-//! One difficulty applies to every computer. Use `--original-ai 2,4` to
+//! One difficulty applies to every computer in skirmish or battle. For
+//! the scale battle, `--difficulty vera` also verifies each loaded AI
+//! before timing. The default keeps the mixed roster.
+//! In skirmish, use `--original-ai 2,4` to
 //! force those computers to use Original AI at their selected difficulty.
 //! `--legacy-commander 2` selects the former VERA Hard commander on a
 //! Brutal seat for comparisons. Computer numbers start at 1.
@@ -76,6 +86,29 @@
 //! `--fix-original-bugs` (skirmish only) plays the match with the Game
 //! Options' Fix Original Gameplay Bugs on (docs/en/original-bug-fixes.md), as
 //! an offline game whose player ticked it does.
+//!
+//! `--bot 2=bots/rival.wasm` (skirmish, repeatable) has the bot module in
+//! that file (RFC 0001 6j) play computer house 2, as a launch's bot seat
+//! does; every bot file must be in one folder, which becomes the Bots
+//! folder. The seat's difficulty and AI options choose the native AI that
+//! takes over if the bot stops. With bots the run prints the modules' log
+//! lines as `module_log tick=N` lines after each frame, and ends with a
+//! `bot` line per seat (file, SHA-256, whether and when it stopped and
+//! why, its `on_frame` operations' p50, p99 and largest, its house's
+//! `ControlDomains` at the end and over the run) and a `bot_audit` line
+//! (how often it gave its house money or switched `IgnorePrerequisites` or
+//! `InstantProduction` on, and those controls at the end); see
+//! `sim_bench_bots`. `--record-skirmish-replay` records a match with bots
+//! too, but prints none of these lines.
+//! `--standard-bot 2` (repeatable, with a matching `--bot 2=FILE`) makes that
+//! bot seat a `StandardPlayer`: host-selected seat-vision reads, no
+//! simulation writes, ordinary own-house orders, and only own-house
+//! `ORDER_REFUSED`/`COMMANDED` event subscriptions.
+//!
+//! With an offline recording, `--save-checkpoint <new.json>` also writes a
+//! standalone start at the last committed frame. Use `--load-checkpoint <file>`
+//! with the same map and a new recording path to play another `--ticks` frames.
+//! For bot seats, `--settings-dir <profile>` supplies the local Bots folder.
 //!
 //! `--teams 1,1,2,2` assigns the computers to two teams in seat order (0
 //! means unteamed). Team, difficulty and country choices are part of the
@@ -96,6 +129,12 @@
 //! compared for identical behavior as well as for speed. `--client-timing` uses
 //! the client's step duration (1000 / fixed_math::SIM_TICK_HZ, currently 22 ms)
 //! instead of the headless default 66 ms; the chosen duration is printed.
+//! Frame times and optional hash records stay in memory up to 32,768
+//! rows per stream. Longer runs spill full blocks to anonymous temporary
+//! files between frames. Reports read them back in bounded passes and
+//! preserve exact percentile ranks. Allow 16 bytes per frame for timings,
+//! another 16 for frame hashes, and 24 per periodic hash. On WASI,
+//! grant write access to the guest directory `/out` for long runs.
 //! The periodic hashes
 //! are timed on their own, which measures what each hashing frame also takes.
 //! The scenarios' own work (choosing each frame's commands) is not timed.
@@ -183,8 +222,10 @@
 //! build are not meaningful.
 
 mod sim_bench_audit;
+mod sim_bench_bots;
 mod sim_bench_isolation;
 mod sim_bench_match;
+mod sim_bench_samples;
 
 use std::io::Write;
 use std::num::NonZeroU64;
@@ -211,6 +252,7 @@ use vera20k_core::skirmish_launch::{
 };
 
 use sim_bench_match::MatchScenario;
+use sim_bench_samples::{Samples, nanos, percentile_rank};
 
 /// The match scenario's progress line cadence, in ticks.
 const PROGRESS_EVERY: u64 = 100;
@@ -274,6 +316,11 @@ struct Args {
     /// `--seat-vera-ai-ini SEAT:PATH`: the computer houses that read VERA AI
     /// values of their own, each with the file's text.
     seat_vera: Vec<(usize, String)>,
+    /// `--bot N=FILE`: (computer seat from 1, bot file), each seat once.
+    bots: Vec<(usize, PathBuf)>,
+    /// `--standard-bot N`: listed bot seats use the host-selected
+    /// `StandardPlayer` contract instead of the open bot contract.
+    standard_bots: Vec<usize>,
     vera_tuning: Option<String>,
     /// One difficulty for all computers, or one per seat in order.
     difficulties: Vec<AiDifficulty>,
@@ -289,7 +336,15 @@ struct Args {
     battle_units: usize,
     battle_audit: bool,
     skirmish_replay: Option<PathBuf>,
+    save_checkpoint: Option<PathBuf>,
+    load_checkpoint: Option<PathBuf>,
+    verify_replay_seeks: Option<PathBuf>,
+    settings_dir: Option<PathBuf>,
     verify_recording: bool,
+    /// `--ai-report-dir`: write AI analysis records and digest for a skirmish.
+    ai_report_dir: Option<PathBuf>,
+    /// `--ai-sample-every`: ticks between snapshot samples (default 1 second).
+    ai_sample_every: Option<NonZeroU64>,
     isolation_report: Option<PathBuf>,
     prior_maps: Vec<String>,
     isolation_mode: Option<ScenarioGameMode>,
@@ -338,6 +393,8 @@ fn parse_args_from(mut argv: impl Iterator<Item = String>) -> Result<Args, Strin
         previous_vera: Vec::new(),
         legacy_commander: Vec::new(),
         seat_vera: Vec::new(),
+        bots: Vec::new(),
+        standard_bots: Vec::new(),
         vera_tuning: None,
         income_cut: Vec::new(),
         difficulties: Vec::new(),
@@ -351,7 +408,13 @@ fn parse_args_from(mut argv: impl Iterator<Item = String>) -> Result<Args, Strin
         battle_units: BATTLE_UNITS,
         battle_audit: false,
         skirmish_replay: None,
+        save_checkpoint: None,
+        load_checkpoint: None,
+        verify_replay_seeks: None,
+        settings_dir: None,
         verify_recording: false,
+        ai_report_dir: None,
+        ai_sample_every: None,
         isolation_report: None,
         prior_maps: Vec::new(),
         isolation_mode: None,
@@ -463,6 +526,22 @@ fn parse_args_from(mut argv: impl Iterator<Item = String>) -> Result<Args, Strin
                     .map_err(|error| format!("--seat-vera-ai-ini {path}: {error}"))?;
                 args.seat_vera.push((seat, text));
             }
+            "--bot" => {
+                let bot = sim_bench_bots::parse(&value()?, &args.bots)?;
+                args.bots.push(bot);
+            }
+            "--standard-bot" => {
+                let seat = number(value()?)? as usize;
+                if seat == 0 {
+                    return Err("--standard-bot counts computer seats from 1".into());
+                }
+                if args.standard_bots.contains(&seat) {
+                    return Err(format!(
+                        "--standard-bot {seat}: the seat already uses the standard policy"
+                    ));
+                }
+                args.standard_bots.push(seat);
+            }
             "--difficulty" => {
                 args.difficulties.clear();
                 for name in value()?.split(',') {
@@ -511,8 +590,19 @@ fn parse_args_from(mut argv: impl Iterator<Item = String>) -> Result<Args, Strin
                     .map_err(|error| format!("--vera-ai-ini {path}: {error}"))?;
                 args.vera_tuning = Some(text);
             }
+            "--save-checkpoint" => args.save_checkpoint = Some(PathBuf::from(value()?)),
+            "--settings-dir" => args.settings_dir = Some(PathBuf::from(value()?)),
+            "--load-checkpoint" => args.load_checkpoint = Some(PathBuf::from(value()?)),
+            "--verify-replay-seeks" => args.verify_replay_seeks = Some(PathBuf::from(value()?)),
             "--record-skirmish-replay" => args.skirmish_replay = Some(PathBuf::from(value()?)),
             "--verify-recording" => args.verify_recording = true,
+            "--ai-report-dir" => args.ai_report_dir = Some(PathBuf::from(value()?)),
+            "--ai-sample-every" => {
+                args.ai_sample_every = Some(
+                    NonZeroU64::new(number(value()?)?)
+                        .ok_or("--ai-sample-every needs a positive number")?,
+                )
+            }
             "--frame-hashes" => args.frame_hashes = Some(PathBuf::from(value()?)),
             "--client-timing" => args.client_timing = true,
             "--serial-scans" => args.serial_scans = true,
@@ -565,15 +655,22 @@ fn parse_args_from(mut argv: impl Iterator<Item = String>) -> Result<Args, Strin
         || !args.income_cut.is_empty()
         || args.vera_tuning.is_some()
         || !args.seat_vera.is_empty();
+    for &seat in &args.standard_bots {
+        if !args.bots.iter().any(|(bot, _)| *bot == seat) {
+            return Err(format!("--standard-bot {seat}: the seat has no --bot"));
+        }
+    }
     let seats_ai = overrides
         || !args.teams.is_empty()
-        || !args.difficulties.is_empty()
+        || (!args.difficulties.is_empty() && args.scenario != ScenarioKind::Battle)
         || args.country.is_some()
         || !args.countries.is_empty()
+        || !args.bots.is_empty()
+        || !args.standard_bots.is_empty()
         || args.fix_original_bugs;
     if seats_ai && args.scenario != ScenarioKind::Skirmish {
         return Err(
-            "--original-ai, --previous-vera, --legacy-commander, --income-cut, --seat-vera-ai-ini, --difficulty, --country, --teams and --fix-original-bugs are skirmish options"
+            "--original-ai, --previous-vera, --legacy-commander, --income-cut, --seat-vera-ai-ini, --country, --teams, --bot, --standard-bot and --fix-original-bugs are skirmish options. --difficulty needs skirmish or battle"
                 .to_string(),
         );
     }
@@ -603,6 +700,29 @@ fn parse_args_from(mut argv: impl Iterator<Item = String>) -> Result<Args, Strin
     {
         return Err("state-isolation options need --state-isolation-report".into());
     }
+    if args.isolation_report.is_some() && !args.bots.is_empty() {
+        return Err("--state-isolation-report seats no --bot".into());
+    }
+    if args.verify_replay_seeks.is_some()
+        && (args.skirmish_replay.is_some()
+            || args.isolation_report.is_some()
+            || seats_ai
+            || args.lan
+            || args.battle_audit)
+    {
+        return Err("verify seeks uses the source replay's recorded settings".into());
+    }
+    if (args.save_checkpoint.is_some() || args.load_checkpoint.is_some())
+        && (args.skirmish_replay.is_none()
+            || args.lan
+            || args.watchers != 0
+            || (args.load_checkpoint.is_some() && seats_ai))
+    {
+        return Err(
+            "checkpoints require an offline --record-skirmish-replay and retain the recorded bots"
+                .into(),
+        );
+    }
     if args.verify_recording && args.skirmish_replay.is_none() {
         return Err("--verify-recording needs --record-skirmish-replay".into());
     }
@@ -619,6 +739,19 @@ fn parse_args_from(mut argv: impl Iterator<Item = String>) -> Result<Args, Strin
     // A replay records the roster's seats, not which of them play Original AI.
     if args.skirmish_replay.is_some() && overrides {
         return Err("--record-skirmish-replay records the roster's own computer seats".into());
+    }
+    if args.ai_report_dir.is_some() {
+        if args.scenario != ScenarioKind::Skirmish {
+            return Err("--ai-report-dir is a skirmish option".into());
+        }
+        if args.skirmish_replay.is_some() {
+            return Err("--ai-report-dir cannot be combined with --record-skirmish-replay".into());
+        }
+        if args.isolation_report.is_some() {
+            return Err("--ai-report-dir cannot be combined with --state-isolation-report".into());
+        }
+    } else if args.ai_sample_every.is_some() {
+        return Err("--ai-sample-every needs --ai-report-dir".into());
     }
     Ok(args)
 }
@@ -854,16 +987,7 @@ struct Battle {
 
 /// The ids of the mobile objects on the map, ascending.
 fn mobile_ids(runtime: &SimRuntime) -> Vec<u64> {
-    use vera20k_core::map::entities::EntityCategory;
-    runtime
-        .simulation
-        .entities()
-        .iter_with_hot()
-        .filter(|(_, entity, hot)| {
-            entity.category() != EntityCategory::Structure
-                && hot.is_alive()
-                && !hot.status().in_limbo()
-        })
+    sim_bench_audit::live_mobile(runtime)
         .map(|(id, _, _)| id)
         .collect()
 }
@@ -933,27 +1057,32 @@ impl Battle {
     }
 }
 
-/// Zero for no frames, as when the first frame failed.
-fn percentile(sorted: &[Duration], fraction: f64) -> f64 {
-    let index = ((sorted.len() as f64 - 1.0) * fraction).round() as usize;
-    sorted
-        .get(index)
-        .map_or(0.0, |time| time.as_secs_f64() * 1000.0)
-}
-
-/// What the frame loop measured, up to the first frame that failed.
+/// Measurements through the last completed frame. Timing columns use
+/// nanoseconds. A missing CPU time or multiplayer checksum uses u64::MAX.
 #[derive(Default)]
 struct Measured {
-    times: Vec<Duration>,
-    cpu_times: Vec<Option<Duration>>,
-    hashes: Vec<(u64, u64)>,
-    hash_times: Vec<Duration>,
-    /// With `--frame-hashes`: every frame's tick, state hash and multiplayer
-    /// sync checksum.
-    frame_records: Vec<(u64, u64, Option<u32>)>,
+    /// Wall time and main thread CPU time.
+    times: Samples<2>,
+    /// Tick, periodic state hash and time spent hashing.
+    hashes: Samples<3>,
+    /// Optional state hash and multiplayer checksum, one per tick.
+    frame_records: Samples<2>,
     /// The process's CPU time inside the frames after the warm-up, over
     /// every thread.
     window_cpu: Option<Duration>,
+}
+
+impl Measured {
+    fn prepare(&mut self, periodic: bool, every_frame: bool) -> std::io::Result<()> {
+        self.times.prepare()?;
+        if periodic {
+            self.hashes.prepare()?;
+        }
+        if every_frame {
+            self.frame_records.prepare()?;
+        }
+        Ok(())
+    }
 }
 
 /// The benchmark's frames: each frame's commands and progress are untimed,
@@ -963,8 +1092,8 @@ trait Frames {
     /// The frame's multiplayer sync checksum, on the multiplayer route.
     fn advance(&mut self, commands: &[CommandEnvelope]) -> Result<Option<u32>, String>;
     fn state_hash(&self) -> u64;
-    /// After each completed frame, with every completed frame's time.
-    fn completed(&mut self, tick: u64, times: &[Duration]);
+    /// After each completed frame, with elapsed time in this progress window.
+    fn completed(&mut self, tick: u64, recent: Duration);
     /// Whether the run ends before its last tick.
     fn finished(&self) -> bool {
         false
@@ -978,11 +1107,16 @@ struct Bench<'a> {
     /// `--presentation-frame`: whether each frame keeps a copy of the world.
     keep_frame: bool,
     frame: Option<SimRuntime>,
-    /// Time spent inside `--presentation-frame`'s copy, one per frame.
-    copy_times: Vec<Duration>,
+    /// Total presentation copy time after the warm-up.
+    copy_total: Duration,
+    copy_warmup: u64,
     paths: PathTotals,
     /// `--watchers`: the match's defeats and decision, reported as they happen.
     watch: Option<Watch>,
+    /// `--bot`: the bot seats, watched after every frame.
+    bots: Option<sim_bench_bots::BotWatch>,
+    /// `--ai-report-dir`: structured AI match record and digest.
+    ai_recorder: Option<vera20k_core::headless_scenario::ai_report::AiMatchRecorder>,
 }
 
 /// The Houses already reported defeated, and whether the match is decided.
@@ -1003,8 +1137,8 @@ impl Watch {
                 self.defeated.push(owner);
                 println!(
                     "tick={tick} defeated {} ({})",
-                    sim.resolve(owner),
-                    house_kind(house)
+                    sim.house_display_name(owner),
+                    house_kind(sim, owner, house)
                 );
             }
         }
@@ -1021,7 +1155,11 @@ impl Watch {
                 })
                 .filter_map(|owner| {
                     let house = sim.houses().get(owner)?;
-                    Some(format!("{} ({})", sim.resolve(*owner), house_kind(house)))
+                    Some(format!(
+                        "{} ({})",
+                        sim.house_display_name(*owner),
+                        house_kind(sim, *owner, house)
+                    ))
                 })
                 .collect();
             println!("tick={tick} match decided, left: {}", left.join(", "));
@@ -1060,7 +1198,22 @@ fn watched_session(
 }
 
 /// A House in the watch lines: a watcher, or a computer and the AI it plays.
-fn house_kind(house: &HouseState) -> &'static str {
+/// A bot's house (`--bot`) is "computer, bot" while the bot holds any of its
+/// domains, then its native AI's kind with ", bot seat".
+fn house_kind(sim: &Simulation, owner: InternedId, house: &HouseState) -> String {
+    let native = native_house_kind(house);
+    let claims = sim.ext_modules().claims();
+    match sim.houses().index_of(owner) {
+        Some(index) if claims.is_bot_house(index) && claims.mask(index) != 0 => {
+            "computer, bot".to_owned()
+        }
+        Some(index) if claims.is_bot_house(index) => format!("{native}, bot seat"),
+        _ => native.to_owned(),
+    }
+}
+
+/// A House's kind by its own AI: a watcher, or a computer and its AI.
+fn native_house_kind(house: &HouseState) -> &'static str {
     match (house.is_human(), house.ai_profile()) {
         (true, _) => "watcher",
         (false, AiProfile::Vera | AiProfile::Adaptive) if house.bench_handicap().no_commander => {
@@ -1200,7 +1353,9 @@ fn skirmish_session(args: &Args, computers: usize) -> Result<SkirmishLaunchSessi
     } else {
         battle_session(&args.map, &sim_bench_match::COMPUTER_ROSTER[..computers])
     };
-    seat_computers(session, args)
+    let mut session = seat_computers(session, args)?;
+    sim_bench_bots::seat(&mut session, &args.bots, &args.standard_bots)?;
+    Ok(session)
 }
 
 fn load_skirmish(args: &Args, session: SkirmishLaunchSession) -> Result<HeadlessScenario, String> {
@@ -1275,8 +1430,8 @@ fn print_computer_houses(runtime: &SimRuntime, computers: usize) {
         let stats = house.stats();
         println!(
             "computer {} ({}) defeated={} buildings={buildings} objects={objects} credits={} spent={} built={} units_lost={} buildings_lost={}",
-            sim.resolve(owner),
-            house_kind(house),
+            sim.house_display_name(owner),
+            house_kind(sim, owner, house),
             house.is_defeated(),
             house.economy().credits(),
             house.economy().spent_credits(),
@@ -1288,7 +1443,7 @@ fn print_computer_houses(runtime: &SimRuntime, computers: usize) {
         if (1..=6).contains(&buildings) {
             println!(
                 "computer {} buildings left: {}",
-                sim.resolve(owner),
+                sim.house_display_name(owner),
                 standing.join(" ")
             );
         }
@@ -1306,8 +1461,12 @@ struct PathTotals {
     /// Passes that left any registration for a later one.
     left_out_passes: u64,
     peak_left_out: u32,
-    /// Urgency-2 re-paths stopped at their limit.
+    /// Re-paths stopped at their limit with no route.
     capped: u64,
+    /// Bounded searches that answered with a partial corridor route.
+    partial: u64,
+    /// Fresh searches stopped with no route and handed back to the Foot.
+    handed_back: u64,
     steps: u64,
     /// The most cells one pass's searches expanded, and one search.
     peak_steps: u64,
@@ -1326,6 +1485,8 @@ impl PathTotals {
         self.left_out_passes += u64::from(pass.left_out > 0);
         self.peak_left_out = self.peak_left_out.max(pass.left_out);
         self.capped += u64::from(pass.capped);
+        self.partial += u64::from(pass.partial);
+        self.handed_back += u64::from(pass.handed_back);
         self.steps += pass.steps;
         self.peak_steps = self.peak_steps.max(pass.steps);
         self.peak_search = self.peak_search.max(pass.largest_search);
@@ -1337,6 +1498,9 @@ impl PathTotals {
 
 impl Frames for Bench<'_> {
     fn commands(&mut self, tick: u64) -> Vec<CommandEnvelope> {
+        if let Some(recorder) = self.ai_recorder.as_mut() {
+            recorder.begin_tick(tick + 1);
+        }
         match &mut *self.plan {
             Plan::March(orders) => orders.get(tick as usize).cloned().unwrap_or_default(),
             Plan::Match(script) => script.orders(self.runtime, tick),
@@ -1358,7 +1522,11 @@ impl Frames for Bench<'_> {
             let viewer = self.runtime.simulation.session().current_house();
             let reuse = self.frame.take().map(|frame| frame.simulation);
             self.frame = Some(self.runtime.presentation_copy(viewer, reuse));
-            self.copy_times.push(started.elapsed());
+            if self.copy_warmup == 0 {
+                self.copy_total += started.elapsed();
+            } else {
+                self.copy_warmup -= 1;
+            }
         }
         Ok(checksum)
     }
@@ -1371,7 +1539,15 @@ impl Frames for Bench<'_> {
         self.watch.as_ref().is_some_and(|watch| watch.decided)
     }
 
-    fn completed(&mut self, tick: u64, times: &[Duration]) {
+    fn completed(&mut self, tick: u64, recent: Duration) {
+        if let Some(bots) = &mut self.bots {
+            // A closed standard output fails the run's own report later.
+            let _ = bots.observe(
+                &mut self.runtime.simulation,
+                tick + 1,
+                &mut std::io::stdout().lock(),
+            );
+        }
         if let Plan::Battle(battle) = &mut *self.plan
             && let Some(audit) = &mut battle.audit
         {
@@ -1383,11 +1559,17 @@ impl Frames for Bench<'_> {
         if let Some(watch) = &mut self.watch {
             watch.report(self.runtime, tick + 1);
         }
+        if let Some(recorder) = self.ai_recorder.as_mut() {
+            recorder.end_tick(
+                &self.runtime.simulation,
+                &self.runtime.resources.rules,
+                tick + 1,
+            );
+        }
         if matches!(self.plan, Plan::March(_)) || (tick + 1) % PROGRESS_EVERY != 0 {
             return;
         }
-        let recent = &times[times.len().saturating_sub(PROGRESS_EVERY as usize)..];
-        let mean: Duration = recent.iter().sum::<Duration>() / recent.len() as u32;
+        let mean = recent / PROGRESS_EVERY as u32;
         let progress = match &mut *self.plan {
             Plan::Match(script) => script.progress(self.runtime),
             Plan::Battle(battle) => battle.progress(self.runtime, tick + 1),
@@ -1411,12 +1593,18 @@ fn run_frames(
     hash_every: u64,
     every_frame: bool,
 ) -> (Measured, Result<(), String>) {
-    let mut measured = Measured {
-        times: Vec::with_capacity(ticks as usize),
-        cpu_times: Vec::with_capacity(ticks as usize),
-        ..Measured::default()
-    };
+    let mut measured = Measured::default();
+    let mut recent = Duration::ZERO;
     for tick in 0..ticks {
+        let periodic = hash_every > 0 && (tick + 1) % hash_every == 0;
+        // Finish any I/O before starting a new frame. A full disk leaves
+        // the same partial report as a failure at the start of this frame.
+        if let Err(error) = measured.prepare(periodic, every_frame) {
+            return (
+                measured,
+                Err(format!("tick {tick}: storing benchmark samples: {error}")),
+            );
+        }
         let commands = frames.commands(tick);
         let process_started = (tick >= warmup).then(process_cpu_time).flatten();
         let cpu_started = thread_cpu_time();
@@ -1425,26 +1613,33 @@ fn run_frames(
             Ok(checksum) => checksum,
             Err(error) => return (measured, Err(format!("tick {tick}: {error}"))),
         };
-        measured.times.push(started.elapsed());
+        let wall = started.elapsed();
         if let Some((started, ended)) = process_started.zip(process_cpu_time()) {
             *measured.window_cpu.get_or_insert_default() += ended.saturating_sub(started);
         }
-        measured.cpu_times.push(
-            cpu_started
-                .zip(thread_cpu_time())
-                .map(|(started, ended)| ended.saturating_sub(started)),
-        );
-        if hash_every > 0 && (tick + 1) % hash_every == 0 {
+        let cpu = cpu_started
+            .zip(thread_cpu_time())
+            .map(|(started, ended)| ended.saturating_sub(started));
+        measured
+            .times
+            .push([nanos(wall), cpu.map_or(u64::MAX, nanos)]);
+        if periodic {
             let started = Instant::now();
             let hash = frames.state_hash();
-            measured.hash_times.push(started.elapsed());
-            measured.hashes.push((tick + 1, hash));
+            measured
+                .hashes
+                .push([tick + 1, hash, nanos(started.elapsed())]);
         }
         if every_frame {
-            let hash = frames.state_hash();
-            measured.frame_records.push((tick + 1, hash, checksum));
+            measured
+                .frame_records
+                .push([frames.state_hash(), checksum.map_or(u64::MAX, u64::from)]);
         }
-        frames.completed(tick, &measured.times);
+        recent += wall;
+        frames.completed(tick, recent);
+        if (tick + 1) % PROGRESS_EVERY == 0 {
+            recent = Duration::ZERO;
+        }
         if frames.finished() {
             break;
         }
@@ -1454,112 +1649,315 @@ fn run_frames(
 
 /// The `--frame-hashes` file: one `tick hash checksum` line per completed
 /// frame, `-` for a frame off the multiplayer route.
-fn frame_hashes(measured: &Measured) -> String {
-    let mut text = String::new();
-    for (tick, hash, checksum) in &measured.frame_records {
-        let checksum = checksum.map_or("-".to_string(), |checksum| format!("{checksum:08x}"));
-        text.push_str(&format!("{tick} {hash:016x} {checksum}\n"));
-    }
-    text
+fn frame_hashes(measured: &Measured, out: &mut impl Write) -> std::io::Result<()> {
+    measured.frame_records.visit(|index, [hash, checksum]| {
+        let tick = index + 1;
+        if checksum == u64::MAX {
+            writeln!(out, "{tick} {hash:016x} -")
+        } else {
+            writeln!(out, "{tick} {hash:016x} {checksum:08x}")
+        }
+    })
 }
 
 /// The `--csv` file: one row per completed frame.
-fn csv(measured: &Measured) -> String {
-    let mut text = String::from("tick,ms,cpu_ms\n");
-    for (tick, (time, cpu)) in measured.times.iter().zip(&measured.cpu_times).enumerate() {
-        text.push_str(&format!(
-            "{},{:.3},{}\n",
-            tick + 1,
-            time.as_secs_f64() * 1000.0,
-            cpu.map_or(String::new(), |cpu| format!(
-                "{:.3}",
-                cpu.as_secs_f64() * 1000.0
-            ))
-        ));
-    }
-    text
+fn csv(measured: &Measured, out: &mut impl Write) -> std::io::Result<()> {
+    writeln!(out, "tick,ms,cpu_ms")?;
+    let ms = |ns| Duration::from_nanos(ns).as_secs_f64() * 1000.0;
+    measured.times.visit(|index, [wall, cpu]| {
+        write!(out, "{},{:.3},", index + 1, ms(wall))?;
+        if cpu != u64::MAX {
+            write!(out, "{:.3}", ms(cpu))?;
+        }
+        writeln!(out)
+    })
+}
+
+fn write_report_file(
+    path: &std::path::Path,
+    write: impl FnOnce(&mut std::io::BufWriter<std::fs::File>) -> std::io::Result<()>,
+) -> Result<(), String> {
+    std::fs::File::create(path)
+        .and_then(|file| {
+            let mut out = std::io::BufWriter::new(file);
+            write(&mut out)?;
+            out.flush()
+        })
+        .map_err(|error| format!("{}: {error}", path.display()))
 }
 
 /// The timing summary and periodic hashes of the completed frames.
 fn report(out: &mut impl Write, measured: &Measured, warmup: u64) -> std::io::Result<()> {
-    let times = &measured.times;
-    let total: Duration = times.iter().sum();
-    let steady: Vec<Duration> = times.iter().skip(warmup as usize).copied().collect();
-    let mut sorted = times.clone();
-    sorted.sort_unstable();
+    let times = measured.times.stats(0, 0, [0.5, 0.95])?;
+    let total = times.total.as_secs_f64();
+    let [p50, p95] = times.percentiles_ms;
     writeln!(
         out,
-        "ticks={} total_s={:.2} mean_ms={:.2} p50_ms={:.2} p95_ms={:.2} max_ms={:.2}",
-        times.len(),
-        total.as_secs_f64(),
-        total.as_secs_f64() * 1000.0 / times.len().max(1) as f64,
-        percentile(&sorted, 0.5),
-        percentile(&sorted, 0.95),
-        percentile(&sorted, 1.0),
+        "ticks={} total_s={total:.2} mean_ms={:.2} p50_ms={p50:.2} p95_ms={p95:.2} max_ms={:.2}",
+        times.count, times.mean_ms, times.max_ms,
     )?;
-    let mut cpu_sorted: Vec<Duration> = measured.cpu_times.iter().flatten().copied().collect();
-    if cpu_sorted.len() == times.len() && !cpu_sorted.is_empty() {
-        let cpu_total: Duration = cpu_sorted.iter().sum();
-        cpu_sorted.sort_unstable();
+    let cpu = measured.times.stats(1, 0, [0.5, 0.95])?;
+    if cpu.count == times.count && cpu.count != 0 {
+        let [p50, p95] = cpu.percentiles_ms;
         writeln!(
             out,
-            "main_thread_cpu_mean_ms={:.2} p50_ms={:.2} p95_ms={:.2} max_ms={:.2}",
-            cpu_total.as_secs_f64() * 1000.0 / cpu_sorted.len() as f64,
-            percentile(&cpu_sorted, 0.5),
-            percentile(&cpu_sorted, 0.95),
-            percentile(&cpu_sorted, 1.0),
+            "main_thread_cpu_mean_ms={:.2} p50_ms={p50:.2} p95_ms={p95:.2} max_ms={:.2}",
+            cpu.mean_ms, cpu.max_ms,
         )?;
     }
-    if !steady.is_empty() {
-        let steady_total: Duration = steady.iter().sum();
-        let steady_mean = steady_total.as_secs_f64() * 1000.0 / steady.len() as f64;
+    let steady = measured.times.stats(0, warmup, [0.5, 0.95, 0.99])?;
+    if steady.count != 0 {
         writeln!(
             out,
-            "after_orders_mean_ms={steady_mean:.2} (ticks {}..={})",
+            "after_orders_mean_ms={:.2} (ticks {}..={})",
+            steady.mean_ms,
             warmup + 1,
-            times.len()
+            times.count,
         )?;
-        let mut sorted = steady.clone();
-        sorted.sort_unstable();
+        let [p50, p95, p99] = steady.percentiles_ms;
         write!(
             out,
-            "measured ticks={} mean_ms={steady_mean:.2} p50_ms={:.2} p95_ms={:.2} p99_ms={:.2} max_ms={:.2}",
-            steady.len(),
-            percentile(&sorted, 0.5),
-            percentile(&sorted, 0.95),
-            percentile(&sorted, 0.99),
-            percentile(&sorted, 1.0),
+            "measured ticks={} mean_ms={:.2} p50_ms={p50:.2} p95_ms={p95:.2} p99_ms={p99:.2} max_ms={:.2}",
+            steady.count, steady.mean_ms, steady.max_ms,
         )?;
         if let Some(cpu) = measured.window_cpu {
-            let cpu_ms = cpu.as_secs_f64() * 1000.0 / steady.len() as f64;
+            let cpu_ms = cpu.as_secs_f64() * 1000.0 / steady.count as f64;
             write!(
                 out,
                 " process_cpu_ms={cpu_ms:.2} cores={:.2}",
-                cpu_ms / steady_mean.max(f64::MIN_POSITIVE)
+                cpu_ms / steady.mean_ms.max(f64::MIN_POSITIVE)
             )?;
         }
         writeln!(out)?;
     }
-    for (tick, hash) in &measured.hashes {
-        writeln!(out, "hash tick={tick} {hash:016x}")?;
-    }
-    if !measured.hash_times.is_empty() {
-        let total: Duration = measured.hash_times.iter().sum();
-        let mut hash_times = measured.hash_times.clone();
-        hash_times.sort_unstable();
+    if measured.hashes.len() != 0 {
+        measured
+            .hashes
+            .visit(|_, [tick, hash, _]| writeln!(out, "hash tick={tick} {hash:016x}"))?;
+        let hashes = measured.hashes.stats(2, 0, [0.5])?;
         writeln!(
             out,
             "periodic_hash_mean_ms={:.3} p50_ms={:.3}",
-            total.as_secs_f64() * 1000.0 / hash_times.len() as f64,
-            percentile(&hash_times, 0.5)
+            hashes.mean_ms, hashes.percentiles_ms[0],
         )?;
     }
     Ok(())
 }
 
+/// Exercise the same player as the client. After a linear verification,
+/// resume every cached interval, checking its entire suffix up to the
+/// following interval. Include the repeated-tick final scoring transaction.
+fn verify_replay_seeks(args: &Args, input: &std::path::Path) -> anyhow::Result<()> {
+    use vera20k_core::sim::replay::{ReplayLog, ReplayPlayback, prepare_authored_replay_world};
+    use vera20k_core::sim::world::FrameEffects;
+    let log = std::sync::Arc::new(ReplayLog::load(input)?);
+    let start = log.standalone_startup()?;
+    let previous = vera20k_core::bot_files::bots_dir();
+    vera20k_core::bot_files::set_bots_dir(args.settings_dir.as_ref().map(|p| p.join("Bots")));
+    let map_path = log.embedded_map().unwrap_or(&args.map).to_owned();
+    let loaded = headless_scenario::load_replay_start(&args.ra2_dir, &map_path, start);
+    vera20k_core::bot_files::set_bots_dir(previous);
+    let scene = loaded?;
+    let mut runtime = scene.runtime;
+    prepare_authored_replay_world(&mut runtime.simulation);
+    let mut player = ReplayPlayback::prepare(
+        &mut runtime,
+        log,
+        &scene.source,
+        scene.map.ini.content_hash(),
+    )?;
+    let origin = runtime.simulation.state_hash();
+    player.enable_seeking(&mut runtime)?;
+    let interval = player.cache_stats().unwrap().interval;
+    let len = player.duration_frames();
+    let seek = |player: &mut ReplayPlayback,
+                runtime: &mut SimRuntime,
+                target: usize|
+     -> anyhow::Result<()> {
+        let started = std::time::Instant::now();
+        let before = player.cache_stats().unwrap();
+        player.request_seek(target)?;
+        while player.seek_progress().is_some() {
+            if let Some(next) = player.pump_seek(runtime, 19)? {
+                *runtime = next;
+            }
+        }
+        let stats = player.cache_stats().unwrap();
+        println!(
+            "seek {target} {} {} {} {}",
+            started.elapsed().as_micros(),
+            stats.steps - before.steps,
+            stats.rejected - before.rejected,
+            stats.storage
+        );
+        anyhow::ensure!(player.position() == target, "seek missed target {target}");
+        Ok(())
+    };
+    let indexed = player.cache_stats().unwrap().indexed;
+    if indexed > 0 {
+        let minute = indexed.min(13);
+        let target = minute * interval;
+        seek(&mut player, &mut runtime, target)?;
+        let cold = player.cache_stats().unwrap();
+        anyhow::ensure!(
+            cold.steps == 0 && cold.disk_restores == 1 && cold.rejected == 0,
+            "cold seek at minute {minute} replayed intervening frames"
+        );
+        println!(
+            "cold {minute} {target} {} {}",
+            runtime.simulation.session().tick(),
+            runtime.simulation.state_hash()
+        );
+        if target + 1 < len {
+            player.advance(&mut runtime, &mut FrameEffects::empty())?;
+            seek(
+                &mut player,
+                &mut runtime,
+                (target + interval / 3).min(len - 1),
+            )?;
+        }
+        seek(&mut player, &mut runtime, 0)?;
+        anyhow::ensure!(
+            runtime.simulation.state_hash() == origin,
+            "cold seek lost opening"
+        );
+    }
+    let started = std::time::Instant::now();
+    let mut linear = Vec::new();
+    while player.can_advance() {
+        player.advance(&mut runtime, &mut FrameEffects::empty())?;
+        if player.position().is_multiple_of(interval) || player.is_finished() {
+            linear.push(runtime.simulation.state_hash());
+        }
+    }
+    let expected = player.verification(&runtime)?;
+    println!(
+        "linear {} records {} hashes {:?} {:?}",
+        len,
+        expected.checked_hashes,
+        started.elapsed(),
+        player.cache_stats()
+    );
+    if len > 3 {
+        // More than one step from a minute, so that one step cannot finish it.
+        let middle = len / 2;
+        let middle = middle - if middle % interval < 2 { 2 } else { 0 };
+        player.request_seek(middle)?;
+        anyhow::ensure!(
+            player.pump_seek(&runtime, 1)?.is_none(),
+            "the seek to cancel had already finished"
+        );
+        player.cancel_seek();
+        anyhow::ensure!(
+            player.position() == len
+                && runtime.simulation.state_hash() == expected.final_state_hash,
+            "cancelled seek changed the displayed game"
+        );
+    }
+    seek(&mut player, &mut runtime, 0)?;
+    anyhow::ensure!(
+        runtime.simulation.state_hash() == origin,
+        "seek lost the opening"
+    );
+    for (n, hash) in linear.into_iter().enumerate() {
+        let boundary = ((n + 1) * interval).min(len);
+        seek(&mut player, &mut runtime, boundary - 1)?;
+        player.advance(&mut runtime, &mut FrameEffects::empty())?;
+        anyhow::ensure!(
+            runtime.simulation.state_hash() == hash,
+            "diverged at record {boundary}"
+        );
+    }
+    let actual = player.verification(&runtime)?;
+    anyhow::ensure!(
+        expected.final_state_hash == actual.final_state_hash
+            && expected.terminal_score_snapshot == actual.terminal_score_snapshot,
+        "different endpoint"
+    );
+    let stats = player.cache_stats().unwrap();
+    println!(
+        "verified {} hashes through {} {:?} {:?}",
+        actual.checked_hashes,
+        actual.final_tick,
+        stats,
+        started.elapsed()
+    );
+    anyhow::ensure!(
+        stats.rejected == 0 && stats.skipped == 0,
+        "viewer cache needed fallback"
+    );
+    Ok(())
+}
+
 #[cfg(not(vera20k_pgo_train))]
 fn main() -> Result<(), String> {
-    run(std::env::args().skip(1))
+    let mut args = std::env::args().skip(1).peekable();
+    #[cfg(not(target_arch = "wasm32"))]
+    if args.peek().is_some_and(|s| s == "--ai-batch") {
+        args.next();
+        return run_batch(args).map_err(|error| format!("{error:#}"));
+    }
+    run(args)
+}
+
+#[cfg(all(not(vera20k_pgo_train), not(target_arch = "wasm32")))]
+fn run_batch(mut args: impl Iterator<Item = String>) -> anyhow::Result<()> {
+    use anyhow::{Context, ensure};
+    use std::process::{Command as Process, Stdio};
+
+    let config = args.next().context(
+        "usage: sim-bench --ai-batch CONFIG --out DIR [--jobs N] [--seeds N,M] [--dry-run]",
+    )?;
+    let mut output = None;
+    let mut jobs = None;
+    let mut seeds = None;
+    let mut dry_run = false;
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--out" => {
+                output = Some(PathBuf::from(
+                    args.next().context("missing output directory")?,
+                ))
+            }
+            "--jobs" => jobs = Some(args.next().context("missing worker count")?.parse()?),
+            "--seeds" => {
+                seeds = Some(
+                    args.next()
+                        .context("missing seeds")?
+                        .split(',')
+                        .map(|s| s.trim().parse::<u32>())
+                        .collect::<Result<Vec<_>, _>>()?,
+                );
+            }
+            "--dry-run" => dry_run = true,
+            _ => anyhow::bail!("unknown AI batch option {arg}"),
+        }
+    }
+    let out = output.context("--ai-batch requires --out with a new directory")?;
+    let program = std::env::current_exe()?;
+    headless_scenario::ai_batch::run(
+        std::path::Path::new(&config),
+        &out,
+        dry_run,
+        jobs,
+        seeds,
+        |args, dir| {
+            let log = std::fs::File::create_new(dir.join("sim-bench.log"))?;
+            let status = Process::new(&program)
+                .args(args)
+                .stdin(Stdio::null())
+                .stdout(log.try_clone()?)
+                .stderr(log)
+                .status()?;
+            ensure!(
+                status.success(),
+                "sim-bench failed ({status}), see sim-bench.log"
+            );
+            Ok(())
+        },
+    )?;
+    println!("Wrote {}", out.join("batch_report.md").display());
+    Ok(())
 }
 
 pub fn run(argv: impl Iterator<Item = String>) -> Result<(), String> {
@@ -1581,12 +1979,15 @@ pub fn run(argv: impl Iterator<Item = String>) -> Result<(), String> {
                  [--shared-stream] [--frame-profile] [--lan] [--watchers N (skirmish)] \
                  [--original-ai 1,2 (skirmish)] [--previous-vera 2 (skirmish)] [--legacy-commander 2 (skirmish)] \
                  [--income-cut 1:10 (skirmish)] [--seat-vera-ai-ini 2:<path> (skirmish)] \
-                 [--difficulty hard|normal|easy|vera or list (skirmish)] [--teams 1,1,2,2 (skirmish)] \
+                 [--difficulty hard|normal|easy|vera or list (skirmish or battle)] [--teams 1,1,2,2 (skirmish)] \
                  [--country Russia (skirmish)] [--countries Russia,America (skirmish)] \
-                 [--fix-original-bugs (skirmish)] \
+                 [--fix-original-bugs (skirmish)] [--bot N=FILE (skirmish, repeatable)] \
+                 [--standard-bot N (with --bot N, repeatable)] \
                  [--vera-ai-ini <path>] [--frame-hashes <path>] \
                  [--client-timing] [--threads N] [--battle-units 20000 (battle)] [--battle-audit] \
-                 [--record-skirmish-replay <new.json> (skirmish, --ticks) [--verify-recording]] \
+                 [--record-skirmish-replay <new.json> (skirmish, --ticks) [--verify-recording] [--save-checkpoint <new.json>] [--load-checkpoint <file.json>]] \
+                 [--verify-replay-seeks <replay>] \
+                 [--ai-report-dir <dir> (skirmish) [--ai-sample-every N]] \
                  [--state-isolation-report <new.json> --prior-map <map> \
                  --isolation-mode lan|wol --isolation-humans 1|2]"
             );
@@ -1600,10 +2001,14 @@ pub fn run(argv: impl Iterator<Item = String>) -> Result<(), String> {
         #[cfg(target_arch = "wasm32")]
         None => {}
     }
+    if let Some(input) = &args.verify_replay_seeks {
+        return verify_replay_seeks(&args, input).map_err(|e| format!("{e:#}"));
+    }
     if args.isolation_report.is_some() {
         return sim_bench_isolation::run(&args);
     }
     let computers = match args.scenario {
+        ScenarioKind::Skirmish if args.load_checkpoint.is_some() => 0,
         ScenarioKind::March => 0,
         ScenarioKind::Match | ScenarioKind::Skirmish | ScenarioKind::Battle => {
             seated_computers(&args)?
@@ -1613,20 +2018,48 @@ pub fn run(argv: impl Iterator<Item = String>) -> Result<(), String> {
         vera20k_core::rules::vera_ai::set_tuning_override(text);
     }
     if let Some(output) = &args.skirmish_replay {
-        // The verifier reconstructs the ordinary frame-zero world. Record before
-        // the benchmark changes the local House or any simulation settings.
-        let launch = skirmish_session(&args, computers)?;
-        let mut scene = load_skirmish(&args, launch.clone())?;
+        // Record before applying any benchmark-only settings.
         let frames = args
             .ticks
             .and_then(|n| u32::try_from(n.get()).ok())
             .ok_or("replay frame count is out of range")?;
-        let replay = vera20k_core::headless_scenario::record_authored_match(
-            &mut scene,
-            vera20k_core::sim::replay::ReplayLaunchInput::Slots(&launch),
-            frames,
-        )
-        .map_err(|error| error.to_string())?;
+        let (mut runtime, replay) = if let Some(path) = &args.load_checkpoint {
+            if let Some(profile) = &args.settings_dir {
+                vera20k_core::bot_files::set_bots_dir(Some(profile.join("Bots")));
+            }
+            let log =
+                vera20k_core::sim::replay::ReplayLog::load(path).map_err(|e| e.to_string())?;
+            let startup = log.standalone_startup().map_err(|e| e.to_string())?;
+            let scene = headless_scenario::load_replay_start(&args.ra2_dir, &args.map, startup)
+                .map_err(|e| e.to_string())?;
+            let checkpoint = vera20k_core::sim::replay::SkirmishCheckpoint::bind(
+                scene.runtime,
+                log,
+                &scene.source,
+                scene.map.ini.content_hash(),
+            )
+            .map_err(|e| e.to_string())?;
+            headless_scenario::record_checkpoint(&checkpoint, frames).map_err(|e| e.to_string())?
+        } else {
+            let launch = skirmish_session(&args, computers)?;
+            let mut scene = load_skirmish(&args, launch.clone())?;
+            let replay = headless_scenario::record_authored_match(
+                &mut scene,
+                vera20k_core::sim::replay::ReplayLaunchInput::Slots(&launch),
+                frames,
+            )
+            .map_err(|e| e.to_string())?;
+            (scene.runtime, replay)
+        };
+        if let Some(path) = &args.save_checkpoint {
+            let log = replay
+                .checkpoint(&mut runtime.simulation)
+                .map_err(|e| e.to_string())?;
+            let mut bytes = Vec::new();
+            log.write_json(&mut bytes).map_err(|e| e.to_string())?;
+            vera20k_core::util::file_system::write_new(path, &bytes)
+                .map_err(|error| format!("write checkpoint {}: {error}", path.display()))?;
+        }
         let mut bytes = Vec::new();
         replay
             .write_json(&mut bytes)
@@ -1634,7 +2067,7 @@ pub fn run(argv: impl Iterator<Item = String>) -> Result<(), String> {
         vera20k_core::util::file_system::write_new(output, &bytes)
             .map_err(|error| format!("write replay {}: {error}", output.display()))?;
         if args.verify_recording {
-            drop(scene);
+            drop(runtime);
             let recorded = vera20k_core::sim::replay::ReplayLog::load(output)
                 .map_err(|error| error.to_string())?;
             let checked =
@@ -1648,6 +2081,7 @@ pub fn run(argv: impl Iterator<Item = String>) -> Result<(), String> {
         return Ok(());
     }
     let load_started = Instant::now();
+    let mut bots = None;
     let mut scenario = match args.scenario {
         ScenarioKind::March => headless_scenario::load(&args.ra2_dir, &args.map, args.seed)?,
         ScenarioKind::Match => {
@@ -1660,7 +2094,15 @@ pub fn run(argv: impl Iterator<Item = String>) -> Result<(), String> {
             )?
         }
         ScenarioKind::Skirmish | ScenarioKind::Battle => {
-            load_skirmish(&args, skirmish_session(&args, computers)?)?
+            let session = skirmish_session(&args, computers)?;
+            bots = sim_bench_bots::BotWatch::new(&session);
+            load_skirmish(&args, session).map_err(|error| match &bots {
+                // The loader names a bot by the game's seat number.
+                Some(bots) if error.contains("bot module") => {
+                    format!("{error} ({})", bots.seat_names())
+                }
+                _ => error,
+            })?
         }
     };
     if !args.serial_paths {
@@ -1717,11 +2159,10 @@ pub fn run(argv: impl Iterator<Item = String>) -> Result<(), String> {
             let houses = scenario.runtime.simulation.houses().order().len();
             let ticks = args.ticks.map_or(BATTLE_TICKS, NonZeroU64::get);
             let mut battle = Battle::start(&scenario.runtime, args.battle_units);
+            let players =
+                sim_bench_audit::roster(&scenario.runtime, computers, &args.difficulties)?;
             if args.battle_audit {
-                battle.audit = Some(Box::new(sim_bench_audit::BattleAudit::new(
-                    &scenario.runtime,
-                    computers,
-                )));
+                battle.audit = Some(Box::new(sim_bench_audit::BattleAudit::new(players)));
             }
             (houses, 0, Plan::Battle(battle), ticks)
         }
@@ -1748,6 +2189,91 @@ pub fn run(argv: impl Iterator<Item = String>) -> Result<(), String> {
     };
     let tick_ms = args.tick_ms();
     let runtime = &mut scenario.runtime;
+    let ai_recorder = if let Some(dir) = &args.ai_report_dir {
+        use vera20k_core::headless_scenario::ai_report::{AiMatchRecorder, HouseMeta, MatchMeta};
+        let sample_every = args.ai_sample_every.map_or_else(
+            || u64::from((1000 / tick_ms.max(1)).max(1)),
+            NonZeroU64::get,
+        );
+        let mut houses = Vec::new();
+        for seat in 1..=computers {
+            let name = computer_house_name(seat - 1);
+            let owner = runtime
+                .simulation
+                .houses()
+                .order()
+                .iter()
+                .copied()
+                .find(|&owner| runtime.simulation.resolve(owner) == name);
+            if let Some(owner) = owner
+                && let Some(house) = runtime.simulation.houses().get(&owner)
+            {
+                let kind = house_kind(&runtime.simulation, owner, house);
+                if let Some(meta) =
+                    HouseMeta::from_sim(&runtime.simulation, owner, u32::try_from(seat).ok(), kind)
+                {
+                    houses.push(meta);
+                }
+            }
+        }
+        let difficulties: Vec<&str> = args
+            .difficulties
+            .iter()
+            .map(|difficulty| match difficulty {
+                AiDifficulty::Easy => "easy",
+                AiDifficulty::Normal => "normal",
+                AiDifficulty::Hard => "hard",
+                AiDifficulty::Vera => "vera",
+            })
+            .collect();
+        let teams: Vec<i32> = args
+            .teams
+            .iter()
+            .map(|team| match team {
+                LaunchTeam::None => 0,
+                LaunchTeam::Team(index) => i32::from(*index) + 1,
+            })
+            .collect();
+        let bots: Vec<serde_json::Value> = args
+            .bots
+            .iter()
+            .map(|(seat, path)| {
+                serde_json::json!({"seat": seat, "file": path.display().to_string()})
+            })
+            .collect();
+        let options = serde_json::json!({
+            "computers": computers,
+            "watchers": args.watchers,
+            "difficulties": difficulties,
+            "original_ai": args.original_ai,
+            "previous_vera": args.previous_vera,
+            "legacy_commander": args.legacy_commander,
+            "income_cut": args.income_cut,
+            "seat_vera_ai_ini_seats": args.seat_vera.iter().map(|(seat, _)| *seat).collect::<Vec<_>>(),
+            "teams": teams,
+            "fix_original_bugs": args.fix_original_bugs,
+            "client_timing": args.client_timing,
+            "bots": bots,
+        });
+        let meta = MatchMeta::new(
+            args.map.clone(),
+            args.seed,
+            "skirmish".to_owned(),
+            tick_ms,
+            ticks,
+            sample_every,
+            houses,
+            options,
+        );
+        let mut recorder = AiMatchRecorder::create(dir, meta, tick_ms, sample_every)
+            .map_err(|error| format!("ai report {}: {error}", dir.display()))?;
+        recorder
+            .initial_snapshot(&runtime.simulation, &runtime.resources.rules)
+            .map_err(|error| format!("ai report {}: {error}", dir.display()))?;
+        Some(recorder)
+    } else {
+        None
+    };
     let live_at_start = runtime.simulation.entities().len();
     println!(
         "loaded {} seed 0x{:08X} in {:.1}s: {} houses ({} computer), {} spawned, {} live objects",
@@ -1770,16 +2296,23 @@ pub fn run(argv: impl Iterator<Item = String>) -> Result<(), String> {
     #[cfg(feature = "telemetry")]
     runtime.simulation.set_frame_profiling(args.frame_profile);
     // A failed frame still reports the frames before it, then fails the run.
-    let (measured, frames, paths, copy) = {
+    if let Some(bots) = &mut bots {
+        bots.observe(&mut runtime.simulation, 0, &mut std::io::stdout().lock())
+            .map_err(|error| error.to_string())?;
+    }
+    let (measured, frames, paths, copy, bots, ai_recorder) = {
         let mut bench = Bench {
             runtime: &mut *runtime,
             plan: &mut plan,
             tick_ms,
             keep_frame: args.presentation_frame,
             frame: None,
-            copy_times: Vec::new(),
+            copy_total: Duration::ZERO,
+            copy_warmup: warmup,
             paths: PathTotals::default(),
             watch: (args.watchers > 0).then(Watch::default),
+            bots,
+            ai_recorder,
         };
         let (measured, frames) = run_frames(
             &mut bench,
@@ -1788,31 +2321,63 @@ pub fn run(argv: impl Iterator<Item = String>) -> Result<(), String> {
             args.hash_every,
             args.frame_hashes.is_some(),
         );
-        (measured, frames, bench.paths, bench.copy_times)
+        (
+            measured,
+            frames,
+            bench.paths,
+            bench.copy_total,
+            bench.bots,
+            bench.ai_recorder,
+        )
     };
+    if let Some(recorder) = ai_recorder {
+        let final_hash = frames.is_ok().then(|| runtime.simulation.state_hash());
+        let ticks_completed = measured.times.len();
+        match recorder.finalize(
+            &runtime.simulation,
+            &runtime.resources.rules,
+            final_hash,
+            ticks_completed,
+            frames.as_ref().err().map(String::as_str),
+        ) {
+            Ok(dir) => println!("ai_report_dir={}", dir.display()),
+            Err(error) => {
+                eprintln!("ai report: {error}");
+                return Err(error);
+            }
+        }
+    }
+    // The failed frame's log lines, which may tell why it failed.
+    if let Some(bots) = &bots
+        && frames.is_err()
+    {
+        bots.drain_log(
+            &mut runtime.simulation,
+            measured.times.len() + 1,
+            &mut std::io::stdout().lock(),
+        )
+        .map_err(|error| error.to_string())?;
+    }
     let live_at_end = runtime.simulation.entities().len();
     let csv_written = args.csv.as_ref().map_or(Ok(()), |path| {
-        std::fs::write(path, csv(&measured)).map_err(|error| format!("{}: {error}", path.display()))
+        write_report_file(path, |out| csv(&measured, out))
     });
     let frame_hashes_written = args.frame_hashes.as_ref().map_or(Ok(()), |path| {
-        std::fs::write(path, frame_hashes(&measured))
-            .map_err(|error| format!("{}: {error}", path.display()))
+        write_report_file(path, |out| frame_hashes(&measured, out))
     });
     report(&mut std::io::stdout().lock(), &measured, warmup).map_err(|error| error.to_string())?;
-    let steady_copy: Vec<Duration> = copy.iter().skip(warmup as usize).copied().collect();
-    if !steady_copy.is_empty() {
-        let total: Duration = steady_copy.iter().sum();
+    let copies = measured.times.len().saturating_sub(warmup);
+    if args.presentation_frame && copies != 0 {
         println!(
-            "presentation_copy_mean_ms={:.3} frames={}",
-            total.as_secs_f64() * 1000.0 / steady_copy.len() as f64,
-            steady_copy.len()
+            "presentation_copy_mean_ms={:.3} frames={copies}",
+            copy.as_secs_f64() * 1000.0 / copies as f64,
         );
     }
     if paths.passes > 0 {
         println!(
             "path_batch passes={} waiting={} answered={} left_out={} left_out_passes={} \
-             peak_left_out={} capped={} steps={} peak_steps={} peak_search={} \
-             urgency2_steps={} urgency1_steps={} peak_pass_ms={:.2}",
+             peak_left_out={} capped={} partial={} handed_back={} steps={} peak_steps={} \
+             peak_search={} urgency2_steps={} urgency1_steps={} peak_pass_ms={:.2}",
             paths.passes,
             paths.waiting,
             paths.answered,
@@ -1820,6 +2385,8 @@ pub fn run(argv: impl Iterator<Item = String>) -> Result<(), String> {
             paths.left_out_passes,
             paths.peak_left_out,
             paths.capped,
+            paths.partial,
+            paths.handed_back,
             paths.steps,
             paths.peak_steps,
             paths.peak_search,
@@ -1836,6 +2403,11 @@ pub fn run(argv: impl Iterator<Item = String>) -> Result<(), String> {
     // Whether the game's data turned Ares on (`RuleSet::ares`).
     let ares = runtime.resources.rules.ares();
     println!("ares={}", if ares { "on" } else { "off" });
+    // A bot's run is reported also when a frame failed.
+    if let Some(bots) = &bots {
+        bots.report(&runtime.simulation, &mut std::io::stdout().lock())
+            .map_err(|error| error.to_string())?;
+    }
     frames?;
     csv_written?;
     frame_hashes_written?;
@@ -2051,6 +2623,34 @@ mod skirmish_roster_tests {
     }
 
     #[test]
+    fn scale_battle_seats_adaptive_computers_only_on_request() {
+        let battle = |flags: &[&str]| {
+            let args = parse_args_from(
+                ["--ra2-dir", ".", "--scenario", "battle"]
+                    .into_iter()
+                    .chain(flags.iter().copied())
+                    .map(str::to_owned),
+            )?;
+            skirmish_session(&args, 29)
+        };
+        let mixed = battle(&[]).unwrap();
+        let adaptive = battle(&["--difficulty", "vera"]).unwrap();
+        assert_eq!(adaptive.opponents.len(), 29);
+        for (seat, opponent) in adaptive.opponents.iter().enumerate() {
+            let previous = &mixed.opponents[seat];
+            assert_eq!(
+                previous.difficulty,
+                sim_bench_match::COMPUTER_ROSTER[seat].1
+            );
+            assert_eq!(opponent.country, previous.country);
+            assert_eq!(opponent.raw_slot_index, previous.raw_slot_index);
+            assert_eq!(adaptive.computer_profile(opponent), AiProfile::Adaptive);
+        }
+        assert!(battle(&["--difficulty", "vera,vera"]).is_err());
+        assert!(battle(&["--difficulty", "vera", "--original-ai", "1"]).is_err());
+    }
+
+    #[test]
     fn mixed_commanders_are_real_replay_seats() {
         let args = recording(&["--difficulty", "hard,vera"]).unwrap();
         let roster = skirmish_session(&args, 2).unwrap();
@@ -2142,7 +2742,7 @@ mod partial_report_tests {
             self.done
         }
 
-        fn completed(&mut self, _tick: u64, _times: &[Duration]) {}
+        fn completed(&mut self, _tick: u64, _recent: Duration) {}
     }
 
     fn run(fail_at: u64) -> (Measured, Result<(), String>, String) {
@@ -2157,10 +2757,14 @@ mod partial_report_tests {
     fn failed_frame_keeps_the_frames_before_it() {
         let (measured, result, out) = run(2);
         assert_eq!(result, Err("tick 2: boom".to_string()));
-        assert_eq!(measured.hashes, [(1, 1), (2, 2)]);
-        assert_eq!(csv(&measured).lines().count(), 3);
+        assert_eq!(measured.hashes.len(), 2);
+        let mut rows = Vec::new();
+        csv(&measured, &mut rows).unwrap();
+        assert_eq!(String::from_utf8(rows).unwrap().lines().count(), 3);
+        let mut hashes = Vec::new();
+        frame_hashes(&measured, &mut hashes).unwrap();
         assert_eq!(
-            frame_hashes(&measured),
+            String::from_utf8(hashes).unwrap(),
             "1 0000000000000001 -\n2 0000000000000002 00000002\n"
         );
         assert!(out.starts_with("ticks=2 "), "{out}");
@@ -2168,13 +2772,522 @@ mod partial_report_tests {
     }
 
     #[test]
+    fn a_huge_requested_run_can_fail_early_with_a_complete_partial_report() {
+        let mut frames = Scripted {
+            fail_at: 2,
+            done: 0,
+        };
+        let (measured, result) = run_frames(&mut frames, u64::MAX, 1, 2, true);
+        assert_eq!(result, Err("tick 2: boom".to_owned()));
+        assert_eq!(measured.times.len(), 2);
+        assert_eq!(measured.hashes.len(), 1);
+        let mut out = Vec::new();
+        report(&mut out, &measured, 1).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("measured ticks=1 "));
+        assert!(!text.contains("hash tick=1 "));
+        assert!(text.contains("hash tick=2 0000000000000002"));
+    }
+
+    #[test]
+    fn csv_and_hashes_keep_precision_and_missing_values() {
+        let mut measured = Measured::default();
+        measured.times.push([1_234_567, u64::MAX]);
+        measured.times.push([10_000_000, 1_000_000]);
+        measured.frame_records.push([0, u64::MAX]);
+        measured.frame_records.push([u64::MAX, u32::MAX.into()]);
+        let mut rows = Vec::new();
+        csv(&measured, &mut rows).unwrap();
+        assert_eq!(rows, b"tick,ms,cpu_ms\n1,1.235,\n2,10.000,1.000\n");
+        let mut hashes = Vec::new();
+        frame_hashes(&measured, &mut hashes).unwrap();
+        assert_eq!(
+            hashes,
+            b"1 0000000000000000 -\n2 ffffffffffffffff ffffffff\n"
+        );
+        let mut out = Vec::new();
+        report(&mut out, &measured, 1).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(!text.contains("main_thread_cpu_mean_ms"));
+        assert!(text.contains("after_orders_mean_ms=10.00 (ticks 2..=2)"));
+    }
+
+    #[test]
     fn first_frame_failure_reports_no_frames() {
         let (measured, result, out) = run(0);
         assert_eq!(result, Err("tick 0: boom".to_string()));
-        assert_eq!(csv(&measured), "tick,ms,cpu_ms\n");
+        let mut rows = Vec::new();
+        csv(&measured, &mut rows).unwrap();
+        assert_eq!(rows, b"tick,ms,cpu_ms\n");
         assert!(
             out.starts_with("ticks=0 total_s=0.00 mean_ms=0.00 p50_ms=0.00 "),
             "{out}"
         );
+    }
+}
+
+#[cfg(test)]
+mod bot_seat_tests {
+    use std::path::Path;
+
+    use super::*;
+    use vera20k_core::util::sha256::sha256_hex;
+
+    /// Holds the process's Bots folder (`bot_files::set_bots_dir`) for one
+    /// test at a time.
+    static BOTS_FOLDER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// `on_frame` of a bot traps on this call; never for -1.
+    const NEVER: i32 = -1;
+    /// What [`bot`] gives its house once, with `AddMoney`.
+    const BONUS: i64 = 500;
+
+    fn parse(flags: &[&str]) -> Result<Args, String> {
+        parse_args_from(
+            ["--ra2-dir", ".", "--scenario", "skirmish"]
+                .into_iter()
+                .chain(flags.iter().copied())
+                .map(str::to_owned),
+        )
+    }
+
+    /// A bot. `on_scenario_start` reads its house (`SeatHouse`, property
+    /// 240) into 0 and logs a line; its second `on_frame` gives the house
+    /// [`BONUS`] credits (`AddMoney`, action 1015) and sets its
+    /// `InstantProduction` (property 233) to 1; every `on_frame` spends
+    /// some operations in a loop and traps on call `trap_at`.
+    fn bot(trap_at: i32) -> Vec<u8> {
+        let global = 4i64 << 48;
+        wat::parse_str(format!(
+            r#"(module
+  (import "vera:sim@1.0" "get" (func $get (param i64 i32 i32) (result i32)))
+  (import "vera:sim@1.0" "set" (func $set (param i64 i32 i64) (result i32)))
+  (import "vera:sim@1.0" "action" (func $action (param i32 i64 i32 i32 i32) (result i32)))
+  (import "vera:sim@1.0" "log" (func $log (param i32 i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 512) "bench bot ready")
+  (func (export "on_scenario_start")
+    (drop (call $get (i64.const {global}) (i32.const 240) (i32.const 0)))
+    (call $log (i32.const 512) (i32.const 15)))
+  (func (export "on_frame") (local $i i32)
+    (i32.store (i32.const 52) (i32.add (i32.load (i32.const 52)) (i32.const 1)))
+    (if (i32.eq (i32.load (i32.const 52)) (i32.const 2))
+      (then
+        (i64.store (i32.const 144) (i64.const {BONUS}))
+        (drop (call $action (i32.const 1015) (i64.load (i32.const 0)) (i32.const 128) (i32.const 72) (i32.const 256)))
+        (drop (call $set (i64.load (i32.const 0)) (i32.const 233) (i64.const 1)))))
+    (if (i32.eq (i32.load (i32.const 52)) (i32.const {trap_at})) (then unreachable))
+    (loop $spend
+      (local.set $i (i32.add (local.get $i) (i32.const 1)))
+      (br_if $spend (i32.lt_u (local.get $i) (i32.const 200))))))"#
+        ))
+        .expect("test bot parses")
+    }
+
+    /// A folder of its own holding `files`.
+    fn bots_folder(name: &str, files: &[(&str, &[u8])]) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("sim-bench-bots-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("bots folder");
+        for (file, bytes) in files {
+            std::fs::write(dir.join(file), bytes).expect("bot file");
+        }
+        dir
+    }
+
+    fn flag(seat: usize, dir: &Path, file: &str) -> String {
+        format!("{seat}={}", dir.join(file).display())
+    }
+
+    #[test]
+    fn bot_flags_name_seats_and_files() {
+        let args = parse(&["--bot", "1=bots/a.wasm", "--bot", "3=b.wasm"]).unwrap();
+        assert_eq!(
+            args.bots,
+            [
+                (1, PathBuf::from("bots/a.wasm")),
+                (3, PathBuf::from("b.wasm"))
+            ]
+        );
+        assert!(parse(&[]).unwrap().bots.is_empty());
+    }
+
+    #[test]
+    fn standard_bot_flag_names_an_existing_bot_seat() {
+        let args = parse(&["--bot", "2=b.wasm", "--standard-bot", "2"]).unwrap();
+        assert_eq!(args.standard_bots, [2]);
+        assert_eq!(args.bots, [(2, PathBuf::from("b.wasm"))]);
+        assert_eq!(
+            parse(&["--standard-bot", "2"]).err().as_deref(),
+            Some("--standard-bot 2: the seat has no --bot")
+        );
+        assert_eq!(
+            parse(&["--bot", "2=b.wasm", "--standard-bot", "1"])
+                .err()
+                .as_deref(),
+            Some("--standard-bot 1: the seat has no --bot")
+        );
+        assert_eq!(
+            parse(&["--bot", "2=b.wasm", "--standard-bot", "2", "--standard-bot", "2"])
+                .err()
+                .as_deref(),
+            Some("--standard-bot 2: the seat already uses the standard policy")
+        );
+        assert_eq!(
+            parse(&["--standard-bot", "0"]).err().as_deref(),
+            Some("--standard-bot counts computer seats from 1")
+        );
+    }
+
+    #[test]
+    fn bot_flags_refuse_bad_values() {
+        let wrong = "--bot must be N=FILE with N a computer seat from 1";
+        for value in ["1", "=a.wasm", "0=a.wasm", "x=a.wasm", "-1=a.wasm", "1="] {
+            assert_eq!(
+                parse(&["--bot", value]).err().as_deref(),
+                Some(wrong),
+                "{value}"
+            );
+        }
+        assert_eq!(
+            parse(&["--bot", "2=a.wasm", "--bot", "2=b.wasm"])
+                .err()
+                .as_deref(),
+            Some("--bot 2: the seat already has a bot")
+        );
+        assert_eq!(
+            parse(&["--bot"]).err().as_deref(),
+            Some("--bot needs a value")
+        );
+        let other = parse_args_from(
+            [
+                "--ra2-dir",
+                ".",
+                "--scenario",
+                "battle",
+                "--bot",
+                "1=a.wasm",
+            ]
+            .into_iter()
+            .map(str::to_owned),
+        );
+        assert!(other.err().is_some_and(|error| error.contains("--bot")));
+    }
+
+    /// The launch names each seat's file and digest; files that cannot be
+    /// seated are refused with the seat and the reason.
+    #[test]
+    fn bot_seats_name_their_files_and_digests() {
+        let _folder = BOTS_FOLDER
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (alpha, beta) = (bot(NEVER), bot(3));
+        let dir = bots_folder(
+            "seats",
+            &[("alpha.wasm", &alpha), ("beta.wasm", &beta), ("x.txt", b"")],
+        );
+        let seat = |flags: &[String]| {
+            let flags: Vec<&str> = flags.iter().map(String::as_str).collect();
+            skirmish_session(&parse(&flags).unwrap(), 3)
+        };
+        let session = seat(&[
+            "--bot".into(),
+            flag(3, &dir, "alpha.wasm"),
+            "--bot".into(),
+            flag(1, &dir, "beta.wasm"),
+        ])
+        .unwrap();
+        let seats: Vec<_> = session
+            .bot_houses()
+            .into_iter()
+            .map(|(seat, house)| (house, seat.file.clone(), seat.sha256.clone()))
+            .collect();
+        assert_eq!(
+            seats,
+            [
+                (
+                    "Computer1".to_owned(),
+                    "beta.wasm".to_owned(),
+                    sha256_hex(&beta)
+                ),
+                (
+                    "Computer3".to_owned(),
+                    "alpha.wasm".to_owned(),
+                    sha256_hex(&alpha)
+                ),
+            ]
+        );
+        let refused = |flags: &[String]| seat(flags).unwrap_err();
+        assert_eq!(
+            refused(&["--bot".into(), flag(4, &dir, "alpha.wasm")]),
+            "--bot 4: the match seats 3 computer houses"
+        );
+        assert!(
+            refused(&["--bot".into(), flag(1, &dir, "gone.wasm")])
+                .starts_with("--bot 1: gone.wasm in "),
+        );
+        assert!(refused(&["--bot".into(), flag(1, &dir, "gone.wasm")]).ends_with(": not found"));
+        assert!(
+            refused(&["--bot".into(), flag(2, &dir, "x.txt")])
+                .contains("a bot file name ends in .wasm")
+        );
+        let other = bots_folder("other", &[("gamma.wasm", &alpha)]);
+        assert_eq!(
+            refused(&[
+                "--bot".into(),
+                flag(1, &dir, "alpha.wasm"),
+                "--bot".into(),
+                flag(2, &other, "gamma.wasm"),
+            ]),
+            "every --bot file must be in one folder"
+        );
+        vera20k_core::bot_files::set_bots_dir(None);
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(other);
+    }
+
+    /// The skirmish `args` seat, loaded, with its bots watched; `None`
+    /// without the retail files.
+    fn load(args: &Args) -> Option<(HeadlessScenario, Option<sim_bench_bots::BotWatch>)> {
+        if std::env::var_os("RA2_DIR").is_none() {
+            eprintln!("SKIPPED: needs RA2_DIR");
+            return None;
+        }
+        let session = skirmish_session(args, 2).expect("the seats");
+        let bots = sim_bench_bots::BotWatch::new(&session);
+        let scene = load_skirmish(args, session).expect("the skirmish loads");
+        Some((scene, bots))
+    }
+
+    fn skirmish(dir: &Path, bots: &[(usize, &str)]) -> Args {
+        let mut flags = vec![
+            "--ra2-dir".to_owned(),
+            std::env::var("RA2_DIR").unwrap_or_default(),
+            "--map".into(),
+            "XMP03T4.MAP".into(),
+            "--scenario".into(),
+            "skirmish".into(),
+            "--computers".into(),
+            "2".into(),
+        ];
+        for (seat, file) in bots {
+            flags.push("--bot".into());
+            flags.push(flag(*seat, dir, file));
+        }
+        parse_args_from(flags.into_iter()).unwrap()
+    }
+
+    /// Two bots play a short skirmish; one traps on its fifth frame. Their
+    /// lines name the seats, files and digests, the running bot's
+    /// operations, the trap and its frame, the house's domains and what
+    /// the bot gave its house; its log line comes out.
+    #[test]
+    #[ignore = "requires RA2_DIR"]
+    fn bots_play_and_report_their_seats() {
+        vera20k_core::util::test_fixture::on_game_stack(check_seat_reports);
+    }
+
+    fn check_seat_reports() {
+        const FRAMES: u64 = 12;
+        let _folder = BOTS_FOLDER
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (alpha, beta) = (bot(NEVER), bot(5));
+        let dir = bots_folder("play", &[("alpha.wasm", &alpha), ("beta.wasm", &beta)]);
+        let args = skirmish(&dir, &[(1, "alpha.wasm"), (2, "beta.wasm")]);
+        let Some((mut scene, bots)) = load(&args) else {
+            return;
+        };
+        let mut bots = bots.expect("--bot seats bots");
+        let mut out = Vec::new();
+        bots.observe(&mut scene.runtime.simulation, 0, &mut out)
+            .unwrap();
+        for frame in 1..=FRAMES {
+            scene
+                .runtime
+                .advance_frame_for_tooling(&[], SIM_TICK_MS)
+                .expect("the frame");
+            bots.observe(&mut scene.runtime.simulation, frame, &mut out)
+                .unwrap();
+        }
+        bots.report(&scene.runtime.simulation, &mut out).unwrap();
+        vera20k_core::bot_files::set_bots_dir(None);
+        let _ = std::fs::remove_dir_all(dir);
+        let out = String::from_utf8(out).unwrap();
+        assert!(
+            out.contains("module_log tick=1 alpha.wasm (seat 2): bench bot ready\n"),
+            "{out}"
+        );
+        assert!(
+            out.contains("module_log tick=1 beta.wasm (seat 3): bench bot ready\n"),
+            "{out}"
+        );
+        let line = |prefix: &str| -> Vec<(String, String)> {
+            let line = out
+                .lines()
+                .find(|line| line.starts_with(prefix))
+                .unwrap_or_else(|| panic!("no {prefix:?} in {out}"));
+            let (fields, reason) = line.split_once(" reason=").unwrap_or((line, ""));
+            let mut fields: Vec<(String, String)> = fields
+                .split(' ')
+                .skip(1)
+                .map(|field| {
+                    let (key, value) = field.split_once('=').expect("key=value");
+                    (key.to_owned(), value.to_owned())
+                })
+                .collect();
+            if !reason.is_empty() {
+                fields.push(("reason".into(), reason.into()));
+            }
+            fields
+        };
+        let field = |fields: &[(String, String)], key: &str| -> String {
+            fields
+                .iter()
+                .find(|(listed, _)| listed == key)
+                .unwrap_or_else(|| panic!("no {key} in {fields:?}"))
+                .1
+                .clone()
+        };
+        let alpha_line = line("bot seat=1 ");
+        let keys: Vec<&str> = alpha_line.iter().map(|(key, _)| key.as_str()).collect();
+        assert_eq!(
+            keys,
+            [
+                "seat",
+                "house",
+                "launch_seat",
+                "file",
+                "sha256",
+                "stopped",
+                "stop_tick",
+                "frames",
+                "ops_p50",
+                "ops_p99",
+                "ops_max",
+                "domains",
+                "domains_seen",
+                "reason"
+            ]
+        );
+        assert_eq!(field(&alpha_line, "house"), "Computer1");
+        assert_eq!(field(&alpha_line, "launch_seat"), "2");
+        assert_eq!(field(&alpha_line, "file"), "alpha.wasm");
+        assert_eq!(field(&alpha_line, "sha256"), sha256_hex(&alpha));
+        assert_eq!(field(&alpha_line, "stopped"), "no");
+        assert_eq!(field(&alpha_line, "stop_tick"), "-");
+        assert_eq!(field(&alpha_line, "reason"), "-");
+        assert_eq!(field(&alpha_line, "frames"), FRAMES.to_string());
+        let ops: Vec<u64> = ["ops_p50", "ops_p99", "ops_max"]
+            .map(|key| field(&alpha_line, key).parse().unwrap())
+            .to_vec();
+        assert!(
+            ops[0] > 200 && ops[0] <= ops[1] && ops[1] <= ops[2],
+            "{ops:?}"
+        );
+        assert_eq!(field(&alpha_line, "domains"), "0xf");
+        assert_eq!(field(&alpha_line, "domains_seen"), "0xf");
+
+        let beta_line = line("bot seat=2 ");
+        assert_eq!(field(&beta_line, "house"), "Computer2");
+        assert_eq!(field(&beta_line, "stopped"), "yes");
+        assert_eq!(field(&beta_line, "stop_tick"), "5");
+        assert_eq!(field(&beta_line, "frames"), "4");
+        // Its claims went with it; it held them before.
+        assert_eq!(field(&beta_line, "domains"), "0x0");
+        assert_eq!(field(&beta_line, "domains_seen"), "0xf");
+        let reason: String = serde_json::from_str(&field(&beta_line, "reason")).unwrap();
+        assert!(
+            reason.starts_with("the bot beta.wasm on seat 3 stopped in on_frame: "),
+            "{reason}"
+        );
+
+        for seat in [1, 2] {
+            assert_eq!(
+                line(&format!("bot_audit seat={seat} ")),
+                [
+                    ("seat", seat.to_string()),
+                    ("add_money", "1".into()),
+                    ("add_money_credits", BONUS.to_string()),
+                    ("ignore_prerequisites", "0".into()),
+                    ("instant_production", "1".into()),
+                    ("ignore_prerequisites_end", "0".into()),
+                    ("instant_production_end", "0x1".into()),
+                ]
+                .map(|(key, value)| (key.to_owned(), value))
+            );
+        }
+    }
+
+    /// `--bot` plays the match a launch with the same bot seats plays, and
+    /// two runs of it are the same; the run's frames watch the bot.
+    #[test]
+    #[ignore = "requires RA2_DIR"]
+    fn bot_runs_repeat_and_match_the_launch() {
+        vera20k_core::util::test_fixture::on_game_stack(check_repeatability);
+    }
+
+    fn check_repeatability() {
+        const FRAMES: u64 = 30;
+        let _folder = BOTS_FOLDER
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let alpha = bot(NEVER);
+        let dir = bots_folder("repeat", &[("alpha.wasm", &alpha)]);
+        let args = skirmish(&dir, &[(2, "alpha.wasm")]);
+        // Played as the run plays its frames, its bots watched after each.
+        let hash = |scene: Option<(HeadlessScenario, Option<sim_bench_bots::BotWatch>)>| {
+            let (mut scene, bots) = scene?;
+            let seated = bots.is_some();
+            let mut bench = Bench {
+                runtime: &mut scene.runtime,
+                plan: &mut Plan::Skirmish,
+                tick_ms: SIM_TICK_MS,
+                keep_frame: false,
+                frame: None,
+                copy_total: Duration::ZERO,
+                copy_warmup: 0,
+                paths: PathTotals::default(),
+                watch: None,
+                bots,
+                ai_recorder: None,
+            };
+            let (_, frames) = run_frames(&mut bench, FRAMES, 0, 0, false);
+            frames.expect("the frames");
+            let bots = bench.bots.take();
+            if seated {
+                let mut out = Vec::new();
+                let bots = bots.expect("the bots stay watched");
+                bots.report(&scene.runtime.simulation, &mut out).unwrap();
+                let out = String::from_utf8(out).unwrap();
+                assert!(
+                    out.contains(&format!(" stopped=no stop_tick=- frames={FRAMES} ")),
+                    "{out}"
+                );
+            }
+            Some(scene.runtime.simulation.state_hash())
+        };
+        let Some(first) = hash(load(&args)) else {
+            return;
+        };
+        assert_eq!(hash(load(&args)), Some(first));
+        // The launch seats the bot itself, from the same folder.
+        let mut launch = battle_session(&args.map, &sim_bench_match::COMPUTER_ROSTER[..2]);
+        launch
+            .set_bot_seats(vec![vera20k_core::skirmish_launch::BotSeat {
+                raw_slot_index: launch.opponents[1].raw_slot_index,
+                file: "alpha.wasm".into(),
+                sha256: sha256_hex(&alpha),
+                policy: Default::default(),
+            }])
+            .unwrap();
+        let plain = skirmish(&dir, &[]);
+        let launched = load_skirmish(&plain, launch).expect("the launch loads");
+        assert_eq!(hash(Some((launched, None))), Some(first));
+        // Without the bot the match differs.
+        assert_ne!(hash(load(&plain)), Some(first));
+        vera20k_core::bot_files::set_bots_dir(None);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -5,7 +5,6 @@
 
 use super::{ObjectAiCtx, Simulation, target_scan};
 use crate::map::cell_index::NativeCellIdentity;
-use crate::map::entities::EntityCategory;
 use crate::map::resolved_terrain::NativeCellQuery;
 use crate::map::resolved_terrain::ResolvedTerrainGrid;
 use crate::rules::ruleset::RuleSet;
@@ -47,20 +46,6 @@ use crate::sim::world::techno_ai::target_scan::greatest_threat_represented;
 #[path = "foot_patrol_tests.rs"]
 mod tests;
 
-/// Foot+5DC. Constructor4D3314 stores NULL; Load4DB5DA swizzles the saved
-/// Cell pointer. A mission change alone never clears it. The shared Dummy
-/// remains the same allocation when later map queries change its coordinates.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct PatrolPost {
-    cell: Option<NativeCellIdentity>,
-}
-
-impl PatrolPost {
-    pub(crate) const fn cell(self) -> Option<NativeCellIdentity> {
-        self.cell
-    }
-}
-
 pub(super) fn mission_patrol(
     sim: &mut Simulation,
     id: u64,
@@ -68,7 +53,7 @@ pub(super) fn mission_patrol(
     ctx: &mut ObjectAiCtx<'_>,
 ) -> i32 {
     let actor = sim.substrate.entities.get(id).expect("Patrol receiver");
-    if actor.category() == EntityCategory::Unit {
+    if actor.category().is_unit() {
         let ticks = sim
             .object_type(actor.type_ref(), rules)
             .map_or(0, |t| t.deploy_time_ticks);
@@ -85,12 +70,7 @@ pub(super) fn mission_patrol(
     //reader4DC8C9 belongs to the old WaypointPath producer502160, for which
     //no enabled fresh-skirmish call has been established. That separate
     //legacy planning chain remains outside this handler's represented state.
-    let state = sim
-        .substrate
-        .entities
-        .mission(id)
-        .unwrap()
-        .handler_state();
+    let state = sim.substrate.entities.mission(id).unwrap().handler_state();
     match state {
         0 => {
             let (entity, status) = sim.substrate.entities.get_with_status(id).unwrap();
@@ -141,6 +121,7 @@ pub(super) fn mission_patrol(
                     sim.playfield_bounds(),
                     &sim.substrate.occupancy,
                     &sim.substrate.entities,
+                    &sim.substrate.spawn_managers,
                     &sim.bombs,
                     &sim.substrate.voxel_anims,
                     &sim.interner,
@@ -179,7 +160,7 @@ pub(super) fn mission_patrol(
                     .unwrap()
                     .seldom
                     .patrol_post
-                    .cell = Some(post);
+                    .take_post(post);
                 if cell_bridge(sim.map.resolved_terrain.as_ref(), post)
                     && !should_bridge(
                         &sim.substrate.entities,
@@ -214,7 +195,7 @@ pub(super) fn mission_patrol(
                             .unwrap()
                             .seldom
                             .patrol_post
-                            .cell = None;
+                            .leave_post();
                         return 60;
                     };
                     post = found;
@@ -224,7 +205,7 @@ pub(super) fn mission_patrol(
                         .unwrap()
                         .seldom
                         .patrol_post
-                        .cell = Some(post);
+                        .take_post(post);
                 }
                 let actor = sim.substrate.entities.get(id).unwrap();
                 if actor.archive_target().is_none() {
@@ -286,6 +267,7 @@ pub(super) fn mission_patrol(
                     sim.playfield_bounds(),
                     &sim.substrate.occupancy,
                     &sim.substrate.entities,
+                    &sim.substrate.spawn_managers,
                     &sim.bombs,
                     &sim.substrate.voxel_anims,
                     &sim.interner,
@@ -319,7 +301,7 @@ pub(super) fn mission_patrol(
                         let (actor, mission) =
                             sim.substrate.entities.get_mut_with_mission(id).unwrap();
                         actor.set_archive_target(None);
-                        actor.seldom.patrol_post.cell = None;
+                        actor.seldom.patrol_post.leave_post();
                         mission.set_handler_state(0);
                         return 45;
                     }
@@ -376,6 +358,7 @@ pub(super) fn mission_patrol(
                         sim.playfield_bounds(),
                         &sim.substrate.occupancy,
                         &sim.substrate.entities,
+                        &sim.substrate.spawn_managers,
                         &sim.bombs,
                         &sim.substrate.voxel_anims,
                         &sim.interner,
@@ -538,6 +521,7 @@ pub(super) fn mission_patrol(
                     sim.playfield_bounds(),
                     &sim.substrate.occupancy,
                     &sim.substrate.entities,
+                    &sim.substrate.spawn_managers,
                     &sim.bombs,
                     &sim.substrate.voxel_anims,
                     &sim.interner,
@@ -587,7 +571,7 @@ pub(super) fn mission_patrol(
                 );
                 let (actor, mission) = sim.substrate.entities.get_mut_with_mission(id).unwrap();
                 actor.set_archive_target(None);
-                actor.seldom.patrol_post.cell = None;
+                actor.seldom.patrol_post.leave_post();
                 mission.set_handler_state(0);
             }
         }
@@ -616,7 +600,7 @@ fn post_of(entities: &EntityStore, id: u64) -> NativeCellIdentity {
         .unwrap()
         .seldom
         .patrol_post
-        .cell
+        .cell()
         .expect("Patrol states1/2 require the retained post")
 }
 
@@ -746,8 +730,9 @@ fn should_bridge(
     id: u64,
     rules: &RuleSet,
 ) -> bool {
+    let in_tube = entities.active_tube(id).is_some();
     let actor = entities.get(id);
-    if actor.is_some_and(|a| a.category().is_foot() && a.active_tube().is_some()) {
+    if actor.is_some_and(|a| a.category().is_foot()) && in_tube {
         return false;
     }
     let navigation = navigation_target_coordinate(
@@ -789,6 +774,7 @@ fn qualifies(
     playfield_bounds: Option<PlayfieldBounds>,
     occupancy: &OccupancyGrid,
     entities: &EntityStore,
+    spawn_managers: &crate::sim::spawn_manager::SpawnManagerStore,
     bombs: &crate::sim::bomb::BombList,
     voxel_anims: &VoxelAnimStore,
     interner: &StringInterner,
@@ -813,6 +799,7 @@ fn qualifies(
     if target_scan::can_fire_at(
         occupancy,
         entities,
+        spawn_managers,
         bombs,
         voxel_anims,
         interner,
@@ -1009,7 +996,7 @@ fn healthy_allied_building_for_engineer(
     rules: &RuleSet,
 ) -> bool {
     let actor = entities.get(id).unwrap();
-    if actor.category() != EntityCategory::Infantry
+    if !actor.category().is_infantry()
         || !interner
             .object_type(actor.type_ref(), rules)
             .is_some_and(|t| t.engineer)
@@ -1021,7 +1008,7 @@ fn healthy_allied_building_for_engineer(
     };
     let Some((building, building_core)) = entities
         .get_with_core(target)
-        .filter(|(t, _)| t.category() == EntityCategory::Structure)
+        .filter(|(t, _)| t.category().is_structure())
     else {
         return false;
     };
@@ -1044,10 +1031,7 @@ fn healthy_allied_building_for_engineer(
 }
 
 fn set_state(entities: &mut EntityStore, id: u64, state: u32) {
-    entities
-        .mission_mut(id)
-        .unwrap()
-        .set_handler_state(state);
+    entities.mission_mut(id).unwrap().set_handler_state(state);
 }
 
 /// Enter_Idle_Mode, then state 3 on whatever mission it leaves, left for

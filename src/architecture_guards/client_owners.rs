@@ -19,8 +19,8 @@
 //! - [`app_state_closures_are_pinned_per_file`]: the closures and callback
 //!   types that hand the whole client to code that runs later only fall: a
 //!   handler or a handler table takes the owners its handlers use, and what
-//!   stays is the deferred continuations (`ShellExitThen`) that rebuild
-//!   several owners at once, which the frame loop runs.
+//!   must happen later is data its caller carries out, as `ShellExitThen`
+//!   names the step after a page's slide-out.
 //! - [`client_cells_are_pinned_per_file_with_a_reason`]: a `RefCell`,
 //!   `Cell`, `OnceCell`, `LazyCell`, `UnsafeCell` or `thread_local!` stays
 //!   only for a stated reason, and [`CELLS_TO_REMOVE`], the cells that only
@@ -44,6 +44,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
+mod pins;
+
+use self::pins::{APP_STATE_CLOSURES, APP_STATE_TAKERS};
 use super::shared_state::std_cell_uses;
 use super::{
     CallKind, ENGINE, FieldDecl, FnSpan, blank_comments_and_literals, call_at, closing,
@@ -99,14 +102,18 @@ const OTHER_SOURCES: &[&str] = &[
     "bin/lan-fault-proxy.rs",
     "bin/movement-trace.rs",
     "bin/parity-digest.rs",
+    "bin/scenario-check.rs",
     "bin/sim-bench.rs",
     "bin/sim_bench_audit.rs",
+    "bin/sim_bench_bots.rs",
     "bin/sim_bench_isolation.rs",
     "bin/sim_bench_match.rs",
+    "bin/sim_bench_samples.rs",
     "bin/snapshot-layout.rs",
     "bin/vera20k-play.rs",
     "i18n_build.rs",
     "ice_build.rs",
+    "pack_resource.rs",
     "play_cli/",
     "map_in_core/",
     "render_build.rs",
@@ -181,76 +188,12 @@ fn app_state_takers_are_pinned_per_file() {
          Only an entry point named in the module doc of \
          src/architecture_guards/client_owners.rs may take it.\n\
          Fewer: lower the pin, so the ratchet keeps them out.\n\
-         Lines for APP_STATE_TAKERS (sorted by file):\n{}",
+         Lines for APP_STATE_TAKERS in src/architecture_guards/client_owners/pins.rs \
+         (sorted by file):\n{}",
         changes.join("\n"),
         lines.join("\n")
     );
 }
-
-/// Each client file's count of functions that take AppState.
-#[rustfmt::skip]
-const APP_STATE_TAKERS: &[(&str, usize)] = &[
-    ("app/browser_lifecycle.rs", 2),
-    ("app/campaign_defeat.rs", 3),
-    ("app/campaign_victory.rs", 1),
-    ("app/cncnet.rs", 8),
-    ("app/frame.rs", 6),
-    ("app/graphics_lost.rs", 2),
-    ("app/graphics_recovery.rs", 7),
-    // RA2 HD fork: one more, `battle_draws_uncapped` (topic 6).
-    ("app/handler.rs", 25),
-    ("app/headless.rs", 1),
-    ("app/hidden_run.rs", 5),
-    ("app/in_game.rs", 8),
-    ("app/initialize.rs", 1),
-    ("app/input/ime.rs", 14),
-    // RA2 HD fork: the trainer bar and keys run through the same paths as the skirmish cheats (topic 29).
-    ("app/input/ra2hd_trainer.rs", 16),
-    ("app/input_driver.rs", 15),
-    ("app/lan_service_driver/cooperative.rs", 1),
-    ("app/lan_service_driver/lobby.rs", 3),
-    ("app/lan_service_driver/maps.rs", 4),
-    ("app/lan_service_driver/mod.rs", 7),
-    ("app/lan_service_driver/options.rs", 5),
-    ("app/lan_service_driver/setup_room.rs", 3),
-    ("app/loading/pump.rs", 11),
-    ("app/loading/transitions.rs", 2),
-    ("app/match_hold.rs", 1),
-    ("app/match_runtime/narrative_driver.rs", 3),
-    ("app/match_runtime/network_match_driver.rs", 1),
-    ("app/match_runtime/restore.rs", 1),
-    ("app/match_runtime/sim_tick_driver.rs", 15),
-    ("app/menus_driver.rs", 14),
-    ("app/mod.rs", 6),
-    ("app/network_goodbye.rs", 3),
-    ("app/online_driver/lan.rs", 14),
-    ("app/online_driver/mod.rs", 16),
-    ("app/online_driver/setup.rs", 30),
-    ("app/online_driver/wol.rs", 22),
-    ("app/persistence/commands.rs", 3),
-    // RA2 HD fork: the mission run's trigger log and outcome exit, as the
-    // trainer's test switch (topic 30).
-    ("app/ra2hd_mission_run.rs", 3),
-    // RA2 HD fork: a campaign result's wait for its radar movie, at the
-    // outcome router (topic 47).
-    ("app/ra2hd_movie_waits.rs", 1),
-    // RA2 HD fork: the trainer's test switch, as `spawn_camera_pan` (topic 29).
-    ("app/ra2hd_trainer_test.rs", 13),
-    ("app/shell_capture_driver.rs", 3),
-    ("app/shell_driver.rs", 64),
-    ("app/shell_wol_driver/live_service.rs", 3),
-    ("app/shell_wol_driver/live_service/events.rs", 1),
-    ("app/shell_wol_driver/live_service/match_start.rs", 7),
-    ("app/shell_wol_driver/live_service/requests.rs", 5),
-    ("app/shell_wol_driver/live_service/responses.rs", 1),
-    ("app/shell_wol_driver/mod.rs", 1),
-    ("app/shell_wol_driver/test_service.rs", 11),
-    // RA2 HD fork: the bench camera switch (topic 8).
-    ("app/spawn_camera_pan.rs", 1),
-    ("app/telemetry_capture.rs", 3),
-    ("web.rs", 1),
-    ("web/loop_wake.rs", 12),
-];
 
 /// Closures and callback types that hand the whole client to code that runs
 /// later, by file, pinned exactly. What names `AppState` is what names it
@@ -258,13 +201,14 @@ const APP_STATE_TAKERS: &[(&str, usize)] = &[
 /// holds it. What counts:
 ///
 /// - each `Fn`, `FnMut`, `FnOnce` or `fn` pointer type whose own parameters
-///   name it, wherever it is written: an alias (`type ShellExitThen =
-///   Box<dyn FnOnce(&mut AppState)>`), a parameter (`then: impl FnOnce(&mut
-///   AppState)`), a binding or a closure's parameter;
+///   name it, wherever it is written: an alias (`type Later = Box<dyn
+///   FnOnce(&mut AppState)>`), a field or variant holding one, a
+///   parameter (`then: impl FnOnce(&mut AppState)`), a binding or a
+///   closure's parameter;
 /// - each closure with a parameter typed so (`|state: &mut AppState| ..`);
 /// - each other closure written where such a callback is expected: as the
 ///   argument of a function, method, tuple struct or tuple variant whose
-///   parameter there is one or holds one (`then: ShellExitThen`), or in the
+///   parameter there is one or holds one (`then: Later`), or in the
 ///   value of a `let`, `const` or `static` typed so (a handler table),
 ///   through `Box::new`, `Rc::new`, `Arc::new`, `Some`, `Ok`, `Err`,
 ///   tuples, arrays and blocks. A closure in another closure's body counts
@@ -288,28 +232,14 @@ fn app_state_closures_are_pinned_per_file() {
          {callbacks:?}, by file (pinned -> found [kind:line]):\n{}\n\
          More: new code hands the whole client to code that runs later. Give the handler \
          a callback over the owners or parts it uses, or return what must happen as data \
-         for its caller to apply. Only a deferred continuation that rebuilds several owners \
-         at once, as the module doc of src/architecture_guards/client_owners.rs names them, \
-         may hold it.\n\
+         for its caller to apply, as `ShellExitThen` does for a page's slide-out.\n\
          Fewer: lower the pin, so the ratchet keeps them out.\n\
-         Lines for APP_STATE_CLOSURES (sorted by file):\n{}",
+         Lines for APP_STATE_CLOSURES in src/architecture_guards/client_owners/pins.rs \
+         (sorted by file):\n{}",
         changes.join("\n"),
         lines.join("\n")
     );
 }
-
-/// Each client file's count of closures and callback types over AppState.
-#[rustfmt::skip]
-const APP_STATE_CLOSURES: &[(&str, usize)] = &[
-    ("app/handler.rs", 28),
-    ("app/lan_service_driver/mod.rs", 1),
-    ("app/menus_driver.rs", 2),
-    ("app/online_driver/lan.rs", 2),
-    ("app/online_driver/setup.rs", 2),
-    ("app/online_driver/wol.rs", 1),
-    ("app/shell_capture_driver.rs", 3),
-    ("app/shell_driver.rs", 27),
-];
 
 /// The cell kinds the client keeps only with a reason.
 const CELL_KINDS: [&str; 6] = [
@@ -375,7 +305,7 @@ struct Why(&'static str, &'static str);
 /// Client files whose cells stay, with their reason.
 #[rustfmt::skip]
 const KEPT_CELLS: &[(&str, usize, Why)] = &[
-    ("app/frontend/skirmish_shell_render/text.rs", 1, FN_CALLBACK),
+    ("app/dropship_screen.rs", 4, BROWSER_PAGE),
     ("app/graphics_recovery.rs", 4, BROWSER_GPU),
     ("app/initialize.rs", 5, BROWSER_GPU),
     ("app/loading/init.rs", 1, FN_CALLBACK),
@@ -407,27 +337,21 @@ const CELLS_TO_REMOVE: &[(&str, usize, Why)] = &[
     ("app/diagnostics/performance_overlay.rs", 3, SHARED_DRAW),
     ("app/input/ferry.rs", 2, KEPT_ANSWER),
     ("app/input/guard_zone.rs", 2, KEPT_ANSWER),
-    ("app/input/planning_mode.rs", 1, KEPT_ANSWER),
     ("app/input/state.rs", 2, KEPT_ANSWER),
     ("app/input/tooltips.rs", 1, KEPT_ANSWER),
     ("app/match_diagnostics.rs", 1, SHARED_DRAW),
     ("app/match_runtime/sim_host.rs", 1, SIM_HOST),
     ("app/mobile_hud.rs", 5, OWNERLESS),
     ("app/presentation/frame_cache.rs", 1, SIM_HOST),
-    ("app/presentation/instances/fogged.rs", 1, LENT_CELL),
-    ("app/presentation/instances/model_art.rs", 5, LENT_CELL),
     ("app/presentation/instances/overlays.rs", 1, LENT_CELL),
-    ("app/presentation/instances/shp.rs", 3, LENT_CELL),
-    ("app/presentation/instances/units.rs", 5, LENT_CELL),
-    ("app/presentation/state.rs", 7, SHARED_DRAW),
+    ("app/presentation/state.rs", 3, SHARED_DRAW),
     ("app/presentation/unit_motion.rs", 2, SHARED_DRAW),
-    ("app/renderer_state.rs", 4, VISITOR_FRAME),
     ("app/state/platform/hardware_cursor.rs", 2, SHARED_DRAW),
     // RA2 HD fork: two more, the bench camera switches (topic 8).
     ("render/batch.rs", 4, SHARED_CAMERA),
     ("render/bit_font.rs", 11, SHARED_FONT),
     ("render/screenshot.rs", 2, SHELL_COMPOSITION),
-    ("render/unit_atlas.rs", 5, FIRST_USE_PICTURES),
+    ("render/unit_atlas.rs", 3, FIRST_USE_PICTURES),
     ("ui/multiplayer_setup.rs", 2, PAINT_STATE),
     ("ui/wol_buddy.rs", 2, PAINT_STATE),
 ];
@@ -470,12 +394,6 @@ const SHARED_DRAW: Why = Why(
     "SHARED_DRAW",
     "written by draws, visitors or the tick's callbacks that share its owner (the match, the \
      renderer, the platform or the app state) through `&`",
-);
-const VISITOR_FRAME: Why = Why(
-    "VISITOR_FRAME",
-    "this frame's posed bodies and declared models (`UnitFrameCaches`), which the unit and \
-     building visitors, alive at once over the shared renderer, write; they go with the \
-     `LENT_CELL` visitors",
 );
 const SHARED_CAMERA: Why = Why(
     "SHARED_CAMERA",
@@ -593,7 +511,6 @@ fn client_statics_are_pinned_per_file_and_kind_with_a_reason() {
 /// Client statics that stay, by file and kind, with their reason.
 #[rustfmt::skip]
 const KEPT_STATICS: &[(&str, &str, usize, Why)] = &[
-    ("app/cncnet.rs", "OnceLock", 5, PROCESS_INPUT),
     ("app/diagnostics/core_load.rs", "OnceLock", 1, PROCESS_INPUT),
     ("app/diagnostics/core_load.rs", "other", 1, FFI_STATIC),
     ("app/diagnostics/debug_overlays.rs", "Once", 1, LOG_ONCE),
@@ -610,9 +527,12 @@ const KEPT_STATICS: &[(&str, &str, usize, Why)] = &[
     ("app/match_runtime/frame_pacer.rs", "OnceLock", 1, PROCESS_INPUT),
     ("app/persistence/startup_backend.rs", "Atomic*", 1, PANIC_HOOK),
     ("app/persistence/startup_backend.rs", "OnceLock", 2, PANIC_HOOK),
+    // The single immutable value for actors with no optional artwork.
+    ("app/presentation/frame.rs", "LazyLock", 1, BUILT_ONCE),
     ("app/presentation/health_templates.rs", "LazyLock", 1, BUILT_ONCE),
     ("app/presentation/instances/overlays.rs", "OnceLock", 1, PROCESS_INPUT),
     ("app/presentation/render/build_instances.rs", "Once", 1, LOG_ONCE),
+    ("app/presentation/upgrade_icons.rs", "LazyLock", 1, BUILT_ONCE),
     ("app/process_stats.rs", "OnceLock", 1, PROCESS_INPUT),
     // RA2 HD fork: ENDED, the outcome logged and acted on once; EXIT, the
     // switch read once, and LOG, the trigger log its switch opens,
@@ -625,15 +545,20 @@ const KEPT_STATICS: &[(&str, &str, usize, Why)] = &[
     // RA2 HD fork: SCRIPT, the test switch read once (topic 29).
     ("app/ra2hd_trainer_test.rs", "OnceLock", 1, PROCESS_INPUT),
     ("app/spawn_camera_pan.rs", "OnceLock", 2, PROCESS_INPUT),
+    ("app/spawn_launch.rs", "OnceLock", 5, PROCESS_INPUT),
+    ("app/startup_timing.rs", "Atomic*", 1, LOG_ONCE),
+    ("app/startup_timing.rs", "Mutex", 1, LOG_ONCE),
     ("app/system_dialog.rs", "Atomic*", 2, PANIC_HOOK),
     ("app/system_dialog.rs", "Mutex", 1, PANIC_HOOK),
     ("app/system_dialog.rs", "OnceLock", 1, PANIC_HOOK),
     ("asset_tools/canvas.rs", "OnceLock", 1, BUILT_ONCE),
     ("audio/events.rs", "Once", 1, LOG_ONCE),
+    ("audio/output_health.rs", "Once", 1, TEST_THREADS),
     ("audio/speaker_gate.rs", "Atomic*", 1, PROCESS_OUTPUT),
     ("audio/tap_output.rs", "OnceLock", 1, PROCESS_OUTPUT),
     ("audio/theme.rs", "Mutex", 1, LOG_ONCE),
     ("entry.rs", "Mutex", 1, ANDROID_WORK_DIR),
+    ("i18n/chinese.rs", "LazyLock", 1, BUILT_ONCE),
     // RA2 HD fork: FILES, the mod's movie subtitle files by path, the same
     // bytes for a path each time they are read (topic 42).
     ("i18n/ra2hd_movie_text.rs", "Mutex", 1, BUILT_ONCE),
@@ -644,6 +569,7 @@ const KEPT_STATICS: &[(&str, &str, usize, Why)] = &[
     ("render/gpu.rs", "Mutex", 1, PANIC_HOOK),
     ("render/gpu.rs", "OnceLock", 1, PANIC_HOOK),
     ("render/gpu_timer.rs", "Atomic*", 2, LOG_ONCE),
+    ("render/hd_ground.rs", "OnceLock", 1, PROCESS_INPUT),
     ("render/hd_switch.rs", "OnceLock", 3, PROCESS_INPUT),
     ("render/overlay_assets.rs", "OnceLock", 2, PROCESS_INPUT),
     ("render/overlay_atlas.rs", "OnceLock", 1, PROCESS_INPUT),
@@ -660,6 +586,10 @@ const KEPT_STATICS: &[(&str, &str, usize, Why)] = &[
     // against, taken once from the game folder the process plays (topic 43).
     ("render/ra2hd_reference_palette.rs", "OnceLock", 1, PROCESS_INPUT),
     ("render/text_audit.rs", "LazyLock", 1, LOG_ONCE),
+    ("render/text_engine/fnt_fill.rs", "LazyLock", 1, BUILT_ONCE),
+    // Android chooses preview mode once in the separate service process.
+    ("render/text_engine/fonts.rs", "Atomic*", 1, PROCESS_INPUT),
+    ("render/text_engine/fonts.rs", "LazyLock", 1, BUILT_ONCE),
     ("render/text_engine/fonts.rs", "other", 1, BUILT_ONCE),
     ("render/text_engine/web_fonts.rs", "Atomic*", 1, NO_RECEIVER),
     ("render/text_engine/web_fonts.rs", "LazyLock", 1, BUILT_ONCE),
@@ -719,6 +649,11 @@ const PROCESS_OUTPUT: Why = Why(
     "PROCESS_OUTPUT",
     "the process's one audio output: its device callback has no receiver to reach an owner, \
      and both players plus the dashboard tap read the same mix through it",
+);
+const TEST_THREADS: Why = Why(
+    "TEST_THREADS",
+    "compiled only for tests on Windows: keeps the system's audio service loaded for the \
+     process, since each test asks for it from a thread that ends with the test",
 );
 const PANIC_HOOK: Why = Why(
     "PANIC_HOOK",

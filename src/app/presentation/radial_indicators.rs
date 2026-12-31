@@ -3,10 +3,10 @@
 //! clock and presentation-pulse owners. No RNG draws, timer writes or detach calls.
 
 use crate::app::presentation::frame::{ObjectRecord, PresentationFrame};
-use crate::map::entities::EntityCategory;
 use crate::map::houses::HouseColorMap;
 use crate::render::radial_indicator::{RadialIndicatorDraw, radius_pixels};
 use crate::render::surface_line::SurfaceLineViewport;
+use crate::rules::phobos_shields::AffectedHouse;
 use crate::rules::ruleset::RuleSet;
 use crate::sim::world::Simulation;
 
@@ -100,7 +100,7 @@ pub(crate) fn build(
         if !object.has_radial_indicator() {
             continue;
         }
-        if entity.category() != EntityCategory::Structure {
+        if !entity.category().is_structure() {
             // Ares ObjectClass_DrawRadialIndicator (10049A70, hook 0x0041BE80)
             // fills the empty stock body every other Techno has: a ring for
             // the player's own (0x0050B6F0), in the owner's colour, through
@@ -108,7 +108,7 @@ pub(crate) fn build(
             // false, true).
             let radius = entity.hud.ares_radial_radius();
             if radius > 0 && sim.house_is_human_player(entity.owner()) {
-                let position = entity.hud.get_coords;
+                let position = entity.hud.center();
                 let index = colors
                     .get(sim.interner().resolve(entity.owner()))
                     .copied()
@@ -151,7 +151,7 @@ pub(crate) fn build(
     {
         let center = (i32::from(center_cell.0), i32::from(center_cell.1));
         for entity in frame.objects() {
-            if entity.category() != EntityCategory::Structure || entity.owner() != player {
+            if !entity.category().is_structure() || entity.owner() != player {
                 continue;
             }
             let Some(object) = sim.interner().object_type(entity.type_ref(), rules) else {
@@ -165,7 +165,7 @@ pub(crate) fn build(
             if range <= 0 || !entity.is_power_plant_enhancer_active() {
                 continue;
             }
-            let coords = entity.hud.get_coords;
+            let coords = entity.hud.center();
             let enhancer_cell = (
                 coords.x / crate::util::lepton::LEPTONS_PER_CELL_I32,
                 coords.y / crate::util::lepton::LEPTONS_PER_CELL_I32,
@@ -318,6 +318,35 @@ pub(crate) fn build(
     RadialIndicators { draws }
 }
 
+/// `BuildingClass_DrawRadialIndicator_Visibility` (Phobos hook 0x00456776):
+/// the current player's own building always draws; another owner's ring is
+/// an ally's or an enemy's bucket. `AffectedHouse::NEUTRAL` is parsed for the
+/// shared enum but this hook has no third bucket, matching Phobos' two-way
+/// `IsAlliedWith` test.
+fn building_radial_visible_to_current_player(
+    sim: &Simulation,
+    owner: crate::sim::intern::InternedId,
+    visibility: AffectedHouse,
+) -> bool {
+    let Some(viewer) = sim.session().current_house() else {
+        // Phobos keeps the observer's view: no current house tests the
+        // observer first and draws every ring.
+        return true;
+    };
+    if viewer == owner {
+        return true;
+    }
+    let bucket = if sim
+        .house_alliances()
+        .is_allied(sim.interner(), viewer, owner)
+    {
+        AffectedHouse::ALLIES
+    } else {
+        AffectedHouse::ENEMIES
+    };
+    visibility.contains(bucket)
+}
+
 /// `BuildingClass::DrawRadialIndicator @ 0x00456750(rays)`: the building's
 /// sensor range ring, or its concentric pair. `rays` reaches only the plain
 /// ring (`0x00456959`); the concentric rings always pass 0.
@@ -337,10 +366,24 @@ fn push_building_indicator(
     let range = entity.hud.sensor_range();
     //456768 reads+660, the existing temporal online query;
     //it does NOT sample4555D0 operational/power or a fog predicate.
-    if range <= 0 || !entity.building_online() || !sim.house_is_human_player(entity.owner()) {
+    // Stock uses the local player's control in a skirmish. Phobos
+    // also admits the other houses selected by RadialIndicatorVisibility.
+    if range <= 0 || !entity.building_online() {
         return;
     }
-    let position = entity.hud.get_coords;
+    let visible = if rules.phobos() {
+        building_radial_visible_to_current_player(
+            sim,
+            entity.owner(),
+            rules.general.radial_indicator_visibility,
+        )
+    } else {
+        sim.house_is_human_player(entity.owner())
+    };
+    if !visible {
+        return;
+    }
+    let position = entity.hud.center();
     let center = screen_center(viewport, position.x, position.y, position.z);
     let index = colors
         .get(sim.interner().resolve(entity.owner()))
@@ -460,7 +503,7 @@ fn push_placement_rings(
             if !std::ptr::eq(kind, object) {
                 return None;
             }
-            let coords = entity.hud.get_coords;
+            let coords = entity.hud.center();
             let dx = center.0.wrapping_sub((coords.x / 256) as i16);
             let dy = center.1.wrapping_sub((coords.y / 256) as i16);
             let distance =

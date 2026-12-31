@@ -9,14 +9,8 @@
 @group(0) @binding(0) var source: texture_2d<f32>;
 @group(0) @binding(1) var linear_sampler: sampler;
 
-// Sub-pixel scrolling: `shift` moves the picture by whole target pixels (the
-// camera's rounding remainder, `BatchRenderer::camera_remainder_px`), reads
-// stay inside the tactical rect (`rect_min`..`rect_max`, target pixels), and
-// `fxaa` is 0 when only the shift is wanted.
+// Reads stay inside the tactical rect (`rect_min`..`rect_max`, target pixels).
 struct Params {
-    shift: vec2f,
-    fxaa: f32,
-    pad: f32,
     rect_min: vec2f,
     rect_max: vec2f,
 };
@@ -55,12 +49,9 @@ fn sample_rgb(uv: vec2f) -> vec3f {
 fn fs_main(input: VertexOutput) -> @location(0) vec4f {
     let size = vec2f(textureDimensions(source));
     let texel = 1.0 / size;
-    let uv = (input.position.xy + params.shift) * texel;
+    let uv = input.position.xy * texel;
 
     let center = sample_rgb(uv);
-    if params.fxaa < 0.5 {
-        return vec4f(center, 1.0);
-    }
     let l_c = luma(center);
     let l_n = luma(sample_rgb(uv + vec2f(0.0, -texel.y)));
     let l_s = luma(sample_rgb(uv + vec2f(0.0, texel.y)));

@@ -5,7 +5,7 @@
 //! (0x00629F20). Expected values come from instruction reading.
 
 use super::TargetKind;
-use super::combat_weapon::{attacker_facts, select_weapon_against};
+use super::combat_weapon::{attacker_facts_with_gattling_stage, select_weapon_against};
 use super::world_receiver::{ReceiverRun, commit_projectiles};
 use crate::rules::art_data::ArtRegistry;
 use crate::rules::ini_parser::IniFile;
@@ -270,7 +270,12 @@ fn a_web_gun_is_chosen_only_against_a_man_it_can_web() {
             &rules,
             firer,
             object,
-            &attacker_facts(firer, firer_hot.mission(), object),
+            &attacker_facts_with_gattling_stage(
+                firer,
+                firer_hot.mission(),
+                object,
+                sim.substrate.entities.gattling(spider).stage(),
+            ),
             Some(&TargetKind::Entity(target)),
             &sim.substrate.entities,
             &sim.terrain_objects,
@@ -319,9 +324,7 @@ fn a_web_particle_without_a_webby_warhead_leaves_its_cell_unharmed() {
         &mut sim.native_unique_ids,
         &mut sim.lifecycle_test_events,
         &mut sim.projectiles,
-        &mut sim.waves,
         sim.map.resolved_terrain.as_ref(),
-        sim.map.smudge_grid.as_ref(),
         &mut sim.alpha_shapes,
         rules.ps_type_id_by_name("SAWebSys").unwrap(),
         point,

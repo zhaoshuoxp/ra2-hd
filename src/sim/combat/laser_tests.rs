@@ -23,6 +23,25 @@ fn native() -> &'static Value {
     crate::test_fixture::json("tools/spatial_oracle/building_prism.json")
 }
 
+/// [`laser::laser_tracking_update`] over `sim`'s owners, as the client hands
+/// them over.
+fn tracking_update(
+    sim: &Simulation,
+    rules: &RuleSet,
+    follow: &laser::LaserFollow,
+) -> laser::LaserTrackingUpdate {
+    laser::laser_tracking_update(
+        &sim.substrate.entities,
+        &sim.interner,
+        &sim.terrain_objects,
+        sim.map.resolved_terrain.as_ref(),
+        &sim.effective_shared_cell_dummy(),
+        sim.session.binary_frame(),
+        rules,
+        follow,
+    )
+}
+
 fn xyz(value: &Value) -> [i32; 3] {
     std::array::from_fn(|axis| value[axis].as_i64().unwrap() as i32)
 }
@@ -65,10 +84,13 @@ fn weapon_ini(name: &str, input: &Value) -> String {
                 if value { "yes" } else { "no" }
             )
         });
+    let z_adjust = input["laser_z_adjust"]
+        .as_i64()
+        .map_or_else(String::new, |value| format!("LaserZAdjust={value}\n"));
     format!(
         "[{name}]\nIsLaser={is_laser}\nIsHouseColor={house}\nIsSingleColor={single}\nIsBigLaser={big}\n\
          LaserDuration={duration}\nLaserInnerColor={r},{g},{b}\n\
-         LaserOuterColor={or},{og},{ob}\nLaserOuterSpread={sr},{sg},{sb}\n{thickness}{follow}{stop}"
+         LaserOuterColor={or},{og},{ob}\nLaserOuterSpread={sr},{sg},{sb}\n{thickness}{follow}{stop}{z_adjust}"
     )
 }
 
@@ -76,9 +98,16 @@ fn fixture_rules(input: &Value) -> RuleSet {
     let support_duration = input["rules"]["duration"].as_i64().unwrap_or(15);
     let phobos = if input["phobos"].as_bool().unwrap_or(false) {
         "Phobos=yes\n"
+    } else if input["phobos_off"].as_bool().unwrap_or(false) {
+        "Phobos=no\n"
     } else {
         ""
     };
+    let audio_z_adjust = input["global_laser_z_adjust"]
+        .as_i64()
+        .map_or_else(String::new, |value| {
+            format!("[AudioVisual]\nLaserZAdjust={value}\n")
+        });
     let selected = weapon_ini("LaserProbe", input);
     let (primary, current) = if input["current_weapon"].is_object() {
         (
@@ -90,7 +119,7 @@ fn fixture_rules(input: &Value) -> RuleSet {
     };
     let rules_ini = crate::sim::arena_fixture::clear_ground_ini(&format!(
         "[General]\nPrismType=ATESLA\nPrismSupportDuration={support_duration}\nPrismSupportDelay=45\n\
-         {phobos}\
+         {phobos}{audio_z_adjust}\
          [VehicleTypes]\n0=UNIT\n1=TARGET\n[InfantryTypes]\n0=INF\n\
          [BuildingTypes]\n0=ATESLA\n1=OTHER\n2=GAPOWR\n\
          [ATESLA]\nImage=GAPRIS\nStrength=600\nTurret=no\nPrimary={primary}\nSecondary=LaserProbe\n\
@@ -100,12 +129,13 @@ fn fixture_rules(input: &Value) -> RuleSet {
          [INF]\nStrength=125\nPrimary=LaserProbe\n\
          [TARGET]\nStrength=1000\n{selected}{current}"
     ));
-    let art_ini = IniFile::from_str(
+    let [forward, lateral, height] = values_or(&input["unit_flh"], [0; 3]);
+    let art_ini = IniFile::from_str(&format!(
         "[GAPRIS]\nFoundation=1x1\nPrimaryFirePixelOffset=0,-4\n\
          PrimaryFireDualOffset=yes\nPrimaryFireFLH=0,0,378\n\
          [OTHERART]\nFoundation=1x1\nPrimaryFirePixelOffset=0,-4\n\
-         [GAPOWR]\nFoundation=2x2\n[UNITART]\nPrimaryFireFLH=0,0,0\n",
-    );
+         [GAPOWR]\nFoundation=2x2\n[UNITART]\nPrimaryFireFLH={forward},{lateral},{height}\n",
+    ));
     let mut rules = RuleSet::from_ini_with_fixed_art_for_test(&rules_ini, &art_ini).unwrap();
     rules.install_art_data(ArtRegistry::from_ini(&art_ini));
     rules
@@ -548,7 +578,7 @@ fn phobos_laser_position_update_tracks_firer_and_target() {
     );
     assert_eq!(follow.original_type, Some(sim.interner.intern("UNIT")));
 
-    let update = sim.laser_tracking_update(&rules, &follow);
+    let update = tracking_update(&sim, &rules, &follow);
     assert_eq!(update.from, Some(birth.from));
     assert_eq!(update.to, Some(birth.to));
 
@@ -560,7 +590,7 @@ fn phobos_laser_position_update_tracks_firer_and_target() {
         .unwrap()
         .position
         .set_rx_for_test(13);
-    let update = sim.laser_tracking_update(&rules, &follow);
+    let update = tracking_update(&sim, &rules, &follow);
     assert_eq!(
         update.from,
         Some(ProjectileCoord::new(
@@ -572,7 +602,7 @@ fn phobos_laser_position_update_tracks_firer_and_target() {
     assert_eq!(update.to, Some(birth.to));
 
     sim.substrate.entities.remove(2);
-    let update = sim.laser_tracking_update(&rules, &follow);
+    let update = tracking_update(&sim, &rules, &follow);
     assert_eq!(
         update.from,
         Some(ProjectileCoord::new(
@@ -593,7 +623,7 @@ fn phobos_laser_position_update_tracks_firer_and_target() {
         .get_mut(1)
         .unwrap()
         .set_type_ref_for_test(converted);
-    let update = sim.laser_tracking_update(&rules, &follow);
+    let update = tracking_update(&sim, &rules, &follow);
     assert_eq!(update.from, None);
     assert!(
         update.clear_shooter,
@@ -604,12 +634,107 @@ fn phobos_laser_position_update_tracks_firer_and_target() {
     // empty original type must leave the firer tracked.
     let mut without_original = follow;
     without_original.original_type = None;
-    let update = sim.laser_tracking_update(&rules, &without_original);
+    let update = tracking_update(&sim, &rules, &without_original);
     assert!(
         update.from.is_some(),
         "an absent OriginalType does not latch a conversion"
     );
     assert!(!update.clear_shooter);
+}
+
+fn tracked_unit_beam(sim: &mut Simulation, rules: &RuleSet) -> LaserBirth {
+    *laser::create(
+        &sim.substrate.entities,
+        &sim.interner,
+        &sim.terrain_objects,
+        &sim.session,
+        &mut sim.lifecycle_outputs,
+        sim.map.resolved_terrain.as_ref(),
+        &sim.map.shared_cell_dummy,
+        rules,
+        1,
+        crate::sim::projectile::ProjectileTarget::Entity(2),
+        0,
+        rules.weapon("LaserProbe").unwrap(),
+        None,
+    )
+    .unwrap()
+}
+
+#[test]
+fn phobos_tracking_preserves_the_birth_point_when_the_local_sum_wraps() {
+    // The local height is exactly representable. Doubling it for tracking
+    // and adding the unit's elevation crosses the signed coordinate limit.
+    let height = 1_073_741_760;
+    let rules = fixture_rules(&json!({
+        "phobos": true,
+        "laser_position_update": "all",
+        "unit_flh": [0, 0, height],
+    }));
+    let mut sim = Simulation::new();
+    place(&mut sim, 1, "UNIT", EntityCategory::Unit, [3200, 3200, 256]);
+    place(&mut sim, 2, "TARGET", EntityCategory::Unit, [640, 640, 0]);
+    let birth = tracked_unit_beam(&mut sim, &rules);
+    let follow = birth.follow.unwrap();
+    assert_eq!(follow.local_flh.height, height);
+    assert_eq!(birth.from.z, height + 256);
+    assert_eq!(
+        tracking_update(&sim, &rules, &follow).from,
+        Some(birth.from)
+    );
+}
+
+#[test]
+fn phobos_tracking_rotates_the_frozen_local_offset_after_a_shot() {
+    use crate::rules::flh::Flh;
+    use crate::sim::movement::FacingClass;
+
+    let rules = fixture_rules(&json!({
+        "phobos": true,
+        "laser_position_update": "all",
+        "unit_flh": [0, 32, 0],
+    }));
+    for burst in [0, 1] {
+        let mut sim = Simulation::new();
+        place(&mut sim, 1, "UNIT", EntityCategory::Unit, [3200, 3200, 0]);
+        place(&mut sim, 2, "TARGET", EntityCategory::Unit, [640, 640, 0]);
+        if burst == 1 {
+            sim.substrate
+                .entities
+                .get_mut(1)
+                .unwrap()
+                .seldom
+                .weapon_burst
+                .complete_shot(2);
+        }
+        let birth = tracked_unit_beam(&mut sim, &rules);
+        let follow = birth.follow.unwrap();
+        assert_eq!(follow.local_flh, Flh::from([0, 32, 0]));
+        assert_eq!(follow.frozen_burst_index, burst);
+        assert_eq!(
+            tracking_update(&sim, &rules, &follow).from,
+            Some(birth.from)
+        );
+
+        // The next shot changes parity. This beam retains its own index.
+        sim.substrate
+            .entities
+            .get_mut(1)
+            .unwrap()
+            .seldom
+            .weapon_burst
+            .complete_shot(2);
+        *sim.substrate.entities.body_facing_mut_for_test(1).unwrap() = FacingClass::new(0x4000, 5);
+        let after = tracking_update(&sim, &rules, &follow).from.unwrap();
+        if burst == 1 {
+            // The mirrored weapon and the unmirrored base cancel.
+            assert_eq!(after, birth.from);
+        } else {
+            // Both offsets rotate together on the first shot.
+            assert_eq!(after.x.abs_diff(birth.from.x), 64);
+            assert_eq!(after.y.abs_diff(birth.from.y), 64);
+        }
+    }
 }
 
 #[test]
@@ -831,4 +956,136 @@ fn phobos_single_color_laser_uses_single_color_variant_with_inner_rgb() {
     )
     .unwrap();
     assert_eq!(house_birth.color, LaserColor::House(owner));
+}
+
+/// Phobos `LaserZAdjust=` (`Ext/WeaponType/Body.cpp:130`, hook `0x6FD3FD`,
+/// `Misc/Hooks.LaserDraw.cpp:56-62`): the weapon's value, else
+/// `[AudioVisual] LaserZAdjust`, adds to SpawnLaser's ZAdjust for an explicit
+/// source too where the stock adjustment is 0; a weapon's own `0` overrides
+/// the global. Stock (Phobos off, `[General] Phobos=no`) ignores both. The
+/// value is depth only — large and negative values never move the endpoints
+/// (the native overflow bug). Prism support beams keep ZAdjust 0.
+#[test]
+fn phobos_laser_z_adjust_offsets_depth_without_moving_the_endpoints() {
+    let create = |input: Value, from: Option<ProjectileCoord>| {
+        let rules = fixture_rules(&input);
+        let mut sim = Simulation::new();
+        sim.session.set_binary_frame_for_test(200);
+        place(&mut sim, 1, "UNIT", EntityCategory::Unit, [3200, 3200, 0]);
+        place(&mut sim, 2, "TARGET", EntityCategory::Unit, [640, 640, 0]);
+        let birth = *laser::create(
+            &sim.substrate.entities,
+            &sim.interner,
+            &sim.terrain_objects,
+            &sim.session,
+            &mut sim.lifecycle_outputs,
+            sim.map.resolved_terrain.as_ref(),
+            &sim.map.shared_cell_dummy,
+            &rules,
+            1,
+            crate::sim::projectile::ProjectileTarget::Entity(2),
+            0,
+            rules.weapon("LaserProbe").unwrap(),
+            from,
+        )
+        .unwrap();
+        (birth, rules, sim)
+    };
+    let from = ProjectileCoord::new(3000, 3000, 100);
+    let (stock, ..) = create(json!({ "house_color": false }), Some(from));
+    assert_eq!(stock.z_adjust, 0);
+    let (stock_source, ..) = create(json!({ "house_color": false }), None);
+
+    let (global, ..) = create(
+        json!({ "house_color": false, "phobos": true, "global_laser_z_adjust": 30 }),
+        Some(from),
+    );
+    assert_eq!(global.z_adjust, 30);
+    let (weapon, ..) = create(
+        json!({
+            "house_color": false,
+            "phobos": true,
+            "global_laser_z_adjust": 30,
+            "laser_z_adjust": 120,
+        }),
+        Some(from),
+    );
+    assert_eq!(weapon.z_adjust, 120);
+    let (zero, ..) = create(
+        json!({
+            "house_color": false,
+            "phobos": true,
+            "global_laser_z_adjust": 30,
+            "laser_z_adjust": 0,
+        }),
+        Some(from),
+    );
+    assert_eq!(zero.z_adjust, 0, "an authored zero overrides the global");
+
+    let (computed, ..) = create(
+        json!({ "house_color": false, "phobos": true, "laser_z_adjust": 120 }),
+        None,
+    );
+    assert_eq!(computed.z_adjust, stock_source.z_adjust + 120);
+    assert_eq!(
+        (computed.from, computed.to),
+        (stock_source.from, stock_source.to),
+        "the Z adjustment never moves the endpoints"
+    );
+
+    let (off, ..) = create(
+        json!({
+            "house_color": false,
+            "phobos_off": true,
+            "global_laser_z_adjust": 30,
+            "laser_z_adjust": 120,
+        }),
+        Some(from),
+    );
+    assert_eq!(off.z_adjust, 0, "[General] Phobos=no ignores both keys");
+
+    let (large, ..) = create(
+        json!({ "house_color": false, "phobos": true, "laser_z_adjust": 60000 }),
+        Some(from),
+    );
+    assert_eq!(large.z_adjust, 60000);
+    assert_eq!((large.from, large.to), (stock.from, stock.to));
+    let (negative, ..) = create(
+        json!({ "house_color": false, "phobos": true, "laser_z_adjust": -40 }),
+        Some(from),
+    );
+    assert_eq!(negative.z_adjust, -40);
+    assert_eq!((negative.from, negative.to), (stock.from, stock.to));
+
+    // A Prism support beam is drawn by `BuildingClass` directly and never
+    // passes SpawnLaser, so neither key touches it.
+    let rules = fixture_rules(&json!({
+        "house_color": false,
+        "phobos": true,
+        "global_laser_z_adjust": 30,
+        "laser_z_adjust": 120,
+    }));
+    let mut sim = Simulation::new();
+    place(&mut sim, 1, "UNIT", EntityCategory::Unit, [3200, 3200, 0]);
+    let owner = sim.substrate.entities.get(1).unwrap().owner();
+    laser::support_beam(
+        &sim.session,
+        &mut sim.lifecycle_outputs,
+        &rules,
+        owner,
+        from,
+        ProjectileCoord::new(640, 640, 0),
+        Some(rules.weapon("LaserProbe").unwrap()),
+        0,
+        0,
+    );
+    let support = sim
+        .lifecycle_outputs
+        .iter()
+        .find_map(|output| match output {
+            LifecycleOutput::LaserCreated(birth) => Some(birth.z_adjust),
+            _ => None,
+        })
+        .expect("support beam");
+    assert_eq!(support, 0);
 }

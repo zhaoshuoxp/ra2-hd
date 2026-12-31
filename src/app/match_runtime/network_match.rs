@@ -43,12 +43,14 @@ pub fn frame_budget(
     if let Some(fps) = live_network.and_then(|live| live.relay_frames_per_second()) {
         return Some(fps);
     }
-    let timing = sim_runtime
-        .runtime()?
-        .simulation
-        .session()
-        .network_command_timing()?;
-    Some(timing.frames_per_second())
+    let sim = &sim_runtime.runtime()?.simulation;
+    if let Some(timing) = sim.session().network_command_timing() {
+        return Some(timing.frames_per_second());
+    }
+    // VERA: an offline loadout phase runs at the rate its countdowns are
+    // counted in, so they last real seconds at any game speed.
+    sim.dropship_phase_active()
+        .then(|| u16::try_from(sim.dropship_frames_per_second()).unwrap_or(u16::MAX))
 }
 
 /// One game frame's length in milliseconds, as the pacer admits frames;
@@ -219,7 +221,7 @@ pub fn receive_departure(
     session: &mut MatchSession,
     sim: &mut Simulation,
     live: &mut LiveCommandSession,
-    endpoint: std::net::SocketAddrV4,
+    endpoint: std::net::SocketAddr,
 ) -> Option<ConnectionDestroyed> {
     // In sequenced play only the relay's committed departure can mutate
     // gameplay membership. Global shell traffic has no simulation authority.
@@ -231,16 +233,47 @@ pub fn receive_departure(
     destroy_connection(session, sim, source, ConnectionError::Left, Some(live))
 }
 
+/// Formatted connection/catch-up status notice for `NoticeSlot::Network`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecoveryNotice {
+    pub text: String,
+    pub cadence: crate::ui::messages::NoticeCadence,
+}
+
+fn format_match_clock(total_seconds: u32) -> String {
+    let hours = total_seconds / 3600;
+    let minutes = (total_seconds % 3600) / 60;
+    let seconds = total_seconds % 60;
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes:02}:{seconds:02}")
+    }
+}
+
+fn format_catch_up_notice(label: &str, frame: u32, remaining_frames: u32, fps: u16) -> String {
+    let fps = u32::from(fps.max(1));
+    let target_frame = frame.saturating_add(remaining_frames);
+    let pct = if target_frame == 0 {
+        0
+    } else {
+        (u64::from(frame) * 100 / u64::from(target_frame)).min(99)
+    };
+    let current = format_match_clock(frame / fps);
+    let target = format_match_clock(target_frame / fps);
+    format!("{label} - {pct}% ({current} / {target})")
+}
+
 /// VERA: the label of what this game's connection to the game server is
 /// going through, if anything: reconnecting, or catching up with the
-/// relay's frames, which a returning game does as it rejoins.
+/// relay's frames, which a returning game or live watcher does as it joins.
 /// `messages::show_status_notices` shows it as a message row.
 pub fn recovery_notice(
     live_network: Option<&LiveCommandSession>,
     sim_runtime: &SimHost,
     now_ms: u32,
     relay_pass_lapsed: bool,
-) -> Option<&'static str> {
+) -> Option<RecoveryNotice> {
     let live = live_network?;
     let frame = sim_runtime
         .runtime()?
@@ -251,10 +284,29 @@ pub fn recovery_notice(
         // The relay drops a lapsed pass, which only the lobby can renew: then
         // waiting cannot help. The ticket's expiry is lobby time, so the pass's
         // life is timed from its receipt, as its renewal is.
-        NetworkRecoveryStatus::Reconnecting if relay_pass_lapsed => "VERA:ReconnectPassLapsed",
-        NetworkRecoveryStatus::Reconnecting => "VERA:Reconnecting",
-        NetworkRecoveryStatus::CatchingUp { .. } if live.restoring_match() => "VERA:Rejoining",
-        NetworkRecoveryStatus::CatchingUp { .. } => "VERA:CatchingUp",
+        NetworkRecoveryStatus::Reconnecting if relay_pass_lapsed => RecoveryNotice {
+            text: crate::i18n::tr("VERA:ReconnectPassLapsed"),
+            cadence: crate::ui::messages::NoticeCadence::Settled,
+        },
+        NetworkRecoveryStatus::Reconnecting => RecoveryNotice {
+            text: crate::i18n::tr("VERA:Reconnecting"),
+            cadence: crate::ui::messages::NoticeCadence::Settled,
+        },
+        NetworkRecoveryStatus::CatchingUp { frames } => {
+            let restoring = live.restoring_match();
+            let key = if restoring {
+                "VERA:Rejoining"
+            } else {
+                "VERA:CatchingUp"
+            };
+            let fps = frame_budget(Some(live), sim_runtime).unwrap_or(15).max(1);
+            let immediate =
+                restoring || (live.watching() && frames > u32::from(fps).saturating_mul(3));
+            RecoveryNotice {
+                text: format_catch_up_notice(&crate::i18n::tr(key), frame, frames, fps),
+                cadence: crate::ui::messages::NoticeCadence::LiveProgress { immediate },
+            }
+        }
     })
 }
 
@@ -566,7 +618,7 @@ pub fn participant_color(session: &MatchSession, source_index: usize) -> i32 {
 /// endpoint still can.
 pub fn chat_sender(
     session: &MatchSession,
-    endpoint: std::net::SocketAddrV4,
+    endpoint: std::net::SocketAddr,
     packet_name: String,
     packet_color: i32,
 ) -> (String, i32) {
@@ -703,7 +755,7 @@ pub fn encode_kick_proposal(
 pub fn decode_kick_proposal(
     session: &MatchSession,
     sim: &Simulation,
-    sender: std::net::SocketAddrV4,
+    sender: std::net::SocketAddr,
     packet: &[u8],
 ) -> Option<(usize, usize)> {
     if packet.len() != 455 || packet[..4] != 0x1c_u32.to_le_bytes() {
@@ -1164,6 +1216,28 @@ mod tests {
         assert_eq!(
             tally_kicks(vec![0, 2], &votes),
             [(2, ConnectionError::Left)]
+        );
+    }
+
+    #[test]
+    fn catch_up_notice_formats_percentage_and_match_clock() {
+        assert_eq!(
+            format_catch_up_notice("Catching up with the match", 0, 9_000, 30),
+            "Catching up with the match - 0% (00:00 / 05:00)"
+        );
+        assert_eq!(
+            format_catch_up_notice("Catching up with the match", 3_780, 5_220, 15),
+            "Catching up with the match - 42% (04:12 / 10:00)"
+        );
+        // Never displays 100% while frames are still remaining.
+        assert_eq!(
+            format_catch_up_notice("Catching up with the match", 9_999, 1, 15),
+            "Catching up with the match - 99% (11:06 / 11:06)"
+        );
+        // Matches past one hour include hours.
+        assert_eq!(
+            format_catch_up_notice("Rejoining", 54_900, 900, 15),
+            "Rejoining - 98% (1:01:00 / 1:02:00)"
         );
     }
 }

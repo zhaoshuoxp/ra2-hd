@@ -27,7 +27,7 @@ fn takes_allied_building_arm(
     config: &vision::VisionConfig,
 ) -> bool {
     crate::sim::world::Simulation::in_ally_bracket_walk(status)
-        && entity.category() == EntityCategory::Structure
+        && entity.category().is_structure()
         && entity.owner() != viewer
         && vision::reveal_admits(alliances, entity.owner(), viewer, config, interner)
 }
@@ -490,7 +490,7 @@ pub(super) fn walk_map_sight(
         let Some((entity, status)) = substrate.entities.get_with_status(id) else {
             continue;
         };
-        let structure = entity.category() == EntityCategory::Structure;
+        let structure = entity.category().is_structure();
         if !crate::sim::world::Simulation::in_ally_bracket_walk(status)
             || (skip_buildings && structure)
         {
@@ -647,6 +647,7 @@ pub(super) fn walk_map_sight(
                             resolved_terrain,
                             id,
                             Some(viewer),
+                            None,
                             context.reborrow(),
                         );
                     }
@@ -701,6 +702,7 @@ pub(super) fn walk_map_sight(
                         resolved_terrain,
                         id,
                         Some(viewer),
+                        None,
                         context.reborrow(),
                     );
                 }
@@ -830,7 +832,7 @@ pub(crate) fn admit_module_seat_sight(
     // takes the whole map as its seat map, as `MapClass::Reveal` gave a
     // player's.
     if houses.get(&seat).is_some_and(|house| house.map_is_clear()) {
-        reveal_map_for_owner(
+        house_maps(
             playfield_bounds,
             playfield_size_height,
             object_placement_scope_depth,
@@ -847,9 +849,8 @@ pub(crate) fn admit_module_seat_sight(
             dirty_cells,
             power_states,
             triggers,
-            seat,
-            rules,
-        );
+        )
+        .set_explored(seat, true, rules);
     }
 }
 
@@ -1007,7 +1008,7 @@ pub(crate) fn reveal_sight_to_current_house(
         {
             continue;
         }
-        let _seat = seat_map_walk(session, &*houses, context.terrain().or(terrain), viewer);
+        let _seat = seat_map_walk(session, &*houses, terrain, viewer);
         reveal_sight_for_house(
             playfield_bounds,
             playfield_size_height,

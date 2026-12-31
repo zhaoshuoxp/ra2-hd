@@ -8,7 +8,6 @@ use crate::sim::vision;
 use crate::sim::world::gap_generator::gap_operational_state;
 use crate::sim::world::shroud_refresh::admit_alliance_sight;
 use crate::sim::world::shroud_refresh::release_alliance_sight;
-use crate::sim::world::shroud_refresh::reset_shroud_for_owner;
 use crate::sim::world::shroud_refresh::update_object_sight_in_view;
 #[cfg(any(test, feature = "test-support"))]
 use crate::sim::world::sim_frame_upkeep::reconcile_active_vision_structures;
@@ -98,13 +97,13 @@ fn insert(
         status.set_in_playfield_for_test(true);
     }
     // Building Unlimbo's House+0x68 append, which the SpySat scan walks.
-    if kind == EntityCategory::Structure {
+    if kind.is_structure() {
         append_house_base_building_for_test(&sim.substrate, &mut sim.houses, id);
     }
     // Occupancy can discover a Building immediately on a revealed cell, so
     // bind the same Rules that its Type registry lookup requires.
     let _ = sim.mark_entity_put(id, UninitContext::new(rules));
-    if kind == EntityCategory::Structure {
+    if kind.is_structure() {
         // Supply a discovered Building prior for these operational/map controls;
         // the actual campaign discovery admission is tested separately.
         sim.substrate
@@ -268,26 +267,7 @@ fn defeated_gap_viewer_does_not_reenter_hostile_gap_after_shroud_reset() {
 
     defeat_local_viewer(&mut sim, &rules, defeated, alive, gap_owner);
     assert_eq!(gap_count(&sim, defeated, (12, 12)), 1);
-    reset_shroud_for_owner(
-        sim.playfield_bounds(),
-        sim.playfield_size_height(),
-        sim.object_placement_scope_depth(),
-        &mut sim.substrate,
-        &sim.interner,
-        &sim.session,
-        &mut sim.fog,
-        &sim.house_alliances,
-        &mut sim.houses,
-        &sim.reveal_viewers,
-        &sim.map.path_grid,
-        &sim.map.resolved_terrain,
-        &mut sim.map.native_allocated_cell_cursor,
-        &mut sim.dirty_cells,
-        &mut sim.power_states,
-        &sim.trigger_runtime,
-        defeated,
-        &rules,
-    );
+    sim.house_maps().set_explored(defeated, false, &rules);
 
     assert_eq!(gap_count(&sim, defeated, (12, 12)), 0);
     assert_eq!(gap_count(&sim, alive, (12, 12)), 1);
@@ -563,14 +543,7 @@ pub fn gap_operational_power_loss_views() -> Vec<(
         *runtime = runtime.clone().with_phase_for_test(
             crate::sim::movement::jumpjet_movement::jumpjet_flight::STATE_TRANSLATE,
         );
-        set_logic_order_for_test(
-            &mut live.substrate,
-            &mut live.terrain_objects,
-            &mut live.projectiles,
-            &mut live.waves,
-            live.map.smudge_grid.as_ref(),
-            order,
-        );
+        live.set_logic_order_for_test(order);
         live.advance_live_object_pass(
             &rules,
             None,

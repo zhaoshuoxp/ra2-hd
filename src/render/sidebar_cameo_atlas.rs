@@ -1191,7 +1191,7 @@ fn pack_cameos(
         alt_entries,
         superweapon_entries,
         smooth_source: SmoothSource::new(rgba, [atlas_width, atlas_height], pieces)
-            .with_sharp_pixels(sharp),
+            .with_cameo_names(sharp),
         smooth: None,
         ra2hd_iconless: Default::default(),
     })

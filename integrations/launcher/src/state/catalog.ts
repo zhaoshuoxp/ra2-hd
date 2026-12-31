@@ -293,6 +293,8 @@ export interface RoomSummary {
   locked: boolean;
   ranked: boolean;
   watching: string;
+  otherVersion?: boolean;
+  version?: string | null;
   mod: string | null;
   odds: string;
   oddsZh: string;
@@ -484,6 +486,19 @@ export function getStockRoomModeByName(name: string): StockRoomMode {
   );
 }
 
+export interface RoomBotSeat {
+  file: string;
+  sha256: string;
+}
+
+export interface RoomAiSeatMetadata {
+  botSeat?: RoomBotSeat;
+  modAi?: boolean;
+  originalAi?: boolean;
+  legacyCommander?: boolean;
+  previousVera?: boolean;
+}
+
 export interface RoomSeat {
   id: string;
   name: string;
@@ -499,6 +514,11 @@ export interface RoomSeat {
   start: number;
   ready: boolean;
   aiDifficulty?: AiDifficultyCode;
+  aiMetadata?: RoomAiSeatMetadata;
+  /** A human's last admitted row can differ from their network source index. */
+  rawSlotIndex?: number;
+  /** Native /hc applied to this occupant, independent of launcher row compaction. */
+  seatCredits?: { player?: string; credits: number };
 }
 
 export interface RoomSpectator {
@@ -537,6 +557,7 @@ export interface SkirmishSeat {
   id: string;
   name: string;
   isAi: boolean;
+  /** Country index, Random (-1), Random Allies (-2), or Random Soviets (-3). */
   sideIndex: number;
   colorIndex: number;
   team: number;

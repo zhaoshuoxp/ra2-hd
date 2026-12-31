@@ -4,7 +4,6 @@ use super::Simulation;
 use super::{RuleSet, requested_damage_state};
 use crate::map::resolved_terrain::ResolvedTerrainGrid;
 use crate::map::resolved_terrain::SharedCellDummy;
-use crate::sim::ares_tiberium_storage::TiberiumStore;
 use crate::sim::ares_tiberium_storage::ares_ledger_store;
 use crate::sim::building_art::clear_building_anim_slot;
 use crate::sim::building_art::set_building_anim_slot;
@@ -31,77 +30,11 @@ use crate::sim::world::FrameChannel;
 use crate::sim::world::ObjectSubstrate;
 use crate::sim::world::SimSoundEvent;
 use crate::sim::world::gated::LifecycleTestEvents;
-use crate::util::native_x87::{MaskedX87Chop53 as X87, NativeF32Bits, NativeF64Bits};
+#[cfg(test)]
+use crate::util::native_x87::NativeF32Bits;
 
-/// Four retained Techno StorageClass float slots and Building's last refinery
-/// tier+6F0. Building load reads the raw body; placement construction preserves
-/// this owner. Ordinary construction6C95E0/43B9AF starts with all zeros.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-pub(crate) struct BuildingStorage {
-    amounts: [NativeF32Bits; 4],
-    refinery_tier: i32,
-}
+pub(crate) use vera20k_sim_world::sim::building_art_state::BuildingStorage;
 
-impl BuildingStorage {
-    /// A fixture's value.
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn set_amounts_for_test(&mut self, amounts: [NativeF32Bits; 4]) {
-        self.amounts = amounts;
-    }
-
-    /// A fixture's value.
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn set_refinery_tier_for_test(&mut self, refinery_tier: i32) {
-        self.refinery_tier = refinery_tier;
-    }
-}
-impl Default for BuildingStorage {
-    fn default() -> Self {
-        Self {
-            amounts: [NativeF32Bits::POSITIVE_ZERO; 4],
-            refinery_tier: 0,
-        }
-    }
-}
-impl super::BuildingArt {
-    /// The store leaves the building for its House at Added_To_Game
-    /// (`sim::ares_tiberium_storage`, while the money takes its Ares form).
-    pub(crate) fn take_storage_amounts(&mut self) -> [NativeF32Bits; 4] {
-        std::mem::replace(&mut self.storage.amounts, [NativeF32Bits::POSITIVE_ZERO; 4])
-    }
-
-    /// The store comes back from its House at Removed_From_Game.
-    pub(crate) fn restore_storage_amounts(&mut self, amounts: [NativeF32Bits; 4]) {
-        self.storage.amounts = amounts;
-    }
-}
-impl BuildingStorage {
-    /// `StorageClass::GetTotalAmount @ 0x006C9650` of these four slots, through
-    /// its one port ([`TiberiumStore::total_amount`]).
-    fn total(self) -> i32 {
-        TiberiumStore::from_amounts(self.amounts).total_amount()
-    }
-    /// gamemd's IDIV (445FE4, 450DAA, 450E12) traps on `Storage=0` under a
-    /// stored total (and on MIN/-1); VERA carries on with the empty tier.
-    fn tier(self, capacity: i32) -> i32 {
-        let total = self.total();
-        if total == 0 {
-            return 0;
-        }
-        total.wrapping_shl(2).checked_div(capacity).unwrap_or(0)
-    }
-    fn silo_frame(self, capacity: i32) -> i32 {
-        if capacity <= 0 {
-            return 0;
-        }
-        let numerator = self.total().wrapping_shl(2);
-        X87::ftol_i32_low_masked(X87::add(
-            X87::div(X87::load_i32(numerator), X87::load_i32(capacity)),
-            X87::load_f64(NativeF64Bits::HALF),
-        ))
-        .clamp(0, 3)
-    }
-}
 fn active_slot(tier: i32) -> Option<u8> {
     match tier {
         i32::MIN..=-1 => None,
@@ -115,12 +48,9 @@ fn active_slot(tier: i32) -> Option<u8> {
 /// in game (only while the money takes its Ares form) comes from that
 /// House ([`Simulation::ares_ledger_store`]).
 fn storage_view(entities: &EntityStore, houses: &Houses, id: u64) -> Option<BuildingStorage> {
-    let storage = entities.get(id)?.building_art.storage;
+    let storage = *entities.get(id)?.building_art.storage();
     if let Some(store) = ares_ledger_store(entities, houses, id) {
-        return Some(BuildingStorage {
-            amounts: store.amounts(),
-            ..storage
-        });
+        return Some(storage.with_amounts(store.amounts()));
     }
     Some(storage)
 }
@@ -199,9 +129,27 @@ fn allocate_storage_slot(
     );
 }
 
+/// Which came first for a refinery the map places, its opening or its idle
+/// mode. `TechnoClass::Unlimbo` (`0x006F6E2A`) puts the building in its idle
+/// mode, and under ScenarioInit that fills the Idle and all four Active slots in
+/// slot order, a refinery's too (`0x004477DB..0x00447A5E`). The opening makes
+/// the tier's own slot. A slot made twice keeps the later animation, and the
+/// last one made draws on top of the rest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum MapRefineryOpening {
+    /// A human's: CellPUT (`0x0047E9DC`) or its own sight (`0x006F6D27`)
+    /// discovers and opens it.
+    BeforeIdleMode,
+    /// A computer's: only `0x00440E76` opens it.
+    AfterIdleMode,
+}
+
 /// `BuildingClass::OnConstructionComplete @ 0x00445F80`, `0x00445FE4..0x00446019`: the
 /// refinery tier, the `+0x33C` storage total times 4 over `Storage=`, into `+0x6F0`.
+/// A refinery the map places (`map_opening`) also has every other slot
+/// ([`MapRefineryOpening`]).
 pub(super) fn initialize_refinery_storage_anim(
+    map_opening: Option<MapRefineryOpening>,
     object_placement_scope_depth: u32,
     substrate: &mut ObjectSubstrate,
     interner: &mut StringInterner,
@@ -245,9 +193,16 @@ pub(super) fn initialize_refinery_storage_anim(
         .get_mut(id)
         .expect("storage_view found the building just above")
         .building_art
-        .storage
-        .refinery_tier = tier;
-    if let Some(slot) = active_slot(tier) {
+        .show_refinery_tier(tier);
+    let tier_slot = active_slot(tier);
+    let (idle_mode_slots, tier_slot): (&[u8], _) = match map_opening {
+        None => (&[], tier_slot),
+        Some(MapRefineryOpening::BeforeIdleMode) => (&[18, 3, 4, 5, 6], None),
+        Some(MapRefineryOpening::AfterIdleMode) => (&[18, 3, 4, 5, 6], tier_slot),
+    };
+    let others = idle_mode_slots.iter().copied();
+    let others = others.filter(|&slot| Some(slot) != tier_slot);
+    for slot in others.chain(tier_slot) {
         allocate_storage_slot(
             object_placement_scope_depth,
             substrate,
@@ -312,7 +267,7 @@ pub(crate) fn update_building_storage_anims(
     let Some(entity) = substrate.entities.get(id) else {
         return;
     };
-    if entity.category() != crate::map::entities::EntityCategory::Structure {
+    if !entity.category().is_structure() {
         return;
     }
     let Some(object) = interner.object_type(entity.type_ref(), rules) else {
@@ -331,9 +286,7 @@ pub(crate) fn update_building_storage_anims(
                 &mut *fog,
                 &mut *sounds,
                 &mut *projectiles,
-                &mut *waves,
                 &mut *expiry_listeners,
-                smudge_grid_slot.as_ref(),
                 &mut *alpha_shapes,
                 id,
                 10,
@@ -344,7 +297,7 @@ pub(crate) fn update_building_storage_anims(
                     .get(id)
                     .expect("building checked live at the top of this update")
                     .building_art
-                    .anim_slots[10]
+                    .anim_slots()[10]
             };
             if slot_anim(&substrate.entities).is_none() {
                 allocate_storage_slot(
@@ -398,19 +351,17 @@ pub(crate) fn update_building_storage_anims(
     let storage = storage_view(&substrate.entities, houses, id)
         .expect("building checked live at the top of this update");
     let tier = storage.tier(capacity);
-    if tier == storage.refinery_tier {
+    if tier == storage.refinery_tier() {
         return;
     }
-    if let Some(slot) = active_slot(storage.refinery_tier) {
+    if let Some(slot) = active_slot(storage.refinery_tier()) {
         clear_building_anim_slot(
             &mut *substrate,
             &mut *terrain_objects,
             &mut *fog,
             &mut *sounds,
             &mut *projectiles,
-            &mut *waves,
             &mut *expiry_listeners,
-            smudge_grid_slot.as_ref(),
             &mut *alpha_shapes,
             id,
             slot,
@@ -425,8 +376,7 @@ pub(crate) fn update_building_storage_anims(
         .get_mut(id)
         .expect("building checked live at the top of this update")
         .building_art
-        .storage
-        .refinery_tier = tier;
+        .show_refinery_tier(tier);
     if let Some(slot) = active_slot(tier) {
         allocate_storage_slot(
             object_placement_scope_depth,
@@ -502,10 +452,8 @@ mod tests {
         );
         entity.set_type_ref_for_test(sim.interner.intern("B"));
         entity.set_owner_for_test(sim.interner.intern("A"));
-        entity.building_art.storage = BuildingStorage {
-            amounts: [NativeF32Bits::from_bits(50.0f32.to_bits()); 4],
-            refinery_tier: 0,
-        };
+        *entity.building_art.storage_mut_for_test() =
+            BuildingStorage::from_raw_for_test([NativeF32Bits::from_bits(50.0f32.to_bits()); 4], 0);
         sim.substrate.entities.insert(entity);
         sim.substrate
             .entities
@@ -549,7 +497,7 @@ mod tests {
             );
         }
         assert_eq!(
-            sim.entities().get(id).unwrap().building_art.anim_slots[10],
+            sim.entities().get(id).unwrap().building_art.anim_slots()[10],
             None
         );
         assert_eq!(sim.substrate.anims.iter().count(), 0);
@@ -578,12 +526,17 @@ mod tests {
         rules
     }
 
+    /// A refinery's slots after its opening, then after its store fills up,
+    /// with the tier it shows last.
     fn refinery_storage_animation(
         phobos: bool,
         use_normal: bool,
+        scenario_initialization: bool,
+        frame: u32,
     ) -> ([Option<u64>; 21], [Option<u64>; 21], i32) {
         let rules = refinery_active_anim_rules(use_normal, phobos);
         let mut sim = Simulation::new();
+        sim.session.set_binary_frame_for_test(frame);
         let id = sim.substrate.allocate_stable_id();
         let mut entity = GameEntity::test_default_of_category(
             id,
@@ -610,19 +563,19 @@ mod tests {
         sim.grand_opening(
             id,
             false,
-            true,
+            scenario_initialization,
             &rules,
             None,
             &mut crate::sim::world::FrameEffects::default(),
         );
-        let opening = sim.entities().get(id).unwrap().building_art.anim_slots;
+        let opening = *sim.entities().get(id).unwrap().building_art.anim_slots();
         // A full store: total 100 over Storage=100 is tier 4, slot 6.
         sim.substrate
             .entities
             .get_mut(id)
             .unwrap()
             .building_art
-            .storage
+            .storage_mut_for_test()
             .set_amounts_for_test([NativeF32Bits::from_bits(25.0f32.to_bits()); 4]);
         update_building_storage_anims(
             sim.object_placement_scope_depth(),
@@ -655,22 +608,22 @@ mod tests {
         let entity = sim.entities().get(id).unwrap();
         (
             opening,
-            entity.building_art.anim_slots,
-            entity.building_art.storage.refinery_tier,
+            *entity.building_art.anim_slots(),
+            entity.building_art.storage().refinery_tier(),
         )
     }
 
     #[test]
     fn refinery_use_normal_active_anim_keeps_the_opening_slots() {
         // Phobos on and the ART key: the ordinary fill, untouched by storage.
-        let (opening, after, tier) = refinery_storage_animation(true, true);
+        let (opening, after, tier) = refinery_storage_animation(true, true, false, 0);
         for slot in [18, 3, 4, 5, 6] {
             assert!(opening[slot].is_some(), "slot {slot}: {opening:?}");
         }
         assert_eq!(after, opening, "a storage change leaves the slots alone");
         assert_eq!(tier, 0, "the storage tier is never written");
         // Phobos on, key absent: the original single storage-tier slot.
-        let (opening, after, tier) = refinery_storage_animation(true, false);
+        let (opening, after, tier) = refinery_storage_animation(true, false, false, 0);
         assert!(opening[3].is_some());
         for slot in [4, 5, 6, 18] {
             assert!(opening[slot].is_none(), "slot {slot}: {opening:?}");
@@ -680,12 +633,149 @@ mod tests {
         assert_eq!(tier, 4, "a full store still switches the storage tier");
         // Key present, Phobos off: the ART key is the feature's own switch, so
         // it keeps the ordinary slots too.
-        let (opening, after, tier) = refinery_storage_animation(false, true);
+        let (opening, after, tier) = refinery_storage_animation(false, true, false, 0);
         for slot in [18, 3, 4, 5, 6] {
             assert!(opening[slot].is_some(), "slot {slot}: {opening:?}");
         }
         assert_eq!(after, opening, "a storage change leaves the slots alone");
         assert_eq!(tier, 0, "the storage tier is never written");
+    }
+
+    /// Begin_Mode under ScenarioInit (`0x004477DB..0x00447A5E`) fills the Idle
+    /// and every Active slot of a map-placed refinery; `0x00450DAA` later swaps
+    /// only the tier's own slot.
+    #[test]
+    fn map_placed_refinery_opens_every_slot_and_swaps_only_the_tier_slot() {
+        let (opening, after, tier) = refinery_storage_animation(false, false, true, 0);
+        for slot in [18, 3, 4, 5, 6] {
+            assert!(opening[slot].is_some(), "slot {slot}: {opening:?}");
+        }
+        assert_eq!(tier, 4);
+        assert_eq!(after[3], None, "the empty tier's slot is cleared");
+        for slot in [18, 4, 5] {
+            assert_eq!(after[slot], opening[slot], "slot {slot} stays");
+        }
+        assert!(after[6].is_some());
+        assert_ne!(after[6], opening[6], "the full tier's slot is made again");
+
+        // Built in the match, or put back later inside a placement scope.
+        for (scenario_initialization, frame) in [(false, 0), (false, 900), (true, 900)] {
+            let (opening, _, _) =
+                refinery_storage_animation(false, false, scenario_initialization, frame);
+            assert!(opening[3].is_some());
+            for slot in [18, 4, 5, 6] {
+                assert_eq!(opening[slot], None, "slot {slot}: {opening:?}");
+            }
+        }
+    }
+
+    /// Empty refineries side by side, their animations listed in draw order.
+    /// The map's own play all four `ActiveAnim`s: a human's has the full tier on
+    /// top, a computer's the empty one. A refinery that joins during the match
+    /// plays only the empty tier. Crossing half health makes every slot again in
+    /// slot order (`0x00451EE0`), which leaves the full tier on top.
+    #[test]
+    fn map_refineries_play_all_storage_anims_and_a_built_one_plays_the_empty_tier() {
+        use crate::map::entities::{EntityCategory, MapEntity};
+        use crate::sim::scenario_session::ScenarioGameMode;
+
+        let ini = crate::sim::arena_fixture::clear_ground_ini(
+            "[BuildingTypes]\n0=B\n[B]\nStrength=100\nStorage=100\nRefinery=yes\nPowered=no\nSight=6\n[Animations]\n0=L1\n1=L2\n2=L3\n3=L4\n4=L1D\n5=L2D\n6=L3D\n7=L4D\n",
+        );
+        let art = IniFile::from_str(
+            "[B]\nActiveAnim=L1\nActiveAnimDamaged=L1D\nActiveAnimTwo=L2\nActiveAnimTwoDamaged=L2D\nActiveAnimThree=L3\nActiveAnimThreeDamaged=L3D\nActiveAnimFour=L4\nActiveAnimFourDamaged=L4D\n[L1]\nLoopCount=-1\n[L2]\nLoopCount=-1\n[L3]\nLoopCount=-1\n[L4]\nLoopCount=-1\n[L1D]\nLoopCount=-1\n[L2D]\nLoopCount=-1\n[L3D]\nLoopCount=-1\n[L4D]\nLoopCount=-1\n",
+        );
+        let mut rules = RuleSet::from_ini_with_fixed_art_for_test(&ini, &art).unwrap();
+        let mut registry = ArtRegistry::from_ini(&art);
+        for name in ["L1", "L2", "L3", "L4", "L1D", "L2D", "L3D", "L4D"] {
+            registry.bind_anim_frame_count_for_test(name, 4);
+        }
+        rules.install_art_data(registry);
+        let refinery = |owner: &str, cell: u16| MapEntity {
+            owner: owner.into(),
+            type_id: "B".into(),
+            health: 256,
+            cell_x: cell,
+            cell_y: cell,
+            facing: 0,
+            category: EntityCategory::Structure,
+            sub_cell: 0,
+            veterancy: None,
+            high: false,
+            mission: None,
+            recruitable_a: true,
+            recruitable_b: true,
+            group: -1,
+            follows: None,
+            structure_columns: Default::default(),
+            structure_ai_sellable: false,
+            structure_ai_repairable: false,
+            structure_online: true,
+            trigger_tag: None,
+        };
+        // Bottom to top: equal ground keys draw in submission order.
+        let playing = |sim: &Simulation, id: u64| -> Vec<String> {
+            let mut anims: Vec<_> = (sim.entities().get(id).unwrap().building_art)
+                .anim_slots()
+                .iter()
+                .flatten()
+                .map(|&anim| sim.anim(anim).unwrap())
+                .filter(|anim| !anim.runtime().inactive)
+                .collect();
+            anims.sort_by_key(|anim| {
+                let order = sim.substrate.display.submission_order(anim.stable_id());
+                order.expect("a playing anim is on a layer")
+            });
+            anims
+                .iter()
+                .map(|anim| sim.interner.resolve(anim.type_id()).to_owned())
+                .collect()
+        };
+
+        // A campaign's human refinery opens from its own sight, any other
+        // mode's from its cells. A standard skirmish skips the local player's
+        // map buildings (`0x0044F8CB`); LAN games keep them.
+        for mode in [ScenarioGameMode::Campaign, ScenarioGameMode::Skirmish] {
+            let mut sim = crate::sim::arena_fixture::rival_arena(&rules, 17);
+            sim.session.set_game_mode(mode);
+            let player = sim.interner.intern("Americans");
+            sim.session.set_current_house_for_test(Some(player));
+            sim.fog = FogState::new(32, 32);
+            sim.fog.ensure_viewer(player);
+            let map = [refinery("Americans", 18), refinery("Russians", 24)];
+            assert_eq!(sim.spawn_from_map(&map, Some(&rules)), 2);
+            let [human, computer] = sim.entities().keys_sorted()[..] else {
+                panic!("two refineries");
+            };
+            for _ in 0..30 {
+                sim.advance_tick(&[], Some(&rules), None, None, 33);
+            }
+            let built = sim
+                .spawn_object("B", "Americans", 21, 21, 0, &rules)
+                .unwrap();
+            for _ in 0..30 {
+                sim.advance_tick(&[], Some(&rules), None, None, 33);
+            }
+            assert_eq!(playing(&sim, human), ["L1", "L2", "L3", "L4"], "{mode:?}");
+            assert_eq!(
+                playing(&sim, computer),
+                ["L2", "L3", "L4", "L1"],
+                "{mode:?}"
+            );
+            assert_eq!(playing(&sim, built), ["L1"], "{mode:?}");
+            for (health, shown) in [
+                (40, ["L1D", "L2D", "L3D", "L4D"]),
+                (100, ["L1", "L2", "L3", "L4"]),
+            ] {
+                for id in [human, computer, built] {
+                    (sim.substrate.entities.health_mut_for_test(id).unwrap()).set_for_test(health);
+                    sim.refresh_building_damage_state(id, &rules);
+                }
+                assert_eq!(playing(&sim, human), shown, "{mode:?}");
+                assert_eq!(playing(&sim, computer), shown, "{mode:?}");
+                assert_eq!(playing(&sim, built), shown[..1], "{mode:?}");
+            }
+        }
     }
 
     #[test]
@@ -739,15 +829,17 @@ mod tests {
             );
             entity.set_type_ref_for_test(sim.interner.intern("B"));
             entity.set_owner_for_test(sim.interner.intern("A"));
-            entity.building_art.damage_state_active = current <= 50;
-            entity.building_art.storage = BuildingStorage {
-                amounts: std::array::from_fn(|i| {
+            entity
+                .building_art
+                .set_damage_state_active_for_test(current <= 50);
+            *entity.building_art.storage_mut_for_test() = BuildingStorage::from_raw_for_test(
+                std::array::from_fn(|i| {
                     NativeF32Bits::from_bits(
                         u32::from_str_radix(input["amount_bits"][i].as_str().unwrap(), 16).unwrap(),
                     )
                 }),
-                refinery_tier: tier,
-            };
+                tier,
+            );
             sim.substrate.entities.insert(entity);
             sim.substrate
                 .entities
@@ -764,38 +856,8 @@ mod tests {
                 active_slot(tier).map(|slot| {
                     (
                         slot,
-                        crate::sim::building_art::set_building_anim_slot(
-                            sim.object_placement_scope_depth(),
-                            &mut sim.substrate,
-                            &mut sim.interner,
-                            &sim.building_upgrade_art_names,
-                            &mut sim.terrain_objects,
-                            &sim.ore_growth_config,
-                            &mut sim.ore_growth_state,
-                            &sim.session,
-                            &mut sim.scenario_rng,
-                            &mut sim.native_unique_ids,
-                            &mut sim.fog,
-                            &mut sim.lifecycle_test_events,
-                            &mut sim.sound_events,
-                            &mut sim.projectiles,
-                            &mut sim.waves,
-                            &mut sim.expiry_listeners,
-                            &mut sim.map.resolved_terrain,
-                            &sim.map.shared_cell_dummy,
-                            &mut sim.map.overlay_grid,
-                            &mut sim.map.smudge_grid,
-                            &mut sim.dirty_cells,
-                            &sim.power_states,
-                            &mut sim.alpha_shapes,
-                            id,
-                            slot,
-                            current <= 50,
-                            false,
-                            0,
-                            rules,
-                        )
-                        .unwrap(),
+                        sim.set_building_anim_slot(id, slot, current <= 50, false, 0, rules)
+                            .unwrap(),
                     )
                 })
             } else {
@@ -806,7 +868,7 @@ mod tests {
                     sim.grand_opening(
                         id,
                         false,
-                        true,
+                        false,
                         rules,
                         None,
                         &mut crate::sim::world::FrameEffects::default(),
@@ -855,8 +917,8 @@ mod tests {
                     .get(id)
                     .unwrap()
                     .building_art
-                    .storage
-                    .refinery_tier,
+                    .storage()
+                    .refinery_tier(),
                 output["tier"].as_i64().unwrap() as i32,
                 "tier row{index}"
             );
@@ -895,7 +957,7 @@ mod tests {
                 })
                 .collect();
             assert_eq!(actual, expected, "allocation row{index}");
-            let silo_frame = sim.entities().get(id).unwrap().building_art.anim_slots[10]
+            let silo_frame = sim.entities().get(id).unwrap().building_art.anim_slots()[10]
                 .map(|a| sim.anim(a).unwrap().runtime().current_frame);
             assert_eq!(
                 silo_frame,

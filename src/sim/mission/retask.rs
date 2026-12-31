@@ -92,7 +92,7 @@ pub(crate) fn begin_megamission_retask(
             .and_then(|contact| substrate.entities.get_with_status(contact))
             .filter(|(contact, status)| {
                 status.is_object_alive()
-                    && contact.category() == crate::map::entities::EntityCategory::Structure
+                    && contact.category().is_structure()
             })
             .and_then(|(contact, _)| interner.object_type(contact.type_ref(), rules))
             .is_some_and(|object| object.dock_unload);
@@ -115,7 +115,7 @@ pub(crate) fn begin_megamission_retask(
     if let Some(entity) = substrate.entities.get_mut(id) {
         if break_tether {
             // `0x004C7342`.
-            entity.seldom.tether.release();
+            entity.release_tether();
         }
         // `0x004C7353`.
         entity.clear_pending_entry();
@@ -528,7 +528,7 @@ pub(crate) fn queue_megamission(
     );
     if let Some(entity) = substrate.entities.get_mut(id) {
         entity.seldom.suspended_attack_target.clear();
-        if entity.category() != crate::map::entities::EntityCategory::Structure {
+        if !entity.category().is_structure() {
             entity.navigation.clear_suspended_nav_com();
         }
     }

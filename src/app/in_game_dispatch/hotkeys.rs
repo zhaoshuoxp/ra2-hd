@@ -27,7 +27,7 @@ use crate::app::input::dispatch::{
     selection_navigation,
 };
 use crate::app::input::entity_pick::{
-    compute_type_select_tap_with_playfield, map_entity_creation_order,
+    compute_type_select_tap, map_entity_creation_order,
 };
 use crate::app::input::hotkeys::{HotkeyCommand, HotkeyFallback, HotkeyResolution};
 use crate::app::maps::Maps;
@@ -151,7 +151,7 @@ pub(crate) fn execute_type_select_tap(
         );
         let fog = (!match_state.control.sandbox_full_visibility())
             .then_some((sim.fog(), sim.house_alliances().as_map()));
-        compute_type_select_tap_with_playfield(
+        compute_type_select_tap(
             sim,
             &screen_order,
             &map_order,
@@ -169,7 +169,6 @@ pub(crate) fn execute_type_select_tap(
                 .toggles()
                 .type_select_use_ifv_mode(),
             match_state.input.type_select().across_map(),
-            sim.playfield_bounds().is_some(),
         )
     };
     let outcome = result.outcome;
@@ -425,6 +424,29 @@ fn handle_hotkey_pressed_inner(
     );
 }
 
+/// Pure presentation and camera hotkeys allowed while watching a live match or
+/// playing back a replay (never issues orders or mutates simulation state).
+pub(crate) fn viewer_presentation_command(
+    resolution: HotkeyResolution,
+) -> Option<HotkeyCommand> {
+    match resolution {
+        HotkeyResolution::Command(
+            command @ (HotkeyCommand::PerformanceStats
+            | HotkeyCommand::ThreadStats
+            | HotkeyCommand::LockCursor
+            | HotkeyCommand::FullScreen
+            | HotkeyCommand::StringKeys
+            | HotkeyCommand::SuperweaponTimers
+            | HotkeyCommand::ConvenienceHelp
+            | HotkeyCommand::RelationColors
+            | HotkeyCommand::TeamColours
+            | HotkeyCommand::ToggleHdArt
+            | HotkeyCommand::CenterOnRadarEvent),
+        ) => Some(command),
+        _ => None,
+    }
+}
+
 pub(crate) fn dispatch_retail_hotkey(
     platform: &mut PlatformState,
     config: &crate::app::config::Config,
@@ -446,6 +468,15 @@ pub(crate) fn dispatch_retail_hotkey(
     command: HotkeyCommand,
 ) {
     let mut sounds = UiSounds::default();
+    if matches!(
+        command,
+        HotkeyCommand::Ferry
+            | HotkeyCommand::GuardZone
+            | HotkeyCommand::PlanningMode
+            | HotkeyCommand::PlaceBeacon
+    ) {
+        match_state.input.cancel_unit_target();
+    }
     match command {
         // Held camera commands are sampled by queue_keyboard_scroll.
         HotkeyCommand::CameraUp
@@ -1206,7 +1237,7 @@ pub(crate) fn dispatch_retail_hotkey(
                 .toggles_mut()
                 .toggle_superweapon_building_timers();
             settings.show_superweapon_building_timers(on);
-            crate::app::persistence::options::persist_options_profile(config, settings);
+            crate::app::persistence::options::persist_options_profile_mut(config, settings);
             log::info!(
                 "Super weapon building timers: {}",
                 if on { "shown" } else { "hidden" }
@@ -1218,8 +1249,61 @@ pub(crate) fn dispatch_retail_hotkey(
                 .match_presentation
                 .toggle_convenience_help(&match_state.sim_runtime);
             settings.show_convenience_help(on);
-            crate::app::persistence::options::persist_options_profile(config, settings);
+            crate::app::persistence::options::persist_options_profile_mut(config, settings);
             log::info!("Convenience help: {}", if on { "shown" } else { "hidden" });
+        }
+        HotkeyCommand::CopilotBeacon | HotkeyCommand::CopilotClearBeacon
+        | HotkeyCommand::CopilotBeaconPriority | HotkeyCommand::CopilotPause
+        | HotkeyCommand::CopilotDelegateAll | HotkeyCommand::CopilotDelegateSelected => {
+            use crate::app::match_runtime::sim_host::CopilotEdit;
+            let result=(||->Result<String,String> {
+                if !match_state.sim_runtime.copilot_active() || match_state.is_watching()
+                    || match_state.is_input_locked() || match_state.match_diagnostics.is_replay_playback() {
+                    return Err("Copilot edits unavailable".into());
+                }
+                let edit=match command {
+                    HotkeyCommand::CopilotBeacon=>{
+                        if !crate::app::input::camera::cursor_over_battlefield(platform,renderer,frontend.chrome.screen(),
+                            &match_state.input,match_state.match_presentation.sidebar_layout_spec(),settings)
+                            || crate::app::input::camera::cursor_outside_map(&match_state.input,&match_state.sim_runtime) {
+                            return Err("Point at a battlefield cell".into());
+                        }
+                        let (x,y)=crate::app::input::camera::screen_point_to_world_cell(&match_state.input,&match_state.sim_runtime,
+                            match_state.input.cursor_x(),match_state.input.cursor_y());
+                        CopilotEdit::SetCell(x,y)
+                    }
+                    HotkeyCommand::CopilotClearBeacon=>CopilotEdit::Clear,
+                    HotkeyCommand::CopilotBeaconPriority=>CopilotEdit::CyclePriority,
+                    HotkeyCommand::CopilotPause=>CopilotEdit::Pause,
+                    HotkeyCommand::CopilotDelegateAll=>CopilotEdit::All,
+                    HotkeyCommand::CopilotDelegateSelected=>{
+                        let selected=selected_stable_ids_in_order(match_state.sim_runtime.runtime().map(|rt|&rt.simulation),
+                            match_state.sim_runtime.rules(),match_state.input.selection_order(),match_state.input.selection_order_pending());
+                        CopilotEdit::Only(selected.into_iter().collect())
+                    }
+                    _=>unreachable!(),
+                };
+                match_state.sim_runtime.edit_copilot(edit)
+            })();
+            let message=result.unwrap_or_else(|error|format!("Copilot: {error}"));
+            log::info!(target:"copilot","{message}");
+            let mut ctx=match_state.message_ctx(platform,renderer,diag,frontend,rules_source,shell_rules,settings);
+            crate::app::input::messages::post_module_message(&mut ctx,strings,&mut sounds,&message,None);
+        }
+        HotkeyCommand::Copilot => {
+            let active = match_state.sim_runtime.copilot_active();
+            let result = if !active && (match_state.match_diagnostics.is_replay_playback()
+                || match_state.is_watching() || match_state.is_input_locked()) {
+                Err("Copilot is unavailable in this match state".to_owned())
+            } else {
+                match_state.sim_runtime.toggle_copilot(match_state.live_network.as_mut(),
+                    || Box::new(WasmCopilot::default()))
+            };
+            let message = result.unwrap_or_else(|error| format!("Copilot OFF: {error}"));
+            log::info!(target: "copilot", "{message}");
+            let mut ctx = match_state.message_ctx(platform, renderer, diag, frontend,
+                rules_source, shell_rules, settings);
+            crate::app::input::messages::post_module_message(&mut ctx, strings, &mut sounds, &message, None);
         }
         HotkeyCommand::CheatPanel => {
             let facts = match_state.cheat_admission_facts();
@@ -1331,7 +1415,7 @@ pub(crate) fn dispatch_retail_hotkey(
             }
             let on = !crate::app::presentation::sidebar_surface::hd_art_on(settings).0;
             settings.show_hd_art(on);
-            crate::app::persistence::options::persist_options_profile(config, settings);
+            crate::app::persistence::options::persist_options_profile_mut(config, settings);
             let mut sounds = UiSounds::default();
             let mut ctx = match_state.message_ctx(
                 platform,
@@ -1587,6 +1671,7 @@ pub(crate) fn dispatch_command_bar(
         // TabClass::Action6D0742 calls Enter_Beacon_Placement_Mode731A30
         // directly, without the key's GameMode gate.
         7 => {
+            match_state.input.cancel_unit_target();
             let mut sounds = UiSounds::default();
             let (mut ctx, gadgets, session, mode) = match_state.beacon_place_ctx(
                 platform,
@@ -1619,6 +1704,7 @@ pub(crate) fn dispatch_command_bar(
         }
         8 => HotkeyCommand::StopObject,
         9 => {
+            match_state.input.cancel_unit_target();
             let (input, mut bus, match_audio, _) = match_state.planning_ctx(
                 platform,
                 renderer,
@@ -1632,6 +1718,50 @@ pub(crate) fn dispatch_command_bar(
             return;
         }
         10 => HotkeyCommand::AllToCheer,
+        // VERA's own buttons (`command_bar::VERA_COMMANDS`): the view back
+        // at its stock zoom, the attack-move mode, no selection.
+        11 => {
+            let (input, world) = match_state.camera_mut();
+            crate::app::input::camera::reset_view_distance(
+                platform,
+                renderer,
+                frontend.chrome.screen(),
+                input,
+                world.sidebar_layout_spec,
+                settings,
+            );
+            return;
+        }
+        12 => {
+            match_state.input.toggle_attack_move_mode();
+            return;
+        }
+        13 => {
+            let mut sounds = UiSounds::default();
+            {
+                let (mut ctx, _, _) = match_state.selection_and_gadgets_ctx(
+                    platform,
+                    renderer,
+                    diag,
+                    frontend,
+                    rules_source,
+                    shell_rules,
+                    settings,
+                );
+                crate::app::input::dispatch::unselect_all(&mut ctx, &mut sounds);
+            }
+            play_ui_sounds(
+                crate::app::shell_rules::active_rules(
+                    rules_source,
+                    shell_rules,
+                    match_state.sim_runtime.rules(),
+                ),
+                process_assets.audio_catalog(),
+                &mut audio.sfx_player,
+                sounds,
+            );
+            return;
+        }
         _ => return,
     };
     dispatch_retail_hotkey(
@@ -1897,4 +2027,110 @@ fn handle_dev_hotkey_pressed(
         }
         _ => {}
     }
+}
+
+
+/// Concrete extension-runtime injection; app-match itself depends only on
+/// the lower simulation crate and never links the Wasm host.
+#[derive(Default)]
+struct WasmCopilot(crate::sim::ext_modules::player_proxy::Session);
+impl crate::app::match_runtime::sim_host::CopilotDriver for WasmCopilot {
+    fn active(&self) -> bool { self.0.active() }
+    fn edit_intent(&mut self,sim:&crate::sim::world::Simulation,
+        edit:crate::app::match_runtime::sim_host::CopilotEdit)->Result<String,String> {
+        use crate::app::match_runtime::sim_host::CopilotEdit as E;
+        use crate::sim::ext_modules::player_proxy::PlayerEdit as P;
+        self.0.edit_intent(sim,match edit {
+            E::SetCell(x,y)=>P::SetCell(x,y),E::CyclePriority=>P::CyclePriority,E::Clear=>P::Clear,
+            E::Pause=>P::Pause,E::All=>P::All,E::Only(ids)=>P::Only(ids),
+        })
+    }
+    fn start(&mut self, sim: &crate::sim::world::Simulation) -> Result<String, String> {
+        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+        {
+            use std::io::Read;
+            use crate::sim::ext_modules::player_proxy::{Permissions, PlayerAuthority, Refusal};
+            PlayerAuthority::check_offline(sim).map_err(|e| match e {
+                Refusal::AutomationNotAllowed => "Set AutomationAllowed=yes under [VERA] in VERA.INI first".to_owned(),
+                e => format!("Copilot unavailable: {e:?}"),
+            })?;
+            // Environment configuration alone never starts a controller.
+            // This path is reached only by the explicit local Copilot toggle.
+            if let Some(path)=std::env::var_os("VERA20K_BRIDGE_PROGRAM") {
+                if std::env::var_os("VERA20K_COPILOT_WASM").is_some() {
+                    return Err("Choose one local controller: Bridge or Wasm".into());
+                }
+                let path=std::path::PathBuf::from(path);
+                if !path.is_absolute() || !path.is_file(){return Err("Bridge program must be a trusted absolute executable path".into());}
+                let mut program = std::process::Command::new(path);
+                // Keep unrelated environment settings out of the controller.
+                // A player-selected native program still runs as the player.
+                program.env_clear();
+                for key in ["PATH", "SystemRoot", "WINDIR", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL"] {
+                    if let Some(value) = std::env::var_os(key) {
+                        program.env(key, value);
+                    }
+                }
+                if let Some(script)=std::env::var_os("VERA20K_BRIDGE_SCRIPT") {
+                    let script=std::path::PathBuf::from(script);
+                    if !script.is_absolute() || !script.is_file(){return Err("Bridge script must be a trusted absolute path".into());}
+                    program.arg(script);
+                }
+                let profile_text=match std::env::var("VERA20K_BRIDGE_PROFILE") {
+                    Ok(text)=>text,
+                    Err(std::env::VarError::NotPresent)=>"standard".into(),
+                    Err(_)=>return Err("Invalid Bridge profile encoding".into()),
+                };
+                let profile=crate::sim::ext_modules::bridge_policy::BridgeProfile::parse(&profile_text)?;
+                // Profile is frozen by the trusted host at explicit start.
+                // It is not read from LLM output or from the child protocol.
+                self.0.start_external_profile(sim,program,profile)?;
+                return Ok(format!("External Bridge ON — {}; toggle to stop",profile.description()));
+            }
+            let path = std::env::var_os("VERA20K_COPILOT_WASM").ok_or("Set VERA20K_COPILOT_WASM to a trusted guest file")?;
+            let domains = std::env::var("VERA20K_COPILOT_DOMAINS").unwrap_or_else(|_| "forces".into());
+            let mut allowed = Permissions::NONE;
+            for domain in domains.split(',') {
+                allowed = allowed.union(match domain.trim() {
+                    "forces" => Permissions::FORCES, "production" => Permissions::PRODUCTION,
+                    "placement" => Permissions::PLACEMENT, "abilities" => Permissions::ABILITIES,
+                    _ => return Err(format!("Unknown Copilot delegation: {domain}")),
+                });
+            }
+            let limit = crate::map::ext_module_pack::MAX_MODULE_BYTES;
+            let file = std::fs::File::open(path).map_err(|e| format!("Copilot guest: {e}"))?;
+            if !file.metadata().map_err(|e| e.to_string())?.is_file() { return Err("Copilot guest must be a regular file".into()); }
+            let mut bytes = Vec::new();
+            file.take(limit as u64 + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+            if bytes.len() > limit { return Err("Copilot guest exceeds module size limit".into()); }
+            self.0.start(sim, &bytes, allowed)?;
+            Ok(format!("Copilot ON — delegated: {domains}; toggle again to stop"))
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+        { let _ = sim; Err("Copilot requires a desktop runtime".into()) }
+    }
+    fn start_network(&mut self,sim:&crate::sim::world::Simulation,
+        live:&mut crate::net::live_commands::LiveCommandSession)->Result<String,String> {
+        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+        {
+            if std::env::var_os("VERA20K_BRIDGE_PROGRAM").is_some() || std::env::var_os("VERA20K_BRIDGE_PROFILE").is_some() {
+                return Err("External Bridge is not authorized in LAN".into());
+            }
+            // Production LAN uses the reviewed immutable bytes, not an
+            // environment path reopened after the players agreed.
+            let bytes=live.local_automation_guest().ok_or("No local certified Lobby Guest")?.to_vec();
+            self.0.start_network(sim,live,&bytes)?;
+            Ok("Copilot ON — certified LAN Move only; toggle to retire for this match".into())
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+        { let _=(sim,live); Err("Copilot requires a desktop runtime".into()) }
+    }
+    fn stop(&mut self) { self.0.stop(); }
+    fn take_fault(&mut self) -> Option<String> { self.0.take_fault() }
+    fn before_frame(&mut self, sim: &mut crate::sim::world::Simulation, rules: &crate::rules::ruleset::RuleSet,
+        selected: std::collections::BTreeSet<u64>, manual_busy: bool) { self.0.before_frame(sim, rules, selected, manual_busy); }
+    fn observe_native(&mut self, sim: &crate::sim::world::Simulation, record: &crate::sim::command::CommandRecord, applied: bool) {
+        self.0.observe_native(sim, record, applied);
+    }
+    fn finish_frame(&mut self, committed: bool) { self.0.finish_frame(committed); }
 }

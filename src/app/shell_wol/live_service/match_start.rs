@@ -4,7 +4,7 @@
 
 use super::{DecodedRelayGrant, LiveService, wire};
 use crate::app::external_launch::ExternalMatchResult;
-use crate::app::frontend::cncnet_spawn::SpawnExpectations;
+use crate::app::frontend::spawn_ini::SpawnExpectations;
 use crate::app::match_runtime::session::MatchSession;
 use crate::app::process_assets::ProcessAssets;
 use crate::app::spawn_room::{self, SpawnRoom};
@@ -13,7 +13,7 @@ use crate::net::udp::{LanUdpTransport, UdpBindConfig};
 use crate::util::config::GameConfig;
 use crate::util::time::Instant;
 use anyhow::{Result, ensure};
-use std::net::{Ipv4Addr, SocketAddrV4};
+use std::net::{Ipv4Addr, SocketAddr};
 
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
@@ -44,7 +44,7 @@ pub fn followed_user<'a>(
 
 /// Bind and configure the authenticated UDP relay socket for an admitted start.
 pub fn build_relay_transport(
-    address: SocketAddrV4,
+    address: SocketAddr,
     gateway: Option<String>,
     grant: DecodedRelayGrant,
     user_count: usize,
@@ -60,7 +60,7 @@ pub fn build_relay_transport(
             timeout: 600,
         },
     );
-    let any = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0);
+    let any = SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0));
     let mut transport = LanUdpTransport::bind(
         UdpBindConfig {
             primary: any,
@@ -137,7 +137,7 @@ pub fn begin_spawned_exit_cleanup(
     opponents_left: bool,
     now: Instant,
 ) {
-    if service.spawned_watch.is_some() {
+    if service.spawned_watch.is_some() || service.was_spawned_watch {
         // A watch is no match of this player's: it finishes and leaves
         // nothing (docs/en/spawn.md "Watching").
         return;

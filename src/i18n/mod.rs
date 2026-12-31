@@ -42,6 +42,11 @@
 //! lacks. A label that is not VERA's own (`GUI:Ok`, `NAME:MTNK`) translates
 //! the game's string table: the chosen language's text replaces the game
 //! files' ([`apply`]), for players whose game files are in another language.
+//! A player whose game files are already in the chosen language keeps their
+//! own text, and a game in Traditional Chinese answers 简体中文 converted to
+//! Simplified ([`installed_text`]). A game label the English file gives too
+//! is VERA's own wording of that text, and replaces the game's in every
+//! language.
 //!
 //! A language can also bring its movie subtitles and the names drawn on its
 //! cameos, in files beside its text: `vera20k.<tag>.subtitles.txt`, in the
@@ -70,7 +75,8 @@
     deny(clippy::unwrap_used, clippy::panic, clippy::unreachable)
 )]
 
-use std::collections::{BTreeSet, HashMap};
+use std::borrow::Cow;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::{self, Display, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -91,11 +97,33 @@ mod ra2hd_trainer_text;
 // RA2 HD fork: movie subtitles in the language in use (topic 42).
 mod ra2hd_movie_text;
 pub use ra2hd_movie_text::movie_subtitle_files;
+mod chinese;
+mod installed_text;
 
 use cameo_labels::CameoLabel;
+use installed_text::InstalledText;
 
 mod shipped {
+    use std::borrow::Cow;
+
     include!(concat!(env!("OUT_DIR"), "/shipped_languages.rs"));
+
+    /// Only the immutable bytes built into the library use this codec.
+    /// External settings and translator overrides are always ordinary files.
+    pub(super) fn bytes(data: &[u8]) -> Cow<'_, [u8]> {
+        #[cfg(feature = "packed-languages")]
+        return Cow::Owned(zstd::decode_all(data).expect("verified language resource"));
+        #[cfg(not(feature = "packed-languages"))]
+        Cow::Borrowed(data)
+    }
+
+    /// Release the temporary UTF-8 buffer as soon as its catalog is parsed.
+    pub(super) fn text(data: &[u8]) -> Cow<'_, str> {
+        match bytes(data) {
+            Cow::Borrowed(raw) => Cow::Borrowed(std::str::from_utf8(raw).expect("verified UTF-8")),
+            Cow::Owned(raw) => Cow::Owned(String::from_utf8(raw).expect("verified UTF-8")),
+        }
+    }
 }
 
 pub const DEFAULT_LANGUAGE: &str = "en";
@@ -271,7 +299,7 @@ fn companion(
             shipped
                 .iter()
                 .find(|(known, _)| known.eq_ignore_ascii_case(tag))
-                .map(|(_, file)| Arc::from(*file))
+                .map(|(_, file)| Arc::from(shipped::bytes(file).as_ref()))
         })
 }
 
@@ -548,7 +576,7 @@ fn languages_from(installed_dir: Option<&Path>, settings_dir: Option<&Path>) -> 
     };
     let mut languages: Vec<Arc<Language>> = shipped::FILES
         .iter()
-        .map(|(tag, text)| load(tag, text))
+        .map(|(tag, text)| load(tag, &shipped::text(text)))
         .collect();
     if let Some(dir) = installed_dir {
         for (tag, path) in settings_files(dir) {
@@ -709,6 +737,22 @@ pub fn subtitle_file() -> Option<Arc<[u8]>> {
     catalog().selected.subtitles.clone()
 }
 
+/// VERA's proofread English movie subtitles for this launch's edition, in the
+/// game's `subtitlemd.txt` format. English retail ships a mark-only file, so
+/// these give English installs their cinematic dialogue. Unlike
+/// [`subtitle_file`] they are not tied to the interface language: they are the
+/// last fallback in `movie_subtitles`, after the installation and the mod.
+/// RA2 Mode reads the 75-movie `subtitle.txt` table and other launches the
+/// 55-movie `subtitlemd.txt`; many movies share a name but not their lines,
+/// so each edition reads its own table and they are never merged.
+pub fn builtin_english_subtitles() -> &'static [u8] {
+    if crate::util::ra2_launch::enabled() {
+        shipped::BUILTIN_SUBTITLES_RA2
+    } else {
+        shipped::BUILTIN_SUBTITLES_MD
+    }
+}
+
 /// The name the language in use draws on cameo file `file` (`GTNKICON.SHP`),
 /// when it has one.
 pub fn cameo_label(file: &str) -> Option<Arc<CameoLabel>> {
@@ -754,7 +798,7 @@ pub struct LanguageChoice {
 pub fn shipped_texts(wanted: impl Fn(&str) -> bool) -> Vec<(String, String, String)> {
     let languages: Vec<Language> = shipped::FILES
         .iter()
-        .map(|(tag, text)| Language::from_file(tag, text))
+        .map(|(tag, text)| Language::from_file(tag, &shipped::text(text)))
         .collect();
     let pseudo = Language::pseudo(&languages[0]);
     languages
@@ -962,8 +1006,11 @@ pub fn load_mod_strings(read: impl Fn(&str) -> Option<Vec<u8>>) {
 }
 
 /// Put the language in use over a loaded string table: its texts answer
-/// ahead of the game's, and English answers labels neither has. Called by the
-/// one CSF loader and after a language change.
+/// ahead of the game's, and English answers labels neither has. Where the
+/// table is in the language in use, or converts to it, the table answers for
+/// its own labels instead of the language file's translations of them
+/// ([`installed_text`]). Called by the one CSF loader and after a language
+/// change.
 pub fn apply(csf: &mut CsfFile) {
     apply_catalog(&catalog(), csf, show_string_keys());
 }
@@ -983,8 +1030,44 @@ fn apply_catalog(catalog: &Catalog, csf: &mut CsfFile, show_keys: bool) {
             csf.set_override(&key, &text);
         }
     }
+    // The game's own text, where it is in the chosen language or converts to
+    // it, answers for its labels ahead of the file's translations of them.
+    let texts: Vec<&str> = csf.entries().map(|(_, text)| text).collect();
+    let installed = installed_text::use_for(
+        &catalog.selected.tag,
+        installed_text::table_language(texts.iter().copied(), csf.language),
+    );
+    let table_labels: HashSet<String> = match installed {
+        InstalledText::Unused => HashSet::new(),
+        InstalledText::AsIs | InstalledText::ToSimplified => {
+            csf.entries().map(|(key, _)| key.to_owned()).collect()
+        }
+    };
+    if installed != InstalledText::Unused {
+        log::info!(
+            "The game's own text answers for {} ({installed:?})",
+            catalog.selected.tag
+        );
+    }
+    if installed == InstalledText::ToSimplified {
+        let converted: Vec<(String, String)> = csf
+            .entries()
+            .filter_map(|(key, text)| match chinese::to_simplified(text) {
+                Cow::Owned(simplified) => Some((key.to_owned(), simplified)),
+                Cow::Borrowed(_) => None,
+            })
+            .collect();
+        for (key, text) in converted {
+            csf.set_override(&key, &text);
+        }
+    }
     for (key, text) in catalog.selected.strings.iter().filter(single) {
-        csf.set_override(key, text);
+        let game_answers = !key.starts_with("VERA:")
+            && !catalog.english().strings.contains_key(key)
+            && table_labels.contains(key);
+        if !game_answers {
+            csf.set_override(key, text);
+        }
     }
     // RA2 HD fork, phase 2: the mod's game text for this language
     // (`ra2hd_text`), behind the language file's own overrides: the game
@@ -1469,7 +1552,7 @@ impl Display for CheckReport {
 /// needs and it lacks, `{values}` that differ from the English, labels VERA
 /// does not have and lines it cannot read.
 pub fn check(file_name: &str, text: &str) -> CheckReport {
-    let english = parse(shipped::FILES[0].1);
+    let english = parse(&shipped::text(shipped::FILES[0].1));
     let tag = file_tag(file_name)
         .filter(|tag| LanguageIdentifier::try_from_str(tag).is_ok())
         .map(str::to_owned);
@@ -1587,7 +1670,7 @@ mod tests {
     /// capture-time fillers provide.
     #[test]
     fn info_status_lines_ship_with_their_slots() {
-        let english = language("en", shipped::FILES[0].1);
+        let english = language("en", &shipped::text(shipped::FILES[0].1));
         for (key, slot) in [
             ("VERA:INFORELOAD", "{time}"),
             ("VERA:INFOBUILDINGREPAIR", "{time}"),
@@ -1607,13 +1690,27 @@ mod tests {
     /// not, and said two things at once.
     #[test]
     fn free_for_all_preset_says_no_teams() {
-        let english = language("en", shipped::FILES[0].1);
+        let english = language("en", &shipped::text(shipped::FILES[0].1));
         assert_eq!(
             english
                 .strings
                 .get("VERA:FREEFORALL")
                 .map(String::as_str),
             Some("No teams")
+        );
+    }
+
+    /// The ordered-start action says it assigns the AI starts in order, not
+    /// just that it fills seats with AI.
+    #[test]
+    fn ordered_ai_starts_says_assign_in_order() {
+        let english = language("en", &shipped::text(shipped::FILES[0].1));
+        assert_eq!(
+            english
+                .strings
+                .get("VERA:AISTARTSINORDER")
+                .map(String::as_str),
+            Some("Assign AI starts in order")
         );
     }
 
@@ -1742,6 +1839,97 @@ mod tests {
         assert_eq!(csf.text("GUI:Ok"), "GUI:OK");
     }
 
+    /// The shipped English, 简体中文, 繁體中文 and Vietnamese files, with the
+    /// one tagged `tag` in use.
+    fn shipped_catalog(tag: &str) -> Catalog {
+        let languages: Vec<Arc<Language>> = shipped::FILES
+            .iter()
+            .filter(|(known, _)| ["en", "zh-CN", "zh-TW", "vi"].contains(known))
+            .map(|(known, text)| language(known, &shipped::text(text)))
+            .collect();
+        let mut catalog = Catalog::new(languages);
+        catalog.selected = catalog.find(tag).unwrap().clone();
+        catalog
+    }
+
+    /// With a game in Traditional Chinese, 简体中文 shows the game's own names
+    /// in Simplified characters instead of the file's translations of the
+    /// English ones, and 繁體中文 shows them as they are. VERA's own labels,
+    /// the game labels VERA words itself in every language (the English file
+    /// gives them too) and labels the game lacks still come from the file.
+    /// A game in English still gets the file's translations.
+    #[test]
+    fn the_players_own_chinese_text_wins_over_the_files_translation() {
+        let traditional = [
+            ("GUI:ShortGame", "快速對戰遊戲"),
+            ("GUI:MCVRepacks", "基地車重新部署"),
+            ("GUI:Back", "上一頁"),
+            ("NAME:MTNK", "灰熊戰車"),
+        ];
+        let mut csf = crate::assets::csf_file::test_csf(&traditional);
+        apply_catalog(&shipped_catalog("zh-CN"), &mut csf, false);
+        assert_eq!(csf.text("GUI:ShortGame"), "快速对战游戏");
+        assert_eq!(csf.text("GUI:MCVRepacks"), "基地车重新部署");
+        assert_eq!(csf.text("NAME:MTNK"), "灰熊战车");
+        assert_eq!(csf.text("GUI:Back"), "返回");
+        assert_eq!(csf.text("VERA:ChooseMap"), "选择地图");
+        assert_eq!(csf.text("GUI:AIEasy"), "简单敌人");
+
+        apply_catalog(&shipped_catalog("zh-TW"), &mut csf, false);
+        assert_eq!(csf.text("GUI:ShortGame"), "快速對戰遊戲");
+        assert_eq!(csf.text("NAME:MTNK"), "灰熊戰車");
+        assert_eq!(csf.text("VERA:ChooseMap"), "選擇地圖");
+
+        // Vietnamese is not the game's language: its file translates.
+        apply_catalog(&shipped_catalog("vi"), &mut csf, false);
+        assert_eq!(csf.text("GUI:ShortGame"), "Game Ngắn");
+
+        let mut english = crate::assets::csf_file::test_csf(&[
+            ("GUI:ShortGame", "Quick Battle Game"),
+            ("GUI:MCVRepacks", "MCV Can Redeploy"),
+        ]);
+        apply_catalog(&shipped_catalog("zh-CN"), &mut english, false);
+        assert_eq!(english.text("GUI:ShortGame"), "短局游戏");
+        assert_eq!(english.text("GUI:MCVRepacks"), "基地车可打包");
+    }
+
+    /// The Bay of Pigs map, whose name the game's Traditional text misspells
+    /// (豬纙灣), shows as 猪猡湾 in 简体中文: the map list reads the name from
+    /// its label, NAME:WEEK35, in missionsmd.pkt.
+    #[test]
+    fn the_bay_of_pigs_shows_as_its_simplified_name() {
+        let mut csf = crate::assets::csf_file::test_csf(&[
+            ("NAME:WEEK35", "豬纙灣（2-6）"),
+            ("GUI:ShortGame", "快速遊戲"),
+            ("NAME:MTNK", "灰熊坦克"),
+        ]);
+        apply_catalog(&shipped_catalog("zh-CN"), &mut csf, false);
+        assert_eq!(csf.text("NAME:WEEK35"), "猪猡湾（2-6）");
+    }
+
+    /// The howitzer, which the game's Traditional text names 榴彈砲 with a
+    /// Taiwan form the table keeps, shows as 榴弹炮 in 简体中文, its
+    /// briefing's particles as 着, and a misspelt line as what it means.
+    #[test]
+    fn the_howitzer_shows_as_its_simplified_name() {
+        let mut csf = crate::assets::csf_file::test_csf(&[
+            ("NAME:HOWI", "榴彈砲"),
+            ("VOX:MT1DS07", "現在命令您的部隊沿著馬路往下走。"),
+            (
+                "MSG:PLANNINGMODEHETEROSEL",
+                "所有選擇部隊必須必須於相同路徑點路線",
+            ),
+            ("GUI:ShortGame", "快速遊戲"),
+        ]);
+        apply_catalog(&shipped_catalog("zh-CN"), &mut csf, false);
+        assert_eq!(csf.text("NAME:HOWI"), "榴弹炮");
+        assert_eq!(csf.text("VOX:MT1DS07"), "现在命令您的部队沿着马路往下走。");
+        assert_eq!(
+            csf.text("MSG:PLANNINGMODEHETEROSEL"),
+            "所有选择部队必须于相同路径点路线"
+        );
+    }
+
     /// A mod can rename VERA's own labels too, including counted labels.
     #[test]
     fn mod_strings_rename_veras_own_labels() {
@@ -1820,10 +2008,26 @@ GUI:C=ผู้เล่น
     }
 
     #[test]
+    fn bundled_resources_round_trip_including_subtitles_and_cameos() {
+        for (files, suffix) in [
+            (shipped::FILES, "ini"),
+            (shipped::SUBTITLES, "subtitles.txt"),
+            (shipped::CAMEO_LABELS, "cameos"),
+        ] {
+            for (tag, data) in files {
+                let name = format!("vera20k.{tag}.{suffix}");
+                let expected =
+                    std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join(&name)).unwrap();
+                assert!(shipped::bytes(data).as_ref() == expected, "{name}");
+            }
+        }
+    }
+
+    #[test]
     #[ignore = "slow; CI runs it"]
     fn shipped_languages_are_complete() {
         for (tag, text) in shipped::FILES {
-            let report = check(&format!("vera20k.{tag}.ini"), text);
+            let report = check(&format!("vera20k.{tag}.ini"), &shipped::text(text));
             assert!(report.complete(), "{report}");
         }
     }

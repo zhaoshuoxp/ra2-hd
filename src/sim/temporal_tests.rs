@@ -227,15 +227,14 @@ fn entity(sim: &Simulation, id: u64) -> &GameEntity {
 
 fn link(sim: &Simulation, id: u64) -> TemporalLink {
     entity(sim, id)
-        .temporal
-        .link
-        .as_deref()
+        .temporal()
+        .link()
         .cloned()
         .expect("a Temporal firer")
 }
 
 fn head_of(sim: &Simulation, id: u64) -> Option<u64> {
-    entity(sim, id).temporal.head
+    entity(sim, id).temporal().chain_head()
 }
 
 fn erased(sim: &Simulation, id: u64) -> bool {
@@ -252,25 +251,27 @@ fn chain(
     warp_remaining: i32,
 ) {
     for (n, &attacker) in attackers.iter().enumerate() {
-        let link = TemporalLink {
-            target: Some(target),
-            prev: n.checked_sub(1).map(|prev| attackers[prev]),
-            next: attackers.get(n + 1).copied(),
-            warp_remaining: if n == 0 { warp_remaining } else { 0 },
-        };
+        let link = TemporalLink::for_test(
+            Some(target),
+            n.checked_sub(1).map(|prev| attackers[prev]),
+            attackers.get(n + 1).copied(),
+            if n == 0 { warp_remaining } else { 0 },
+        );
         sim.substrate
             .entities
             .get_mut(attacker)
             .unwrap()
-            .temporal
-            .link = Some(Box::new(link));
+            .temporal_mut()
+            .install_link(Box::new(link));
     }
     let (victim, victim_status) = sim
         .substrate
         .entities
         .get_mut_with_status_for_test(target)
         .unwrap();
-    victim.temporal.head = attackers.first().copied();
+    victim
+        .temporal_mut()
+        .set_head_for_test(attackers.first().copied());
     victim_status.set_warped_out_for_test(!attackers.is_empty());
     sim.substrate
         .set_building_online_for_temporal(target, attackers.is_empty(), rules.ares_form());
@@ -489,28 +490,26 @@ fn native_update_corpus() {
                     .entities
                     .get_mut(id)
                     .unwrap()
-                    .temporal
-                    .link
-                    .as_mut()
+                    .temporal_mut()
+                    .link_mut()
                     .unwrap());
             };
-            set(&mut sim, head, &|link| link.prev = Some(last));
+            set(&mut sim, head, &|link| link.relink_prev(Some(last)));
             set(&mut sim, last, &|link| {
-                link.next = Some(head);
-                link.prev = None;
+                link.relink_next(Some(head));
+                link.relink_prev(None);
             });
-            set(&mut sim, before_last, &|link| link.next = None);
+            set(&mut sim, before_last, &|link| link.relink_next(None));
         }
         if case.input.detached {
             sim.substrate
                 .entities
                 .get_mut(attackers[0])
                 .unwrap()
-                .temporal
-                .link
-                .as_mut()
+                .temporal_mut()
+                .link_mut()
                 .unwrap()
-                .target = None;
+                .drop_target();
         }
         let kills_before = house_stats(&sim, "Russians");
         let lost_before = unit_lost_events(&sim);
@@ -538,26 +537,30 @@ fn native_update_corpus() {
             "{name}: the target's head"
         );
         assert_eq!(
-            entity(&sim, target).temporal.is_warped(),
+            entity(&sim, target).temporal().is_warped(),
             case.target_warped == 1,
             "{name}: +0x270"
         );
         for (n, (&attacker, native)) in attackers.iter().zip(&case.attackers).enumerate() {
             let link = link(&sim, attacker);
             assert_eq!(
-                link.warp_remaining, native.warp_remaining,
+                link.warp_remaining(),
+                native.warp_remaining,
                 "{name}: temporal{n} WarpRemaining"
             );
             if native_erase && n > 0 {
                 // The UnInit's pointer-expiry forward cleared the chain.
-                assert_eq!((link.target, link.prev, link.next), (None, None, None));
+                assert_eq!(
+                    (link.target(), link.prev(), link.next()),
+                    (None, None, None)
+                );
                 continue;
             }
             assert_eq!(
                 (
-                    native_name(link.target, target, &attackers),
-                    native_name(link.prev, target, &attackers),
-                    native_name(link.next, target, &attackers),
+                    native_name(link.target(), target, &attackers),
+                    native_name(link.prev(), target, &attackers),
+                    native_name(link.next(), target, &attackers),
                 ),
                 (
                     native.target.clone(),
@@ -786,7 +789,10 @@ fn let_go_hands_over_progress_or_frees_the_target() {
         b,
         rules.ares_form(),
     );
-    assert_eq!((link(&sim, a).next, link(&sim, c).prev), (Some(c), Some(a)));
+    assert_eq!(
+        (link(&sim, a).next(), link(&sim, c).prev()),
+        (Some(c), Some(a))
+    );
     assert_eq!(link(&sim, b), TemporalLink::default().with_remaining(0));
 
     crate::sim::world::Simulation::temporal_let_go(
@@ -797,8 +803,8 @@ fn let_go_hands_over_progress_or_frees_the_target() {
         rules.ares_form(),
     );
     assert_eq!(head_of(&sim, tank), Some(c));
-    assert_eq!(link(&sim, c).warp_remaining, 1234, "progress inherited");
-    assert_eq!(link(&sim, c).prev, None);
+    assert_eq!(link(&sim, c).warp_remaining(), 1234, "progress inherited");
+    assert_eq!(link(&sim, c).prev(), None);
 
     crate::sim::world::Simulation::temporal_let_go(
         &mut sim.substrate,
@@ -809,13 +815,6 @@ fn let_go_hands_over_progress_or_frees_the_target() {
     );
     assert_eq!(head_of(&sim, tank), None);
     assert!(!sim.substrate.entities.is_warped_out(tank));
-}
-
-impl TemporalLink {
-    fn with_remaining(mut self, warp_remaining: i32) -> Self {
-        self.warp_remaining = warp_remaining;
-        self
-    }
 }
 
 /// The pointer-expiry forward: an attacker's own death lets go (the chain
@@ -831,11 +830,11 @@ fn pointer_expiry_passes_the_chain_on() {
 
     sim.uninit_with_rules(a, &rules);
     assert_eq!(head_of(&sim, tank), Some(b));
-    assert_eq!(link(&sim, b).warp_remaining, 777);
+    assert_eq!(link(&sim, b).warp_remaining(), 777);
 
     put_on_attack(&mut sim, b);
     sim.uninit_with_rules(tank, &rules);
-    assert_eq!(link(&sim, b).target, None);
+    assert_eq!(link(&sim, b).target(), None);
     assert_eq!(
         sim.substrate.entities.mission(b).unwrap().queued().known(),
         Some(MissionType::Guard),
@@ -888,11 +887,14 @@ fn a_chain_release_walks_past_links_whose_target_is_gone() {
                 .entities
                 .get_mut(victim)
                 .unwrap()
-                .temporal
-                .head = Some(head);
+                .temporal_mut()
+                .warp_under(head);
             for (&attacker, &has_target) in outward.iter().zip(shape) {
                 if !has_target {
-                    sim.substrate.temporal_link_mut(attacker).unwrap().target = None;
+                    sim.substrate
+                        .temporal_link_mut(attacker)
+                        .unwrap()
+                        .drop_target();
                 }
             }
             let targeted = |id: u64| shape[outward.iter().position(|&o| o == id).unwrap()];
@@ -911,7 +913,7 @@ fn a_chain_release_walks_past_links_whose_target_is_gone() {
             assert_eq!(head_of(&sim, victim), None, "{case}");
             for &attacker in &order {
                 assert_eq!(
-                    entity(&sim, attacker).temporal.references().next(),
+                    entity(&sim, attacker).temporal().references().next(),
                     None,
                     "{case}: no link of {attacker} outlives the release"
                 );
@@ -927,6 +929,54 @@ fn a_chain_release_walks_past_links_whose_target_is_gone() {
             assert_eq!(take_idle_trace(), expected, "{case}");
         }
     }
+}
+
+#[test]
+fn long_temporal_cycle_releases_on_a_small_stack_in_unwind_order() {
+    std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(|| {
+            let mut sim = Simulation::with_seed(5);
+            let count = 8192;
+            let target = count + 1;
+            for id in 1..=target {
+                sim.substrate.entities.insert(GameEntity::test_default(
+                    id,
+                    "FIRER",
+                    "Americans",
+                    3,
+                    4,
+                ));
+            }
+            let attackers: Vec<_> = (1..=count).collect();
+            let rules = RuleSet::empty_for_test();
+            chain(&mut sim, rules, target, &attackers, 10);
+            sim.substrate
+                .temporal_link_mut(count)
+                .unwrap()
+                .relink_next(Some(1));
+            sim.substrate
+                .temporal_link_mut(1)
+                .unwrap()
+                .relink_prev(Some(count));
+            sim.substrate.temporal_link_mut(2).unwrap().drop_target();
+
+            temporal_clear_linked_list(&mut sim.substrate, 1, rules, &mut FrameEffects::default());
+
+            assert_eq!(head_of(&sim, target), None);
+            assert!(!sim.substrate.entities.is_warped_out(target));
+            for &id in &attackers {
+                assert!(entity(&sim, id).temporal().references().next().is_none());
+            }
+            assert!(
+                take_idle_trace()
+                    .into_iter()
+                    .eq((1..=count).rev().filter(|&id| id != 2))
+            );
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }
 
 #[test]
@@ -969,8 +1019,14 @@ fn trigger_online_is_independent_of_temporal_and_corrupt_chain_clear_does_not_re
     sim.temporal_initiate_warp(cleg, Some(building), &rules, None, &mut effects);
     //71A76B's exceptional head-with-predecessor branch calls71ADE0, which
     //clears278/270 but never calls452210 or writes House dirty flags.
-    sim.substrate.temporal_link_mut(other).unwrap().target = Some(building);
-    sim.substrate.temporal_link_mut(cleg).unwrap().prev = Some(other);
+    sim.substrate
+        .temporal_link_mut(other)
+        .unwrap()
+        .warp(building);
+    sim.substrate
+        .temporal_link_mut(cleg)
+        .unwrap()
+        .relink_prev(Some(other));
     sim.temporal_update_head(cleg, &rules, None, &mut effects);
     assert!(!sim.substrate.entities.is_warped_out(building));
     assert!(!entity(&sim, building).building_online());
@@ -1199,12 +1255,12 @@ fn a_warp_in_progress_survives_a_snapshot() {
         restored.hash_owner_diagnostics_for_test(),
     );
     assert_eq!(
-        restored.substrate.entities.get(tank).unwrap().temporal,
-        entity(&sim, tank).temporal
+        restored.substrate.entities.get(tank).unwrap().temporal(),
+        entity(&sim, tank).temporal()
     );
     assert_eq!(
-        restored.substrate.entities.get(a).unwrap().temporal,
-        entity(&sim, a).temporal
+        restored.substrate.entities.get(a).unwrap().temporal(),
+        entity(&sim, a).temporal()
     );
     assert_ne!(
         {
@@ -1441,7 +1497,7 @@ fn native_initiate_warp_corpus() {
                 .entities
                 .get_mut_with_status_for_test(attackers[0])
                 .unwrap();
-            attacker.temporal.head = Some(u64::MAX);
+            attacker.temporal_mut().warp_under(u64::MAX);
             attacker_status.set_warped_out_for_test(true);
         }
         if let Some(order) = input["chain"].as_array() {
@@ -1460,21 +1516,15 @@ fn native_initiate_warp_corpus() {
                 .entities
                 .get_mut(target)
                 .unwrap()
-                .temporal
-                .link = Some(Box::default());
+                .temporal_mut()
+                .install_link(Box::default());
             chain(&mut sim, &rules, other, &[target], 555);
         }
-        sim.substrate
-            .entities
-            .get_mut(target)
-            .unwrap()
-            .seldom
-            .selection
-            .set_selected_for_test(true);
+        sim.substrate.entities.set_selected_for_test(target, true);
         if flag("gattling") {
             // Spun up with its loop playing, so one decay tick shows.
-            *sim.substrate.entities.get_mut(target).unwrap().gattling =
-                crate::sim::combat::gattling::GattlingState::from_fields(0, 100, true);
+            let spun_up = crate::sim::combat::gattling::GattlingState::from_fields(0, 100, true);
+            sim.substrate.entities.set_gattling(target, spun_up);
         }
         let notices_before = sim.sound_events.len();
 
@@ -1494,14 +1544,14 @@ fn native_initiate_warp_corpus() {
             "{name}: head"
         );
         assert_eq!(
-            entity(&sim, target).temporal.is_warped(),
+            entity(&sim, target).temporal().is_warped(),
             case.target_warped == 1,
             "{name}: +0x270"
         );
         for (n, native) in case.attackers.iter().enumerate() {
             let link = link(&sim, attackers[n]);
             assert_eq!(
-                (label(link.target), label(link.prev), label(link.next)),
+                (label(link.target()), label(link.prev()), label(link.next())),
                 (
                     native.target.clone(),
                     native.prev.clone(),
@@ -1513,7 +1563,7 @@ fn native_initiate_warp_corpus() {
             // head at least 1; the native 0 is the zero-Strength target's.
             let expected = if rules.ares_form()
                 && n == 0
-                && link.target == Some(target)
+                && link.target() == Some(target)
                 && head_of(&sim, target) == Some(attackers[0])
                 && native.warp_remaining < 1
             {
@@ -1522,7 +1572,8 @@ fn native_initiate_warp_corpus() {
                 native.warp_remaining
             };
             assert_eq!(
-                link.warp_remaining, expected,
+                link.warp_remaining(),
+                expected,
                 "{name}: temporal{n} WarpRemaining"
             );
         }
@@ -1533,7 +1584,7 @@ fn native_initiate_warp_corpus() {
                 "{name}: other head"
             );
             assert_eq!(
-                entity(&sim, other).temporal.is_warped(),
+                entity(&sim, other).temporal().is_warped(),
                 warped == 1,
                 "{name}"
             );
@@ -1542,7 +1593,7 @@ fn native_initiate_warp_corpus() {
         // `0x0071B10B`: UpdateGattlingStage(1) on the victim, the original's
         // only tick count here: RateDown 50 takes the spin from 100 to 50 and
         // releases the loop.
-        let gattling = *entity(&sim, target).gattling;
+        let gattling = *sim.substrate.entities.gattling(target);
         let released = sim.sound_events[notices_before..].iter().any(|event| {
             matches!(event, SimSoundEvent::GattlingLoopRelease { owner }
                 if *owner == crate::sim::combat::gattling::gattling_sound_owner(target))
@@ -1560,7 +1611,7 @@ fn native_initiate_warp_corpus() {
             "{name}: the original decays the victim by one tick"
         );
         assert_eq!(
-            !entity(&sim, target).seldom.selection.is_selected(),
+            !sim.substrate.entities.hot_of(target).unwrap().is_selected(),
             native("deselect"),
             "{name}: Deselect"
         );
@@ -1784,9 +1835,9 @@ fn native_first_head_building_warning_and_release_corpus() {
             for (n, node) in state["attackers"].as_array().unwrap().iter().enumerate() {
                 let link = link(&sim, attackers[n]);
                 for (key, value) in [
-                    ("target", link.target),
-                    ("prev", link.prev),
-                    ("next", link.next),
+                    ("target", link.target()),
+                    ("prev", link.prev()),
+                    ("next", link.next()),
                 ] {
                     assert_eq!(
                         native_name(value, target, &attackers),
@@ -1795,7 +1846,7 @@ fn native_first_head_building_warning_and_release_corpus() {
                     );
                 }
                 assert_eq!(
-                    link.warp_remaining,
+                    link.warp_remaining(),
                     node["warp_remaining"].as_i64().unwrap() as i32,
                     "{name}/{phase_name}/temporal{n}: remaining"
                 );
@@ -1881,6 +1932,274 @@ fn native_first_head_building_warning_and_release_corpus() {
     assert_eq!(phase_count, 34);
 }
 
+fn phobos_temporal_rules(general: &str, global: &str, warhead: &str) -> RuleSet {
+    let mut text = RULES.replace("[General]\n", &format!("[General]\n{general}\n"));
+    text = text.replace("[CombatDamage]\n", &format!("[CombatDamage]\n{global}\n"));
+    text = text.replace(
+        "[ChronoBeam]\nTemporal=yes\n",
+        &format!("[ChronoBeam]\nTemporal=yes\n{warhead}\n"),
+    );
+    text = text.replace("[HTNK]\nStrength=400", "[HTNK]\nArmor=heavy\nStrength=400");
+    text = text.replace(
+        "Verses=100%,100%,100%,100%,100%,100%,100%,100%,100%,100%,0%\n[Super]",
+        "Verses=100%,100%,100%,100%,100%,50%,100%,100%,100%,100%,0%\n[Super]",
+    );
+    rules_from(&text, ART)
+}
+
+/// The per-step damage an attacker chain deals to a target: the head's own
+/// raw weapon damage plus the helper chain returned by `0x71AB10`.
+fn temporal_chain_step(
+    rules: &RuleSet,
+    target_kind: &str,
+    firepower: f64,
+    armor: f64,
+    prone: bool,
+    deployed: bool,
+) -> i32 {
+    let mut sim = sim(0x7E3);
+    let target = spawn(&mut sim, rules, target_kind, "Americans", 20, 20);
+    let head = spawn(&mut sim, rules, "CLEG", "Russians", 2, 2);
+    let helper_id = spawn(&mut sim, rules, "CLEGU", "Allies2", 3, 2);
+    let helper = sim.substrate.entities.get_mut(helper_id).unwrap();
+    helper
+        .seldom
+        .crate_multipliers
+        .set_firepower_multiplier_for_test(crate::util::native_x87::NativeF64Bits::from_bits(
+            firepower.to_bits(),
+        ));
+    let target_entity = sim.substrate.entities.get_mut(target).unwrap();
+    target_entity
+        .seldom
+        .crate_multipliers
+        .set_armor_multiplier_for_test(crate::util::native_x87::NativeF64Bits::from_bits(
+            armor.to_bits(),
+        ));
+    if prone {
+        target_entity
+            .infantry
+            .as_mut()
+            .unwrap()
+            .set_is_prone_for_test(true);
+    }
+    if deployed {
+        target_entity
+            .mission_leaf
+            .set_infantry_doing_verified(28)
+            .unwrap();
+    }
+    chain(&mut sim, rules, target, &[head, helper_id], 1000);
+    sim.temporal_update_head(
+        head,
+        rules,
+        None,
+        &mut crate::sim::world::FrameEffects::default(),
+    );
+    let remaining = link(&sim, head).warp_remaining();
+    1000 - remaining
+}
+
+#[test]
+fn phobos_temporal_chain_applies_versus_and_multiplier_to_helpers_only() {
+    let stock = phobos_temporal_rules("", "", "");
+    assert!(!stock.phobos());
+    assert_eq!(
+        temporal_chain_step(&stock, "HTNK", 3.0, 4.0, false, false),
+        13,
+        "stock Temporal uses raw head + helper damage"
+    );
+
+    let flags = [
+        ("Temporal.ApplyVersus=no\nTemporal.ApplyMultiplier=no", 13),
+        ("Temporal.ApplyVersus=yes\nTemporal.ApplyMultiplier=no", 10),
+        ("Temporal.ApplyVersus=no\nTemporal.ApplyMultiplier=yes", 11),
+        ("Temporal.ApplyVersus=yes\nTemporal.ApplyMultiplier=yes", 9),
+    ];
+    for (global, expected) in flags {
+        let rules = phobos_temporal_rules("Phobos=yes", global, "");
+        assert!(rules.phobos());
+        assert_eq!(
+            temporal_chain_step(&rules, "HTNK", 3.0, 4.0, false, false),
+            expected,
+            "{global}"
+        );
+    }
+
+    let per_warhead_off = phobos_temporal_rules(
+        "Phobos=yes",
+        "Temporal.ApplyVersus=yes\nTemporal.ApplyMultiplier=yes",
+        "Temporal.ApplyVersus=no\nTemporal.ApplyMultiplier=no",
+    );
+    assert_eq!(
+        temporal_chain_step(&per_warhead_off, "HTNK", 3.0, 4.0, false, false),
+        13,
+        "warhead overrides suppress both global flags"
+    );
+    let per_warhead_on = phobos_temporal_rules(
+        "Phobos=yes",
+        "Temporal.ApplyVersus=no\nTemporal.ApplyMultiplier=no",
+        "Temporal.ApplyVersus=yes\nTemporal.ApplyMultiplier=yes",
+    );
+    assert_eq!(
+        temporal_chain_step(&per_warhead_on, "HTNK", 3.0, 4.0, false, false),
+        9,
+        "warhead overrides enable both flags"
+    );
+}
+
+#[test]
+fn phobos_temporal_chain_applies_prone_and_deployed_warhead_damage() {
+    let prone = phobos_temporal_rules(
+        "Phobos=yes",
+        "Temporal.ApplyVersus=no",
+        "Temporal.ApplyVersus=yes\nProneDamage=50%",
+    );
+    assert_eq!(
+        temporal_chain_step(&prone, "E1", 1.0, 1.0, true, false),
+        10,
+        "ProneDamage scales a prone infantry helper hit: 8 + 5 * 50%"
+    );
+    let deployed = phobos_temporal_rules(
+        "Phobos=yes",
+        "Temporal.ApplyVersus=no",
+        "Temporal.ApplyVersus=yes\nDamage.Deployed=200%",
+    );
+    assert_eq!(
+        temporal_chain_step(&deployed, "E1", 1.0, 1.0, false, true),
+        18,
+        "Damage.Deployed scales a deployed infantry helper hit: 8 + 5 * 200%"
+    );
+}
+
+fn temporal_chain_with_helpers(rules: &RuleSet, helpers: usize) -> i32 {
+    let mut sim = sim(0x7E3);
+    let target = spawn(&mut sim, rules, "HTNK", "Americans", 20, 20);
+    let head = spawn(&mut sim, rules, "CLEG", "Russians", 2, 2);
+    let mut attackers = vec![head];
+    for index in 0..helpers {
+        let rx = 3 + (index % 16) as u16;
+        let ry = 2 + (index / 16) as u16;
+        attackers.push(spawn(&mut sim, rules, "CLEGU", "Allies2", rx, ry));
+    }
+    chain(&mut sim, rules, target, &attackers, 1000);
+    sim.temporal_update_head(
+        head,
+        rules,
+        None,
+        &mut crate::sim::world::FrameEffects::default(),
+    );
+    1000 - link(&sim, head).warp_remaining()
+}
+
+#[test]
+fn phobos_temporal_chain_stops_after_fifty_helpers() {
+    let stock = phobos_temporal_rules("", "", "");
+    let phobos = phobos_temporal_rules(
+        "Phobos=yes",
+        "Temporal.ApplyVersus=no\nTemporal.ApplyMultiplier=no",
+        "",
+    );
+    assert_eq!(temporal_chain_with_helpers(&stock, 0), 8);
+    assert_eq!(temporal_chain_with_helpers(&stock, 1), 13);
+    assert_eq!(temporal_chain_with_helpers(&stock, 50), 8 + 50 * 5);
+    assert_eq!(temporal_chain_with_helpers(&phobos, 50), 8 + 50 * 5);
+    assert_eq!(
+        temporal_chain_with_helpers(&stock, 51),
+        8 + 51 * 5,
+        "stock SumChainDamage recurses through 51 helper links"
+    );
+    assert_eq!(
+        temporal_chain_with_helpers(&phobos, 51),
+        8 + 50 * 5,
+        "the Phobos hook handles at most 50 helper links"
+    );
+}
+
+fn temporal_restricted_armor_rules() -> RuleSet {
+    let mut text = RULES.replace("[General]\n", "[General]\nPhobos=yes\n");
+    text = text.replace(
+        "[CombatDamage]\n",
+        "[CombatDamage]\nTemporal.ApplyMultiplier=yes\n",
+    );
+    text = text.replace(
+        "[HTNK]\nStrength=400",
+        "[HTNK]\nArmor=heavy\nAttachEffect.AttachTypes=AE_ARMOR\nStrength=400",
+    );
+    text.push_str(
+        "[AttachEffectTypes]\n0=AE_ARMOR\n\
+         [AE_ARMOR]\nDuration=-1\nArmorMultiplier=0.5\n\
+         ArmorMultiplier.Chance=100%\nArmorMultiplier.Delay=10\n\
+         ArmorMultiplier.HitAnim=WARPAWAY\n",
+    );
+    rules_from(&text, ART)
+}
+
+#[test]
+fn phobos_temporal_armor_read_skips_real_hit_effects() {
+    let rules = temporal_restricted_armor_rules();
+    assert!(rules.phobos());
+    let mut sim = sim(0x7E3);
+    let target = spawn(&mut sim, &rules, "HTNK", "Americans", 20, 20);
+    sim.update_phobos_attach_effects(target, &rules);
+    sim.substrate
+        .entities
+        .get_mut(target)
+        .unwrap()
+        .seldom
+        .crate_multipliers
+        .set_armor_multiplier_for_test(crate::util::native_x87::NativeF64Bits::from_bits(
+            4.0_f64.to_bits(),
+        ));
+    assert_eq!(
+        sim.entities()
+            .get(target)
+            .unwrap()
+            .phobos_attach_effects()
+            .instances()
+            .len(),
+        1
+    );
+    let anims_before = sim.substrate.anims.local_ids().len();
+    let head = spawn(&mut sim, &rules, "CLEG", "Russians", 2, 2);
+    let helper = spawn(&mut sim, &rules, "CLEGU", "Allies2", 3, 2);
+    chain(&mut sim, &rules, target, &[head, helper], 1000);
+    sim.temporal_update_head(
+        head,
+        &rules,
+        None,
+        &mut crate::sim::world::FrameEffects::default(),
+    );
+    assert_eq!(
+        1000 - link(&sim, head).warp_remaining(),
+        10,
+        "restricted armor multiplier halves the 5-damage helper hit: 8 + 5 / (4 * 0.5)"
+    );
+    sim.substrate
+        .entities
+        .get_mut(head)
+        .unwrap()
+        .temporal_mut()
+        .link_mut()
+        .unwrap()
+        .run_warp(1000);
+    sim.temporal_update_head(
+        head,
+        &rules,
+        None,
+        &mut crate::sim::world::FrameEffects::default(),
+    );
+    assert_eq!(
+        1000 - link(&sim, head).warp_remaining(),
+        10,
+        "realHit=false does not start ArmorMultiplier.Delay, so the next read still applies it"
+    );
+    assert_eq!(
+        sim.substrate.anims.local_ids().len(),
+        anims_before,
+        "realHit=false does not spawn ArmorMultiplier.HitAnim"
+    );
+}
+
 /// A flat 32x32 clear map with its playfield, zones and path grid.
 fn arena(seed: u64, rules: &RuleSet) -> (Simulation, crate::sim::pathfinding::PathGrid) {
     let mut sim = sim(seed);
@@ -1905,4 +2224,97 @@ fn arena(seed: u64, rules: &RuleSet) -> (Simulation, crate::sim::pathfinding::Pa
     }
     let grid = crate::sim::arena_fixture::flat_arena(&mut sim, rules);
     (sim, grid)
+}
+
+/// A Chrono Legionnaire inside a Battle Fortress, warping `kind`.
+fn rider_warping(
+    sim: &mut Simulation,
+    rules: &RuleSet,
+    kind: &str,
+    at: [(u16, u16); 2],
+) -> [u64; 3] {
+    let target = spawn(sim, rules, kind, "Americans", at[0].0, at[0].1);
+    let transport = spawn(sim, rules, "BFRT", "Russians", at[1].0, at[1].1);
+    let rider = spawn(sim, rules, "CLEG", "Russians", at[1].0, at[1].1 + 1);
+    let entity = sim.substrate.entities.get_mut(rider).unwrap();
+    entity.set_passenger_role_for_test(crate::sim::passenger::PassengerRole::inside_for_test(
+        transport, true,
+    ));
+    [target, transport, rider]
+}
+
+/// `0x0071A7BC`: how far from its target a rider's beam holds. `offset` runs
+/// from the target's centre; a Construction Yard's is 1.5 cells from its cell.
+#[test]
+fn a_riders_beam_reaches_from_a_buildings_edge_with_phobos() {
+    for (kind, offset, original, phobos) in [
+        ("GACNST", [1792, 0, 0], true, true),
+        ("GACNST", [1794, 0, 0], false, true),
+        ("GACNST", [2304, 0, 0], false, true),
+        ("GACNST", [2306, 0, 0], false, false),
+        ("HTNK", [1792, 0, 0], true, true),
+        ("HTNK", [1794, 0, 0], false, false),
+        // Height does not count.
+        ("HTNK", [1700, 0, 1000], false, true),
+    ] {
+        for (on, held) in [(false, original), (true, phobos)] {
+            let rules = phobos_temporal_rules(&format!("Phobos={on}"), "", "");
+            assert_eq!(rules.phobos(), on);
+            let mut sim = sim(17);
+            let [target, transport, rider] =
+                rider_warping(&mut sim, &rules, kind, [(16, 16), (4, 4)]);
+            let corner = if kind == "GACNST" { -384 } else { 0 };
+            place(&mut sim, target, [corner, corner, 0]);
+            place(&mut sim, transport, offset);
+            place(&mut sim, rider, offset);
+            chain(&mut sim, &rules, target, &[rider], 1000);
+
+            sim.temporal_update_head(rider, &rules, None, &mut Default::default());
+
+            let what = format!("{kind} {offset:?}, Phobos {on}");
+            assert_eq!(head_of(&sim, target), held.then_some(rider), "{what}");
+            if held {
+                assert_eq!(link(&sim, rider).warp_remaining(), 992, "{what}");
+            }
+        }
+    }
+}
+
+/// From a Battle Fortress seven and a half cells from the middle of a
+/// Construction Yard its Chrono Legionnaire can fire at the yard, but the
+/// original beam lets go at once. With Phobos it holds.
+#[test]
+fn a_battle_fortress_rider_warps_a_construction_yard_from_its_edge_with_phobos() {
+    for on in [false, true] {
+        let rules = phobos_temporal_rules(&format!("Phobos={on}"), "", "");
+        let (mut sim, grid) = arena(21, &rules);
+        // Its middle is the corner between (17, 9) and (18, 10).
+        let [yard, _, rider] = rider_warping(&mut sim, &rules, "GACNST", [(16, 8), (10, 9)]);
+        assert!(crate::sim::combat::install_entity_attack_target_for_test(
+            &mut sim.substrate.entities,
+            rider,
+            yard,
+        ));
+        let (mut fired, mut longest, mut held) = (false, 0, 0);
+        for _ in 0..200 {
+            sim.advance_tick(&[], Some(&rules), Some(&grid), None, 33);
+            held = if head_of(&sim, yard) == Some(rider) {
+                held + 1
+            } else {
+                0
+            };
+            fired |= held > 0
+                || sim
+                    .fire_events
+                    .iter()
+                    .any(|event| event.attacker_id == rider);
+            longest = longest.max(held);
+        }
+        assert!(fired, "Phobos {on}: the rider fires");
+        if on {
+            assert!(longest > 150, "the beam holds: {longest}");
+        } else {
+            assert!(longest <= 1, "the original beam lets go: {longest}");
+        }
+    }
 }

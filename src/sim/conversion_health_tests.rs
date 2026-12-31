@@ -2,6 +2,7 @@ use super::{ConversionKind, native_health};
 use crate::rules::ini_parser::IniFile;
 use crate::rules::ruleset::RuleSet;
 use crate::sim::estimated_health::EstimatedHealth;
+use crate::sim::game_entity::EntityStoreFixtures;
 use crate::sim::world::Simulation;
 
 #[test]
@@ -68,6 +69,7 @@ fn original_conversion_health_corpus() {
             rules.object("SRC").unwrap(),
             rules.object("DST").unwrap(),
             kind,
+            false,
         );
         captured.apply_in_store(&mut sim.substrate.entities, destination);
         assert_health(&sim, destination, value("actual"));
@@ -352,4 +354,83 @@ fn mcv_building_slots_wait_for_completion_and_use_converted_health() {
         expected_rng.logical_state()
     );
     assert_ne!(sim.scenario_rng.state(), before_rng);
+}
+
+/// Retail's MCVs, Slave Miner and their buildings share one Strength (1000,
+/// 2000), yet the native conversion chops the ratio and its product, so a
+/// damaged MCV loses a point when it deploys and its yard another when it
+/// undeploys. Under Fix Original Gameplay Bugs
+/// (`RuleSet::rounds_deploy_health`) both keep it; full Health and other
+/// Strengths round to the nearest point.
+#[test]
+fn fix_original_bugs_keeps_health_through_deploy_and_undeploy() {
+    for (current, off, on) in [
+        (999, [998, 997], [999, 999]),
+        (1, [1, 1], [1, 1]),
+        (1000, [1000, 1000], [1000, 1000]),
+    ] {
+        for fix in [false, true] {
+            let mut rules = with_buildup(
+                RuleSet::from_ini_with_fixed_art_for_test(
+                    &IniFile::from_str(
+                        "[VehicleTypes]\n0=MCV\n[BuildingTypes]\n0=YARD\n\
+                         [MCV]\nStrength=1000\nSpeed=5\nDeploysInto=YARD\n\
+                         [YARD]\nStrength=1000\nDeployFacing=0\nUndeploysInto=MCV\n\
+                         [Clear]\nBuildable=yes\n",
+                    ),
+                    &IniFile::from_str(CONVERSION_ART),
+                )
+                .unwrap(),
+            );
+            rules.general.fix_original_bugs = fix;
+            let mut sim = Simulation::with_seed(123);
+            crate::sim::arena_fixture::flat_ground(&mut sim, &rules);
+            let mcv = sim
+                .spawn_object_at_height("MCV", "Neutral", 10, 10, 0, 0, &rules)
+                .unwrap();
+            damage(&mut sim, mcv, current);
+            let yard = deploy(&mut sim, &rules, mcv, "YARD");
+            let expected = if fix { on } else { off };
+            assert_health(&sim, yard, expected[0]);
+            let unit = undeploy(&mut sim, &rules, yard, "MCV");
+            assert_health(&sim, unit, expected[1]);
+        }
+    }
+    // Phobos also plays the deploy/undeploy health rounding fix without
+    // Fix Original Gameplay Bugs.
+    let mut phobos_rules = with_buildup(
+        RuleSet::from_ini_with_fixed_art_for_test(
+            &IniFile::from_str(
+                "[VehicleTypes]\n0=MCV\n[BuildingTypes]\n0=YARD\n\
+                 [MCV]\nStrength=1000\nSpeed=5\nDeploysInto=YARD\n\
+                 [YARD]\nStrength=1000\nDeployFacing=0\nUndeploysInto=MCV\n\
+                 [Clear]\nBuildable=yes\n",
+            ),
+            &IniFile::from_str(CONVERSION_ART),
+        )
+        .unwrap(),
+    );
+    phobos_rules.general.fix_original_bugs = false;
+    phobos_rules.set_phobos_for_test(true);
+    assert!(phobos_rules.rounds_deploy_health());
+    let mut sim = Simulation::with_seed(123);
+    crate::sim::arena_fixture::flat_ground(&mut sim, &phobos_rules);
+    let mcv = sim
+        .spawn_object_at_height("MCV", "Neutral", 10, 10, 0, 0, &phobos_rules)
+        .unwrap();
+    damage(&mut sim, mcv, 999);
+    let yard = deploy(&mut sim, &phobos_rules, mcv, "YARD");
+    assert_health(&sim, yard, 999);
+    let unit = undeploy(&mut sim, &phobos_rules, yard, "MCV");
+    assert_health(&sim, unit, 999);
+
+    // Other Strengths: the nearest point of the share, at least 1.
+    use super::{ConversionKind, rounded_health};
+    for kind in [ConversionKind::Unit, ConversionKind::Building] {
+        assert_eq!(rounded_health(25, 100, 1000, kind), 250);
+        assert_eq!(rounded_health(1, 1000, 100, kind), 1);
+        assert_eq!(rounded_health(15, 1000, 100, kind), 2);
+        assert_eq!(rounded_health(14, 1000, 100, kind), 1);
+        assert_eq!(rounded_health(1999, 2000, 2000, kind), 1999);
+    }
 }

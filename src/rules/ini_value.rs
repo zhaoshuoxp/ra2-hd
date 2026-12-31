@@ -169,6 +169,11 @@ const ACTION_NAMES: [&str; 73] = [
 pub(crate) const NPATCH_ACTION_NAMES: [&str; 3] =
     ["NewIronCurtain", "NewChronoSphere", "NewChronoWarp"];
 
+/// DeeZire mode-swap `Action=PsychicGas` (used by `PsychicGasSpecial`).
+/// `gamemd.exe`'s action table has no such name, so VERA accepts it as an
+/// explicit compatibility action without changing the stock 73-name table.
+pub(crate) const PSYCHICGAS_ACTION_NAMES: [&str; 1] = ["PsychicGas"];
+
 /// AbstractType_From_Name40DCE0's compiled table at816EE0, read from Steam
 /// gamemd. Values are explicit: Temporal precedes RadSite in
 /// the name table but their RTTI values are70 and69, respectively.
@@ -615,6 +620,25 @@ impl IniSection {
         })
     }
 
+    /// Phobos `ValueableIdx<Lookuper>::Read`: a found index replaces the
+    /// reference, `none` / `<none>` clears it, and an empty, absent or unknown
+    /// nonblank name retains it. `find` performs the case-insensitive lookup.
+    pub fn read_phobos_index_reference(
+        &self,
+        key: &str,
+        current: Option<String>,
+        mut find: impl FnMut(&str) -> Option<String>,
+    ) -> Option<String> {
+        self.fold_rules_values(key, current, |previous, raw| {
+            let value = strtrim_ascii(truncate_native_bytes(raw, 2047));
+            if is_native_none_type_name(value) {
+                None
+            } else {
+                find(value).or(previous)
+            }
+        })
+    }
+
     /// Ares/Phobos `PartialVector2D<int>` (`Utilities/TemplateDef.h`'s
     /// `read<PartialVector2D<int>>` over `MultiParser<int>::Parse(value, out, 2)`):
     /// ReadString(2048), then at most two comma-separated [`parse_ares_int`]
@@ -659,6 +683,45 @@ impl IniSection {
             } else {
                 previous
             }
+        })
+    }
+
+    /// Kratos `PrintTextData`/`HealthText` pair (`Point2D`): the zeroed
+    /// buffer keeps 0 in unparsed trailing slots, and any converted token
+    /// replaces the pair.
+    pub(crate) fn read_kratos_int_pair(&self, key: &str, default: [i32; 2]) -> [i32; 2] {
+        self.read_string_with(key, 2048, default, |previous, value| {
+            let mut fields = [0; 2];
+            if scan_ares_fields(value, &mut fields) > 0 {
+                fields
+            } else {
+                previous
+            }
+        })
+    }
+
+    /// Kratos `Parser<unsigned char, 3>` (color): zeroed buffer, each token
+    /// scanned with the Ares `<int>` parser, narrowed through `u16` and stored
+    /// only when it fits a `u8`; an out-of-range token stops the scan, keeping
+    /// any earlier channels.
+    pub(crate) fn read_kratos_color(&self, key: &str, default: [u8; 3]) -> [u8; 3] {
+        self.read_string_with(key, 2048, default, |previous, value| {
+            let mut fields = [0; 3];
+            let count = scan_ares_fields(value, &mut fields);
+            if count == 0 {
+                return previous;
+            }
+            let mut color = [0; 3];
+            let mut converted = 0usize;
+            for (slot, &field) in color.iter_mut().zip(fields.iter().take(count as usize)) {
+                let narrowed = field as u16;
+                if narrowed > 255 {
+                    break;
+                }
+                *slot = narrowed as u8;
+                converted += 1;
+            }
+            if converted > 0 { color } else { previous }
         })
     }
 
@@ -719,6 +782,38 @@ impl IniSection {
     /// [`crate::rules::phobos_switch::phobos_read`] so the key selects Phobos.
     pub fn read_phobos_int_list(&self, key: &str) -> Option<Vec<i32>> {
         self.read_comma_int_list(key)
+    }
+
+    /// Phobos `ValueableVector<double>` (`detail::parse_values<double>`):
+    /// comma split, each token through [`parse_phobos_double`], invalid
+    /// tokens skipped. Absent/empty keeps `None` (caller falls back to its
+    /// own default); a present list returns its parsed tokens.
+    pub fn read_phobos_double_list(&self, key: &str) -> Option<Vec<f64>> {
+        Some(
+            self.read_list(key, 2048)?
+                .iter()
+                .filter_map(|token| parse_phobos_double(token))
+                .collect(),
+        )
+    }
+
+    /// Phobos `Nullable<LandTypeFlags>::Read<false, true>`: only `<default>`
+    /// clears the nullable; `none` parses as an explicit zero flag set (allow
+    /// every land type), and unknown tokens keep the previous value.
+    pub(crate) fn read_phobos_nullable_land_type_flags(
+        &self,
+        key: &str,
+        current: Option<u16>,
+    ) -> Option<u16> {
+        self.read_string_with(key, 2048, current, |current, raw| {
+            if raw.eq_ignore_ascii_case("<default>") {
+                None
+            } else {
+                parse_phobos_land_type_flags(raw)
+                    .map(Some)
+                    .unwrap_or(current)
+            }
+        })
     }
 
     fn read_comma_int_list(&self, key: &str) -> Option<Vec<i32>> {
@@ -828,6 +923,16 @@ impl IniSection {
         self.fold_rules_values(key, default, parse_read_bool)
     }
 
+    /// Phobos `Valueable<bool>` (`INI_EX::ReadBool`): ReadString(2048), then
+    /// the same first-byte verdict as [`Self::read_bool`]. Absent, empty and
+    /// invalid text keep the current value. The caller opens the Phobos read
+    /// scope, as for the other `read_phobos_*` readers.
+    pub fn read_phobos_bool(&self, key: &str, current: bool) -> bool {
+        self.read_string_with(key, 2048, current, |current, raw| {
+            read_bool_decision(raw).unwrap_or(current)
+        })
+    }
+
     /// Ares Valueable<bool>: ReadString(2048), then the same first-byte
     /// verdict as ReadBool. The string reader trims the copied buffer;
     /// absent, empty and invalid values retain the current field.
@@ -872,6 +977,29 @@ impl IniSection {
         })
     }
 
+    /// Phobos `NullableIdx<Lookuper>::Read`: a registered name sets the index,
+    /// `none`/`<none>` sets an explicit `None` (suppressing a fallback), and
+    /// absent, empty, `<default>` or an unknown name retains `current`.
+    /// Source: Phobos b90ab4bc, `Utilities/TemplateDef.h:1922..1939`; the
+    /// native `FindIndex` returns `-1` for both an unknown name and blanks,
+    /// and `INIClass::IsBlank` accepts exactly `none`/`<none>`.
+    pub(crate) fn read_phobos_nullable_index(
+        &self,
+        key: &str,
+        current: Option<Option<String>>,
+        mut find: impl FnMut(&str) -> Option<String>,
+    ) -> Option<Option<String>> {
+        self.read_string_with(key, 2048, current, |current, raw| {
+            if let Some(found) = find(raw) {
+                Some(Some(found))
+            } else if is_native_none_type_name(raw) {
+                Some(None)
+            } else {
+                current
+            }
+        })
+    }
+
     /// Phobos `Valueable<Point2D>`: `INI_EX::Read2Integers` (ReadString(2048),
     /// then `Parser<int, 2>`, the [`scan_partial_int_fields`] scan) converts
     /// each token straight into the value, so a one-token read changes only X
@@ -900,6 +1028,37 @@ impl IniSection {
             let mut fields = current.unwrap_or_default();
             let values = scan_partial_int_fields(raw, &mut fields);
             (values == 2 || current.is_some()).then_some(fields)
+        })
+    }
+
+    /// Phobos `Nullable<PartialVector2D<int>>` with its default
+    /// `allowNone=false`: `<default>`, `none`, and `<none>` clear; absent,
+    /// empty, and rejected reads keep `current`; the in-place
+    /// `ReadMultipleIntegers` scan stores one or two values, keeping the last
+    /// scan's count so a one-token read stays a single value.
+    pub(crate) fn read_phobos_nullable_partial_int_pair(
+        &self,
+        key: &str,
+        current: Option<PartialIntPair>,
+    ) -> Option<PartialIntPair> {
+        self.read_string_with(key, 2048, current, |current, raw| {
+            if raw.eq_ignore_ascii_case("<default>") || is_native_none_type_name(raw) {
+                return None;
+            }
+            let mut pair = current.unwrap_or(PartialIntPair {
+                low: 0,
+                high: 0,
+                values: 0,
+            });
+            let mut fields = [pair.low, pair.high];
+            let values = scan_partial_int_fields(raw, &mut fields);
+            if values == 0 {
+                return current;
+            }
+            pair.low = fields[0];
+            pair.high = fields[1];
+            pair.values = values;
+            Some(pair)
         })
     }
 
@@ -2119,6 +2278,35 @@ impl PartialIntPair {
     }
 }
 
+/// Phobos `LandTypeFlags` token list (`none` or a comma list of `LandType`
+/// names). Unknown or blank text keeps the previous value.
+pub(crate) fn parse_phobos_land_type_flags(text: &str) -> Option<u16> {
+    let mut flags = 0u16;
+    for token in text.split(',') {
+        let token = token.trim();
+        if token.is_empty() {
+            continue;
+        }
+        flags |= match token.to_ascii_lowercase().as_str() {
+            "none" => 0,
+            "clear" => 1 << 0,
+            "road" => 1 << 1,
+            "water" => 1 << 2,
+            "rock" => 1 << 3,
+            "wall" => 1 << 4,
+            "tiberium" => 1 << 5,
+            "beach" => 1 << 6,
+            "rough" => 1 << 7,
+            "ice" => 1 << 8,
+            "railroad" => 1 << 9,
+            "tunnel" => 1 << 10,
+            "weeds" => 1 << 11,
+            _ => return None,
+        };
+    }
+    Some(flags)
+}
+
 /// Phobos b90ab4bc Utilities/Parser.h:248..271 `Parser<double>`: `strtod`,
 /// cast to binary32, optional binary32 percent scaling, then widen to double.
 /// `None` where `strtod` converts nothing or reports ERANGE.
@@ -2372,6 +2560,66 @@ mod tests {
         assert_eq!(section.read_edge("Edge", -1), 4);
     }
 
+    /// Phobos `Nullable<PartialVector2D<int>>` with `allowNone=false`:
+    /// `<default>`, `none`, and `<none>` clear; blank and unparsable text keep
+    /// the current value; one token is single and two are a range.
+    #[test]
+    fn read_phobos_nullable_partial_int_pair_matches_nullable_semantics() {
+        use super::PartialIntPair;
+
+        let mut section = IniSection::new("S".to_owned());
+        section.set("Default", "<default>");
+        section.set("Blank", " ");
+        section.set("None", "none");
+        section.set("AngleNone", "<none>");
+        section.set("Broken", "x");
+        section.set("Single", "7");
+        section.set("Range", "10,20");
+        section.set("Partial", "7,<default>");
+
+        let current = Some(PartialIntPair::single(5));
+        assert_eq!(
+            section.read_phobos_nullable_partial_int_pair("Default", current),
+            None
+        );
+        assert_eq!(
+            section.read_phobos_nullable_partial_int_pair("None", current),
+            None,
+            "none clears under allowNone=false"
+        );
+        assert_eq!(
+            section.read_phobos_nullable_partial_int_pair("AngleNone", current),
+            None,
+            "<none> clears under allowNone=false"
+        );
+        assert_eq!(
+            section.read_phobos_nullable_partial_int_pair("Blank", current),
+            current,
+            "an empty value does not pass ReadString and keeps the prior value"
+        );
+        assert_eq!(
+            section.read_phobos_nullable_partial_int_pair("Broken", current),
+            current
+        );
+        assert_eq!(
+            section.read_phobos_nullable_partial_int_pair("Single", None),
+            Some(PartialIntPair::single(7))
+        );
+        assert_eq!(
+            section.read_phobos_nullable_partial_int_pair("Range", None),
+            Some(PartialIntPair {
+                low: 10,
+                high: 20,
+                values: 2,
+            })
+        );
+        assert_eq!(
+            section.read_phobos_nullable_partial_int_pair("Partial", None),
+            Some(PartialIntPair::single(7)),
+            "one parsed token keeps a single value"
+        );
+    }
+
     /// Phobos `Nullable<Leptons>`: `<default>`, `none` and `<none>` clear the
     /// value, a number replaces it in leptons, and text `ReadDouble` rejects
     /// leaves the value already there.
@@ -2383,8 +2631,14 @@ mod tests {
             section.read_phobos_nullable_leptons("Default", Some(768)),
             None
         );
-        assert_eq!(section.read_phobos_nullable_leptons("Number", None), Some(768));
-        assert_eq!(section.read_phobos_nullable_leptons("None", Some(768)), None);
+        assert_eq!(
+            section.read_phobos_nullable_leptons("Number", None),
+            Some(768)
+        );
+        assert_eq!(
+            section.read_phobos_nullable_leptons("None", Some(768)),
+            None
+        );
         assert_eq!(
             section.read_phobos_nullable_leptons("Angle", Some(768)),
             None

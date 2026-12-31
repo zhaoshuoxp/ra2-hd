@@ -2,7 +2,7 @@
 //!
 //! Split from `loading::init_helpers` for file-size limits.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 use crate::assets::asset_manager::AssetManager;
 use crate::assets::pal_file::Palette;
@@ -14,7 +14,7 @@ use crate::render::batch::BatchRenderer;
 use crate::render::bridge_atlas::{self, BridgeAtlas};
 use crate::render::gpu::GpuContext;
 use crate::render::overlay_assets::render_overlay_names;
-use crate::render::overlay_atlas::{self, OverlayAtlas};
+use crate::render::overlay_atlas::{self, OverlayAtlas, OverlayRadarColors};
 use crate::rules::color_scheme::{ColorSchemeEntry, scheme_entry_by_name};
 use crate::rules::house_colors::{DEFAULT_SCHEME_ENTRY, HouseColorIndex};
 use crate::rules::ruleset::RuleSet;
@@ -55,9 +55,8 @@ pub fn house_color_map_for_launch_session(
     for slot in normalized_launch_slots(session) {
         // `slot.color_index` is the colour priority gamemd hands
         // `Game_GetLinkedColor` (0x69A310); resolve it to a `[Colors]` entry
-        // index. The vanilla build divides the priority table's odd index by
-        // two, VERA's extra lobby colours name their entry, and Phobos
-        // SkirmishUnlimitedColors makes the index itself the entry.
+        // index. The vanilla priorities divide the table's odd index by two,
+        // and VERA's extra lobby colours name their entry.
         let entry = skirmish_colors.entry_for_priority(slot.color_index as i32) as u8;
         colors.insert(slot.owner_name, HouseColorIndex(entry));
     }
@@ -69,8 +68,8 @@ pub fn house_color_map_for_launch_session(
 pub struct OverlayPresentationAssets {
     pub overlay_atlas: Option<OverlayAtlas>,
     pub bridge_atlas: Option<BridgeAtlas>,
-    pub overlay_names: BTreeMap<u8, String>,
-    pub overlay_radar_colors: HashMap<(u8, u8), [u8; 3]>,
+    pub overlay_names: BTreeMap<crate::rules::overlay_types::OverlayId, String>,
+    pub overlay_radar_colors: OverlayRadarColors,
 }
 
 /// Build resident images from the current world descriptors. Fresh loading
@@ -78,6 +77,7 @@ pub struct OverlayPresentationAssets {
 /// damage/connectivity bytes unchanged. Neither registry readers nor wall
 /// topology writers run at this asset-only boundary.
 pub fn build_overlay_presentation(
+    bridge_tiles: bool,
     overlays: &[OverlayEntry],
     terrain_objects: &[TerrainObject],
     asset_manager: &AssetManager,
@@ -86,6 +86,7 @@ pub fn build_overlay_presentation(
     theater_ext: &str,
     theater_name: &str,
     rules: &RuleSet,
+    house_color_map: &HouseColorMap,
     theater_iso_palette: Option<&Palette>,
     theater_unit_palette: Option<&Palette>,
     theater_tiberium_palette: Option<&Palette>,
@@ -114,8 +115,9 @@ pub fn build_overlay_presentation(
 
     // Every registered type is named: a cell draws whichever identity it holds,
     // whether the map authored it or the simulation wrote it after load.
-    let overlay_names: BTreeMap<u8, String> = render_overlay_names(overlay_registry);
-    let mut unmapped_ids: Vec<u8> = overlays
+    let overlay_names: BTreeMap<crate::rules::overlay_types::OverlayId, String> =
+        render_overlay_names(overlay_registry);
+    let mut unmapped_ids: Vec<crate::rules::overlay_types::OverlayId> = overlays
         .iter()
         .map(|entry| entry.overlay_id)
         .filter(|overlay_id| !overlay_names.contains_key(overlay_id))
@@ -145,22 +147,23 @@ pub fn build_overlay_presentation(
         .cloned()
         .or_else(|| first_palette(&["temperat.pal", "snow.pal", "urban.pal"]));
 
-    let overlay_radar_colors: HashMap<(u8, u8), [u8; 3]> =
-        overlay_atlas::compute_overlay_radar_colors(
-            asset_manager,
-            overlay_registry,
-            overlay_atlas::OverlayRadarColorSource::Cell,
-            &overlay_names,
-            theater_ext,
-            theater_name,
-            art_registry,
-        );
+    let overlay_radar_colors = overlay_atlas::compute_overlay_radar_colors(
+        asset_manager,
+        overlay_registry,
+        overlay_atlas::OverlayRadarColorSource::Cell,
+        &overlay_names,
+        theater_ext,
+        theater_name,
+        art_registry,
+        rules.ares(),
+    );
 
     // The browser build's rubble shadow stencils, read by the overlay atlas
     // beside its rubble frames for the bridge atlas, so each rubble picture
     // is decoded once.
     #[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
     let mut rubble_shadows = Vec::new();
+    let wall_house_colors = wall_remap_colors_for_match(house_color_map, rules);
     let atlas: Option<OverlayAtlas> = theater_palette.as_ref().and_then(|theater_pal| {
         // If no unit palette, fall back to theater palette for everything.
         let unit_pal: &Palette = unit_palette.as_ref().unwrap_or(theater_pal);
@@ -181,6 +184,7 @@ pub fn build_overlay_presentation(
             rules,
             Some(&rules.smudge_types),
             &rubble_arts,
+            &wall_house_colors,
             #[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
             &mut rubble_shadows,
         )
@@ -206,12 +210,71 @@ pub fn build_overlay_presentation(
         )
     });
 
+    // A repair or a crate can introduce the first high bridge after load.
+    // Warm any such map before its first frame, independent of the camera.
+    let is_high = |id| {
+        overlay_names.get(&id).is_some_and(|name| {
+            bridge_atlas::is_high_bridge_body_identity(id, name)
+        })
+    };
+    let crates = &rules.crate_rules;
+    let crate_can_draw_bridge = [
+        crates.wood_crate_img.as_deref(),
+        crates.crate_img.as_deref(),
+        crates.water_crate_img.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(|name| overlay_registry.id_for_name(name))
+    .any(is_high);
+    if let Some(atlas) = &bridge_atlas
+        && (bridge_tiles
+            || crate_can_draw_bridge
+            || overlays.iter().any(|entry| is_high(entry.overlay_id)))
+    {
+        atlas.texture.for_draw();
+    }
+
     OverlayPresentationAssets {
         overlay_atlas: atlas,
         bridge_atlas,
         overlay_names,
         overlay_radar_colors,
     }
+}
+
+/// Deduplicated house colours pre-baked for wall overlays that carry remap
+/// pixels (`16..32`). Includes every match house colour and the three relation
+/// colour bands, plus the enemy team-colour palette when Ares is active (under
+/// stock rules walls always use the local player's colour, which team-colour
+/// view maps to `RELATION_SELF`).
+fn wall_remap_colors_for_match(
+    house_color_map: &HouseColorMap,
+    rules: &RuleSet,
+) -> Vec<HouseColorIndex> {
+    let mut colors: Vec<HouseColorIndex> = house_color_map
+        .values()
+        .copied()
+        .chain([
+            crate::rules::house_colors::RELATION_SELF,
+            crate::rules::house_colors::RELATION_ALLY,
+            crate::rules::house_colors::RELATION_ENEMY,
+        ])
+        .filter(|&color| color != crate::rules::house_colors::NO_REMAP)
+        .collect();
+    if rules.ares() {
+        colors.extend(
+            rules
+                .enemy_team_palette
+                .entries()
+                .iter()
+                .copied()
+                .filter(|&color| color != crate::rules::house_colors::NO_REMAP),
+        );
+    }
+    colors.sort_unstable_by_key(|color| color.0);
+    colors.dedup();
+    colors
 }
 
 #[cfg(all(test, tests_app_frontend_render))]
@@ -466,6 +529,62 @@ mod tests {
                 },
             ],
         }
+    }
+
+    #[test]
+    fn a_seat_with_its_own_credits_builds_its_house_with_them() {
+        let mut session = test_session();
+        session
+            .options
+            .set_seat_credits(vec![
+                crate::skirmish_launch::SeatCredits {
+                    row: 1,
+                    player: None,
+                    credits: 30_000,
+                },
+                crate::skirmish_launch::SeatCredits {
+                    row: 0,
+                    player: Some("Player".into()),
+                    credits: 9050,
+                },
+            ])
+            .unwrap();
+        let credits = |session: &SkirmishLaunchSession| {
+            normalized_launch_slots(session)
+                .iter()
+                .map(|slot| (slot.owner_name.clone(), slot.starting_credits))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            credits(&session),
+            [("Player".into(), 9050), ("Computer1".into(), 30_000)]
+        );
+        // Credits a Cooperative room was left with go unplayed: a mission
+        // plays its campaign's money.
+        let mut cooperative = session.clone();
+        cooperative.mode.class = crate::skirmish_modes::MpModeClass::Cooperative;
+        assert_eq!(
+            credits(&cooperative),
+            [("Player".into(), 10_000), ("Computer1".into(), 10_000)]
+        );
+        // Another person in the seat, or one watching, starts with the
+        // room's credits.
+        session.humans[0].name = "Late".into();
+        assert_eq!(
+            credits(&session),
+            [("Late".into(), 10_000), ("Computer1".into(), 30_000)]
+        );
+        session.humans[0].name = "Player".into();
+        session.options.seat_credits = vec![crate::skirmish_launch::SeatCredits {
+            row: 0,
+            player: Some("Player".into()),
+            credits: 9050,
+        }];
+        session.humans[0].set_observer(true);
+        assert_eq!(
+            credits(&session),
+            [("Player".into(), 10_000), ("Computer1".into(), 10_000)]
+        );
     }
 
     #[test]
@@ -730,5 +849,51 @@ mod tests {
                 row["force_tail_rng_hex"].as_str().unwrap()
             );
         }
+    }
+
+    #[test]
+    fn wall_remap_colors_include_enemy_team_palette_only_under_ares() {
+        use crate::rules::house_colors::{
+            HouseColorIndex, NO_REMAP, RELATION_ALLY, RELATION_ENEMY, RELATION_SELF,
+        };
+        use crate::rules::ini_parser::IniFile;
+        use crate::rules::team_colors::EnemyTeamPalette;
+
+        let house_colors = HouseColorMap::from([
+            ("Player".to_string(), HouseColorIndex(2)),
+            ("Neutral".to_string(), NO_REMAP),
+        ]);
+        let mut stock_rules = RuleSet::from_ini(&IniFile::from_str("")).unwrap();
+        stock_rules.enemy_team_palette =
+            EnemyTeamPalette::with_entries(&[HouseColorIndex(7), HouseColorIndex(9)]);
+
+        let stock = wall_remap_colors_for_match(&house_colors, &stock_rules);
+        assert_eq!(
+            stock,
+            vec![
+                HouseColorIndex(2),
+                RELATION_SELF,
+                RELATION_ALLY,
+                RELATION_ENEMY,
+            ],
+            "stock rules skip enemy team palette entries because walls always use the local player's colour"
+        );
+
+        let mut ares_rules = RuleSet::from_ini(&IniFile::from_str("[General]\nAres=yes\n")).unwrap();
+        ares_rules.enemy_team_palette =
+            EnemyTeamPalette::with_entries(&[HouseColorIndex(7), HouseColorIndex(9)]);
+        let ares = wall_remap_colors_for_match(&house_colors, &ares_rules);
+        assert_eq!(
+            ares,
+            vec![
+                HouseColorIndex(2),
+                HouseColorIndex(7),
+                HouseColorIndex(9),
+                RELATION_SELF,
+                RELATION_ALLY,
+                RELATION_ENEMY,
+            ],
+            "Ares includes enemy team palette entries so enemy walls follow Alt+T team colours"
+        );
     }
 }

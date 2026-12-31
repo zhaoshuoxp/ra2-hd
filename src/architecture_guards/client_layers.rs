@@ -20,7 +20,7 @@
 //!    debug overlays;
 //! 6. input: in-game input;
 //! 7. messages: HUD messages, chat and taunts;
-//! 8. services: the LAN service, the WOL connection and the CnCNet spawn;
+//! 8. services: the LAN service, the WOL connection and the external spawn;
 //! 9. match: the match session and its siblings, and the network setup
 //!    vocabulary;
 //! 10. leaf: one-job owners and shared vocabulary;
@@ -93,7 +93,7 @@ enum Layer {
     Input,
     /// HUD messages, chat and taunts.
     Messages,
-    /// The LAN service, the WOL connection and the CnCNet spawn transports.
+    /// The LAN service, the WOL connection and the external spawn transports.
     Services,
     /// The match session and its siblings (sim host, sim tick, network
     /// match, beacons, narrative sync, scenario pause, match audio,
@@ -134,8 +134,8 @@ const CLIENT_LAYERS: &[(&str, Layer)] = &[
     ("app/campaign_victory_plan.rs", Layer::Pages),
     ("app/cheat_panel/", Layer::Leaf),
     ("app/cheat_panel_runtime.rs", Layer::Input),
+    ("app/cheat_rpc/", Layer::Leaf),
     ("app/chrono_screen.rs", Layer::Presentation),
-    ("app/cncnet.rs", Layer::Entry),
     ("app/commander_feedback.rs", Layer::Presentation),
     ("app/cooperative_round.rs", Layer::Pages),
     ("app/debug_tools.rs", Layer::Input),
@@ -145,10 +145,12 @@ const CLIENT_LAYERS: &[(&str, Layer)] = &[
     ("app/diagnostics/replay_video/", Layer::Capture),
     ("app/diagnostics/shell_capture", Layer::Capture),
     ("app/diagnostics/tactical_capture/", Layer::Capture),
+    ("app/dropship_driver.rs", Layer::Entry),
+    ("app/dropship_overlay.rs", Layer::Presentation),
+    ("app/dropship_screen.rs", Layer::Pages),
     ("app/external_launch.rs", Layer::Leaf),
     ("app/frame.rs", Layer::Entry),
     ("app/frontend/", Layer::Pages),
-    ("app/frontend/cncnet_spawn.rs", Layer::Services),
     ("app/frontend/credits_roll.rs", Layer::Leaf),
     ("app/frontend/desktop_options", Layer::Entry),
     ("app/frontend/fullscreen_movie.rs", Layer::Leaf),
@@ -160,6 +162,7 @@ const CLIENT_LAYERS: &[(&str, Layer)] = &[
     ("app/frontend/shell_pass.rs", Layer::Leaf),
     ("app/frontend/shell_transition.rs", Layer::Navigation),
     ("app/frontend/skirmish_session", Layer::Leaf),
+    ("app/frontend/spawn_ini.rs", Layer::Services),
     ("app/frontend/startup_options.rs", Layer::Leaf),
     ("app/frontend/startup_splash.rs", Layer::Leaf),
     ("app/frontend/state.rs", Layer::Entry),
@@ -179,6 +182,8 @@ const CLIENT_LAYERS: &[(&str, Layer)] = &[
     ("app/input/chrome_input.rs", Layer::Presentation),
     ("app/input/command_bar_input.rs", Layer::Presentation),
     ("app/input/connection.rs", Layer::Menus),
+    ("app/input/controller.rs", Layer::Menus),
+    ("app/input/controller_capture.rs", Layer::Menus),
     ("app/input/coop_score.rs", Layer::Pages),
     ("app/input/dialog_page.rs", Layer::Menus),
     ("app/input/diplomacy.rs", Layer::Menus),
@@ -218,11 +223,12 @@ const CLIENT_LAYERS: &[(&str, Layer)] = &[
     ("app/loading/pump/screen.rs", Layer::Entry),
     // RA2 HD fork: the YR briefing's shape, read by the loading pages (topic 33).
     ("app/loading/ra2hd_briefing_wrap.rs", Layer::Pages),
-    ("app/loading/render.rs", Layer::Pages),
+    ("app/loading/render", Layer::Pages),
     ("app/map_picture_session.rs", Layer::Entry),
     ("app/match_audio.rs", Layer::Match),
     ("app/match_bootstrap.rs", Layer::Match),
     ("app/match_diagnostics.rs", Layer::Match),
+    ("app/match_diagnostics/", Layer::Match),
     ("app/match_hold.rs", Layer::Entry),
     ("app/match_layer/", Layer::Match),
     ("app/match_protocol/", Layer::Match),
@@ -276,6 +282,8 @@ const CLIENT_LAYERS: &[(&str, Layer)] = &[
     ("app/shell_capture_layer/", Layer::Capture),
     ("app/shell_cursor_context.rs", Layer::Entry),
     ("app/shell_driver.rs", Layer::Entry),
+    ("app/shell_driver/", Layer::Entry),
+    ("app/shell_get_mods.rs", Layer::Pages),
     ("app/shell_lan.rs", Layer::Pages),
     ("app/shell_load_saved_game.rs", Layer::Pages),
     ("app/shell_main_menu.rs", Layer::Pages),
@@ -286,6 +294,7 @@ const CLIENT_LAYERS: &[(&str, Layer)] = &[
     ("app/shell_movies_credits.rs", Layer::Pages),
     ("app/shell_network_setup", Layer::Pages),
     ("app/shell_network_setup/agreement.rs", Layer::Match),
+    ("app/shell_play_profiles.rs", Layer::Pages),
     ("app/shell_random_map.rs", Layer::Pages),
     ("app/shell_saved_games.rs", Layer::Menus),
     ("app/shell_saved_seeds.rs", Layer::Pages),
@@ -297,8 +306,10 @@ const CLIENT_LAYERS: &[(&str, Layer)] = &[
     ("app/shell_wol/lobby_phrases.rs", Layer::Services),
     ("app/shell_wol_driver/", Layer::Entry),
     ("app/sidebar_projection.rs", Layer::Presentation),
+    ("app/spawn_launch.rs", Layer::Entry),
     ("app/spawn_probe.rs", Layer::Entry),
     ("app/spawn_room.rs", Layer::Services),
+    ("app/spawn_screen.rs", Layer::Leaf),
     ("app/start_probe.rs", Layer::Entry),
     ("app/state.rs", Layer::Entry),
     ("app/tactical_capture_layer/", Layer::Capture),

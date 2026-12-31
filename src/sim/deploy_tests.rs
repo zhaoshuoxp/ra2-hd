@@ -177,7 +177,17 @@ fn a_computer_mcv_deploy_turns_the_computers_paranoid() {
 fn gather_when_mcv_deploy_no_leaves_the_ground_force_alone() {
     use crate::sim::mission::{MissionId, MissionType};
 
-    for (general, gathers) in [("", true), ("GatherWhenMCVDeploy=no\n", false)] {
+    use crate::rules::vera_ai::AiProfile;
+    use crate::sim::house_state::HouseDifficulty;
+
+    for (profile, general, gathers) in [
+        (AiProfile::Original, "", true),
+        (AiProfile::Original, "GatherWhenMCVDeploy=no\n", false),
+        (AiProfile::Adaptive, "", false),
+        (AiProfile::Vera, "", false),
+        (AiProfile::Adaptive, "GatherWhenMCVDeploy=yes\n", true),
+        (AiProfile::Adaptive, "GatherWhenMCVDeploy=no\n", false),
+    ] {
         let text = recalc_mcv_text("0,0,0")
             .replacen("[General]\n", &format!("[General]\n{general}"), 1)
             .replace("[InfantryTypes]\n", "[InfantryTypes]\n0=E1\n")
@@ -187,12 +197,20 @@ fn gather_when_mcv_deploy_no_leaves_the_ground_force_alone() {
             &IniFile::from_str(MCV_ART),
         )
         .expect("deploy regroup fixture");
-        assert_eq!(rules.phobos(), !gathers, "{general}");
+        assert_eq!(rules.phobos(), !general.is_empty(), "{general}");
         let mut sim = deploy_sim(&rules);
         sim.session.set_game_mode(
             crate::sim::scenario_session::ScenarioGameMode::from_legacy_nonzero(true),
         );
         add_house(&mut sim, "Americans", false);
+        let owner = sim.interner.get("Americans").unwrap();
+        let house = sim.houses.get_mut(&owner).unwrap();
+        house.set_difficulty_for_test(HouseDifficulty::Hard);
+        house.play_ai_profile(profile, &rules, 0, 0);
+        assert_eq!(
+            house.commander_controls_units(&rules),
+            profile != AiProfile::Original
+        );
         let mcv = sim
             .spawn_object("AMCV", "Americans", 20, 22, 128, &rules)
             .expect("spawn MCV");
@@ -1069,4 +1087,100 @@ fn synchronized_deploy_queues_unload_before_handler_action_and_sound() {
         sim.sound_events.as_slice(),
         [SimSoundEvent::EntityDeployed { .. }]
     ));
+}
+
+fn event9_toggle_fixture() -> (Simulation, RuleSet, u64) {
+    use crate::sim::mission::{MissionId, MissionType};
+
+    let text = recalc_mcv_text("0,0,0")
+        .replace("[InfantryTypes]\n", "[InfantryTypes]\n0=GI\n")
+        .replace(
+            "[GAWEAP]\nOwner=Americans\nAIBuildThis=yes\nTechLevel=1\nStrength=1000\n",
+            "[GAWEAP]\nOwner=Americans\nAIBuildThis=yes\nTechLevel=1\nStrength=1000\nWeaponsFactory=yes\n",
+        )
+        + "[GI]\nOwner=Americans\nStrength=125\nSpeed=4\nDeployer=yes\n\
+           Locomotor={4A582744-9839-11d1-B709-00A024DDAFD1}\n";
+    let rules = RuleSet::from_ini_with_fixed_art_for_test(
+        &IniFile::from_str(&text),
+        &IniFile::from_str(MCV_ART),
+    )
+    .expect("Event9 toggle fixture");
+    let mut sim = deploy_sim(&rules);
+    add_house(&mut sim, "Americans", true);
+    let id = spawn_infantry(&mut sim, "GI", "Americans", 10, 10);
+    sim.substrate
+        .mission_assign_exact(id, MissionId::from_known(MissionType::Guard), 0)
+        .unwrap();
+    (sim, rules, id)
+}
+
+/// Event9 DEPLOY (`0x004C76D7..0x004C7818`) ignores a flat-cell projection
+/// into another cell, Construction/Selling missions and a WeaponsFactory cell
+/// before it queues Unload. `ToggleInfantryDeploy` shares that receiver.
+#[test]
+fn toggle_infantry_deploy_applies_event9_click_and_mission_gates() {
+    use crate::map::resolved_terrain::ResolvedTerrainCell;
+    use crate::sim::mission::{MissionId, MissionType};
+
+    let toggle = |id| Command::ToggleInfantryDeploy { entity_id: id };
+
+    let (mut sim, rules, id) = event9_toggle_fixture();
+    assert!(sim.apply_command("Americans", &toggle(id), Some(&rules)));
+    assert_eq!(
+        sim.entities().mission(id).unwrap().queued().known(),
+        Some(MissionType::Unload),
+        "positive control"
+    );
+
+    for mission in [MissionType::Construction, MissionType::Selling] {
+        let (mut sim, rules, id) = event9_toggle_fixture();
+        sim.substrate
+            .mission_assign_exact(id, MissionId::from_known(mission), 0)
+            .unwrap();
+        assert!(
+            !sim.apply_command("Americans", &toggle(id), Some(&rules)),
+            "{mission:?}"
+        );
+        assert_eq!(
+            sim.entities().mission(id).unwrap().queued().known(),
+            None,
+            "{mission:?}"
+        );
+    }
+
+    let (mut sim, rules, id) = event9_toggle_fixture();
+    let factory = sim
+        .spawn_object("GAWEAP", "Americans", 10, 10, 0, &rules)
+        .expect("WeaponsFactory fixture");
+    assert_eq!(
+        sim.substrate.occupancy.first_building_on_layer(
+            10,
+            10,
+            crate::sim::movement::locomotor::MovementLayer::Ground
+        ),
+        Some(factory),
+        "factory occupancy fixture"
+    );
+    assert!(!sim.apply_command("Americans", &toggle(id), Some(&rules)));
+    assert_eq!(sim.entities().mission(id).unwrap().queued().known(), None);
+
+    let (mut sim, rules, id) = event9_toggle_fixture();
+    let terrain = crate::map::resolved_terrain::test_grid(32, 32, |rx, ry| {
+        let mut cell = ResolvedTerrainCell::clear_for_test(rx, ry);
+        if (rx, ry) == (11, 11) {
+            cell.level = 4;
+        }
+        cell
+    });
+    sim.install_resolved_terrain_for_new_map(terrain);
+    assert!(
+        crate::sim::movement::ground_pose::event_hidden_flat_cell(
+            &sim.substrate.entities,
+            sim.map.resolved_terrain.as_ref(),
+            id,
+        ),
+        "projection fixture"
+    );
+    assert!(!sim.apply_command("Americans", &toggle(id), Some(&rules)));
+    assert_eq!(sim.entities().mission(id).unwrap().queued().known(), None);
 }

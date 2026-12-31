@@ -108,13 +108,14 @@ impl MapBuildingPlacementObservation {
     pub(super) fn capture(
         input: &crate::app::input::state::MatchInputState,
         interner: &crate::sim::intern::StringInterner,
+        houses: &crate::sim::houses::Houses,
     ) -> Self {
         let view = input.building_placement_view();
         let target = |target: &crate::app::types::BuildingPlacementTarget| {
             MapBuildingPlacementTargetObservation {
                 type_id: target.type_id().to_owned(),
                 product_id: target.product_id(),
-                issuer: interner.resolve(target.owner()).to_owned(),
+                issuer: houses.display_name(target.owner(), interner).to_owned(),
             }
         };
         Self {
@@ -241,6 +242,7 @@ impl MapLocalInputObservation {
             building_placement: Some(MapBuildingPlacementObservation::capture(
                 input,
                 sim.interner(),
+                sim.houses(),
             )),
             main_rng_cursor: [main_rng.index_a, main_rng.index_b],
             selection_voice_enabled: input.selection_voice_enabled(),
@@ -553,7 +555,8 @@ fn control_center(rect: [f32; 4], disabled: bool, extent: [u32; 2]) -> Result<[u
 
 pub(super) fn command_bar_index(command: &str) -> Result<usize> {
     if command == "Thumb" {
-        return Ok(11);
+        // After VERA's own commands.
+        return Ok(crate::ui::sidebar::command_bar::COMMAND_NAMES.len());
     }
     crate::ui::sidebar::command_bar::COMMAND_NAMES
         .iter()
@@ -621,7 +624,7 @@ impl MapCommandBarThumbState {
                 control.rect.h,
             ],
             disabled: control.disabled,
-            current_house: owner.map(|owner| sim.interner().resolve(owner).to_owned()),
+            current_house: owner.map(|owner| sim.house_display_name(owner).to_owned()),
             side_index: house.map(|house| house.side_index()),
             local_player_defeated: sim.local_player_defeated(),
             input_locked: sim.session().input_locked(),
@@ -776,11 +779,14 @@ impl MapCommandBarGestureReceipt {
         command: &str,
         layout: crate::ui::sidebar::command_bar::CommandBarLayout,
         slots: &[Option<usize>],
-        (gui, bar): (&vera20k_gui::Gui, [vera20k_gui::NodeId; 12]),
+        (gui, bar): (
+            &vera20k_gui::Gui,
+            [vera20k_gui::NodeId; crate::ui::sidebar::command_bar::BAR_BUTTONS],
+        ),
         extent: [u32; 2],
     ) -> Result<(Self, vera20k_gui::NodeId)> {
         let command_index = command_bar_index(command)?;
-        let slot = if command_index == 11 {
+        let slot = if command_index == crate::ui::sidebar::command_bar::COMMAND_NAMES.len() {
             None
         } else {
             Some(

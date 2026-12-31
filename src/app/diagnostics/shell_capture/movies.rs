@@ -15,12 +15,16 @@ use serde_json::{Value, json};
 pub(super) mod abort_return;
 mod campaign_restart;
 pub(super) use campaign_restart::RestartTarget;
+mod get_mods;
+pub(crate) use get_mods::{GET_MODS_CHECKPOINTS, GetModsTarget};
 mod lan;
 pub(crate) use lan::{LAN_CHECKPOINTS, LanTarget};
 mod wol;
 pub(crate) use wol::{WOL_CHECKPOINTS, WolTarget};
 mod opening;
 pub(super) use opening::OpeningTarget;
+#[cfg(test)]
+pub(super) use opening::group_orders_receipt;
 
 /// Native control corpus read from this checkout's `tools/` at capture time.
 /// Diagnostics run from a development checkout, so the release binary does
@@ -68,11 +72,11 @@ pub(super) enum ModsPress {
     Nothing,
     /// A row the run does not play, then Use This Mod.
     Use,
-    /// A mod's row, then Check Files.
-    Check,
-    /// New Mod, which makes a folder in the run's `Mods`: run it from a
-    /// settings folder of its own.
-    New,
+    /// No mod's row, which asks nothing first, then Add Mod.
+    Add,
+    /// The same, then Make Your Own, which makes a folder in the run's
+    /// `Mods`: run it from a settings folder of its own.
+    MakeOwn,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,10 +101,16 @@ pub(super) enum MoviesTarget {
     Keyboard0xA3 {
         list: bool,
     },
+    /// Options -> Profiles, optionally with its editor picker open.
+    PlayProfiles {
+        picker: bool,
+    },
     /// Main Menu -> Options -> Mods: VERA's page settled, then `press`.
     Mods {
         press: ModsPress,
     },
+    /// Main Menu -> Options -> Mods -> Get Mods.
+    GetMods(GetModsTarget),
     /// A teardown slide held at `tick`: Exit Game on `0xE2` or Back on
     /// `0x129`.
     SlideOut {
@@ -188,7 +198,7 @@ pub(super) enum CampaignStartTarget {
     LoadingFirst,
     FirstLive,
     InitialSaved,
-    /// Explicit-map CnCNet admission, without playing preceding missions.
+    /// Explicit-map external spawn admission, without playing preceding missions.
     ExplicitFirstLive(&'static str),
     AbortReturn,
     Opening(OpeningTarget),
@@ -234,10 +244,13 @@ enum Phase {
     MainMenu,
     Page,
     List,
-    /// Options is opening on the way to the Mods or Keyboard page, whose button is
-    /// pressed once it has settled.
-    ModsOptions,
+    /// Press the requested subpage button once Options has settled.
+    OptionsSubpage,
+    PlayProfiles,
     Mods,
+    GetMods,
+    /// Until the Get Mods page shows what the capture is of.
+    GetModsShown,
     Keyboard,
     Credits,
     Movie,
@@ -368,11 +381,10 @@ impl MoviesCapture {
             && frontend.chrome.slide_active_shell() == Some(kind)
     }
 
-    /// Through the page's own pointer handlers: a press on the first row in
-    /// view that the run does not play and can, then on Use This Mod, which
-    /// asks.
     /// The Mods page's row and button for `press`, through the ordinary
-    /// pointer handlers. Check Files then waits for its reading thread.
+    /// pointer handlers: Use This Mod for the first row in view that the run
+    /// does not play and can, Add Mod for No mod's row, and then Make Your Own
+    /// in its box.
     fn press_mod_row_and(host: &mut dyn ShellCaptureHost, press: ModsPress) -> Result<()> {
         let (row, button) = {
             let owners = host.owners();
@@ -387,76 +399,52 @@ impl MoviesCapture {
                 crate::ui::mods_shell::DIALOG,
             )
             .context("the Mods page has no list")?;
+            let adds = matches!(press, ModsPress::Add | ModsPress::MakeOwn);
             // The list opens with the row in use in view: pick from what shows.
-            // New Mod needs no row.
-            let row = (press != ModsPress::New)
-                .then(|| {
-                    page.iter()
-                        .skip(view.top)
-                        .take(geometry.visible_rows)
-                        .position(|row| match press {
-                            ModsPress::Check => row.folder.is_some(),
-                            _ => !mods.in_use(row) && row.needs.is_none(),
-                        })
-                        .map(|visible| geometry.row(visible))
-                        .context("the Mods list shows no row to pick")
+            let row = page
+                .iter()
+                .skip(view.top)
+                .take(geometry.visible_rows)
+                .position(|row| match adds {
+                    true => row.folder.is_none(),
+                    false => !mods.in_use(row) && row.needs.is_none(),
                 })
-                .transpose()?;
+                .map(|visible| geometry.row(visible))
+                .context("the Mods list shows no row to pick")?;
             let button = layout
                 .page
-                .button_rect(match press {
-                    ModsPress::Check => crate::ui::mods_shell::CHECK,
-                    ModsPress::New => crate::ui::mods_shell::NEW,
-                    _ => crate::ui::mods_shell::USE,
+                .button_rect(match adds {
+                    true => crate::ui::mods_shell::ADD,
+                    false => crate::ui::mods_shell::USE,
                 })
                 .context("the Mods page lacks the button to press")?;
             (row, button)
         };
-        for rect in row.into_iter().chain([button]) {
-            host.owners_mut().match_state.input.set_cursor_position(
-                (rect.x + rect.w / 2) as f32,
-                (rect.y + rect.h / 2) as f32,
-            );
-            entry::handle_mods_mouse(host, Some(true));
-            entry::handle_mods_mouse(host, Some(false));
-        }
+        get_mods::press(host, row);
+        get_mods::press(host, button);
         ensure!(
             host.owners().frontend.main_menu.shell_message_box().is_some(),
             "the Mods page's button opened no box"
         );
-        if press == ModsPress::Check {
-            use crate::app::frontend::frontend_owners::{ModFilesBox, ShellMessageBoxPurpose};
-            let reading = |host: &dyn ShellCaptureHost| {
-                host.owners()
-                    .frontend
-                    .main_menu
-                    .shell_message_box()
-                    .is_some_and(|open| {
-                        matches!(
-                            open.purpose,
-                            ShellMessageBoxPurpose::ModFiles(ModFilesBox::Reading)
-                        )
-                    })
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+        if press == ModsPress::MakeOwn {
+            let rect = {
+                let owners = host.owners();
+                let open = (owners.frontend.main_menu.shell_message_box())
+                    .context("Add Mod opened no box")?;
+                crate::app::frontend::shell_layout::shell_box_parts(
+                    &owners.renderer.gpu,
+                    &open.shell_box,
+                )
+                .rect_of(crate::app::shell_mod_import::MAKE_OWN)
+                .context("Add Mod's box lacks Make Your Own")?
             };
-            let started = std::time::Instant::now();
-            while reading(host) && started.elapsed() < std::time::Duration::from_secs(60) {
-                {
-                    let owners = host.owners_mut();
-                    crate::app::shell_mods::poll_mod_files(
-                        &owners.platform.window,
-                        owners.renderer,
-                        owners.shell_art,
-                        owners.frontend.main_menu,
-                        owners.frontend.mods,
-                        owners.dialogs,
-                        owners.process_assets,
-                        owners.strings,
-                        owners.settings,
-                    );
-                }
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-            ensure!(!reading(host), "Check Files did not answer in a minute");
+            host.owners_mut()
+                .match_state
+                .input
+                .set_cursor_position((rect.x + rect.w / 2) as f32, (rect.y + rect.h / 2) as f32);
+            entry::handle_shell_message_box_mouse(host, true);
+            entry::handle_shell_message_box_mouse(host, false);
         }
         Ok(())
     }
@@ -922,7 +910,10 @@ impl MoviesCapture {
                     }
                     if matches!(
                         self.target,
-                        MoviesTarget::Mods { .. } | MoviesTarget::Keyboard0xA3 { .. }
+                        MoviesTarget::Mods { .. }
+                            | MoviesTarget::GetMods(_)
+                            | MoviesTarget::PlayProfiles { .. }
+                            | MoviesTarget::Keyboard0xA3 { .. }
                     ) {
                         self.route
                             .push(json!({"dialog": 0xe2, "frame": frame, "action": "Options"}));
@@ -930,7 +921,7 @@ impl MoviesCapture {
                             host,
                             crate::ui::main_menu_shell::MainMenuShellAction::Options,
                         );
-                        self.phase = Phase::ModsOptions;
+                        self.phase = Phase::OptionsSubpage;
                         return Ok(());
                     }
                     if let MoviesTarget::Options0xD5 { category, .. } = self.target {
@@ -1038,6 +1029,8 @@ impl MoviesCapture {
                         }
                         MoviesTarget::ExitConfirm
                         | MoviesTarget::Mods { .. }
+                        | MoviesTarget::GetMods(_)
+                        | MoviesTarget::PlayProfiles { .. }
                         | MoviesTarget::Keyboard0xA3 { .. }
                         | MoviesTarget::SlideOut { .. }
                         | MoviesTarget::Campaign0x94 { .. }
@@ -1279,6 +1272,21 @@ impl MoviesCapture {
                         // in on its page (`handle_launcher_options_mouse`).
                         {
                             let owners = host.owners_mut();
+                            let (plan, has_mods) = if let Some(dialog) =
+                                owners.frontend.main_menu.options_dialog_mut()
+                            {
+                                if !crate::ui::main_menu_dialogs::options::shell::launcher_category_visible(
+                                    category,
+                                    dialog.menu_plan(),
+                                ) {
+                                    dialog.set_menu_plan(
+                                        crate::util::play_profiles::MenuPlan::full(),
+                                    );
+                                }
+                                (dialog.menu_plan(), dialog.has_installed_mods())
+                            } else {
+                                (crate::util::play_profiles::MenuPlan::full(), true)
+                            };
                             let layout =
                                 crate::app::frontend::shell_layout::launcher_options_layout(
                                     owners.platform,
@@ -1286,6 +1294,8 @@ impl MoviesCapture {
                                     owners.frontend.chrome.screen(),
                                     owners.settings,
                                     showing,
+                                    plan,
+                                    has_mods,
                                 );
                             let rect = layout
                                 .button_rect(LauncherButton::Category(category))
@@ -1344,7 +1354,7 @@ impl MoviesCapture {
                             crate::ui::campaign_shell::CampaignSide::Soviet
                             | crate::ui::campaign_shell::CampaignSide::BootCamp => 1,
                         };
-                        let request = crate::app::frontend::cncnet_spawn::SpawnRequest::parse(
+                        let request = crate::app::frontend::spawn_ini::SpawnRequest::parse(
                             &format!(
                                 "[Settings]\nIsSinglePlayer=Yes\nScenario={scenario}\nSide={side}\nDifficultyModeHuman=1\nDifficultyModeComputer=1\nGameSpeed=2\nSeed=1\n"
                             ),
@@ -1546,7 +1556,7 @@ impl MoviesCapture {
                     self.phase = Phase::Settling(SETTLE_FRAMES);
                 }
             }
-            (Phase::ModsOptions, PresentedShell::Options) => {
+            (Phase::OptionsSubpage, PresentedShell::Options) => {
                 use crate::ui::main_menu_dialogs::options::{LauncherButton, LauncherParentResult};
                 let showing = {
                     let owners = host.owners();
@@ -1561,28 +1571,47 @@ impl MoviesCapture {
                         })
                 };
                 if let Some(showing) = showing {
-                    let keyboard = matches!(self.target, MoviesTarget::Keyboard0xA3 { .. });
-                    let (result, action, next) = if keyboard {
-                        (
-                            LauncherParentResult::Keyboard,
-                            "Keyboard through ordinary pointer handler",
-                            Phase::Keyboard,
-                        )
-                    } else {
-                        (
-                            LauncherParentResult::Mods,
-                            "Mods through ordinary pointer handler",
-                            Phase::Mods,
-                        )
-                    };
+                    let (result, action, next) =
+                        if matches!(self.target, MoviesTarget::PlayProfiles { .. }) {
+                            (
+                                LauncherParentResult::Profiles,
+                                "Profiles through ordinary pointer handler",
+                                Phase::PlayProfiles,
+                            )
+                        } else if matches!(self.target, MoviesTarget::Keyboard0xA3 { .. }) {
+                            (
+                                LauncherParentResult::Keyboard,
+                                "Keyboard through ordinary pointer handler",
+                                Phase::Keyboard,
+                            )
+                        } else {
+                            (
+                                LauncherParentResult::Mods,
+                                "Mods through ordinary pointer handler",
+                                Phase::Mods,
+                            )
+                        };
                     {
                         let owners = host.owners_mut();
+                        let (plan, has_mods) = if let Some(dialog) =
+                            owners.frontend.main_menu.options_dialog_mut()
+                        {
+                            if result == LauncherParentResult::Mods && !dialog.has_installed_mods()
+                            {
+                                dialog.set_has_installed_mods(true);
+                            }
+                            (dialog.menu_plan(), dialog.has_installed_mods())
+                        } else {
+                            (crate::util::play_profiles::MenuPlan::full(), true)
+                        };
                         let layout = crate::app::frontend::shell_layout::launcher_options_layout(
                             owners.platform,
                             owners.renderer,
                             owners.frontend.chrome.screen(),
                             owners.settings,
                             showing,
+                            plan,
+                            has_mods,
                         );
                         let rect = layout
                             .button_rect(LauncherButton::Exit(result))
@@ -1666,10 +1695,85 @@ impl MoviesCapture {
                     self.phase = Phase::Settling(SETTLE_FRAMES);
                 }
             }
+            (Phase::PlayProfiles, PresentedShell::Other)
+                if host.owners().frontend.chrome.shell_route() == ShellRoute::PlayProfiles
+                    && Self::slide_settled(
+                        &host.owners().frontend,
+                        ShellSlideKind::PlayProfiles,
+                    ) =>
+            {
+                use crate::ui::play_profiles_shell::{DIALOG, PICKER};
+                let layout = {
+                    let owners = host.owners();
+                    crate::app::frontend::shell_layout::play_profiles_layout(
+                        &owners.renderer.gpu,
+                        owners.shell_layout.wide(),
+                    )
+                };
+                let x = layout.picker.x + layout.picker.w / 2;
+                let y = layout.picker.y + layout.picker.h / 2;
+                host.owners_mut()
+                    .match_state
+                    .input
+                    .set_cursor_position(x as f32, y as f32);
+                if let MoviesTarget::PlayProfiles { picker: true } = self.target {
+                    let dialogs = host.owners_mut().dialogs;
+                    dialogs.on_pointer_down(x, y);
+                    dialogs.on_pointer_up(x, y);
+                    dialogs.drain_events();
+                    ensure!(
+                        dialogs.gui().popup().and_then(|id| dialogs.gui().id_of(id))
+                            == Some(PICKER.into()),
+                        "profile selector did not open"
+                    );
+                }
+                self.route
+                    .push(json!({"dialog": DIALOG.0, "frame": frame, "action": "profile editor"}));
+                self.phase = Phase::Settling(SETTLE_FRAMES);
+            }
+            (Phase::Mods, PresentedShell::Mods)
+                if matches!(self.target, MoviesTarget::GetMods(_)) =>
+            {
+                if Self::slide_settled(&host.owners().frontend, ShellSlideKind::Mods) {
+                    get_mods::open(host)?;
+                    self.route
+                        .push(json!({"dialog": crate::ui::mods_shell::DIALOG.0,
+                        "frame": frame, "action": "Get Mods through ordinary pointer handler"}));
+                    self.phase = Phase::GetMods;
+                }
+            }
+            (Phase::GetMods, _) => {
+                if let MoviesTarget::GetMods(target) = self.target
+                    && Self::slide_settled(&host.owners().frontend, ShellSlideKind::GetMods)
+                {
+                    target.list(host)?;
+                    self.route
+                        .push(json!({"dialog": crate::ui::get_mods_shell::DIALOG.0,
+                        "frame": frame, "action": "list the library"}));
+                    {
+                        let owners = host.owners_mut();
+                        Self::restore_neutral_pointer(
+                            &owners.renderer.gpu,
+                            owners.match_state.input,
+                        );
+                    }
+                    if target == GetModsTarget::List {
+                        entry::handle_mods_mouse(host, None);
+                    }
+                    self.phase = Phase::GetModsShown;
+                }
+            }
+            (Phase::GetModsShown, _) => {
+                if let MoviesTarget::GetMods(target) = self.target
+                    && target.reached(&host.owners().frontend)
+                {
+                    self.phase = Phase::Settling(SETTLE_FRAMES);
+                }
+            }
             (Phase::Mods, PresentedShell::Mods) => {
                 if Self::slide_settled(&host.owners().frontend, ShellSlideKind::Mods) {
                     if let MoviesTarget::Mods {
-                        press: press @ (ModsPress::Use | ModsPress::Check | ModsPress::New),
+                        press: press @ (ModsPress::Use | ModsPress::Add | ModsPress::MakeOwn),
                     } = self.target
                     {
                         Self::press_mod_row_and(host, press)?;
@@ -2301,13 +2405,16 @@ impl MoviesCapture {
         let heading_settled = match self.target {
             // The box covers the page's statics.
             MoviesTarget::Mods {
-                press: ModsPress::Use | ModsPress::Check | ModsPress::New,
-            } => true,
+                press: ModsPress::Use | ModsPress::Add | ModsPress::MakeOwn,
+            }
+            | MoviesTarget::GetMods(GetModsTarget::Downloading | GetModsTarget::Downloaded) => true,
             MoviesTarget::Page0x101
             | MoviesTarget::Mods {
                 press: ModsPress::Nothing,
             }
+            | MoviesTarget::GetMods(GetModsTarget::List)
             | MoviesTarget::Keyboard0xA3 { .. }
+            | MoviesTarget::PlayProfiles { .. }
             | MoviesTarget::List0x129
             | MoviesTarget::List0x129Selected
             | MoviesTarget::FullList { .. }
@@ -2366,10 +2473,16 @@ impl MoviesCapture {
             MoviesTarget::Page0x101 => frontend.chrome.shell_route() == ShellRoute::MoviesAndCredits,
             MoviesTarget::Keyboard0xA3 { list } => (frontend.main_menu.keyboard_dialog())
                 .is_some_and(|dialog| dialog.category_open() == list),
+            MoviesTarget::PlayProfiles { .. } => {
+                frontend.chrome.shell_route() == ShellRoute::PlayProfiles
+            }
             MoviesTarget::Mods { press } => {
                 frontend.chrome.shell_route() == ShellRoute::Mods
                     && frontend.mods.page().is_some()
                     && frontend.main_menu.shell_message_box().is_some() == (press != ModsPress::Nothing)
+            }
+            MoviesTarget::GetMods(target) => {
+                frontend.chrome.shell_route() == ShellRoute::GetMods && target.reached(frontend)
             }
             MoviesTarget::List0x129
             | MoviesTarget::List0x129Selected
@@ -2478,7 +2591,7 @@ impl MoviesCapture {
         frame: u32,
         platform: &PlatformState,
         config: &crate::app::config::Config,
-        renderer: &RendererState,
+        renderer: &mut RendererState,
         shell_art: &ShellArt,
         frontend: &ShellFrontendView<'_>,
         loading: &ShellLoadingView<'_>,
@@ -3148,6 +3261,80 @@ fn initial_save_receipt(
     }))
 }
 
+pub(super) fn campaign_house_roster_receipt(
+    sim: &crate::sim::world::Simulation,
+) -> Result<Vec<Value>> {
+    sim.houses()
+        .order()
+        .iter()
+        .map(|id| {
+            let house = sim
+                .houses()
+                .get(id)
+                .context("registered House missing from live roster")?;
+            let native_id = house
+                .native_unique_id()
+                .context("registered House has no native identity")?;
+            let team_timer = house.team_creation().timer();
+            let attack_timer = house.native_attack_timer().map(|(timer, value)| {
+                json!({
+                    "start_frame": timer.start_frame(),
+                    "duration": timer.duration(),
+                    "value": value
+                })
+            });
+            Ok(json!({
+                "name": sim.house_display_name(*id),
+                "native_unique_id": native_id,
+                "house_type": sim.interner().resolve(house.house_type_id()),
+                "country": house.country().map(|country| sim.interner().resolve(country)),
+                "side_index": house.side_index(),
+                "is_human": house.is_human(),
+                "player_control": house.player_control(),
+                "difficulty": house.difficulty() as i32,
+                "credits": house.economy().credits(),
+                "scenario_credits": house.economy().scenario_credits(),
+                "tech_level": house.tech_level(),
+                "authored_iq": house.authored_iq(),
+                "current_iq": house.current_iq(),
+                "authored_edge": house.authored_edge(),
+                "scenario_team_ratios": house.scenario_team_ratios(),
+                "scalar_difficulty_bits": house
+                    .scalar_difficulty_biases()
+                    .map(|value| format!("{:016x}", value.bits())),
+                "attack_timer": attack_timer,
+                "team_creation": {
+                    "ratio": house.team_creation().ratio(),
+                    "start_frame": team_timer.start_frame(),
+                    "duration": team_timer.duration()
+                },
+            }))
+        })
+        .collect()
+}
+
+pub(super) fn campaign_fog_snapshots_receipt(
+    sim: &crate::sim::world::Simulation,
+) -> Vec<Value> {
+    sim.fog()
+        .fogged_objects()
+        .values()
+        .filter_map(|record| {
+            let drawing = record.drawing.as_ref()?;
+            Some(json!({
+                "id": record.id,
+                "viewer": sim.house_display_name(record.viewer),
+                "source": record.source_entity_id,
+                "owner": sim.house_display_name(drawing.owner),
+                "location": drawing.location,
+                "records": drawing.records.iter().map(|row| {
+                    json!({"type": sim.interner().resolve(row.type_ref), "frame": row.frame})
+                }).collect::<Vec<_>>(),
+            }))
+        })
+        .collect()
+}
+
 fn installed_campaign_runtime_receipt(
     platform: &PlatformState,
     renderer: &RendererState,
@@ -3183,26 +3370,7 @@ fn installed_campaign_runtime_receipt(
     let current_native_id = current_house
         .native_unique_id()
         .context("current House has no native identity")?;
-    let roster = sim.houses().order().iter().map(|id| {
-        let house = sim.houses().get(id).context("registered House missing from live roster")?;
-        let native_id = house.native_unique_id().context("registered House has no native identity")?;
-        let team_timer = house.team_creation().timer();
-        let attack_timer = house.native_attack_timer().map(|(timer, value)| json!({
-            "start_frame": timer.start_frame(), "duration": timer.duration(), "value": value}));
-        Ok(json!({"name": sim.interner().resolve(*id), "native_unique_id": native_id,
-            "house_type": sim.interner().resolve(house.house_type_id()),
-            "country": house.country().map(|country| sim.interner().resolve(country)),
-            "side_index": house.side_index(), "is_human": house.is_human(),
-            "player_control": house.player_control(), "difficulty": house.difficulty() as i32,
-            "credits": house.economy().credits(), "scenario_credits": house.economy().scenario_credits(),
-            "tech_level": house.tech_level(), "authored_iq": house.authored_iq(), "current_iq": house.current_iq(),
-            "authored_edge": house.authored_edge(), "scenario_team_ratios": house.scenario_team_ratios(),
-            "scalar_difficulty_bits": house.scalar_difficulty_biases().map(|value| format!("{:016x}", value.bits())),
-            "attack_timer": attack_timer,
-            "team_creation": {"ratio": house.team_creation().ratio(),
-                "start_frame": team_timer.start_frame(), "duration": team_timer.duration()},
-        }))
-    }).collect::<Result<Vec<_>>>()?;
+    let roster = campaign_house_roster_receipt(sim)?;
     let flags = sim.retained_campaign_special_flags();
     let rng = sim.rng_state();
     let rng_receipt = |stream: &crate::sim::rng::SimRngLogicalState| {
@@ -3213,7 +3381,7 @@ fn installed_campaign_runtime_receipt(
     };
     let rules = &runtime.resources.rules;
     let player_buildings: Vec<_> = sim.entities().iter_with_hot().filter_map(|(id, entity, hot)| {
-        (entity.owner() == current && entity.category() == crate::map::entities::EntityCategory::Structure)
+        (entity.owner() == current && entity.category().is_structure())
             .then(|| json!({
                 "id": id, "type": sim.interner().resolve(entity.type_ref()),
                 "cell": [entity.position.rx(), entity.position.ry()],
@@ -3235,7 +3403,7 @@ fn installed_campaign_runtime_receipt(
         "destinations": {"next": match_state.map_meta.basic().next_scenario,
             "alternate": match_state.map_meta.basic().alt_next_scenario},
         "campaign_difficulty_rows": {"player": player_difficulty as i32, "computer": computer_difficulty as i32},
-        "current_house": {"name": sim.interner().resolve(current), "native_unique_id": current_native_id},
+        "current_house": {"name": sim.house_display_name(current), "native_unique_id": current_native_id},
         "fog": {"enabled": sim.session().game_options().fog_of_war,
             "shroud_growth": {"enabled": rules.general.shroud_grow,
                 "interval": rules.general.shroud_growth_interval_frames(),
@@ -3243,14 +3411,7 @@ fn installed_campaign_runtime_receipt(
                 "duration": sim.session().shroud_growth_timer().duration()},
             "regrow_timer": {"start": sim.session().fog_regrow_timer().start_frame(),
                 "duration": sim.session().fog_regrow_timer().duration()},
-            "snapshots": sim.fog().fogged_objects().values().filter_map(|record| {
-                let drawing = record.drawing.as_ref()?;
-                Some(json!({"id": record.id, "viewer": sim.interner().resolve(record.viewer),
-                    "source": record.source_entity_id, "owner": sim.interner().resolve(drawing.owner),
-                    "location": drawing.location, "records": drawing.records.iter().map(|row| {
-                        json!({"type": sim.interner().resolve(row.type_ref), "frame": row.frame})
-                    }).collect::<Vec<_>>()}))
-            }).collect::<Vec<_>>()},
+            "snapshots": campaign_fog_snapshots_receipt(sim)},
         "flags": {"inert": flags.inert, "tiberium_grows": flags.tiberium_grows,
             "tiberium_spreads": flags.tiberium_spreads, "destroyable_bridges": flags.destroyable_bridges,
             "free_radar": sim.session().free_radar(), "ignore_global_ai_triggers": sim.session().ignore_global_ai_triggers()},

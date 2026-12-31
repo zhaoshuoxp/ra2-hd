@@ -20,6 +20,7 @@ use crate::sim::movement::foot_navigation_coordinate;
 use crate::sim::movement::ground_pose::foot_set_location_marked;
 use crate::sim::pathfinding::PathGrid;
 use crate::sim::snapshot::GameSnapshot;
+use crate::sim::vision_fixtures::FogStateFixtures;
 use crate::sim::world::Simulation;
 use crate::sim::world::greatest_threat_represented;
 use crate::sim::world::intern_rule_type_ids;
@@ -125,9 +126,9 @@ fn assert_boarded(sim: &Simulation, ifv: u64, passenger: u64) {
         .passenger_role()
         .cargo()
         .expect("IFV cargo");
-    assert_eq!(cargo.passengers, [passenger]);
-    assert_eq!(cargo.passenger_sizes, [1.0]);
-    assert_eq!(cargo.total_size, 1);
+    assert_eq!(cargo.passengers(), [passenger]);
+    assert_eq!(cargo.passenger_sizes(), [1.0]);
+    assert_eq!(cargo.total_size(), 1);
     let pax = entity(sim, passenger);
     assert_eq!(pax.passenger_role().inside_transport(), Some((ifv, false)));
     assert!(sim.substrate.entities.in_limbo(passenger));
@@ -171,8 +172,8 @@ fn unload_at_clear_exit(sim: &mut Simulation, rules: &RuleSet, ifv: u64, passeng
     assert_current_weapon(sim, rules, ifv, "HoverMissile");
     let cargo = entity(sim, ifv).passenger_role().cargo().unwrap();
     assert!(cargo.is_empty());
-    assert!(cargo.passenger_sizes.is_empty());
-    assert_eq!(cargo.total_size, 0);
+    assert!(cargo.passenger_sizes().is_empty());
+    assert_eq!(cargo.total_size(), 0);
     let pax = entity(sim, passenger);
     assert!(pax.passenger_role().is_none());
     assert!(!sim.substrate.entities.in_limbo(passenger));
@@ -275,8 +276,8 @@ fn retail_loaded_ifv_survives_transport_snapshot_unload_and_reentry() {
     assert_boarded(&sim, ifv, engineer);
     assert_selection(&sim, ifv, (1, 2));
     let outer_cargo = entity(&sim, boat).passenger_role().cargo().unwrap();
-    assert_eq!(outer_cargo.passengers, [ifv]);
-    assert_eq!(outer_cargo.total_size, 3);
+    assert_eq!(outer_cargo.passengers(), [ifv]);
+    assert_eq!(outer_cargo.total_size(), 3);
 
     let terrain_template = sim.map.resolved_terrain.as_ref().unwrap().clone();
     let bytes = GameSnapshot::save(&sim, 0, 0, "nested repair IFV", 0);
@@ -631,8 +632,8 @@ fn temporal_attack_arena(rules: &RuleSet) -> (Simulation, PathGrid, u64, u64, u6
     let (mut sim, grid) = arena(rules);
     let (ifv, passenger) = spawn_and_board(&mut sim, rules, "CLEG");
     assert_selection(&sim, ifv, (10, 3));
-    assert!(entity(&sim, ifv).temporal.has_link());
-    assert!(!entity(&sim, passenger).temporal.has_link());
+    assert!(entity(&sim, ifv).temporal().has_link());
+    assert!(!entity(&sim, passenger).temporal().has_link());
     let target = sim
         .spawn_object("HTNK", "Russians", 20, 16, 192, rules)
         .expect("retail Temporal target");
@@ -649,7 +650,7 @@ fn temporal_attack_arena(rules: &RuleSet) -> (Simulation, PathGrid, u64, u64, u6
         sim.fire_events.clear_for_test();
         sim.advance_tick(&[], Some(rules), Some(&grid), None, 67);
         fired |= sim.fire_events.iter().any(|event| event.attacker_id == ifv);
-        if fired && entity(&sim, target).temporal.is_warped() {
+        if fired && entity(&sim, target).temporal().is_warped() {
             break;
         }
     }
@@ -659,7 +660,7 @@ fn temporal_attack_arena(rules: &RuleSet) -> (Simulation, PathGrid, u64, u64, u6
     );
     let frame = sim.session.binary_frame() as i32;
     assert!(sim.substrate.entities.rearm_timer(ifv).unwrap().remaining(frame) > 0);
-    assert!(entity(&sim, target).temporal.is_warped());
+    assert!(entity(&sim, target).temporal().is_warped());
     (sim, grid, ifv, passenger, target)
 }
 
@@ -797,4 +798,71 @@ fn retail_a_refused_move_here_breaks_the_passengers_contact() {
         "he does not idle"
     );
     assert!(!pax.passenger_role().is_inside_transport());
+}
+
+#[test]
+fn a_shore_repair_ifv_can_service_an_allied_carrier_without_spending_credits() {
+    use crate::sim::combat::{EntityDamageEvent, ReceiverCallFlags};
+    let Some(retail) = crate::rules::retail_ini_fixture::retail_battle_rules_for_map("XMP26S6.MAP")
+    else {
+        return;
+    };
+    let rules = &retail.rules;
+    let (mut sim, _) = arena(rules);
+    crate::sim::arena_fixture::flood(
+        &mut sim,
+        rules,
+        32,
+        (0..32).flat_map(|y| (17..32).map(move |x| (x, y))),
+    );
+    let owner = sim.interner.intern(OWNER);
+    sim.houses
+        .get_mut(&owner)
+        .unwrap()
+        .economy_mut_for_test()
+        .add_credits(5000);
+    let (ifv, _) = spawn_and_board(&mut sim, rules, "ENGINEER");
+    let ship = sim
+        .spawn_object("CARRIER", OWNER, 17, 16, 0, rules)
+        .unwrap();
+    let ap = sim.interner.intern("AP");
+    sim.commit_direct_damage_receiver(
+        rules,
+        None,
+        EntityDamageEvent::direct_receiver(
+            ship,
+            200,
+            0,
+            0,
+            None,
+            ap,
+            ReceiverCallFlags {
+                ignore_defenses: true,
+                arg6: false,
+            },
+        ),
+        &mut crate::sim::world::FrameEffects::default(),
+    );
+    let hp = sim.substrate.entities.health(ship).unwrap().current();
+    let money = crate::sim::credit_income::available_money(&sim.houses, owner);
+    assert!(sim.apply_command(
+        OWNER,
+        &Command::Attack {
+            attacker_id: ifv,
+            target_id: ship
+        },
+        Some(rules)
+    ));
+    let grid = path_grid_snapshot(&sim.map.path_grid).unwrap();
+    for _ in 0..240 {
+        sim.advance_tick(&[], Some(rules), Some(&grid), None, 22);
+        if sim.substrate.entities.health(ship).unwrap().current() > hp {
+            break;
+        }
+    }
+    assert!(sim.substrate.entities.health(ship).unwrap().current() > hp);
+    assert_eq!(
+        crate::sim::credit_income::available_money(&sim.houses, owner),
+        money
+    );
 }

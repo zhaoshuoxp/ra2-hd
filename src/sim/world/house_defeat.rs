@@ -292,9 +292,14 @@ impl Simulation {
                 // only for PlayerPtr. Other humans receive its ABANDON records;
                 // they must not publish their own copy of that player's strip.
                 // Source: original gamemd.exe instructions.
-                generated.extend(crate::sim::production::recalculate_strips(
-                    self, rules, owner,
-                ));
+                if !self.replaying_recorded_commands {
+                    generated.extend(crate::sim::production::recalculate_strips(
+                        self,
+                        rules,
+                        owner,
+                        effects.production_sidebar(owner),
+                    ));
+                }
             }
             if self.houses[&owner].commander_uses_player_rules(self.session.rule_policy()) {
                 crate::sim::production::recheck_commander_orders(self, rules, owner, effects);
@@ -515,34 +520,37 @@ impl Simulation {
                 registry,
                 frame_effects,
             );
-            // VERA improvement: a VERA AI computer's no-ore latch clears once
-            // ore lies in reach again (`miner::no_ore_rescan`).
-            self.rescan_vera_ai_no_ore(rules, registry, owner, index);
-            crate::sim::ai_base_building::update_production_choices(
-                self.playfield_bounds(),
-                self.playfield_size_height(),
-                self.object_placement_scope_depth(),
-                &self.substrate,
-                &self.interner,
-                &self.type_tech_levels,
-                &self.production,
-                &self.terrain_objects,
-                &self.session,
-                &self.debug_tools,
-                &mut self.scenario_rng,
-                &*self.team_script_vm,
-                &mut self.houses,
-                self.map.zone_grid.as_ref(),
-                self.map.path_grid.as_deref(),
-                self.map.resolved_terrain.as_ref(),
-                self.map.overlay_grid.as_ref(),
-                &self.power_states,
-                &self.trigger_runtime,
-                &self.ext_modules,
-                rules,
-                owner,
-                registry,
-            );
+            // VERA improvement: the no-ore latch of a VERA AI computer, and
+            // under Fix Original Gameplay Bugs of an Original AI one, clears
+            // once ore lies in reach again (`miner::no_ore_rescan`).
+            self.rescan_no_ore(rules, registry, owner, index);
+            self.computer_production(rules, owner, None, |sim| {
+                crate::sim::ai_base_building::update_production_choices(
+                    sim.playfield_bounds(),
+                    sim.playfield_size_height(),
+                    sim.object_placement_scope_depth(),
+                    &sim.substrate,
+                    &sim.interner,
+                    &sim.type_tech_levels,
+                    &sim.production,
+                    &sim.terrain_objects,
+                    &sim.session,
+                    &sim.debug_tools,
+                    &mut sim.scenario_rng,
+                    &*sim.team_script_vm,
+                    &mut sim.houses,
+                    sim.map.zone_grid.as_ref(),
+                    sim.map.path_grid.as_deref(),
+                    sim.map.resolved_terrain.as_ref(),
+                    sim.map.overlay_grid.as_ref(),
+                    &sim.power_states,
+                    &sim.trigger_runtime,
+                    &sim.ext_modules,
+                    rules,
+                    owner,
+                    registry,
+                );
+            });
             generated.extend(self.recheck_house_tech_tree(owner, rules, frame_effects));
             if let Some(house) = self.houses.get_mut(&owner) {
                 house.release_repair_latch(self.session.binary_frame());
@@ -716,7 +724,7 @@ fn house_holds_nothing(
                     .is_some_and(|(entity, status)| {
                         entity.category() == category
                             && entity.owner() == owner
-                            && (!status.in_limbo() || entity.parasite.class().is_some())
+                            && (!status.in_limbo() || entity.parasite().class().is_some())
                     })
             })
         },
@@ -1252,11 +1260,12 @@ fn publish_accepted_house_outcome(
             },
         ]);
     }
-    // VERA watching: on the observer's sidebar a watcher takes no side,
-    // so the House it stands in has no verdict to say to it.
+    // Observer Mode (live watch or replay) takes no side, so the House it
+    // stands in has no personal victory or defeat voice line to speak.
     if (kind == crate::sim::house_state::HouseOutcomeKind::Defeat
         && session.is_observer_house(owner))
         || session.watcher_observes()
+        || session.replay_observer()
     {
         return;
     }
@@ -1500,7 +1509,6 @@ impl Simulation {
             let id = self.substrate.entities.techno_registry_at(ordinal).unwrap();
             if !blown_up_with(
                 &mut self.substrate.entities,
-                &mut self.substrate.capture_managers,
                 &self.interner,
                 &self.houses,
                 id,
@@ -1532,7 +1540,7 @@ impl Simulation {
                 .substrate
                 .entities
                 .get(id)
-                .and_then(|entity| entity.temporal.chain_head())
+                .and_then(|entity| entity.temporal().chain_head())
             {
                 temporal_release_chain_no_idle(&mut self.substrate, head, rules, frame_effects);
                 self.apply_call_follow_ups(rules, frame_effects);
@@ -1583,7 +1591,7 @@ impl Simulation {
         let Some(entity) = self.substrate.entities.get(id) else {
             return false;
         };
-        if entity.category() != crate::map::entities::EntityCategory::Structure {
+        if !entity.category().is_structure() {
             return false;
         }
         let first_owner = entity.initial_owner();
@@ -1665,7 +1673,6 @@ impl Simulation {
 /// a Civilian-side original owner and escape this sweep.
 fn blown_up_with(
     entities: &mut EntityStore,
-    capture_managers: &mut crate::sim::capture_manager::CaptureManagerStore,
     interner: &StringInterner,
     houses: &Houses,
     id: u64,
@@ -1686,7 +1693,7 @@ fn blown_up_with(
         if status.in_limbo() {
             return false;
         }
-        let building = entity.category() == crate::map::entities::EntityCategory::Structure;
+        let building = entity.category().is_structure();
         return match subset {
             HouseBlowupSubset::Buildings => building,
             HouseBlowupSubset::Land | HouseBlowupSubset::Naval => {
@@ -1709,15 +1716,7 @@ fn blown_up_with(
     if owner == house {
         return true;
     }
-    !set_original_owner_to_civilian(
-        entities,
-        capture_managers,
-        interner,
-        houses,
-        controller,
-        id,
-        rules,
-    )
+    !set_original_owner_to_civilian(entities, interner, houses, controller, id, rules)
 }
 
 /// TechnoGetOriginalOwner70F820: MindControlledBy's CaptureManager is
@@ -1820,7 +1819,7 @@ pub(crate) fn civilian_side_house_in_pass(
     let memo = &*civilian_house_memo;
     if let Some((_, house)) = memo.answer.filter(|&(walked, _)| walked == key) {
         debug_assert!(
-            !crate::sim::touch_log::live_read_check_enabled()
+            !crate::sim::live_read_check_enabled()
                 || house == civilian_side_house(interner, houses, rules),
             "the remembered Civilian-side house is current"
         );
@@ -1880,7 +1879,6 @@ pub(crate) fn house_kind(
 /// the controller's manager. False when no such house exists.
 fn set_original_owner_to_civilian(
     entities: &mut EntityStore,
-    capture_managers: &mut crate::sim::capture_manager::CaptureManagerStore,
     interner: &StringInterner,
     houses: &Houses,
     controller: u64,
@@ -1890,12 +1888,7 @@ fn set_original_owner_to_civilian(
     let Some(civilian) = civilian_side_house(interner, houses, rules) else {
         return false;
     };
-    if capture_managers.get(controller).is_none()
-        && let Some(entity) = entities.get(controller)
-    {
-        capture_managers.import_cache(entity, controller);
-    }
-    capture_managers.update(entities, controller, |manager| {
+    entities.update_capture_manager(controller, |manager| {
         manager.set_original_owner(victim, civilian);
     });
     true

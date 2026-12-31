@@ -2,7 +2,6 @@
 //! under `app/`. GPU initialization remains deferred to `resumed()`.
 
 use crate::util::time::Instant;
-use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use anyhow::Result;
@@ -33,26 +32,29 @@ use crate::app::presentation::render;
 use crate::assets::asset_manager::AssetManager;
 use crate::audio::music::MusicPlayer;
 use crate::audio::sfx::SfxPlayer;
-use crate::map::basic::BasicSection;
-use crate::map::houses::HouseRoster;
 use crate::render::bit_font::BitFont;
 use crate::render::gpu::GpuContext;
 use crate::ui::game_screen::GameScreen;
-use crate::ui::sidebar::{SidebarChromeLayoutSpec, SidebarTab};
-use crate::ui::skirmish_shell::{SavedSeedBrowserState, SavedSeedMode};
+use crate::ui::sidebar::SidebarChromeLayoutSpec;
 use crate::util::config::GameConfig;
 
 pub use vera20k_app_leaf::app::app_bundle;
 pub(crate) use vera20k_app_leaf::app::audio_runtime;
 #[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
 mod browser_lifecycle;
+#[cfg(any(
+    all(test, tests_app),
+    all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")
+))]
+pub(crate) mod browser_local_house;
 pub(crate) mod campaign_defeat;
+pub mod content_decoder;
 pub(crate) mod campaign_victory;
 pub(crate) use vera20k_app_frontend::app::campaign_victory_plan;
 pub(crate) use vera20k_app_leaf::app::cheat_panel;
+pub(crate) use vera20k_app_leaf::app::cheat_rpc;
 pub(crate) use vera20k_app_input::app::cheat_panel_runtime;
 pub(crate) use vera20k_app_presentation::app::chrono_screen;
-mod cncnet;
 #[cfg(any(
     target_os = "android",
     all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")
@@ -70,6 +72,9 @@ pub(crate) mod diagnostics;
 /// Which screen the game opens on: the Display list's own translation between
 /// VERA's profile value and the window system's monitors.
 pub(crate) use vera20k_app_leaf::app::display_target;
+pub(crate) mod dropship_driver;
+pub(crate) mod dropship_overlay;
+pub(crate) mod dropship_screen;
 pub(crate) use vera20k_app_leaf::app::external_launch;
 mod frame;
 pub mod frontend;
@@ -101,10 +106,8 @@ pub use input::android_stylus;
 pub(crate) use vera20k_app_services::app::lan_service;
 pub(crate) mod lan_service_driver;
 pub(crate) mod loading;
-pub(crate) use vera20k_app_leaf::app::lobby_http;
 #[cfg(target_os = "macos")]
 use vera20k_app_leaf::app::mac_title_bar;
-pub(crate) use vera20k_app_leaf::app::map_library;
 pub(crate) mod map_picture_session;
 pub mod map_picture {
     pub(crate) use super::map_picture_session as session;
@@ -119,34 +122,23 @@ pub(crate) use vera20k_app_match::app::match_protocol;
 pub(crate) mod match_runtime;
 pub(crate) mod menus_driver;
 pub(crate) use vera20k_app_leaf::app::mod_additions;
-pub(crate) use vera20k_app_leaf::app::mod_files;
-#[cfg(any(
-    windows,
-    target_os = "macos",
-    target_os = "linux",
-    target_os = "android"
-))]
-use vera20k_app_leaf::app::mod_import_picker;
 pub(crate) use vera20k_app_leaf::app::mods;
 pub(crate) use vera20k_app_leaf::app::movie_playback;
 pub(crate) use vera20k_app_leaf::app::movie_subtitles;
 #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
 mod network_goodbye;
-pub(crate) use vera20k_app_frontend::app::new_mod;
 pub(crate) mod online_driver;
 pub(crate) use vera20k_app_leaf::app::outcome_banner_art;
 pub(crate) mod persistence;
-pub(crate) use vera20k_app_leaf::app::phobos_version;
 pub(crate) use vera20k_app_presentation::app::presentation;
 mod redraw_policy;
-pub(crate) use vera20k_app_leaf::app::rmg_prep;
 pub(crate) use vera20k_app_leaf::app::session_types;
 pub(crate) use vera20k_app_leaf::app::process_assets;
 #[cfg(all(test, tests_app_leaf_host))]
 mod process_assets_session_tests;
 pub(crate) use vera20k_app_leaf::app::process_exit;
 use vera20k_app_leaf::app::process_random;
-#[cfg(any(feature = "telemetry-dashboard", feature = "perf"))]
+#[cfg(feature = "telemetry-dashboard")]
 pub(crate) use vera20k_app_leaf::app::process_stats;
 pub(crate) use vera20k_app_presentation::app::radar_movie;
 // RA2 HD fork, phase 2 (Q3): the RA2HD app's startup edition page.
@@ -163,6 +155,7 @@ mod random_map_lifecycle_tests;
 #[cfg(all(test, tests_app))]
 mod random_map_ramp_end_tests;
 use vera20k_app_leaf::app::recent_replays;
+pub(crate) use vera20k_app_leaf::app::play_profiles;
 pub(crate) use vera20k_app_leaf::app::renderer_state;
 #[cfg(feature = "video")]
 pub(crate) use vera20k_app_leaf::app::replay_audio;
@@ -176,6 +169,7 @@ pub(crate) mod shell_capture_driver;
 pub(crate) mod shell_cursor_context;
 pub(crate) mod shell_driver;
 pub(crate) use vera20k_app_online::app::shell_lan;
+pub(crate) use vera20k_app_frontend::app::shell_get_mods;
 pub(crate) use vera20k_app_frontend::app::shell_load_saved_game;
 pub(crate) use vera20k_app_frontend::app::shell_main_menu;
 pub(crate) use vera20k_app_frontend::app::shell_maps;
@@ -189,6 +183,7 @@ pub(crate) use vera20k_app_frontend::app::shell_menu;
 pub(crate) use vera20k_app_frontend::app::shell_mod_import;
 pub(crate) use vera20k_app_frontend::app::shell_mods;
 pub(crate) use vera20k_app_frontend::app::shell_movies_credits;
+pub(crate) use vera20k_app_frontend::app::shell_play_profiles;
 pub(crate) use vera20k_app_online::app::shell_network_setup;
 pub(crate) use vera20k_app_frontend::app::shell_random_map;
 pub(crate) use vera20k_app_leaf::app::shell_route;
@@ -197,17 +192,18 @@ pub(crate) use vera20k_app_menus::app::shell_saved_games;
 pub(crate) use vera20k_app_frontend::app::shell_saved_seeds;
 pub(crate) use vera20k_app_frontend::app::shell_skirmish;
 pub(crate) use vera20k_app_frontend::app::shell_skirmish_setups;
-pub(crate) use vera20k_app_frontend::app::shell_skirmish_team_menus;
 pub(crate) use vera20k_app_online::app::shell_wol;
 pub(crate) mod shell_wol_driver;
 pub(crate) use vera20k_app_presentation::app::sidebar_projection;
 // RA2 HD fork, bench switch (topic 8): `VERA20K_SPAWN_CAMERA_PAN`.
 pub(crate) mod spawn_camera_pan;
 pub(crate) use vera20k_app_leaf::app::spawn_frame_cost;
+mod spawn_launch;
 pub(crate) mod spawn_probe;
 pub(crate) mod start_probe;
 pub(crate) use vera20k_app_services::app::spawn_room;
 use vera20k_app_leaf::app::startup;
+pub(crate) use vera20k_app_leaf::app::startup_timing;
 mod state;
 pub(crate) use vera20k_app_leaf::app::strings;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
@@ -222,16 +218,15 @@ pub(crate) mod telemetry_capture;
 pub(crate) mod telemetry_map_view;
 #[cfg(feature = "telemetry-dashboard")]
 pub(crate) use vera20k_app_leaf::app::telemetry_server;
-pub(crate) use vera20k_app_leaf::app::terrain_picture;
 pub(crate) use vera20k_app_leaf::app::types;
 pub(crate) use vera20k_app_presentation::app::ui_modules;
 pub(crate) use vera20k_app_leaf::app::ui_sound;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub(crate) use vera20k_app_frontend::app::updater;
+#[cfg(any(target_os = "linux", all(test, tests_app)))]
+mod wayland_decorations;
 pub(crate) use vera20k_app_leaf::app::web_link;
 use vera20k_app_leaf::app::window_icon;
-pub(crate) use vera20k_app_leaf::app::window_ui_surface;
-pub(crate) use vera20k_app_leaf::app::worker;
 
 /// Main window title. The single-instance gate finds a running copy's window by
 /// this exact title, so `main` hands the same constant to
@@ -243,8 +238,7 @@ pub const WINDOW_TITLE: &str = if crate::rules::PHOBOS_ENABLED {
 };
 
 /// Identity stamp shared by the status screen and the telemetry capture. Not a
-/// retail build string, and not the tactical view's version description —
-/// that one is Phobos's own text ([`phobos_version`]).
+/// retail build string.
 // RA2 HD fork (topic 45): the release names RA2 HD and the engine it runs.
 // The version is `util::ra2hd_app::VERSION`, written out for `concat!`.
 pub(crate) const BUILD_STAMP: &str = concat!(
@@ -265,7 +259,6 @@ pub(crate) fn network_build_version() -> String {
     .to_owned()
 }
 
-pub(crate) use shell_random_map::RandomMapGenerationRetention;
 pub(crate) use state::{
     AppState, PlatformState, reset_scenario_exit_runtime, should_reset_scenario_screen_shake,
 };
@@ -273,7 +266,13 @@ pub(crate) use state::{
 /// Top-level application. Implements winit's ApplicationHandler.
 pub struct App {
     state: Option<AppState>,
+    /// Armed once `AppState` is installed on the client thread so unattached
+    /// canonical writes to the process fallback cell cannot silently diverge
+    /// multiplayer state.
+    canonical_dummy_guard: Option<crate::map::resolved_terrain::CanonicalWriteGuard>,
     pending_initialization: Option<initialize::InitializationJob>,
+    /// Shell startup work waiting until the splash hold is on screen.
+    startup_preparation: Option<initialize::DeferredStartup>,
     shell_capture:
         hidden_run::DesktopRun<crate::app::diagnostics::shell_capture::ShellCaptureSession>,
     /// A tactical capture or a map picture, which the app drives itself.
@@ -286,7 +285,7 @@ pub struct App {
     /// Retained until `resumed()` so the profile's pre-window Video read can
     /// use the command-line screen fields as its current-value defaults.
     startup_options: crate::app::frontend::startup_options::RetailStartupOptions,
-    spawn_request: Option<crate::app::frontend::cncnet_spawn::SpawnRequest>,
+    spawn_request: Option<crate::app::frontend::spawn_ini::SpawnRequest>,
     /// `-SPAWN`: where the launch result is written (docs/en/spawn.md).
     spawn_result_path: Option<std::path::PathBuf>,
     /// `-SPAWN` refused for its `ExpectedRulesDigest`: this game's rules
@@ -360,7 +359,9 @@ impl App {
     ) -> Self {
         Self {
             state: None,
+            canonical_dummy_guard: None,
             pending_initialization: None,
+            startup_preparation: None,
             shell_capture: hidden_run::DesktopRun::NONE,
             hidden_run: hidden_run::DesktopRun::NONE,
             capture_render_not_before: None,
@@ -389,7 +390,9 @@ impl App {
     ) -> Self {
         Self {
             state: None,
+            canonical_dummy_guard: None,
             pending_initialization: None,
+            startup_preparation: None,
             shell_capture: hidden_run::DesktopRun::new(
                 crate::app::diagnostics::shell_capture::ShellCaptureSession::new(request),
             ),
@@ -420,7 +423,9 @@ impl App {
     ) -> Self {
         Self {
             state: None,
+            canonical_dummy_guard: None,
             pending_initialization: None,
+            startup_preparation: None,
             shell_capture: hidden_run::DesktopRun::NONE,
             hidden_run: hidden_run::DesktopRun::new(hidden_run::HiddenRun::Capture(Box::new(
                 crate::app::diagnostics::tactical_capture::session::TacticalCaptureSession::new(
@@ -452,7 +457,9 @@ impl App {
     pub fn new_map_picture(request: crate::app::map_picture::MapPictureRequest) -> Self {
         Self {
             state: None,
+            canonical_dummy_guard: None,
             pending_initialization: None,
+            startup_preparation: None,
             shell_capture: hidden_run::DesktopRun::NONE,
             hidden_run: hidden_run::DesktopRun::new(hidden_run::HiddenRun::Picture(Box::new(
                 crate::app::map_picture::session::MapPictureSession::new(request),

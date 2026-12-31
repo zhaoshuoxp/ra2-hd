@@ -1,4 +1,4 @@
-# VERA 20000 LAUNCHER
+# VERA20K Launcher
 
 Native desktop multiplayer launcher for **VERA20k** (*Command & Conquer: Red Alert 2 — Yuri's Revenge*), built with **Tauri v2 (Rust)** + **Vite / TypeScript / Tailwind CSS** + a real-time **8K WebGL2 spinning Planet Earth** backdrop.
 
@@ -15,6 +15,15 @@ Native desktop multiplayer launcher for **VERA20k** (*Command & Conquer: Red Ale
   - Auto-detection & native file pickers for `vera20k(.exe)` and retail `ra2_dir`
   - Live `vera20k --version`, `--probe`, `--generate-map` (`VR1-…` share codes), and `-SPAWN` (`spawn.ini`) launch handoff
   - Ed25519-verified engine & desktop launcher update checks and one-click in-place installs via `downloads.vera20k.org` (with SHA-256 verified GitHub Releases fallback)
+
+## Returning to a match
+
+If the game crashes or the computer loses power during a match started
+from the launcher, reopen it on the same computer and choose **Reconnect
+to Match** in VERA Online before signing in again. Guests can reconnect
+too. The other players keep playing. The server holds your seat for ten
+minutes after losing contact. Wait for the game to catch up before giving
+orders. Quitting or closing the game normally ends your participation.
 
 ## Game Options
 
@@ -36,19 +45,23 @@ Options includes the categories under More settings.
 
 Both map pickers filter by player count. Hover over a row or focus it with
 the keyboard to preview a map, then select it. A room password is optional.
-Turning off Require password clears the entry before creating the room.
+It follows the game's own limit of 8 characters without spaces, commas or
+semicolons, so players can also join from the game. Turning off Require
+password clears the entry before creating the room.
 
 * **Campaign** remembers the mission selection, speed, difficulty and cheats.
-* **Skirmish** keeps its own speed, rules, map, roster and cheats. More Options
-  includes Original AI when supported by the game. Presets apply match rules
-  across maps, keeping the players, AI type and cheats. Saving with an existing
-  name offers Replace. Restore defaults also clears cheats and Original AI.
+* **Skirmish** keeps its own speed, rules, map, roster and cheats. Easy, Medium
+  and Brutal use the original AI. VERA AI selects the adaptive commander.
+  Presets apply match rules across maps, keeping the players, AI type and cheats.
+  Saving with an existing name offers Replace. Restore defaults also clears cheats.
 * **Multiplayer** remembers locally edited custom room rules. Joining a room
   respects the host and reopening keeps room settings. Quick Match remembers
   preferred country and color independently of the host's fixed rules.
   The Ready count includes players and spectators. The roster shows who
   needs a map, is downloading one or is still syncing. Clients that do
   not report transfers may show Needs map or Syncing until verification.
+  The host can start once everyone is ready. If the host's map does not
+  reach the lobby, the room shows a Retry button.
   The lobby supplies the base Rules, Art, AI and game mode INIs. If the
   lobby still finds a gameplay difference, hover over **Game data differs**
   in the roster. Version conflicts appear in room chat with details.
@@ -71,8 +84,7 @@ Older games reject the new switch without starting a game window.
 For startup and game exit, `{"version":1,"defaultsOnly":true}` reads just
 `matchDefaults`. Its `gameSpeed` is the stored launch code and `difficulty`
 is the campaign level (0–2). The optional `offlineCheats` field indicates the
-engine accepts the offline launch override. The optional `originalAi` field
-reflects the game profile. Changing it refreshes the rules before play.
+engine accepts the offline launch override.
 Full snapshots include these values too.
 The launcher can also read the original version 1 sliders. Games without
 the options command retain the previous launcher setup.
@@ -137,3 +149,29 @@ only in `src-tauri/Cargo.toml` (and its `Cargo.lock` entry); the release
 refuses to start when it differs from the game's. To try a branch's
 installers, unsigned, run Desktop Launcher (`launcher.yml`) by hand with
 `bundle` set.
+
+### Optional launcher counts
+
+Settings → Launcher → Updates contains an opt-in switch, off by default for
+both new and existing configurations. It takes effect after saving. Turning
+it off also stops new sends in the current process if the save fails. An
+already submitted request can still finish.
+
+With consent, the native launcher sends a fixed event label to VERA20k for
+opens, update check and installer outcomes, and exits of managed online games.
+Replays, watching and offline games are excluded. It sends no account, game
+or device identifier, log, path, version or error string. The service sees
+the connection address for ordinary delivery and rate limiting. The event
+body is empty. Reports have a three-second timeout, no redirects, no retry
+and no local queue. A custom lobby never receives these events.
+
+The operator sees voluntary event totals. A restart or installer handoff
+does not confirm installation. A fallback handoff can follow a failed
+automatic update. Shutdown may interrupt the last delivery, especially
+during self-update. Failed online exits include controlled
+errors. Known fatal process signals and Windows exceptions count separately.
+These events cannot establish a crash rate for all players. Collection
+requires the lobby's separate launcher reporting switch.
+
+Separately, online sign-in includes the OS family alongside the game version
+so operators can compare connection and launch outcomes across platforms.

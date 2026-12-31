@@ -13,7 +13,7 @@
 //!   No writes to sim. No coupling to GPU types beyond SpriteInstance.
 
 use crate::map::resolved_terrain::{NativeCellQuery, ResolvedTerrainGrid};
-use crate::map::terrain::iso_to_screen;
+use crate::map::terrain::{HEIGHT_STEP, iso_to_screen, screen_to_iso};
 use crate::render::batch::SpriteInstance;
 use crate::sim::intern::InternedId;
 use crate::sim::occupancy::OccupancyGrid;
@@ -239,12 +239,8 @@ fn sparkle_cells(
 /// All read-only state the sparkle pass needs. Borrowed for the duration of
 /// the build call; nothing escapes the function.
 pub struct SparkleInput<'a> {
-    /// The wall clock in milliseconds (`timeGetTime`, `0x006D7896`).
-    pub wall_ms: u32,
-    /// The pass's two opening gates: the published frame rate is not below
-    /// `Game__GetMinFrameRate @ 0x0055AF60`, and `[Options] DetailLevel` is
-    /// not 0. If false, build returns an empty Vec and leaves the clock.
-    pub enable_extra_animations: bool,
+    /// Presentation time. A disabled pass does not advance the clock.
+    pub now_ms: u32,
     /// Local player's interned house ID, whose map the gate reads (L19). None
     /// when no map is loaded or no owner can be resolved — gate then fails.
     pub local_owner_id: Option<InternedId>,
@@ -256,16 +252,10 @@ pub struct SparkleInput<'a> {
     pub overlay_registry: &'a crate::rules::overlay_types::OverlayTypeRegistry,
     pub occupancy: &'a OccupancyGrid,
     pub fog: &'a FogState,
-    pub camera_x: f32,
-    pub camera_y: f32,
-    pub viewport_w: f32,
-    pub viewport_h: f32,
+    pub camera: [f32; 2],
+    pub viewport: [f32; 2],
     /// The map's `Size=` width and height (`MapClass+0xF4`, `+0xF8`).
     pub map_size: (i32, i32),
-    /// White-texel UV coords; for `SelectionOverlay::white_texture()` which
-    /// is a 1×1 texture, this is the full (0,0) → (1,1) rect.
-    pub white_uv_origin: [f32; 2],
-    pub white_uv_size: [f32; 2],
 }
 
 /// Run the 6-gate check (subset of gamemd's 9-condition gate per report §4).
@@ -274,14 +264,14 @@ pub struct SparkleInput<'a> {
 ///   - "surface lock succeeds" — wgpu doesn't lock surfaces; always succeeds.
 ///   - "viewport clip" — handled by depth/scissor, not a per-cell check.
 ///
-/// Returns (is_ore, params) when the cell qualifies; None otherwise.
+/// A qualifying cell supplies its height and whether the pulse is for ore.
 fn gate_cell(
     rx: u16,
     ry: u16,
     input: &SparkleInput<'_>,
     cells: &NativeCellQuery<'_>,
-) -> Option<(bool, &'static SparkleParams)> {
-    let cell = input.resolved_terrain.cell(rx, ry)?;
+) -> Option<(u8, bool)> {
+    let cell = input.resolved_terrain.draw_attributes(rx, ry)?;
     let has_ore = ore_value_nonzero(rx, ry, input);
     // L17: `CMP dword ptr [ESI + 0xEC], 0x2` @ 0x006D7A6C, the cell's
     // LandType against Water.
@@ -313,8 +303,7 @@ fn gate_cell(
         return None; // L20: bridge-deck cells skipped
     }
 
-    let params: &'static SparkleParams = if has_ore { &ORE } else { &WATER };
-    Some((has_ore, params))
+    Some((cell.level, has_ore))
 }
 
 /// Lookup the cell's tiberium-ore flag via the overlay grid + registry.
@@ -345,7 +334,8 @@ fn compute_sparkle_for_cell(
     cells: &NativeCellQuery<'_>,
     fx: &mut PixelFxCells,
 ) -> Option<SpriteInstance> {
-    let (_is_ore, params) = gate_cell(rx, ry, input, cells)?;
+    let (level, has_ore) = gate_cell(rx, ry, input, cells)?;
+    let params = if has_ore { &ORE } else { &WATER };
     let PixelFxCells {
         cells: fx_cells,
         rand,
@@ -373,25 +363,56 @@ fn compute_sparkle_for_cell(
     // returns the NW corner of the cell's bounding diamond; shift by half a
     // tile to land on the centre. Elevation is taken from the resolved terrain
     // cell.
-    let cell = input.resolved_terrain.cell(rx, ry)?;
-    let (sx_nw, sy_nw) = iso_to_screen(rx, ry, cell.level);
-    let x = sx_nw + TILE_WIDTH / 2.0 + sparkle.offset[0] as f32;
-    let y = sy_nw + TILE_HEIGHT / 2.0 + sparkle.offset[1] as f32;
+    let terrain = input.resolved_terrain;
+    let ice = (!has_ore && terrain.uses_bundled_ice())
+        .then(|| terrain.ice_tiles())
+        .flatten();
+    // Narrow channels have no fully open diamonds. Keep their pulses
+    // inside the clear centre, away from ice chips and the frozen bank.
+    let mixed = ice.is_some_and(|tiles| {
+        terrain.draw_attributes(rx, ry).is_some_and(|cell| {
+            tiles.is_edge_piece(cell.final_tile_index) && tiles.has_ice_cover(cell.final_tile_index)
+        })
+    });
+    let [dx, dy] = if mixed {
+        sparkle.offset.map(|v| v / 4)
+    } else {
+        sparkle.offset
+    };
+    let (sx_nw, sy_nw) = iso_to_screen(rx, ry, level);
+    let x = sx_nw + TILE_WIDTH / 2.0 + dx as f32;
+    let y = sy_nw + TILE_HEIGHT / 2.0 + dy as f32;
     // Only a pixel inside the tactical rectangle advances and draws.
-    if !(input.camera_x..input.camera_x + input.viewport_w).contains(&x)
-        || !(input.camera_y..input.camera_y + input.viewport_h).contains(&y)
+    let [left, top] = input.camera;
+    if !(left..left + input.viewport[0]).contains(&x)
+        || !(top..top + input.viewport[1]).contains(&y)
     {
         return None;
     }
     sparkle.update_color(delta_ms);
+
+    // A water pulse samples a rectangle, so it can land across the
+    // diamond on adjacent ice. Clip at the pixel centre after advancing
+    // the pulse to keep the timing of other water and ore unchanged.
+    if let Some(tiles) = ice
+        && !mixed
+    {
+        let (tx, ty) = screen_to_iso(x + 0.5, y + 0.5 + f32::from(level as i8) * HEIGHT_STEP);
+        if terrain
+            .draw_attributes(tx.round() as u16, ty.round() as u16)
+            .is_some_and(|cell| tiles.has_ice_cover(cell.final_tile_index))
+        {
+            return None;
+        }
+    }
+
     let channel = |value: i32| value.clamp(0, 255) as f32 / 255.0;
 
     // Emit (L12: 1×1 size; L28: alpha=1.0 opaque).
     Some(SpriteInstance {
         position: [x, y],
         size: [1.0, 1.0],
-        uv_origin: input.white_uv_origin,
-        uv_size: input.white_uv_size,
+        uv_size: [1.0; 2],
         depth: SPARKLE_DEPTH,
         tint: sparkle.current.map(channel),
         alpha: 1.0,
@@ -399,36 +420,23 @@ fn compute_sparkle_for_cell(
     })
 }
 
-/// Build one SpriteInstance per qualifying water/ore cell in the viewport.
-///
-/// Returns an empty Vec if `enable_extra_animations` is off — checked up-front
-/// so the viewport iteration is skipped entirely (zero work). (L22)
-///
-/// The cells come from gamemd's own walk, [`sparkle_cells`].
-pub fn build_sparkle_instances(
-    input: &SparkleInput<'_>,
-    fx: &mut PixelFxCells,
-) -> Vec<SpriteInstance> {
-    if !input.enable_extra_animations {
-        return Vec::new();
+impl PixelFxCells {
+    /// Advance visible cells once in draw order. A long pause spends at
+    /// most one second of each timer. The query owns its dummy cell.
+    pub fn draw(&mut self, input: &SparkleInput<'_>) -> Vec<SpriteInstance> {
+        let delta_ms = input.now_ms.wrapping_sub(self.last_ms).min(1000);
+        self.last_ms = input.now_ms;
+        let cells = NativeCellQuery::isolated(input.resolved_terrain);
+        sparkle_cells(input.camera, input.viewport, input.map_size)
+            .filter_map(|(rx, ry)| compute_sparkle_for_cell(rx, ry, delta_ms, input, &cells, self))
+            .collect()
     }
-    // `0x006D7896..0x006D78B7`: the time since the last pass, at most 1 s.
-    let delta_ms = input.wall_ms.wrapping_sub(fx.last_ms).min(1000);
-    fx.last_ms = input.wall_ms;
-    // The draw's own query: a miss stamps its dummy, not the simulation's.
-    let cells = NativeCellQuery::isolated(input.resolved_terrain);
-    sparkle_cells(
-        [input.camera_x, input.camera_y],
-        [input.viewport_w, input.viewport_h],
-        input.map_size,
-    )
-    .filter_map(|(rx, ry)| compute_sparkle_for_cell(rx, ry, delta_ms, input, &cells, fx))
-    .collect()
 }
 
 #[cfg(all(test, tests_render_a_r))]
 mod tests {
     use super::*;
+    use crate::sim_runtime::vision_fixtures::FogStateFixtures;
 
     #[test]
     fn the_walk_reaches_every_cell_centred_in_a_view_away_from_the_map_corner() {
@@ -474,8 +482,7 @@ mod tests {
         fog.reveal_all_for_owner(owner);
         assert!(!fog.is_cell_visible(owner, 20, 12));
         let mut input = SparkleInput {
-            wall_ms: 0,
-            enable_extra_animations: true,
+            now_ms: 0,
             local_owner_id: Some(owner),
             sandbox_full_visibility: false,
             resolved_terrain: &terrain,
@@ -483,21 +490,17 @@ mod tests {
             overlay_registry: &crate::rules::overlay_types::OverlayTypeRegistry::empty(),
             occupancy: &OccupancyGrid::default(),
             fog: &fog,
-            camera_x: 0.0,
-            camera_y: 300.0,
-            viewport_w: 800.0,
-            viewport_h: 600.0,
+            camera: [0.0, 300.0],
+            viewport: [800.0, 600.0],
             map_size: (16, 16),
-            white_uv_origin: [0.0; 2],
-            white_uv_size: [1.0; 2],
         };
         // Passes 16 ms apart: the cell waits up to 4095 ms, drawing nothing,
         // then pulses.
         let mut fx = PixelFxCells::default();
         let passes: Vec<_> = (1..=400)
             .map(|pass| {
-                input.wall_ms = pass * 16;
-                build_sparkle_instances(&input, &mut fx)
+                input.now_ms = pass * 16;
+                fx.draw(&input)
             })
             .collect();
         assert!(passes[0].is_empty(), "the first pass falls in the wait");
@@ -510,6 +513,55 @@ mod tests {
                 "({x}, {y})"
             );
         }
+    }
+
+    #[test]
+    fn a_water_pulse_stays_inside_a_break_and_stops_on_refreezing() {
+        use crate::map::resolved_terrain::{IceTiles, test_flat_cell, test_grid};
+        const SIDE: u16 = 32;
+        let tiles = IceTiles {
+            ice: [4096, 4160, 4224],
+            water: 314,
+            shore: 4288,
+        };
+        let mut terrain = test_grid(SIDE, SIDE, |x, y| {
+            let mut cell = test_flat_cell(x, y);
+            cell.final_tile_index = tiles.ice[0];
+            cell
+        });
+        terrain.test_install_bundled_ice_catalog(tiles);
+        let mut fx = PixelFxCells::default();
+        let mut pulse = PixelFx::default();
+        pulse.init(&WATER, &mut fx.rand);
+        pulse.timer = 0;
+        // This offset lands on the frozen neighbour of an open diamond.
+        pulse.offset = [32, 16];
+        fx.cells.insert((20, 12), pulse);
+        let mut draw = |tile| {
+            terrain.set_ice_tile((20, 12), tile, true).unwrap();
+            terrain.recalc_ice_cell((20, 12)).unwrap();
+            fx.draw(&SparkleInput {
+                now_ms: fx.last_ms + 1,
+                local_owner_id: None,
+                sandbox_full_visibility: true,
+                resolved_terrain: &terrain,
+                overlays: &OverlayGrid::new(SIDE, SIDE),
+                overlay_registry: &crate::rules::overlay_types::OverlayTypeRegistry::empty(),
+                occupancy: &OccupancyGrid::default(),
+                fog: &FogState::new(SIDE, SIDE),
+                camera: [0.0, 300.0],
+                viewport: [800.0, 600.0],
+                map_size: (16, 16),
+            })
+        };
+        assert!(draw(tiles.ice[0]).is_empty());
+        assert!(draw(tiles.ice[0] + 63).is_empty(), "spill onto the bank");
+        let shown = draw(tiles.ice[0] + 18);
+        assert_eq!(shown.len(), 1);
+        let [x, y] = shown[0].position;
+        assert!((x - 240.0).abs() <= 8.0 && (y - 510.0).abs() <= 4.0);
+        assert!(draw(tiles.thin_ice_tile()).is_empty());
+        assert!(draw(tiles.ice[0]).is_empty());
     }
 
     /// `PixelFXClass::Tick_Timer @ 0x00631EE0` gates the pixel write: calm

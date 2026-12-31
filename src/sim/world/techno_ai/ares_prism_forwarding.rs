@@ -7,7 +7,7 @@
 //! modifier and flat damage to that tower's reserves, and the firing tower's
 //! delayed shot takes the sum.
 //!
-//! The network lives on each building ([`AresPrismForwarding`]): the towers
+//! The network lives on each building ([`AresPrismForwarding`](vera20k_sim_world::sim::world::ares_prism_forwarding_state::AresPrismForwarding)): the towers
 //! feeding it (`Senders`, in recruitment order), the tower it feeds
 //! (`SupportTarget`), the frames before it starts charging
 //! (`PrismChargeDelay`) and its reserves. The gamemd fields keep their stock
@@ -33,10 +33,6 @@
 //! network test reads that clock; no DetachAll.
 //!
 //! RESIDUALS:
-//! - FireLaser's `IsRadBeam=` and `IsElectricBolt=` support weapons
-//!   (`10016490`) draw no beam or bolt (presentation; the bolt would also
-//!   take its Main draws and spark system). The `IsLaser=` beam, `Report=`
-//!   and `ROF=` of a support weapon are ported.
 //! - The BuildingExt destructor's RemoveFromNetwork: a building removed
 //!   without a Detach_All leaves its id in its neighbours' links, which every
 //!   walk below skips.
@@ -44,7 +40,6 @@
 use super::{
     ACTIVE_ANIM_SLOT, DelayedFire, ObjectAiCtx, SPECIAL_ANIM_SLOT, fire_error_at, is_elite,
 };
-use crate::map::entities::EntityCategory;
 use crate::map::resolved_terrain::ResolvedTerrainGrid;
 use crate::map::resolved_terrain::SharedCellDummy;
 use crate::rules::ares_prism_forwarding::PrismForwardingRules;
@@ -89,54 +84,6 @@ use crate::sim::world::gap_generator::building_operational_state;
 use crate::sim::world::gated::LifecycleTestEvents;
 use crate::sim::world::{ObjectSubstrate, Simulation};
 
-/// One building's `cPrismForwarding` (BuildingExt `+0x10`; save order
-/// `10018C70`: Senders, SupportTarget, PrismChargeDelay, DamageReserve,
-/// ModifierReserve). Every link is a building's stable id.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-pub(crate) struct AresPrismForwarding {
-    /// `Senders` (`+0x4`): the towers feeding this one, in the order they
-    /// were attached.
-    senders: Vec<u64>,
-    /// `SupportTarget` (`+0x1C`): the tower this one feeds.
-    support_target: Option<u64>,
-    /// `PrismChargeDelay` (`+0x20`): frames before the countdown starts.
-    charge_delay: i32,
-    /// `DamageReserve` (`+0x24`): flat damage the feeding towers added.
-    damage_reserve: i32,
-    /// `ModifierReserve` (`+0x28`, a double): the support percent the
-    /// feeding towers added. Every addend is an int, so the double sum is
-    /// exact and an i64 holds it bit for bit within +-2^53.
-    modifier_reserve: i64,
-}
-
-impl AresPrismForwarding {
-    /// Folded only while the building is part of a network or holds a
-    /// reserve.
-    pub(crate) fn hash_state(&self, hasher: &mut impl std::hash::Hasher) {
-        if *self != Self::default() {
-            std::hash::Hash::hash(b"ares-prism-forwarding-v1", hasher);
-            std::hash::Hash::hash(self, hasher);
-        }
-    }
-
-    /// The towers feeding this one.
-    #[cfg(test)]
-    pub(crate) fn senders(&self) -> &[u64] {
-        &self.senders
-    }
-
-    /// The tower this one feeds.
-    pub(crate) fn support_target(&self) -> Option<u64> {
-        self.support_target
-    }
-
-    /// `PrismChargeDelay`.
-    #[cfg(test)]
-    pub(crate) fn charge_delay(&self) -> i32 {
-        self.charge_delay
-    }
-}
-
 /// The Building's type and its `PrismForwarding.*`.
 fn tower_type<'r>(
     entities: &EntityStore,
@@ -145,7 +92,7 @@ fn tower_type<'r>(
     id: u64,
 ) -> Option<(&'r ObjectType, &'r PrismForwardingRules)> {
     let entity = entities.get(id)?;
-    if entity.category() != EntityCategory::Structure {
+    if !entity.category().is_structure() {
         return None;
     }
     let object = interner.object_type(entity.type_ref(), rules)?;
@@ -220,22 +167,14 @@ fn weapon0_flh(
 fn sender_at(entities: &EntityStore, id: u64, index: usize) -> Option<u64> {
     entities
         .get(id)
-        .and_then(|entity| entity.seldom.ares.ares_prism.senders.get(index).copied())
+        .and_then(|entity| entity.seldom.ares.ares_prism.senders().get(index).copied())
 }
 
 /// Drop `sender` from `tower`'s Senders (the first match, as
 /// `DynamicVectorClass::Remove`).
 fn remove_sender(entities: &mut EntityStore, tower: u64, sender: u64) {
-    if let Some(entity) = entities.get_mut(tower)
-        && let Some(index) = entity
-            .seldom
-            .ares
-            .ares_prism
-            .senders
-            .iter()
-            .position(|&id| id == sender)
-    {
-        entity.seldom.ares.ares_prism.senders.remove(index);
+    if let Some(entity) = entities.get_mut(tower) {
+        entity.seldom.ares.ares_prism.leave_sender(sender);
     }
 }
 
@@ -244,7 +183,7 @@ fn remove_sender(entities: &mut EntityStore, tower: u64, sender: u64) {
 fn set_support_target(entities: &mut EntityStore, id: u64, target: Option<u64>) {
     let Some(current) = entities
         .get(id)
-        .map(|entity| entity.seldom.ares.ares_prism.support_target)
+        .map(|entity| entity.seldom.ares.ares_prism.support_target())
     else {
         return;
     };
@@ -255,13 +194,12 @@ fn set_support_target(entities: &mut EntityStore, id: u64, target: Option<u64>) 
         remove_sender(entities, old, id);
     }
     if let Some(entity) = entities.get_mut(id) {
-        entity.seldom.ares.ares_prism.support_target = target;
+        entity.seldom.ares.ares_prism.aim_support(target);
     }
     if let Some(new) = target
         && let Some(entity) = entities.get_mut(new)
-        && !entity.seldom.ares.ares_prism.senders.contains(&id)
     {
-        entity.seldom.ares.ares_prism.senders.push(id);
+        entity.seldom.ares.ares_prism.admit_sender(id);
     }
 }
 
@@ -271,24 +209,24 @@ fn set_support_target(entities: &mut EntityStore, id: u64, target: Option<u64>) 
 fn remove_all_senders(entities: &mut EntityStore, id: u64) {
     let count = entities
         .get(id)
-        .map_or(0, |entity| entity.seldom.ares.ares_prism.senders.len());
+        .map_or(0, |entity| entity.seldom.ares.ares_prism.senders().len());
     for index in (0..count).rev() {
         let Some(sender) = sender_at(entities, id, index) else {
             continue;
         };
         let Some(target) = entities
             .get(sender)
-            .and_then(|entity| entity.seldom.ares.ares_prism.support_target)
+            .and_then(|entity| entity.seldom.ares.ares_prism.support_target())
         else {
             continue;
         };
         remove_sender(entities, target, sender);
         if let Some(entity) = entities.get_mut(sender) {
-            entity.seldom.ares.ares_prism.support_target = None;
+            entity.seldom.ares.ares_prism.aim_support(None);
         }
     }
     if let Some(entity) = entities.get_mut(id) {
-        entity.seldom.ares.ares_prism.senders.clear();
+        entity.seldom.ares.ares_prism.clear_senders();
     }
 }
 
@@ -301,19 +239,17 @@ fn remove_from_network(entities: &mut EntityStore, id: u64, cease: bool) {
     let Some(entity) = entities.get_mut(id) else {
         return;
     };
-    if entity.category() != EntityCategory::Structure {
+    if !entity.category().is_structure() {
         return;
     }
-    if entity.seldom.ares.ares_prism.charge_delay != 0 || cease {
-        entity.seldom.ares.ares_prism.charge_delay = 0;
-        entity.seldom.ares.ares_prism.modifier_reserve = 0;
-        entity.seldom.ares.ares_prism.damage_reserve = 0;
-        entity.building.pending_building_fire.pending = None;
+    if entity.seldom.ares.ares_prism.charge_delay() != 0 || cease {
+        entity.seldom.ares.ares_prism.go_idle();
+        entity.building.pending_building_fire.cancel();
     }
     set_support_target(entities, id, None);
     let count = entities
         .get(id)
-        .map_or(0, |entity| entity.seldom.ares.ares_prism.senders.len());
+        .map_or(0, |entity| entity.seldom.ares.ares_prism.senders().len());
     for index in (0..count).rev() {
         if let Some(sender) = sender_at(entities, id, index) {
             remove_from_network(entities, sender, false);
@@ -337,7 +273,7 @@ impl ObjectSubstrate {
         let reserve = self
             .entities
             .get(id)
-            .map_or(0, |entity| entity.seldom.ares.ares_prism.modifier_reserve);
+            .map_or(0, |entity| entity.seldom.ares.ares_prism.modifier_reserve());
         let product = (reserve as f64 + 100.0) * 256.0;
         let scaled = if (-2_147_483_648.0..2_147_483_648.0).contains(&product) {
             product as i32
@@ -361,7 +297,7 @@ pub(crate) fn ares_prism_shot_damage_add(
     };
     let reserve = entities
         .get(id)
-        .map_or(0, |entity| entity.seldom.ares.ares_prism.damage_reserve);
+        .map_or(0, |entity| entity.seldom.ares.ares_prism.damage_reserve());
     prism.damage_add().wrapping_add(reserve)
 }
 
@@ -411,7 +347,7 @@ pub(crate) fn ares_prism_change_owner(
         let entities = &*entity_store;
         let Some(first) = entities
             .get(id)
-            .and_then(|entity| entity.seldom.ares.ares_prism.support_target)
+            .and_then(|entity| entity.seldom.ares.ares_prism.support_target())
         else {
             return false;
         };
@@ -432,7 +368,7 @@ pub(crate) fn ares_prism_change_owner(
             for _ in 0..entities.building_registry_len() {
                 match entities
                     .get(last)
-                    .and_then(|entity| entity.seldom.ares.ares_prism.support_target)
+                    .and_then(|entity| entity.seldom.ares.ares_prism.support_target())
                 {
                     Some(next) => last = next,
                     None => break,
@@ -508,8 +444,7 @@ pub(super) fn mission_attack_prism(
                     .building
                     .pending_building_fire
                     .arm(delay, DelayedFire::Weapon(slot));
-                entity.seldom.ares.ares_prism.modifier_reserve = 0;
-                entity.seldom.ares.ares_prism.damage_reserve = 0;
+                entity.seldom.ares.ares_prism.clear_reserves();
             }
             let mut longest_chain = 0;
             let mut network_size = 0;
@@ -565,11 +500,11 @@ pub(super) fn mission_attack_prism(
         }
         Some(DelayedFire::SupportBeam { .. }) => {
             if let Some(entity) = substrate.entities.get_mut(id) {
-                if let Some(pending) = entity.building.pending_building_fire.pending.as_mut() {
-                    pending.fire = DelayedFire::Weapon(slot);
-                }
-                entity.seldom.ares.ares_prism.modifier_reserve = 0;
-                entity.seldom.ares.ares_prism.damage_reserve = 0;
+                entity
+                    .building
+                    .pending_building_fire
+                    .fire_weapon_instead(slot);
+                entity.seldom.ares.ares_prism.clear_reserves();
             }
             set_support_target(&mut substrate.entities, id, None);
         }
@@ -964,7 +899,7 @@ fn charge_delay_get(
     if chain != end {
         let senders = entities
             .get(tower)
-            .map_or(&[][..], |entity| &entity.seldom.ares.ares_prism.senders);
+            .map_or(&[][..], |entity| entity.seldom.ares.ares_prism.senders());
         for &sender in senders {
             charge_delay_get(
                 entities,
@@ -1046,8 +981,11 @@ fn charge_delay_set(
     let delay = link_charge
         .wrapping_add(link_fire)
         .wrapping_sub(entity.building.pending_building_fire.remaining_ticks());
-    entity.seldom.ares.ares_prism.charge_delay = delay;
-    entity.building.prism_support_count.count = longest_chain.wrapping_sub(chain);
+    entity.seldom.ares.ares_prism.delay_charge(delay);
+    entity
+        .building
+        .prism_support_count
+        .count_chain_links(longest_chain.wrapping_sub(chain));
     if delay == 0 {
         start_charge_anim(
             object_placement_scope_depth,
@@ -1162,31 +1100,26 @@ fn start_charge_anim(
         &mut *fog,
         &mut *sounds,
         &mut *projectiles,
-        &mut *waves,
         &mut *expiry_listeners,
-        smudge_grid_slot.as_ref(),
         &mut *alpha_shapes,
         id,
         ACTIVE_ANIM_SLOT,
     );
-    let Some((entity, health, object)) = substrate
-        .entities
-        .get_with_core(id)
-        .and_then(|(entity, core)| {
-            Some((
-                entity,
-                core.health(),
-                interner.object_type(entity.type_ref(), rules)?,
-            ))
-        })
+    let Some((entity, health, object)) =
+        substrate
+            .entities
+            .get_with_core(id)
+            .and_then(|(entity, core)| {
+                Some((
+                    entity,
+                    core.health(),
+                    interner.object_type(entity.type_ref(), rules)?,
+                ))
+            })
     else {
         return;
     };
-    let damaged = requested_damage_state(
-        health,
-        object.strength,
-        rules.general.condition_yellow,
-    );
+    let damaged = requested_damage_state(health, object.strength, rules.general.condition_yellow);
     let garrisoned = !entity.passenger_role().occupants().is_empty();
     let _ = set_building_anim_slot(
         object_placement_scope_depth,
@@ -1249,9 +1182,8 @@ pub(super) fn update_prism(
     if entity.building.pending_building_fire.pending().is_none() {
         return;
     }
-    if entity.seldom.ares.ares_prism.charge_delay >= 1 {
-        entity.seldom.ares.ares_prism.charge_delay -= 1;
-        if entity.seldom.ares.ares_prism.charge_delay < 1 {
+    if let Some(charged) = entity.seldom.ares.ares_prism.tick_charge() {
+        if charged {
             start_charge_anim(
                 sim.object_placement_scope_depth(),
                 &mut sim.substrate,
@@ -1285,7 +1217,7 @@ pub(super) fn update_prism(
     let Some(fire) = entity.building.pending_building_fire.count_down() else {
         return;
     };
-    let support_target = entity.seldom.ares.ares_prism.support_target;
+    let support_target = entity.seldom.ares.ares_prism.support_target();
     match fire {
         DelayedFire::SupportBeam { to } => {
             if let Some(target) = support_target
@@ -1304,28 +1236,32 @@ pub(super) fn update_prism(
                 let entities = &mut sim.substrate.entities;
                 let (own_modifier, own_damage) = entities.get(id).map_or((0, 0), |entity| {
                     (
-                        entity.seldom.ares.ares_prism.modifier_reserve,
-                        entity.seldom.ares.ares_prism.damage_reserve,
+                        entity.seldom.ares.ares_prism.modifier_reserve(),
+                        entity.seldom.ares.ares_prism.damage_reserve(),
                     )
                 });
                 if let Some(target) = entities.get_mut(target) {
-                    let reserve = &mut target.seldom.ares.ares_prism;
-                    reserve.modifier_reserve = i64::from(modifier)
-                        .wrapping_add(own_modifier)
-                        .wrapping_add(reserve.modifier_reserve);
-                    reserve.damage_reserve = reserve
-                        .damage_reserve
-                        .wrapping_add(damage_add.wrapping_add(own_damage));
+                    target.seldom.ares.ares_prism.take_reserve(
+                        i64::from(modifier).wrapping_add(own_modifier),
+                        damage_add.wrapping_add(own_damage),
+                    );
                 }
                 fire_laser(
-                    &mut sim.substrate.entities,
+                    &mut sim.substrate,
                     &sim.interner,
-                    &sim.terrain_objects,
+                    &mut sim.terrain_objects,
                     &sim.session,
                     &mut sim.scenario_rng,
                     &mut sim.lifecycle_outputs,
                     &mut sim.sound_events,
+                    &mut sim.main_rng,
+                    &mut sim.native_unique_ids,
+                    &mut sim.lifecycle_test_events,
+                    &mut sim.projectiles,
+                    &sim.effect_anims,
                     sim.map.resolved_terrain.as_ref(),
+                    &sim.map.shared_cell_dummy,
+                    &mut sim.alpha_shapes,
                     rules,
                     id,
                     to,
@@ -1338,6 +1274,7 @@ pub(super) fn update_prism(
                 && fire_error_at(
                     &sim.substrate.occupancy,
                     &sim.substrate.entities,
+                    &sim.substrate.spawn_managers,
                     &sim.bombs,
                     &sim.substrate.voxel_anims,
                     &sim.interner,
@@ -1373,44 +1310,59 @@ pub(super) fn update_prism(
     }
     let entities = &mut sim.substrate.entities;
     if let Some(entity) = entities.get_mut(id) {
-        entity.seldom.ares.ares_prism.modifier_reserve = 0;
-        entity.seldom.ares.ares_prism.damage_reserve = 0;
+        entity.seldom.ares.ares_prism.clear_reserves();
     }
     remove_all_senders(entities, id);
     if let Some(entity) = entities.get_mut(id) {
-        entity.building.prism_support_count.count = 0;
+        entity.building.prism_support_count.reset();
     }
     set_support_target(entities, id, None);
 }
 
-/// `BuildingClass_FireLaser @ 10016490` (hook `0x44ABD0`): the support beam
-/// from the tower's weapon-0 FLH to `to`. With a support weapon in the base
-/// slot of its (elite) `SupportWeapon` index, an `IsLaser=` weapon draws its
-/// own beam (its colours, or the House's for `IsHouseColor=`, and its
-/// `LaserDuration=`), a `Report=` plays one item picked by a Scenario
+/// `BuildingClass_FireLaser` (stock `0x44ABD0..0x44ACE2`, Ares.dll `10016490`;
+/// Ares `src/Ext/Building/Hooks.Prism.cpp:156-262`): the support beam from the
+/// tower's weapon-0 FLH to `to`. With a support weapon in the base slot of its
+/// (elite) `SupportWeapon` index, each `IsLaser=`, `IsRadBeam=` and
+/// `IsElectricBolt=` flag draws its own effect (all three, in that order, when
+/// several are set): an `IsLaser=` beam with its colours, or the House's for
+/// `IsHouseColor=`, for its `LaserDuration=`; a `RadBeam` directly allocated
+/// (`RadBeam::Allocate(RadBeamType::RadBeam)`) with its `GetBeamColor` colour
+/// or the House's `LaserColor` for `Beam.IsHouseColor=`, `Beam.Duration=` and
+/// `Beam.Amplitude=`; an `ElectricBolt` from `WeaponTypeExt::CreateBolt` with
+/// its `Bolt.Color1..3=`, `IsAlternateColor=` and Ares extension, fired as
+/// `EBolt::Fire(source, target, 0)` (`EBolt::Init 0x4C2A60`) with `z_adjust` 0
+/// and no owner. A `Report=` plays one item picked by a Scenario
 /// `RandomRanged(0, count - 1)`, and ReloadTimer (Techno+1FC, not the weapon
 /// rearm timer stock restarts) takes the weapon's `ROF=`; otherwise the stock
 /// House-colour beam and `PrismSupportDelay=`.
-/// A tower with SupportingPrisms thickens its beam by `-Intensity` (a
-/// negative one) or `Intensity` per link (a positive one), supported above
+/// A tower with SupportingPrisms thickens its `IsLaser=` beam by `-Intensity`
+/// (a negative one) or `Intensity` per link (a positive one), supported above
 /// 5; SupportingPrisms is then 0.
+#[allow(clippy::too_many_arguments)]
 fn fire_laser(
-    entities: &mut EntityStore,
+    substrate: &mut ObjectSubstrate,
     interner: &StringInterner,
-    terrain_objects: &TerrainObjectStore,
+    terrain_objects: &mut TerrainObjectStore,
     session: &ScenarioSession,
-    rng: &mut SimRng,
+    scenario_rng: &mut SimRng,
     lifecycle_outputs: &mut FrameChannel<LifecycleOutput>,
-    sounds: &mut FrameChannel<crate::sim::world::SimSoundEvent>,
+    sound_events: &mut FrameChannel<crate::sim::world::SimSoundEvent>,
+    main_rng: &mut SimRng,
+    native_unique_ids: &mut Option<NativeUniqueIdCursor>,
+    lifecycle_test_events: &mut LifecycleTestEvents,
+    projectiles: &mut ProjectileStore,
+    effect_anims: &crate::sim::anim_class::EffectAnims,
     terrain: Option<&ResolvedTerrainGrid>,
+    shared_cell_dummy: &SharedCellDummy,
+    alpha_shapes: &mut AlphaShapes,
     rules: &RuleSet,
     id: u64,
     to: ProjectileCoord,
 ) {
-    let Some((object, prism)) = tower_type(&*entities, interner, rules, id) else {
+    let Some((object, prism)) = tower_type(&substrate.entities, interner, rules, id) else {
         return;
     };
-    let Some(entity) = entities.get(id) else {
+    let Some(entity) = substrate.entities.get(id) else {
         return;
     };
     let owner = entity.owner();
@@ -1420,9 +1372,9 @@ fn fire_laser(
         .and_then(|index| object.weapon_at(index))
         .and_then(|name| rules.weapon(name));
     let Some(from) = crate::sim::combat::laser::support_source(
-        &*entities,
+        &substrate.entities,
         interner,
-        terrain_objects,
+        &*terrain_objects,
         terrain,
         session.binary_frame(),
         rules,
@@ -1430,29 +1382,77 @@ fn fire_laser(
     ) else {
         return;
     };
-    if weapon.is_none_or(|weapon| weapon.is_laser) {
-        crate::sim::combat::laser::support_beam(
+    let frame = session.binary_frame();
+    match weapon {
+        None => crate::sim::combat::laser::support_beam(
             session,
             lifecycle_outputs,
             rules,
             owner,
             from,
             to,
-            weapon,
+            None,
             supporting,
             prism.intensity(),
-        );
+        ),
+        Some(weapon) => {
+            if weapon.is_laser {
+                crate::sim::combat::laser::support_beam(
+                    session,
+                    lifecycle_outputs,
+                    rules,
+                    owner,
+                    from,
+                    to,
+                    Some(weapon),
+                    supporting,
+                    prism.intensity(),
+                );
+            }
+            if weapon.is_rad_beam {
+                crate::sim::combat::radiation_beam::support_beam(
+                    lifecycle_outputs,
+                    frame,
+                    rules,
+                    owner,
+                    from,
+                    to,
+                    weapon,
+                );
+            }
+            if weapon.is_electric_bolt {
+                crate::sim::combat::electric_bolt::support_bolt(
+                    substrate,
+                    interner,
+                    terrain_objects,
+                    main_rng,
+                    native_unique_ids,
+                    lifecycle_outputs,
+                    lifecycle_test_events,
+                    projectiles,
+                    effect_anims,
+                    terrain,
+                    shared_cell_dummy,
+                    alpha_shapes,
+                    frame,
+                    rules,
+                    from,
+                    to,
+                    weapon,
+                );
+            }
+        }
     }
     let rearm = match weapon {
         Some(weapon) => {
             let count = weapon.report_count();
             if count > 0 {
-                let pick = rng.next_range_i32_inclusive(0, count - 1);
+                let pick = scenario_rng.next_range_i32_inclusive(0, count - 1);
                 if let Some(report) = usize::try_from(pick)
                     .ok()
                     .and_then(|pick| weapon.report_item(pick))
                 {
-                    sounds.emit(crate::sim::world::SimSoundEvent::voc_at_world_coord(
+                    sound_events.emit(crate::sim::world::SimSoundEvent::voc_at_world_coord(
                         rules.sound_name(report),
                         crate::sim::anim_class::AnimWorldCoord {
                             x: from.x,
@@ -1466,9 +1466,9 @@ fn fire_laser(
         }
         None => rules.general.prism_support.delay,
     };
-    let now = session.binary_frame() as i32;
-    if let Some(entity) = entities.get_mut(id) {
+    let now = frame as i32;
+    if let Some(entity) = substrate.entities.get_mut(id) {
         entity.start_prism_support_downtime(now, rearm);
-        entity.building.prism_support_count.count = 0;
+        entity.building.prism_support_count.reset();
     }
 }

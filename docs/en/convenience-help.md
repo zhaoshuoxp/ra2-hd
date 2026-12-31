@@ -14,6 +14,10 @@ from frozen per-frame facts.
 
 - **Detailed EVA text / EVA 增强** — fuller EVA messages for deaf and
   hard-of-hearing players, gated by its own `Detailed EVA Text` option.
+- **EVA Notification Compensation** — under Options → Enhancements/Interface,
+  throttles EVA and paired alert audio (Off, Low 4/10s, Medium 2/10s, High
+  1/10s) and effectively turns on Detailed EVA text, so a skipped line that has
+  a text row can still be read.
 - **Repair and reload countdowns / 维修与装填倒计时** — time-to-ready for
   friendly units under repair and for buildings reloading their weapon.
 
@@ -29,7 +33,7 @@ enemy timings are never shown.
 ## Toggle and persistence / 开关与持久化
 
 - In Options → Interface → **Convenience Help**.
-- Hotkey **Ctrl+Alt+H** (VeraX-registered key `ConvenienceHelp`, rebindable).
+- Hotkey **Ctrl+Alt+H** (VERA-registered key `ConvenienceHelp`, rebindable).
 - Stored as `[VERA] ConvenienceHelp=` in `VERA.INI`; the in-match mirror is
   seeded from the profile at match start.
 

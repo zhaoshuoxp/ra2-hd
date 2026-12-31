@@ -42,10 +42,7 @@ pub fn sync(
     let ui = &mut lobby.ui;
     ui.sync(&layout);
     ui.set_filter(filter);
-    let create_popup = ui
-        .popup
-        .as_ref()
-        .is_some_and(|popup| popup.create.is_some());
+    let create_popup = ui.popup.as_ref().is_some_and(|popup| popup.create);
     ui.sync_popup(|id| match create_popup {
         true => create_rect(&create, id),
         false => password.rect_of(id),
@@ -67,7 +64,7 @@ pub fn sync(
 /// takes the keys: `wol_key` reaches [`key_press`] with no page dialog
 /// over it, so its edits are the ones the input method edits
 /// (`app::input::ime`).
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "horizon"))]
 pub fn ime_gui(wol: Option<&WolVisit>) -> Option<&vera20k_gui::Gui> {
     lobby(wol)
         .filter(|lobby| lobby.interactive())
@@ -78,7 +75,7 @@ pub fn ime_gui(wol: Option<&WolVisit>) -> Option<&vera20k_gui::Gui> {
 /// `wol_key` reaches [`key_press`] with the lobby page up, no page
 /// dialog and no popup. It is the chat edit while the chat shows, else VERA's
 /// room search. Android routes every GUI edit through `ImeTarget::Gui`.
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "horizon")))]
 pub fn ime_edit_rect(
     wol: Option<&WolVisit>,
     protocol: Option<&NetworkSetupProtocol>,
@@ -261,9 +258,9 @@ fn pointer(
         return;
     };
     let lobby_effects = lobby.ui.pointer(x, y, press);
-    // Android: a press that lands on one of the lobby's edits arms the keyboard
+    // Android/Horizon: a press that lands on one of the lobby's edits arms the keyboard
     // for its own dialog (`0x113`).
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "horizon"))]
     if press == Some(true) && lobby.ui.gui().pressed_edit() {
         crate::util::android_ime::arm(crate::ui::wol_lobby::DIALOG.0);
         crate::util::android_ime::request_show();

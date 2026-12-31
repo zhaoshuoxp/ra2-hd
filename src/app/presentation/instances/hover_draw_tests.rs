@@ -59,7 +59,7 @@ fn committed_unit_shadow(
     let record = on(terrain, entity);
     let geometry =
         VehicleGeometry::read(&record, EntityDrawBand::Air, 0, None, None, None, || true);
-    lifted_unit_shadow_pose(&record, terrain, &geometry, 0)
+    lifted_unit_shadow_pose(&record, terrain, &geometry)
 }
 
 fn body_slope(
@@ -163,18 +163,15 @@ fn a_robot_crossing_the_shore_draws_its_height_lean_and_shadow_at_one_phase() {
         z: 144,
         ..from
     });
-    robot.rocking = Some(Box::default());
-    robot
-        .rocking
-        .as_mut()
-        .unwrap()
-        .set_angle_sideways(crate::util::fixed_math::SimFixed::from_num(0.5));
-    let current = ObjectRecord::of_test_in_with_hot(
+    let mut rocking = crate::sim::rocking::RockingState::default();
+    rocking.set_angle_sideways(crate::util::fixed_math::SimFixed::from_num(0.5));
+    let current = ObjectRecord::of_test_in_with_hot_and_rocking(
         &robot,
         crate::sim::movement::FacingClass::default(),
         status,
         Some(&terrain),
         crate::rules::ruleset::RuleSet::empty_for_test(),
+        rocking,
     );
     motion.begin_draw(8, Some(0.25), 2.);
     let mid = VehicleGeometry::read(&current, band, 8, None, None, Some(&motion), || true);
@@ -188,7 +185,7 @@ fn a_robot_crossing_the_shore_draws_its_height_lean_and_shadow_at_one_phase() {
     )
     .unwrap();
     assert_eq!(hull.angles, [0.125, 0.]);
-    let shadow = lifted_unit_shadow_pose(&current, &terrain, &mid, 8).unwrap();
+    let shadow = lifted_unit_shadow_pose(&current, &terrain, &mid).unwrap();
     assert_eq!(shadow.slope, 0, "the shadow has not reached the ramp yet");
     assert_eq!(shadow.anchor[0], mid.pose.screen[0]);
     assert!(shadow.anchor[1] > mid.pose.screen[1]);
@@ -237,15 +234,11 @@ fn a_rocking_hover_tilts_its_level_facing_matrix_through_the_ground_pose() {
     ] {
         let mut rocking = crate::sim::rocking::RockingState::default();
         rocking.set_angles_native_for_test(angles);
-        hover.rocking = Some(Box::new(rocking));
+        let record = ObjectRecord::of_test_with_rocking(&hover, rocking);
         let slope = body_slope(&terrain, &hover, angles);
-        let pose = ground_pose_with_angles(&ObjectRecord::of_test(&hover), slope, 0, angles);
+        let pose = ground_pose_with_angles(&record, slope, 0, angles);
         assert_eq!(pose.is_some(), tilted, "{angles:?}");
-        assert_eq!(
-            turret_images_cached(&ObjectRecord::of_test(&hover), slope),
-            !tilted,
-            "{angles:?}"
-        );
+        assert_eq!(turret_images_cached(&record, slope), !tilted, "{angles:?}");
         assert_eq!(shadow_slope(&terrain, &hover), RAMP);
         if let Some(pose) = pose {
             assert_eq!(slope, UnitRenderSlopeState::Stable(0), "{angles:?}");
@@ -268,7 +261,7 @@ fn hover_rocking_matrix_is_the_shared_ground_owner_at_slope_zero() {
     use crate::map::voxel_pose::{
         ground_locomotor_matrix, voxel_body_facing, voxel_tilt_applies, voxel_tilt_frame,
     };
-    use crate::render::vxl_raster::ship_pose_tests::{native_drive_corpus, native_ground_pose};
+    use crate::render::ship_pose_tests::{native_drive_corpus, native_ground_pose};
     let bits = |matrix: glam::Mat4| {
         (0..3)
             .flat_map(|row| (0..4).map(move |col| matrix.col(col)[row].to_bits()))
@@ -330,4 +323,26 @@ fn retail_hover_types_are_the_four_amphibious_hovers() {
     hovers.sort_unstable();
     assert_eq!(hovers, ["LCRF", "ROBO", "SAPC", "YHVR"]);
     assert!(battle.rules.object("ROBO").unwrap().has_turret);
+}
+
+/// A Drive hull crossing a ramp still has its three-frame blend state, but its
+/// body keeps drawing the settled atlas shape: in play the live pose page made
+/// the hull jump at the transition.
+#[test]
+fn a_ramp_transition_keeps_the_settled_atlas_body() {
+    let terrain = ramp_terrain();
+    let mut tank = hover_on_ramp(&terrain, "MTNK", 0);
+    tank.locomotor = Some(LocomotorState::for_test_kind(LocomotorKind::Drive));
+    let record = on(&terrain, &tank);
+    let slope = UnitRenderSlopeState::Transition {
+        from_slope: 0,
+        to_slope: RAMP,
+        phase_num: 1,
+        phase_den: 3,
+    };
+    assert!(ground_pose_with_angles(&record, slope, 0, [0.; 2]).is_none());
+    assert_eq!(stable_slope_for_key(slope), RAMP);
+    // The rocking tilt arm is a different reason to rasterize a live pose;
+    // the fix must not disable it.
+    assert!(ground_pose_with_angles(&record, slope, 0, [0.25, 0.]).is_some());
 }

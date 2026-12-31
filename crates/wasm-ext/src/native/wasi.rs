@@ -17,6 +17,30 @@ pub(super) fn engine() -> &'static Engine {
     })
 }
 
+/// No separate decoder engine here: modules are interpreted without threads.
+pub(super) fn decoder_engine() -> &'static Engine {
+    engine()
+}
+
+/// No engine of machine code here: modules are interpreted.
+pub(super) fn decoder_machine_code_engine() -> Option<&'static Engine> {
+    None
+}
+
+pub(super) fn init_decoder_store(_: &mut Store<Ctx>) {}
+
+pub(super) struct DeadlineGuard;
+
+pub(super) fn arm_deadline(_: &mut Store<Ctx>, _: std::time::Duration) -> DeadlineGuard {
+    DeadlineGuard
+}
+
+/// Wasmi has no Wasmtime-style captured backtrace here; its traps keep the
+/// shared [`TrapKind`] text.
+pub(super) fn trap_detail(_error: &Error) -> Option<String> {
+    None
+}
+
 pub(super) fn trap_kind(error: &Error) -> TrapKind {
     match error.as_trap_code() {
         Some(TrapCode::UnreachableCodeReached) => TrapKind::Unreachable,

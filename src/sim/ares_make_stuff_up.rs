@@ -28,7 +28,6 @@
 //!
 //! Ledger: Scenario RNG only, the draws named above. Timers, detaches: none.
 
-use crate::map::entities::EntityCategory;
 use crate::map::resolved_terrain::ResolvedTerrainGrid;
 use crate::rules::ruleset::RuleSet;
 use crate::sim::anim_class::AnimStore;
@@ -249,7 +248,7 @@ pub(crate) fn ares_make_stuff_up_logic(
         let Some(entity) = entities.get(id) else {
             continue;
         };
-        if entity.category() != EntityCategory::Infantry {
+        if !entity.category().is_infantry() {
             continue;
         }
         if !entity.is_falling_down() {
@@ -352,8 +351,17 @@ mod tests {
             (draws[8] == 0).then_some("JOSH")
         );
         assert_eq!(made_up.crew(MadeUpCrew::Soviet, Some("E1")), Some("E1"));
+        assert_eq!(made_up.crew(MadeUpCrew::Third, Some("E1")), Some("E1"));
         assert_eq!(made_up.deploy_dir(), draws[19]);
         assert_eq!(made_up.gravity(6), 6 + draws[20]);
+        assert_eq!(
+            made_up.player_flag(MadeUpPlayerFlag::AutoCrush),
+            draws[22] == 0
+        );
+        assert_eq!(
+            made_up.player_flag(MadeUpPlayerFlag::ReturnFire),
+            draws[23] == 0
+        );
         assert_eq!(
             made_up.player_flag(MadeUpPlayerFlag::Scatter),
             draws[24] == 0

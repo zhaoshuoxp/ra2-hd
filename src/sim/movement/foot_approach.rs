@@ -38,7 +38,6 @@ use crate::sim::movement::foot_path::estimate_zone_cost;
 use crate::sim::movement::ground_pose::object_distance_to;
 use crate::sim::movement::infantry_action::infantry_do_action;
 use crate::sim::movement::navcom::locomotor_stop_moving;
-use crate::sim::movement::track_path::assign_null_destination;
 use crate::sim::movement::walk_head::foot_force_immediate_destination;
 use crate::sim::occupancy::OccupancyGrid;
 use crate::sim::occupancy::RawCellOccupationGrid;
@@ -105,6 +104,22 @@ impl Clone for ApproachThreatMemoCache {
 
 impl ApproachThreatMemoCache {
     const MAX_ENTRIES: usize = 512;
+
+    pub(super) fn path_key(
+        houses: &crate::sim::houses::Houses,
+        owner: InternedId,
+        zone: crate::rules::locomotor_type::MovementZone,
+        coefficient: crate::util::native_x87::NativeF64Bits,
+    ) -> Option<ApproachThreatMemoKey> {
+        crate::sim::pathfinding::zone_hierarchy::is_active_threat_coefficient(coefficient).then(
+            || {
+                let generation = houses
+                    .get(&owner)
+                    .map_or(0, |h| h.spatial_threat_generation());
+                (owner, generation, zone, coefficient.bits())
+            },
+        )
+    }
 
     pub(crate) fn clear(&mut self) {
         self.entries.clear();
@@ -361,7 +376,7 @@ fn approach_crush(
     let TargetKind::Entity(target) = entities.attack_target_of(id)? else {
         return None;
     };
-    if actor.category() != EntityCategory::Unit || !entities.contains(target) {
+    if !actor.category().is_unit() || !entities.contains(target) {
         return None;
     }
     let object = interner.object_type(actor.type_ref(), rules)?;
@@ -547,7 +562,7 @@ pub(crate) fn balloon_hover_approach(
     let actor = entities.get(id)?;
     let target = entities.attack_target_of(id)?;
     let object = interner.object_type(actor.type_ref(), rules)?;
-    if actor.category() != EntityCategory::Unit || !object.balloon_hover {
+    if !actor.category().is_unit() || !object.balloon_hover {
         return None;
     }
     let (_, selected) = foot_target_weapon(
@@ -590,10 +605,11 @@ pub(super) fn foot_target_weapon<'r>(
         rules,
         actor,
         object,
-        &combat::combat_weapon::attacker_facts(
+        &combat::combat_weapon::attacker_facts_with_gattling_stage(
             actor,
             entities.mission(actor.stable_id()).unwrap_or_default(),
             object,
+            entities.gattling(actor.stable_id()).stage(),
         ),
         Some(&target),
         entities,
@@ -693,33 +709,7 @@ impl Simulation {
                         )
                         .expect("batched Approach fallback destination");
                     } else {
-                        assign_null_destination(
-                            self.playfield_bounds(),
-                            self.playfield_size_height(),
-                            self.object_placement_scope_depth(),
-                            &mut self.substrate,
-                            &mut self.interner,
-                            &self.terrain_objects,
-                            &self.session,
-                            &self.debug_tools,
-                            &mut self.scenario_rng,
-                            &self.fog,
-                            &self.house_alliances,
-                            &mut self.lifecycle_test_events,
-                            &mut self.sound_events,
-                            &*self.team_script_vm,
-                            &self.houses,
-                            self.map.zone_grid.as_ref(),
-                            &self.map.path_grid,
-                            &self.map.resolved_terrain,
-                            &self.map.shared_cell_dummy,
-                            self.map.overlay_grid.as_ref(),
-                            &self.ares_firestorm,
-                            &self.ares_tunnels,
-                            &self.trigger_runtime,
-                            id,
-                            rules,
-                        );
+                        self.assign_null_destination(id, rules);
                         self.apply_call_follow_ups(rules, frame_effects);
                     }
                 }
@@ -801,7 +791,7 @@ impl Simulation {
             .substrate
             .entities
             .get(id)
-            .filter(|actor| actor.category() == EntityCategory::Infantry)
+            .filter(|actor| actor.category().is_infantry())
             .and_then(|actor| self.object_type(actor.type_ref(), rules))
             .is_some_and(|object| rules.infantry_auto_deploy_for(object))
         {
@@ -952,10 +942,14 @@ fn approach_infantry_deploy_arm(
     // CanFireAt answers true for a null Target (`0x006F77BB..0x006F77C6`),
     // which only the Phobos re-entry after a Foot body that cleared it
     // can bring here.
-    let in_reach = substrate.entities.attack_target_of(id).is_none_or(|target| {
+    let in_reach = substrate
+    .entities
+    .attack_target_of(id)
+    .is_none_or(|target| {
         crate::sim::world::can_fire_at(
             &substrate.occupancy,
             &substrate.entities,
+            &substrate.spawn_managers,
             bombs,
             &substrate.voxel_anims,
             &*interner,
@@ -1214,7 +1208,7 @@ pub(crate) fn approach_target_is_noop(
     let Some(object) = interner.object_type(actor.type_ref(), rules) else {
         return true;
     };
-    if actor.category() == EntityCategory::Infantry && rules.infantry_auto_deploy_for(object) {
+    if actor.category().is_infantry() && rules.infantry_auto_deploy_for(object) {
         return false;
     }
     let owns = matches!(
@@ -1232,7 +1226,7 @@ pub(crate) fn approach_target_is_noop(
     if !owns {
         return true;
     }
-    if matches!(target, TargetKind::Entity(target_id) if actor.lift.target() == Some(target_id)) {
+    if matches!(target, TargetKind::Entity(target_id) if actor.lift().target() == Some(target_id)) {
         return true;
     }
     if rules.approach_target_pursuit_for(object) || approach_stop_when_in_range(object, rules) {
@@ -1398,7 +1392,7 @@ impl Simulation {
         };
         // 4D56A1..56B1: a Magnetron holding its target (+2AC == TarCom)
         // does not approach it.
-        if matches!(target, TargetKind::Entity(target) if actor.lift.target() == Some(target)) {
+        if matches!(target, TargetKind::Entity(target) if actor.lift().target() == Some(target)) {
             return Ok(None);
         }
         let object = self
@@ -1515,33 +1509,7 @@ impl Simulation {
         {
             self.assign_target_represented(id, None, rules, frame_effects)
                 .map_err(|e| format!("Approach target clear: {e}"))?;
-            assign_null_destination(
-                self.playfield_bounds(),
-                self.playfield_size_height(),
-                self.object_placement_scope_depth(),
-                &mut self.substrate,
-                &mut self.interner,
-                &self.terrain_objects,
-                &self.session,
-                &self.debug_tools,
-                &mut self.scenario_rng,
-                &self.fog,
-                &self.house_alliances,
-                &mut self.lifecycle_test_events,
-                &mut self.sound_events,
-                &*self.team_script_vm,
-                &self.houses,
-                self.map.zone_grid.as_ref(),
-                &self.map.path_grid,
-                &self.map.resolved_terrain,
-                &self.map.shared_cell_dummy,
-                self.map.overlay_grid.as_ref(),
-                &self.ares_firestorm,
-                &self.ares_tunnels,
-                &self.trigger_runtime,
-                id,
-                rules,
-            );
+            self.assign_null_destination(id, rules);
             self.apply_call_follow_ups(rules, frame_effects);
             return Ok(None);
         }
@@ -1717,7 +1685,7 @@ impl Simulation {
                 .substrate
                 .entities
                 .get(id)
-                .filter(|t| t.category() == EntityCategory::Structure)
+                .filter(|t| t.category().is_structure())
                 .map(|t| {
                     let (width, height) = t.seldom.type_facts.foundation().dimensions();
                     (i32::from(width), i32::from(height))
@@ -1745,7 +1713,7 @@ impl Simulation {
                     .entities
                     .get_with_status(id)
                     .is_some_and(|(target, target_status)| {
-                        target.category() != EntityCategory::Structure && target_status.on_bridge()
+                        !target.category().is_structure() && target_status.on_bridge()
                     })
             }
         };
@@ -1768,7 +1736,7 @@ impl Simulation {
         let close_range = object.close_range;
         //4D5CFE..5D2F: a CloseRange= infantryman's radius under 332.8
         // (0x7E9248) becomes 332.
-        if category == EntityCategory::Infantry && close_range {
+        if category.is_infantry() && close_range {
             radius = radius.max(332);
         }
         let forced = close_range && {
@@ -1839,7 +1807,7 @@ impl Simulation {
         //4D6093..60F9: a CloseRange= infantryman's candidate is the spot
         // PlaceInfantryInCell picks in the radial cell for the Target's
         // coordinate; anyone else's is the cell centre (4D60FB..613A).
-        let spots = category == EntityCategory::Infantry && close_range;
+        let spots = category.is_infantry() && close_range;
         // Every candidate's In_Range measures the same attacker, target and
         // weapon ([`approach_accepts`]). Threat-weighted zone precheck memos
         // are shared across Approach calls via `self.approach_threat_memos`,
@@ -1850,6 +1818,7 @@ impl Simulation {
         let approach_speed_type = object.speed_type;
         let playfield_bounds = self.playfield_bounds();
         let (owner, coeff, actor_on_bridge, actor_in_tube) = {
+            let actor_in_tube = self.substrate.entities.active_tube(id).is_some();
             let (actor, actor_status) = self
                 .substrate
                 .entities
@@ -1861,19 +1830,11 @@ impl Simulation {
                     .navigation
                     .path_threat_coefficient_for_team(self.team_script_vm.member_avoids_threats(id)),
                 actor_status.on_bridge(),
-                actor.active_tube().is_some(),
+                actor_in_tube,
             )
         };
         let memo_key =
-            crate::sim::pathfinding::zone_hierarchy::is_active_threat_coefficient(coeff).then(
-                || {
-                    let threat_gen = self
-                        .houses
-                        .get(&owner)
-                        .map_or(0, |house| house.spatial_threat_generation());
-                    (owner, threat_gen, approach_movement_zone, coeff.bits())
-                },
-            );
+            ApproachThreatMemoCache::path_key(&self.houses, owner, approach_movement_zone, coeff);
         // Lazily hoisted once per ring search on first candidate that reaches
         // passability / zone-cost checks, preserving exact error semantics when
         // no candidate reaches them.
@@ -1989,7 +1950,7 @@ impl Simulation {
                 };
                 //4D642D..6437: an infantryman goes on to the next candidate
                 // without the neighbour walk.
-                if !admitted && category != EntityCategory::Infantry {
+                if !admitted && !category.is_infantry() {
                     for direction in 0..8 {
                         let (dx, dy) = cell_delta_unchecked(direction);
                         candidate = (
@@ -2178,7 +2139,7 @@ impl Simulation {
         //4D68E7..6919: a HunterSeeker, or a VehicleThief infantryman, takes
         // the Target itself as its destination (4D6A71, vt+0x480(TarCom, 1))
         // and returns it. Neither key is set in retail.
-        if object.hunter_seeker || category == EntityCategory::Infantry && object.vehicle_thief {
+        if object.hunter_seeker || category.is_infantry() && object.vehicle_thief {
             self.assign_destination_represented(id, Some(target_reference), rules, frame_effects)
                 .map_err(|e| format!("Approach Target destination: {e}"))?;
             return Ok(Some(target_reference));
@@ -2213,33 +2174,7 @@ impl Simulation {
             )
             .map_err(|e| format!("Approach fallback destination: {e}"))?;
         } else {
-            assign_null_destination(
-                self.playfield_bounds(),
-                self.playfield_size_height(),
-                self.object_placement_scope_depth(),
-                &mut self.substrate,
-                &mut self.interner,
-                &self.terrain_objects,
-                &self.session,
-                &self.debug_tools,
-                &mut self.scenario_rng,
-                &self.fog,
-                &self.house_alliances,
-                &mut self.lifecycle_test_events,
-                &mut self.sound_events,
-                &*self.team_script_vm,
-                &self.houses,
-                self.map.zone_grid.as_ref(),
-                &self.map.path_grid,
-                &self.map.resolved_terrain,
-                &self.map.shared_cell_dummy,
-                self.map.overlay_grid.as_ref(),
-                &self.ares_firestorm,
-                &self.ares_tunnels,
-                &self.trigger_runtime,
-                id,
-                rules,
-            );
+            self.assign_null_destination(id, rules);
             self.apply_call_follow_ups(rules, frame_effects);
         }
         Ok(None)
@@ -2747,6 +2682,7 @@ fn build_approach_key(
     target: TargetKind,
     rules: &RuleSet,
 ) -> Option<ApproachKey> {
+    let actor_in_tube = entities.active_tube(id).is_some();
     let (weapon_index, selected) = foot_target_weapon(
         entities,
         interner,
@@ -2792,7 +2728,7 @@ fn build_approach_key(
                     }
                     (
                         Some(super::ground_pose::position_world_coord(&t.position)),
-                        t.category() != EntityCategory::Structure && t_status.on_bridge(),
+                        !t.category().is_structure() && t_status.on_bridge(),
                         Some(t.owner()),
                         Some(t.type_ref()),
                         t.cloak().is_some_and(|c| c.is_fully_cloaked()),
@@ -2842,11 +2778,11 @@ fn build_approach_key(
         actor_coord: super::ground_pose::position_world_coord(&actor.position),
         source_nav,
         actor_on_bridge: actor_status.on_bridge(),
-        actor_in_tube: actor.active_tube().is_some(),
+        actor_in_tube,
         actor_in_playfield: actor_status.in_playfield(),
         active_locomotor: actor.locomotor.as_ref().map(|l| l.active_kind()),
         is_high_flying,
-        lift_target: actor.lift.target(),
+        lift_target: actor.lift().target(),
         mission: actor_mission.current().known(),
         target,
         nav_com,
@@ -2915,22 +2851,23 @@ fn plan_foot_approach_readonly(
         return None;
     }
     let target = entities.attack_target_at(slot).target()?;
+    let actor_in_tube = entities.active_tube_at(slot).is_some();
     let actor_status = entities.status_at(slot);
     let actor = entities.get_slot(slot)?;
     if actor.infantry_deploy_doing()
         || !actor.navigation.nav_queue().is_empty()
-        || matches!(target, TargetKind::Entity(tid) if actor.lift.target() == Some(tid))
+        || matches!(target, TargetKind::Entity(tid) if actor.lift().target() == Some(tid))
     {
         return None;
     }
     let object = interner.object_type(actor.type_ref(), rules)?;
     if object.close_range
         || object.hunter_seeker
-        || (actor.category() == EntityCategory::Infantry && object.vehicle_thief)
+        || (actor.category().is_infantry() && object.vehicle_thief)
     {
         return None;
     }
-    if actor.category() == EntityCategory::Infantry && rules.infantry_auto_deploy_for(object) {
+    if actor.category().is_infantry() && rules.infantry_auto_deploy_for(object) {
         return None;
     }
     if matches!(target, TargetKind::Cell(rx, ry) if terrain.is_destroyable_cliff(rx, ry)) {
@@ -3098,7 +3035,7 @@ fn plan_foot_approach_readonly(
     let foundation = match target {
         TargetKind::Entity(tid) => entities
             .get(tid)
-            .filter(|t| t.category() == EntityCategory::Structure)
+            .filter(|t| t.category().is_structure())
             .map(|t| {
                 let (width, height) = t.seldom.type_facts.foundation().dimensions();
                 (i32::from(width), i32::from(height))
@@ -3117,7 +3054,7 @@ fn plan_foot_approach_readonly(
         TargetKind::Entity(tid) => entities
             .get_with_status(tid)
             .is_some_and(|(t, t_status)| {
-                t.category() != EntityCategory::Structure && t_status.on_bridge()
+                !t.category().is_structure() && t_status.on_bridge()
             }),
     };
     let category = actor.category();
@@ -3158,7 +3095,7 @@ fn plan_foot_approach_readonly(
         source_nav,
         source,
         actor_status.on_bridge(),
-        actor.active_tube().is_some(),
+        actor_in_tube,
     )
     .ok()?;
     let source_zone = zones.get_zone_id_native_in_query(
@@ -3172,14 +3109,8 @@ fn plan_foot_approach_readonly(
         .navigation
         .path_threat_coefficient_for_team(teams.member_avoids_threats(id));
     let zone_costs =
-        crate::sim::pathfinding::zone_hierarchy::is_active_threat_coefficient(coeff).then(|| {
-            let owner = actor.owner();
-            let threat_gen = houses
-                .get(&owner)
-                .map_or(0, |house| house.spatial_threat_generation());
-            (owner, threat_gen, approach_movement_zone, coeff.bits())
-        })
-        .and_then(|key| memos.get_prepared(hierarchy_gen, &key));
+        ApproachThreatMemoCache::path_key(houses, actor.owner(), approach_movement_zone, coeff)
+            .and_then(|key| memos.get_prepared(hierarchy_gen, &key));
     'rings: while chosen.is_none() && radius > 204 {
         for offset in OFFSETS {
             let direction = (i16::from(facing_byte).wrapping_add(offset) as u16) << 8;
@@ -3232,7 +3163,7 @@ fn plan_foot_approach_readonly(
             if matches!(radial_pass, cell_rect::IsClearToMoveResult::Occupied { .. }) {
                 skipped_for_raw_occ = true;
             }
-            if !admitted && category != EntityCategory::Infantry {
+            if !admitted && !category.is_infantry() {
                 for direction in 0..8 {
                     let (dx, dy) = cell_delta_unchecked(direction);
                     candidate = (
@@ -3444,7 +3375,7 @@ pub(crate) fn answer_batched_approaches(
         };
         if entity.infantry_deploy_doing()
             || !entity.navigation.nav_queue().is_empty()
-            || matches!(target, TargetKind::Entity(tid) if entity.lift.target() == Some(tid))
+            || matches!(target, TargetKind::Entity(tid) if entity.lift().target() == Some(tid))
         {
             continue;
         }
@@ -3462,9 +3393,11 @@ pub(crate) fn answer_batched_approaches(
                         | MissionType::Rescue
                 )
             );
-        let reach_block_due =
-            entity.navigation.nav_com().is_none() && teams.team_of(id).is_none();
         let queued_attack = actor_mission.queued().known() == Some(MissionType::Attack);
+        let reach_block_due = !handler_due
+            && !queued_attack
+            && entity.navigation.nav_com().is_none()
+            && teams.team_of(id).is_none();
         if !handler_due && !reach_block_due && !queued_attack {
             continue;
         }
@@ -3473,11 +3406,11 @@ pub(crate) fn answer_batched_approaches(
         };
         if object.close_range
             || object.hunter_seeker
-            || (cat == EntityCategory::Infantry && object.vehicle_thief)
+            || (cat.is_infantry() && object.vehicle_thief)
         {
             continue;
         }
-        if cat == EntityCategory::Infantry && rules.infantry_auto_deploy_for(object) {
+        if cat.is_infantry() && rules.infantry_auto_deploy_for(object) {
             continue;
         }
         if matches!(target, TargetKind::Cell(rx, ry) if terrain.is_destroyable_cliff(rx, ry)) {
@@ -3486,15 +3419,11 @@ pub(crate) fn answer_batched_approaches(
         let coeff = entity
             .navigation
             .path_threat_coefficient_for_team(teams.member_avoids_threats(id));
-        if crate::sim::pathfinding::zone_hierarchy::is_active_threat_coefficient(coeff) {
-            let owner = entity.owner();
-            let threat_gen = houses
-                .get(&owner)
-                .map_or(0, |house| house.spatial_threat_generation());
-            let memo_key = (owner, threat_gen, object.movement_zone, coeff.bits());
-            if !memo_keys.contains(&memo_key) {
-                memo_keys.push(memo_key);
-            }
+        if let Some(key) =
+            ApproachThreatMemoCache::path_key(houses, entity.owner(), object.movement_zone, coeff)
+            && !memo_keys.contains(&key)
+        {
+            memo_keys.push(key);
         }
         jobs.push((slot, id));
     }
@@ -3726,6 +3655,7 @@ fn approach_fallback(
     cells: &NativeCellQuery<'_>,
 ) -> Result<Option<(u16, u16)>, String> {
     use crate::sim::find_nearby_cell::{NearbyArgs, NearbyFootprint, PassabilityArgs};
+    let actor_in_tube = entities.active_tube(id).is_some();
     let (actor, actor_status) = entities
         .get_with_status(id)
         .ok_or("Approach actor retired")?;
@@ -3740,7 +3670,7 @@ fn approach_fallback(
         source,
         super::ground_pose::position_world_coord(&actor.position),
         actor_status.on_bridge(),
-        actor.active_tube().is_some(),
+        actor_in_tube,
     )?;
     let source = coord_cell(source);
     let zone = zone_grid
@@ -3799,7 +3729,7 @@ fn approach_search_radius(
     let range = foundation.map_or(range, |(width, height)| {
         range.wrapping_add(width.wrapping_add(height).wrapping_mul(64))
     });
-    let whole = if class == EntityCategory::Infantry {
+    let whole = if class.is_infantry() {
         281
     } else {
         179

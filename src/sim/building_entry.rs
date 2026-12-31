@@ -76,8 +76,6 @@ use crate::map::resolved_terrain::ResolvedTerrainGrid;
 use crate::rules::overlay_types::OverlayTypeRegistry;
 use crate::rules::ruleset::RuleSet;
 use crate::sim::ares_tunnel::AresTunnels;
-use crate::sim::building_art::clear_building_anim_slot;
-use crate::sim::building_art::set_building_anim_slot;
 use crate::sim::cell_rect::PlayfieldBounds;
 use crate::sim::combat::parasite::parasite_force_release;
 use crate::sim::components::NavTargetRef;
@@ -113,64 +111,6 @@ use crate::sim::world::house_is_human_player;
 use crate::sim::world::house_occupiables;
 use crate::sim::world::{FrameEffects, Simulation};
 use crate::util::native_x87::object_distance;
-
-/// A Foot's building-entry latches. Only this module writes them.
-#[derive(
-    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
-)]
-pub(crate) struct BuildingEntryLatches {
-    /// `+0x68F` ShouldEnterAbsorber.
-    should_enter_absorber: bool,
-    /// `+0x690` ShouldEnterOccupiable.
-    should_enter_occupiable: bool,
-    /// `+0x691`: seek across the entire BuildingClass registry.
-    #[serde(default)]
-    should_enter_nearest_occupiable: bool,
-}
-
-impl BuildingEntryLatches {
-    /// Ares10046A8B/10046ACC reuses the native +691 seek latch.
-    pub(crate) fn set_nearest_occupiable_seek(&mut self, value: bool) {
-        self.should_enter_nearest_occupiable = value;
-    }
-    /// `+0x68F`, which the Guard and AreaGuard heads test.
-    pub(crate) const fn should_enter_absorber(self) -> bool {
-        self.should_enter_absorber
-    }
-
-    /// `+0x690`, which the heads test after `+0x68F`.
-    pub(crate) const fn should_enter_occupiable(self) -> bool {
-        self.should_enter_occupiable
-    }
-
-    /// `+0x691`, tested after the two house-list seeks.
-    pub(crate) const fn should_enter_nearest_occupiable(self) -> bool {
-        self.should_enter_nearest_occupiable
-    }
-
-    /// `FootClass::Is_Seeking_Building_Entry @ 0x004E0080`: any of
-    /// `+0x68F`/`+0x690`/`+0x691`.
-    pub(crate) const fn seeking(self) -> bool {
-        self.should_enter_absorber
-            || self.should_enter_occupiable
-            || self.should_enter_nearest_occupiable
-    }
-
-    /// The clear of a human house's occupant's `+0x691` and `+0x690` by
-    /// AddGarrisonOccupant (`0x005229F4..0x005229FA`) and SellBuilding's
-    /// eject (`0x004580DB..0x004580E2`).
-    pub(crate) fn clear_occupy_seeks(&mut self) {
-        self.should_enter_occupiable = false;
-        self.should_enter_nearest_occupiable = false;
-    }
-
-    /// `BuildingClass::Mission_Unload @ 0x0044DBEA` clears `+0x68F` only for
-    /// a human-controlled passenger owner after successful InfantryAbsorb
-    /// Unlimbo.
-    pub(crate) fn clear_absorber_seek(&mut self) {
-        self.should_enter_absorber = false;
-    }
-}
 
 /// EnterBioReactor's decision (`0x004DFB87..0x004DFC81`) over its walk:
 /// each absorber from the house list's last entry as `(id, answered ROGER,
@@ -221,6 +161,82 @@ fn garrison_seek_reissues(pick: u64, nav_com: Option<NavTargetRef>, mission: Mis
     !(heading && mission == MissionId::from_known(MissionType::Capture))
 }
 
+/// Phobos `BuildingExt::CanGrindTechno` (`Ext/Building/Body.cpp:228..262`):
+/// grinder status, absorbers, owner/alliance permissions and the two type
+/// lists. The caller supplies the two objects; names match case-insensitively.
+pub(crate) fn can_grind_techno(
+    entities: &EntityStore,
+    interner: &StringInterner,
+    alliances: &HouseAlliances,
+    building_id: u64,
+    victim_id: u64,
+    rules: &RuleSet,
+) -> bool {
+    let Some(building) = entities.get(building_id) else {
+        return false;
+    };
+    let Some(victim) = entities.get(victim_id) else {
+        return false;
+    };
+    if !victim.category().is_infantry()
+        && !victim.category().is_unit()
+    {
+        return false;
+    }
+    let Some(building_type) = interner.object_type(building.type_ref(), rules) else {
+        return false;
+    };
+    if !building_type.grinding {
+        return false;
+    }
+    // `CanGrindTechno` is Phobos' hook. With the switch off only the stock
+    // owner rule remains: a grinder takes its owner's units and refuses
+    // allies and enemies. Phobos' AllowOwner/AllowAllies/type-list keys are
+    // its extension and stay ignored.
+    let is_infantry = victim.category().is_infantry();
+    if (building_type.infantry_absorb || building_type.unit_absorb)
+        && (is_infantry && !building_type.infantry_absorb
+            || !is_infantry && !building_type.unit_absorb)
+    {
+        return false;
+    }
+    let same_owner = building.owner() == victim.owner();
+    if !rules.phobos() {
+        if !same_owner {
+            return false;
+        }
+    } else {
+        if same_owner && !building_type.grinding_allow_owner {
+            return false;
+        }
+        if !same_owner
+            && alliances.is_allied(interner, building.owner(), victim.owner())
+            && !building_type.grinding_allow_allies
+        {
+            return false;
+        }
+    }
+    let Some(victim_type) = interner.object_type(victim.type_ref(), rules) else {
+        return false;
+    };
+    if !rules.phobos() {
+        return true;
+    }
+    let matches = |list: &[String]| {
+        list.iter()
+            .any(|name| name.eq_ignore_ascii_case(&victim_type.id))
+    };
+    if !building_type.grinding_allow_types.is_empty()
+        && !matches(&building_type.grinding_allow_types)
+    {
+        return false;
+    }
+    if matches(&building_type.grinding_disallow_types) {
+        return false;
+    }
+    true
+}
+
 /// Foot PutInGrinder4DFA70..4DFB6D, original Steam gamemd.
 /// No radio admission, latch or reissue gate:
 /// walk House+98 backwards, keep the first strict nearest, set its
@@ -249,7 +265,9 @@ pub(crate) fn foot_enter_grinder(
         foot,
         house_grinders(entities, interner, houses, foot.owner(), rules),
     );
-    let Some(best) = pick_nearest_admitted(walk, |_| true) else {
+    let Some(best) = pick_nearest_admitted(walk, |candidate| {
+        can_grind_techno(entities, interner, alliances, candidate, id, rules)
+    }) else {
         return false;
     };
     let _ = crate::sim::mission::authority::leave_destination_represented(
@@ -274,13 +292,6 @@ pub(crate) fn foot_enter_grinder(
         commence: false,
     });
     true
-}
-
-impl GameEntity {
-    /// `FootClass::Is_Seeking_Building_Entry @ 0x004E0080`.
-    pub fn seeking_building_entry(&self) -> bool {
-        self.seldom.building_entry.seeking()
-    }
 }
 
 impl Simulation {
@@ -320,7 +331,28 @@ impl Simulation {
         {
             return false;
         }
-        let unit = foot.category() == crate::map::entities::EntityCategory::Unit;
+        let building_type = self
+            .substrate
+            .entities
+            .get(building_id)
+            .and_then(|building| self.object_type(building.type_ref(), rules));
+        let grinding = building_type.is_some_and(|object| object.grinding);
+        if rules.phobos()
+            && grinding
+            && !can_grind_techno(
+                &self.substrate.entities,
+                &self.interner,
+                &self.house_alliances,
+                building_id,
+                id,
+                rules,
+            )
+        {
+            return false;
+        }
+        let play_die_sound =
+            !rules.phobos() || building_type.is_none_or(|object| object.grinding_play_die_sound);
+        let unit = foot.category().is_unit();
         let coordinate = object_get_coords(
             foot,
             self.substrate.entities.on_bridge(id),
@@ -336,28 +368,44 @@ impl Simulation {
 
         //519790..519865: VoiceDie (local human only), then DieSound.
         //Playback may draw Main too, so flush before selecting the next list.
-        for voice in [true, false] {
-            if let Some(foot) = self.substrate.entities.get(id)
-                && let Some(object) = self.object_type(foot.type_ref(), rules)
-                && (!voice || house_is_human_player(&self.session, &self.houses, foot.owner()))
-                && let Some(sound_id) = crate::sim::combat::select_death_sound(
-                    if voice {
-                        &object.voice_die
-                    } else {
-                        &object.die_sounds
-                    },
-                    &mut self.main_rng,
-                )
-            {
-                self.sound_events.emit(SimSoundEvent::voc_at_world_coord(
-                    rules.sound_name(sound_id),
-                    entry_world,
-                ));
-                context.effects().flush_sound(|| self.client_world(), rules);
+        // Phobos `Grinding.PlayDieSound=false` skips both lists (hooks
+        // 0x519790 and 0x739FBC).
+        if play_die_sound {
+            for voice in [true, false] {
+                if let Some(foot) = self.substrate.entities.get(id)
+                    && let Some(object) = self.object_type(foot.type_ref(), rules)
+                    && (!voice || house_is_human_player(&self.session, &self.houses, foot.owner()))
+                    && let Some(sound_id) = crate::sim::combat::select_death_sound(
+                        if voice {
+                            &object.voice_die
+                        } else {
+                            &object.die_sounds
+                        },
+                        &mut self.main_rng,
+                    )
+                {
+                    self.sound_events.emit(SimSoundEvent::voc_at_world_coord(
+                        rules.sound_name(sound_id),
+                        entry_world,
+                    ));
+                    context.effects().flush_sound(|| self.client_world(), rules);
+                }
             }
         }
         // Infantry51986A / Unit73A0A5: the actor's refund comes first.
-        credit_grinder_refund(
+        // Phobos `GrinderRefundTemp::BalanceBefore` is the grinder owner's
+        // balance at this point; `DoGrindingExtras` receives the delta after
+        // the Ares hook, not a sum of explicit refunds. That delta includes
+        // the hijacker refund and any other credit movement in the sequence.
+        let grinder_owner = self
+            .substrate
+            .entities
+            .get(building_id)
+            .map(GameEntity::owner);
+        let balance_before = grinder_owner
+            .and_then(|owner| self.houses.get(&owner))
+            .map(|house| house.economy().available_money());
+        let _ = credit_grinder_refund(
             &self.substrate.entities,
             &self.interner,
             &self.session,
@@ -375,9 +423,9 @@ impl Simulation {
                 .substrate
                 .entities
                 .get(id)
-                .and_then(|v| v.parasite.eater())
+                .and_then(|v| v.parasite().eater())
             {
-                credit_grinder_refund(
+                let _ = credit_grinder_refund(
                     &self.substrate.entities,
                     &self.interner,
                     &self.session,
@@ -397,12 +445,6 @@ impl Simulation {
             }
         }
         self.dispatch_object_tag_event(id, 48, Some(id), None, context.reborrow());
-        let grinding = self
-            .substrate
-            .entities
-            .get(building_id)
-            .and_then(|building| self.object_type(building.type_ref(), rules))
-            .is_some_and(|object| object.grinding);
         // Ares 3.0 100498D0 (hook 0x5198AD) / 1004C460 (hook 0x73A1BC), first
         // in the Grinding arm: reverse engineering and the hijacker refund.
         if rules.ares_form() && grinding {
@@ -424,6 +466,25 @@ impl Simulation {
             );
             self.apply_call_follow_ups(rules, context.effects());
         }
+        let balance_after = self
+            .substrate
+            .entities
+            .get(building_id)
+            .and_then(|building| self.houses.get(&building.owner()))
+            .map(|house| house.economy().available_money());
+        let refund_total = balance_before
+            .zip(balance_after)
+            .map_or(0, |(before, after)| after.saturating_sub(before));
+        let custom_sound_played = rules.phobos()
+            && grinding
+            && self.grinding_extras(
+                building_id,
+                refund_total,
+                entry_world,
+                rules,
+                registry,
+                context.effects(),
+            );
         if grinding
             && let Some((building, building_core)) = self.substrate.entities.get_with_core(building_id)
             && let Some(object) = self.object_type(building.type_ref(), rules)
@@ -435,7 +496,10 @@ impl Simulation {
                     rules.general.condition_yellow,
                 )
             });
-            if let Some(sound_id) = rules.general.enter_grinder_sound.as_deref()
+            // Phobos `Grinding.Sound=` replaces the stock grinder sound;
+            // an unset custom sound leaves `EnterGrinderSound=` in place.
+            if !custom_sound_played
+                && let Some(sound_id) = rules.general.enter_grinder_sound.as_deref()
                 && let Some((foot, foot_status)) = self.substrate.entities.get_with_status(id)
             {
                 let coordinate = object_get_coords(
@@ -456,54 +520,140 @@ impl Simulation {
             //5198CE gates the animation switch on the existing Active3
             //instance, not on the presence of a SpecialAnim declaration.
             if let Some(damaged) = damaged {
-                clear_building_anim_slot(
-                    &mut self.substrate,
-                    &mut self.terrain_objects,
-                    &mut self.fog,
-                    &mut self.sound_events,
-                    &mut self.projectiles,
-                    &mut self.waves,
-                    &mut self.expiry_listeners,
-                    self.map.smudge_grid.as_ref(),
-                    &mut self.alpha_shapes,
-                    building_id,
-                    3,
-                );
-                set_building_anim_slot(
-                    self.object_placement_scope_depth(),
-                    &mut self.substrate,
-                    &mut self.interner,
-                    &self.building_upgrade_art_names,
-                    &mut self.terrain_objects,
-                    &self.ore_growth_config,
-                    &mut self.ore_growth_state,
-                    &self.session,
-                    &mut self.scenario_rng,
-                    &mut self.native_unique_ids,
-                    &mut self.fog,
-                    &mut self.lifecycle_test_events,
-                    &mut self.sound_events,
-                    &mut self.projectiles,
-                    &mut self.waves,
-                    &mut self.expiry_listeners,
-                    &mut self.map.resolved_terrain,
-                    &self.map.shared_cell_dummy,
-                    &mut self.map.overlay_grid,
-                    &mut self.map.smudge_grid,
-                    &mut self.dirty_cells,
-                    &self.power_states,
-                    &mut self.alpha_shapes,
-                    building_id,
-                    10,
-                    damaged,
-                    false,
-                    0,
-                    rules,
-                );
+                self.clear_building_anim_slot(building_id, 3);
+                self.set_building_anim_slot(building_id, 10, damaged, false, 0, rules);
             }
         }
         self.uninit_with_context(id, context);
         true
+    }
+
+    /// The simulation's view of [`can_grind_techno`] for mission admission.
+    pub(crate) fn can_grind_techno(
+        &self,
+        building_id: u64,
+        victim_id: u64,
+        rules: &RuleSet,
+    ) -> bool {
+        can_grind_techno(
+            &self.substrate.entities,
+            &self.interner,
+            &self.house_alliances,
+            building_id,
+            victim_id,
+            rules,
+        )
+    }
+
+    /// Phobos `BuildingExt::DoGrindingExtras` (`Ext/Building/Body.cpp:264..290`),
+    /// hooked at `0x5198B3` and `0x73A1C3`: accumulate the refund, detonate
+    /// `Grinding.Weapon` on the building when its ROF and credit gate pass,
+    /// then play `Grinding.Sound` at the victim's coordinates. A custom sound
+    /// returns true so the caller skips stock `EnterGrinderSound`.
+    fn grinding_extras(
+        &mut self,
+        building_id: u64,
+        refund: i32,
+        victim_world: crate::sim::anim_class::AnimWorldCoord,
+        rules: &RuleSet,
+        registry: Option<&OverlayTypeRegistry>,
+        effects: &mut FrameEffects<'_>,
+    ) -> bool {
+        if !rules.phobos() {
+            return false;
+        }
+        let Some(object_type) = self
+            .substrate
+            .entities
+            .get(building_id)
+            .and_then(|building| self.object_type(building.type_ref(), rules))
+        else {
+            return false;
+        };
+        let weapon_name = object_type.grinding_weapon.clone();
+        let required_credits = object_type.grinding_weapon_required_credits;
+        let custom_sound = object_type.grinding_sound.clone();
+        let frame = self.session.binary_frame();
+        let mut fire = None;
+        if let Some(building) = self.substrate.entities.get_mut(building_id) {
+            let state = &mut building.building.grinding_weapon;
+            state.accumulate_refund(refund);
+            if let Some(name) = weapon_name.as_deref()
+                && let Some(weapon) = rules.weapon(name)
+                && state.ready_to_fire(i64::from(frame), weapon.rof, required_credits)
+            {
+                state.record_fire(i64::from(frame));
+                fire = Some(name.to_owned());
+            }
+        }
+        if let Some(name) = fire {
+            self.fire_grinding_weapon(building_id, &name, rules, registry, effects);
+        }
+        if let Some(sound) = custom_sound.as_deref() {
+            // Phobos `BuildingExt::DoGrindingExtras` returns true after this
+            // sound; the stock `EnterGrinderSound` is then skipped. The sound
+            // is at the victim's coordinates, so it still plays if the grinder
+            // weapon destroyed its own building first.
+            self.sound_events
+                .emit(crate::sim::world::SimSoundEvent::voc_at_world_coord(
+                    rules.sound_name(sound),
+                    victim_world,
+                ));
+            effects.flush_sound(|| self.client_world(), rules);
+            return true;
+        }
+        false
+    }
+
+    /// `TechnoExt::FireWeaponAtSelf` (`Ext/Techno/WeaponHelpers.cpp:104..107`):
+    /// `WeaponTypeExt::DetonateAt(weapon, pThis, pThis)` builds a bullet at
+    /// the object and detonates it there at once.
+    fn fire_grinding_weapon(
+        &mut self,
+        building_id: u64,
+        weapon_name: &str,
+        rules: &RuleSet,
+        registry: Option<&OverlayTypeRegistry>,
+        effects: &mut FrameEffects<'_>,
+    ) {
+        let Some(weapon) = rules.weapon(weapon_name) else {
+            return;
+        };
+        let Some(warhead_name) = weapon.warhead.as_deref() else {
+            return;
+        };
+        let Some((building, building_status)) = self.substrate.entities.get_with_status(building_id)
+        else {
+            return;
+        };
+        let impact = object_get_coords(
+            building,
+            building_status.on_bridge(),
+            self.map.resolved_terrain.as_ref(),
+        );
+        let owner = building.owner();
+        let warhead_ref = self.interner.intern(warhead_name);
+        let weapon_ref = self.interner.intern(&weapon.id);
+        let projectile = weapon
+            .projectile
+            .as_deref()
+            .map(|name| self.interner.intern(name));
+        let detonation = crate::sim::projectile::ProjectileDetonation {
+            projectile_id: building_id,
+            source_id: building_id,
+            target: crate::sim::projectile::ProjectileTarget::Entity(building_id),
+            impact: crate::sim::projectile::ProjectileCoord::new(impact.x, impact.y, impact.z),
+            payload: crate::sim::projectile::ProjectilePayload::new(
+                weapon.damage,
+                warhead_ref,
+                projectile,
+                weapon.bright,
+            )
+            .with_installed_weapon(Some(weapon_ref))
+            .with_source_house(Some(owner)),
+            reason: crate::sim::projectile::ProjectileDetonationReason::GrindingWeapon,
+        };
+        self.commit_projectile_detonations(rules, registry, &[detonation], effects);
     }
 }
 
@@ -517,13 +667,15 @@ fn credit_grinder_refund(
     victim: u64,
     building: u64,
     rules: &RuleSet,
-) {
+) -> i32 {
     if let Some(refund) =
         crate::sim::production::techno_refund(entities, interner, session, &*houses, rules, victim)
         && let Some(owner) = entities.get(building).map(GameEntity::owner)
     {
         crate::sim::credit_income::add_credits(&mut *houses, owner, refund);
+        return refund;
     }
+    0
 }
 
 impl Simulation {
@@ -553,7 +705,7 @@ impl Simulation {
                     if include_nested {
                         sim.grind_cargo(passenger, building, false, rules, registry, effects);
                     }
-                    credit_grinder_refund(
+                    let _ = credit_grinder_refund(
                         &sim.substrate.entities,
                         &sim.interner,
                         &sim.session,
@@ -662,7 +814,7 @@ pub(crate) fn foot_enter_bio_reactor(
         foot.seldom.radio_contacts.slot(0),
         foot.pending_entry(),
     );
-    foot.seldom.building_entry.should_enter_absorber = best.is_some();
+    foot.seldom.building_entry.seek_absorber(best.is_some());
     let Some(best) = best else {
         return false;
     };
@@ -756,7 +908,7 @@ pub(crate) fn foot_enter_battle_bunker(
     let Some((foot, mission)) = entities.get_mut_with_mission(id) else {
         return false;
     };
-    foot.seldom.building_entry.should_enter_occupiable = best.is_some();
+    foot.seldom.building_entry.seek_occupiable(best.is_some());
     let Some(best) = best else {
         return false;
     };
@@ -834,7 +986,7 @@ pub(crate) fn foot_enter_nearest_occupiable(
     // EntityStore's monotonic construction registry includes dead/limbo
     // objects.457CE0 owns admission; do not add an alive or limbo gate.
     for (building_id, building) in entities.iter_sorted().rev() {
-        if building.category() != crate::map::entities::EntityCategory::Structure
+        if !building.category().is_structure()
             || !crate::sim::passenger::building_can_be_occupied_by(
                 playfield_bounds,
                 &*entities,
@@ -865,7 +1017,9 @@ pub(crate) fn foot_enter_nearest_occupiable(
     let Some((foot, mission)) = entities.get_mut_with_mission(id) else {
         return false;
     };
-    foot.seldom.building_entry.should_enter_nearest_occupiable = best.is_some();
+    foot.seldom
+        .building_entry
+        .set_nearest_occupiable_seek(best.is_some());
     let Some(best) = best else {
         return false;
     };
@@ -1007,23 +1161,18 @@ fn walk_from_last(
         .collect()
 }
 
-#[cfg(any(test, feature = "test-support"))]
-impl GameEntity {
-    /// Sets `+0x68F` as a seek that found an absorber would.
-    pub fn set_should_enter_absorber_for_test(&mut self, value: bool) {
-        self.seldom.building_entry.should_enter_absorber = value;
-    }
-}
-
 /// Sets `+0x690` as a seek that found an occupiable building would.
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) fn set_should_enter_occupiable_for_test(entity: &mut GameEntity, value: bool) {
-    entity.seldom.building_entry.should_enter_occupiable = value;
+    entity.seldom.building_entry.seek_occupiable(value);
 }
 
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) fn set_should_enter_nearest_occupiable_for_test(entity: &mut GameEntity, value: bool) {
-    entity.seldom.building_entry.should_enter_nearest_occupiable = value;
+    entity
+        .seldom
+        .building_entry
+        .set_nearest_occupiable_seek(value);
 }
 
 #[cfg(all(test, tests_sim_a_b))]

@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 
 use crate::rules::object_type::ObjectType;
+use crate::sim::side_records::SideRecords;
 use crate::sim::world::ObjectSubstrate;
 
 use super::{Miner, MinerConfig, miner_kind_for_object};
@@ -14,21 +15,21 @@ use super::{Miner, MinerConfig, miner_kind_for_object};
 /// Authoritative entity→Miner records.
 #[derive(Debug, Clone, Default)]
 pub struct MinerStore {
-    records: BTreeMap<u64, Miner>,
+    records: SideRecords<Miner>,
 }
 
 impl MinerStore {
-    pub(crate) fn records(&self) -> &BTreeMap<u64, Miner> {
-        &self.records
+    pub(crate) fn records(&self) -> impl ExactSizeIterator<Item = (u64, &Miner)> {
+        self.records.iter()
     }
 
     /// Miner `id`'s record.
     pub fn get(&self, id: u64) -> Option<&Miner> {
-        self.records.get(&id)
+        self.records.get(id)
     }
 
     fn replace_records(&mut self, records: BTreeMap<u64, Miner>) {
-        self.records = records;
+        self.records.replace_from_btree(records);
     }
 
     /// Whether any entity carries a harvester record.
@@ -38,7 +39,7 @@ impl MinerStore {
 
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn get_mut(&mut self, id: u64) -> Option<&mut Miner> {
-        self.records.get_mut(&id)
+        self.records.get_mut(id)
     }
 }
 
@@ -54,16 +55,41 @@ impl crate::sim::world::Simulation {
     }
 }
 
+/// A larger hold immediately admits old surplus, just as loading a save does.
+pub(crate) fn adopt_storage(
+    miner: &mut Miner,
+    entities: &mut crate::sim::entity_store::EntityStore,
+    id: u64,
+) {
+    let Some(entity) = entities.get_mut_if(id, |entity| !entity.seldom.slave.cargo().is_empty())
+    else {
+        return;
+    };
+    if miner.cargo().is_empty() {
+        // A type gaining a miner keeps its whole load, even if its new
+        // capacity is smaller. This also covers a save with one load.
+        miner.load_cargo(entity.take_slave_cargo());
+    } else {
+        // Old saves could contain a full reinforcement plus extra cuts.
+        // Combining those into an overfull load would never satisfy the
+        // exact return condition. Keep any excess for the next deposit.
+        let room = usize::from(miner.capacity_bales()).saturating_sub(miner.cargo().len());
+        let mut more = Vec::new();
+        entity.move_slave_bales_to(&mut more, room);
+        miner.top_up(more);
+    }
+}
+
 impl ObjectSubstrate {
     /// The harvester record for `id`.
     #[cfg(test)]
     pub(crate) fn miner(&self, id: u64) -> Option<&Miner> {
-        self.miners.records.get(&id)
+        self.miners.get(id)
     }
 
     /// Whether `id` carries a harvester record.
     pub(crate) fn has_miner(&self, id: u64) -> bool {
-        self.miners.records.contains_key(&id)
+        self.miners.records.contains_key(id)
     }
 
     /// Mutate `id`'s authoritative record.
@@ -75,7 +101,7 @@ impl ObjectSubstrate {
         id: u64,
         update: impl FnOnce(&mut Miner) -> T,
     ) -> Option<T> {
-        let result = update(self.miners.records.get_mut(&id)?);
+        let result = update(self.miners.records.get_mut(id)?);
         self.entities.wake(id);
         Some(result)
     }
@@ -83,6 +109,16 @@ impl ObjectSubstrate {
     /// Install the snapshot's records. A load does not wake anything.
     pub(crate) fn restore_miners(&mut self, records: BTreeMap<u64, Miner>) {
         self.miners.replace_records(records);
+    }
+
+    /// Take one load, including any surplus already mined in an old save.
+    pub(crate) fn take_storage_bales(&mut self, id: u64) -> Option<Vec<super::CargoBale>> {
+        let carried = self.entities.get_mut(id)?.take_slave_cargo();
+        let Some(mut load) = self.update_miner(id, Miner::take_cargo) else {
+            return Some(carried);
+        };
+        load.extend(carried);
+        Some(load)
     }
 
     /// Install a record built during construction or restored from a snapshot.
@@ -99,22 +135,24 @@ impl ObjectSubstrate {
     /// derived role/capacity change, not its existing bales or unload state.
     pub(crate) fn change_miner_type(&mut self, id: u64, object: &ObjectType) {
         let kind = miner_kind_for_object(object);
-        if !self.miners.records.contains_key(&id) {
+        if !self.miners.records.contains_key(id) {
             let Some(kind) = kind else { return };
-            let miner = Miner::new(kind, &MinerConfig::default(), object.storage.max(0) as u16);
+            let mut miner = Miner::new(kind, &MinerConfig::default(), object.storage.max(0) as u16);
+            adopt_storage(&mut miner, &mut self.entities, id);
             self.install_miner_record(id, miner);
             return;
         }
-        let Some(miner) = self.miners.records.get_mut(&id) else {
+        let Some(miner) = self.miners.records.get_mut(id) else {
             return;
         };
         miner.rebind_type(kind, object);
+        adopt_storage(miner, &mut self.entities, id);
         self.entities.wake(id);
     }
 
     /// Drop the record with its object; nothing else may outlive the entity.
     pub(crate) fn remove_miner(&mut self, id: u64) {
-        if self.miners.records.remove(&id).is_some() {
+        if self.miners.records.remove(id).is_some() {
             self.entities.wake(id);
         }
     }
@@ -122,7 +160,7 @@ impl ObjectSubstrate {
     /// The table's size, for the ownership regression tests.
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn miner_record_count_for_test(&self) -> usize {
-        self.miners.records.len()
+        self.miners.records().len()
     }
 
     /// Records only reference stored entities.
@@ -130,7 +168,7 @@ impl ObjectSubstrate {
     pub(crate) fn assert_miners_consistent_for_test(&self) {
         for id in self.miners.records.keys() {
             assert!(
-                self.entities.get(*id).is_some(),
+                self.entities.get(id).is_some(),
                 "miner table contains a missing entity {id}"
             );
         }

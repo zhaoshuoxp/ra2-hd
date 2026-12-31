@@ -26,8 +26,35 @@ pub struct MessageEnv<'a> {
     pub shell_rules: &'a crate::app::shell_rules::ShellRules,
     pub house_colors: &'a crate::map::houses::HouseColorMap,
     pub now_ms: u64,
+    pub replay_playback: bool,
     pub lane: crate::app::presentation::sidebar_surface::MessageLaneView,
     pub detailed_eva_text: bool,
+    pub campaign_faction_colors: bool,
+    /// VERA's experimental chat box: None while it is off, else what the
+    /// top-left area keeps.
+    pub chat_box: Option<crate::ui::main_menu_dialogs::options::ChatBoxTopLeft>,
+    /// The player's top-left choice, for a match whose lobby turns the box on.
+    pub chat_box_top_left: crate::ui::main_menu_dialogs::options::ChatBoxTopLeft,
+}
+
+/// The chat box setting as the message owners read it.
+pub fn chat_box_mode(
+    settings: &RetailOptionsProfile,
+) -> Option<crate::ui::main_menu_dialogs::options::ChatBoxTopLeft> {
+    settings
+        .effective_chat_box()
+        .then(|| settings.chat_box_top_left())
+}
+
+/// The chat box as a match uses it: the player's own setting, or else on
+/// when the online lobby offers `chat_box` (docs/en/lobby-protocol.md) and
+/// this is one of its matches.
+pub fn match_chat_box_mode(
+    own: Option<crate::ui::main_menu_dialogs::options::ChatBoxTopLeft>,
+    top_left: crate::ui::main_menu_dialogs::options::ChatBoxTopLeft,
+    lobby: bool,
+) -> Option<crate::ui::main_menu_dialogs::options::ChatBoxTopLeft> {
+    own.or(lobby.then_some(top_left))
 }
 
 impl<'a> MessageEnv<'a> {
@@ -51,6 +78,7 @@ impl<'a> MessageEnv<'a> {
             shell_rules,
             house_colors,
             now_ms: match_diagnostics.presentation_now_ms(diag, sim_runtime),
+            replay_playback: match_diagnostics.is_replay_playback(),
             lane: crate::app::presentation::sidebar_surface::message_lane_view(
                 platform,
                 renderer,
@@ -59,7 +87,10 @@ impl<'a> MessageEnv<'a> {
                 settings,
                 scroll_text,
             ),
-            detailed_eva_text: settings.detailed_eva_text(),
+            detailed_eva_text: detailed_eva_text_from_settings(settings),
+            campaign_faction_colors: settings.campaign_faction_colors(),
+            chat_box: chat_box_mode(settings),
+            chat_box_top_left: settings.chat_box_top_left(),
         }
     }
 
@@ -85,6 +116,8 @@ impl<'a> MessageEnv<'a> {
     where
         'a: 'b,
     {
+        messages.chat_box_mode =
+            match_chat_box_mode(self.chat_box, self.chat_box_top_left, messages.lobby_chat_box);
         MessageCtx {
             messages,
             bit_font: self.bit_font,
@@ -92,10 +125,16 @@ impl<'a> MessageEnv<'a> {
             rules: self.active_rules(sim_runtime),
             house_colors: self.house_colors,
             now_ms: self.now_ms,
+            replay_playback: self.replay_playback,
             lane: self.lane,
             detailed_eva_text: self.detailed_eva_text,
+            campaign_faction_colors: self.campaign_faction_colors,
         }
     }
+}
+
+fn detailed_eva_text_from_settings(settings: &RetailOptionsProfile) -> bool {
+    settings.effective_detailed_eva_text()
 }
 
 /// Borrowed context for posting and updating in-match messages (`Layer::Messages`).
@@ -106,8 +145,10 @@ pub struct MessageCtx<'a> {
     pub rules: Option<&'a crate::rules::ruleset::RuleSet>,
     pub house_colors: &'a crate::map::houses::HouseColorMap,
     pub now_ms: u64,
+    pub replay_playback: bool,
     pub lane: crate::app::presentation::sidebar_surface::MessageLaneView,
     pub detailed_eva_text: bool,
+    pub campaign_faction_colors: bool,
 }
 
 impl<'a> MessageCtx<'a> {
@@ -125,6 +166,11 @@ impl<'a> MessageCtx<'a> {
         messages: &'a mut MatchMessagesState,
         settings: &RetailOptionsProfile,
     ) -> Self {
+        messages.chat_box_mode = match_chat_box_mode(
+            chat_box_mode(settings),
+            settings.chat_box_top_left(),
+            messages.lobby_chat_box,
+        );
         Self {
             messages,
             bit_font: &renderer.bit_font,
@@ -132,6 +178,7 @@ impl<'a> MessageCtx<'a> {
             rules,
             house_colors,
             now_ms: match_diagnostics.presentation_now_ms(diag, sim_runtime),
+            replay_playback: match_diagnostics.is_replay_playback(),
             lane: crate::app::presentation::sidebar_surface::message_lane_view(
                 platform,
                 renderer,
@@ -140,7 +187,8 @@ impl<'a> MessageCtx<'a> {
                 settings,
                 scroll_text,
             ),
-            detailed_eva_text: settings.detailed_eva_text(),
+            detailed_eva_text: detailed_eva_text_from_settings(settings),
+            campaign_faction_colors: settings.campaign_faction_colors(),
         }
     }
 
@@ -157,6 +205,11 @@ impl<'a> MessageCtx<'a> {
 pub struct MatchMessagesState {
     list: crate::ui::messages::MessageList,
     chat: crate::app::input::chat::ChatState,
+    /// VERA's experimental chat box, fed while the option is on.
+    chat_box: crate::ui::chat_box::ChatBox,
+    chat_box_mode: Option<crate::ui::main_menu_dialogs::options::ChatBoxTopLeft>,
+    /// This is a match of an online lobby that offers `chat_box`.
+    lobby_chat_box: bool,
     #[cfg(target_os = "android")]
     chat_hint_due: Option<crate::util::time::Instant>,
     #[cfg(target_os = "android")]
@@ -171,6 +224,9 @@ impl Default for MatchMessagesState {
             // Read_Scenario's Init.
             list: crate::ui::messages::MessageList::scenario(),
             chat: Default::default(),
+            chat_box: Default::default(),
+            chat_box_mode: None,
+            lobby_chat_box: false,
             #[cfg(target_os = "android")]
             chat_hint_due: None,
             #[cfg(target_os = "android")]
@@ -207,6 +263,41 @@ impl MatchMessagesState {
 
     pub fn reset_chat(&mut self) {
         self.chat = Default::default();
+        self.chat_box = Default::default();
+    }
+
+    pub fn chat_box(&self) -> &crate::ui::chat_box::ChatBox {
+        &self.chat_box
+    }
+
+    pub fn chat_box_mut(&mut self) -> &mut crate::ui::chat_box::ChatBox {
+        &mut self.chat_box
+    }
+
+    /// None while the experimental chat box is off.
+    pub fn chat_box_mode(&self) -> Option<crate::ui::main_menu_dialogs::options::ChatBoxTopLeft> {
+        self.chat_box_mode
+    }
+
+    /// Whether this match's online lobby turns the chat box on.
+    pub fn set_lobby_chat_box(&mut self, on: bool) {
+        self.lobby_chat_box = on;
+    }
+
+    /// Whether the chat box is on: chat keys open it and it draws.
+    pub fn chat_box_on(&self) -> bool {
+        self.chat_box_mode.is_some()
+    }
+
+    /// The chat box on, as its option or a lobby turns it on.
+    #[cfg(test)]
+    pub(super) fn turn_chat_box_on(&mut self) {
+        self.chat_box_mode = Some(Default::default());
+    }
+
+    /// The open edit line is the chat box's input.
+    pub fn box_owns_edit(&self) -> bool {
+        self.list.editing() && self.chat.target() == crate::app::input::chat::ChatTarget::Box
     }
 
     pub(super) fn list_and_chat_mut(
@@ -284,7 +375,7 @@ pub fn post_trigger_message(
     sounds: &mut UiSounds,
     csf_key: &str,
 ) {
-    let Some((rgb, timeout)) = trigger_message_style(ctx.sim_runtime) else {
+    let Some((rgb, timeout)) = trigger_message_style(ctx) else {
         return;
     };
     post_localized_message(
@@ -312,7 +403,7 @@ pub fn post_module_message(
     text: &str,
     rgb: Option<[f32; 3]>,
 ) {
-    let Some((side_rgb, timeout)) = trigger_message_style(ctx.sim_runtime) else {
+    let Some((side_rgb, timeout)) = trigger_message_style(ctx) else {
         return;
     };
     let resolved = strings
@@ -334,10 +425,8 @@ pub fn post_module_message(
 }
 
 /// TAction11's row style: the scenario side's colour and MessageDelay.
-fn trigger_message_style(
-    sim_runtime: &crate::app::match_runtime::sim_host::SimHost,
-) -> Option<([f32; 3], Option<u64>)> {
-    let runtime = sim_runtime.runtime()?;
+fn trigger_message_style(ctx: &MessageCtx<'_>) -> Option<([f32; 3], Option<u64>)> {
+    let runtime = ctx.sim_runtime.runtime()?;
     // The selected campaign opening keeps its startup player/country. The
     // existing House owner supplies that side; a later scenario-side change
     // independent of the current House remains a separate retained-field gap.
@@ -364,7 +453,12 @@ fn trigger_message_style(
         trigger_message_rgb(&rules.color_schemes, side, rules.skirmish_colors())
     };
     let timeout = message_delay_timeout_ms(rules.general.message_delay_minutes);
-    Some((rgb, timeout))
+    Some((
+        ctx.sim_runtime
+            .campaign_text_color(ctx.campaign_faction_colors)
+            .unwrap_or(rgb),
+        timeout,
+    ))
 }
 
 fn message_delay_buckets(delay: crate::util::native_x87::NativeF64Bits) -> i32 {
@@ -1231,11 +1325,51 @@ pub fn post_chat_line(
     text: &str,
     rgb: [f32; 3],
 ) {
+    post_chat_line_kind(
+        ctx,
+        sounds,
+        name,
+        text,
+        rgb,
+        crate::ui::chat_box::ChatLineKind::Public,
+    );
+}
+
+/// VERA: a chat line whose kind the chat box sorts into its tabs. With the
+/// box on, the top-left area shows player chat only in its Classic setting,
+/// and a player the box has muted nowhere.
+pub fn post_chat_line_kind(
+    ctx: &mut MessageCtx<'_>,
+    sounds: &mut UiSounds,
+    name: &str,
+    text: &str,
+    rgb: [f32; 3],
+    kind: crate::ui::chat_box::ChatLineKind,
+) {
     let Some(rules) = ctx.rules else {
         return;
     };
+    if let Some(mode) = ctx.messages.chat_box_mode {
+        let heard = ctx.messages.chat_box.push(
+            crate::ui::chat_box::ChatLine {
+                kind,
+                sender: Some(name.to_string()),
+                text: text.to_string(),
+                rgb,
+                clock_min: local_clock_min(),
+            },
+            ctx.now_ms,
+        );
+        if !heard {
+            return;
+        }
+        if mode != crate::ui::main_menu_dialogs::options::ChatBoxTopLeft::Classic {
+            sounds.push(UiSound::IncomingMessage);
+            return;
+        }
+    }
     let timeout_ms = message_delay_timeout_ms(rules.general.message_delay_minutes);
-    post_message_inner(
+    add_to_top_left(
         ctx.messages,
         ctx.bit_font,
         ctx.now_ms,
@@ -1309,6 +1443,24 @@ pub fn post_wol_row(ctx: &mut MessageCtx<'_>, sounds: &mut UiSounds, text: &str)
     post_grey_row(ctx, None, sounds, text, false);
 }
 
+/// A page received in a match (`0x007A92F9..0x007A93DC`): a Grey row
+/// `(pager) text`. VERA's chat box takes it as a PM instead, so it can be
+/// answered with `/r` or from the PM tab.
+pub fn post_wol_page(ctx: &mut MessageCtx<'_>, sounds: &mut UiSounds, pager: &str, text: &str) {
+    if ctx.messages.chat_box_on() {
+        post_chat_line_kind(
+            ctx,
+            sounds,
+            pager,
+            text,
+            crate::ui::chat_box::ChatTab::Pm.accent(),
+            crate::ui::chat_box::ChatLineKind::PmFrom,
+        );
+        return;
+    }
+    post_wol_row(ctx, sounds, &format!("({pager}) {text}"));
+}
+
 /// The WOL NetStatus sink's lost connection in a match (`0x007AA7C0..`):
 /// one `TXT_WOL_CONNLOST` row in the same scheme, flags and timeout, with
 /// its sound.
@@ -1350,6 +1502,26 @@ fn grey_rgb(rules: &crate::rules::ruleset::RuleSet) -> [f32; 3] {
         })
 }
 
+/// Spectator chat colour: "LightGrey" (matching retail observer lines),
+/// falling back to "Grey" or white when rules lack it.
+pub fn observer_chat_rgb(rules: Option<&crate::rules::ruleset::RuleSet>) -> [f32; 3] {
+    let Some(rules) = rules else {
+        return MESSAGE_RGB_SYSTEM;
+    };
+    crate::rules::color_scheme::scheme_entry_by_name(&rules.color_schemes, "LightGrey")
+        .and_then(|entry| u8::try_from(entry).ok())
+        .map_or_else(
+            || grey_rgb(rules),
+            |entry| {
+                crate::rules::house_colors::house_text_rgb(
+                    &rules.color_schemes,
+                    crate::rules::house_colors::HouseColorIndex(entry),
+                )
+                .map(|channel| f32::from(channel) / 255.0)
+            },
+        )
+}
+
 /// A row in `GadgetClass::GetColorScheme` (`0x004E12D0`, "Grey"), flags
 /// 0x16, `MessageDelay * 900`; `text` is a CSF key when `strings` is `Some`.
 fn post_grey_row(
@@ -1384,6 +1556,13 @@ fn post_grey_row(
 /// A change to the relay's shared timeline (`network_match`): a speed
 /// change, or another player's shared pause or resume. gamemd has no such
 /// lines, so `text` is VERA's own, not a CSF key.
+/// VERA: the chat box's own notice (a `/w` to no one, a PM to yourself).
+/// It goes where system messages go: the box's System tab, and the
+/// top-left area unless its setting hides system messages there.
+pub fn post_chat_box_notice(ctx: &mut MessageCtx<'_>, sounds: &mut UiSounds, text: &str) {
+    post_grey_row(ctx, None, sounds, text, true);
+}
+
 pub fn post_relay_notice(ctx: &mut MessageCtx<'_>, sounds: &mut UiSounds, text: &str) {
     post_grey_row(ctx, None, sounds, text, false);
 }
@@ -1396,6 +1575,13 @@ pub fn post_chat_command_answer(
     text: &str,
 ) {
     post_grey_row(ctx, None, sounds, text, false);
+}
+
+/// Silent grey HUD notice for local chat feedback (e.g., watcher chat mute
+/// toggle or local send cooldown) without playing notification audio.
+pub fn post_silent_grey_notice(ctx: &mut MessageCtx<'_>, text: &str) {
+    let mut sounds = UiSounds::default();
+    post_grey_row(ctx, None, &mut sounds, text, true);
 }
 
 /// VERA: what online play and a replay are doing, as silent Grey rows
@@ -1427,8 +1613,7 @@ pub fn show_status_notices(
         ctx.sim_runtime,
         now_u32,
         pass_lapsed,
-    )
-    .map(crate::i18n::tr);
+    );
     let pause = pause_status.map(crate::i18n::tr);
     let replay_ms = if match_diagnostics.playback_playing() {
         delay_ms
@@ -1440,10 +1625,28 @@ pub fn show_status_notices(
     let now = ctx.now_ms;
     let font = ctx.bit_font;
     let list = &mut ctx.messages.list;
-    for (slot, text, timeout_ms) in [
-        (NoticeSlot::Network, network, None),
-        (NoticeSlot::Pause, pause, None),
-        (NoticeSlot::Replay, replay, replay_ms),
+    let network_cadence = network
+        .as_ref()
+        .map_or(crate::ui::messages::NoticeCadence::Settled, |n| n.cadence);
+    for (slot, text, cadence, timeout_ms) in [
+        (
+            NoticeSlot::Network,
+            network.map(|n| n.text),
+            network_cadence,
+            None,
+        ),
+        (
+            NoticeSlot::Pause,
+            pause,
+            crate::ui::messages::NoticeCadence::Settled,
+            None,
+        ),
+        (
+            NoticeSlot::Replay,
+            replay,
+            crate::ui::messages::NoticeCadence::Settled,
+            replay_ms,
+        ),
     ] {
         let post = text
             .as_deref()
@@ -1454,7 +1657,9 @@ pub fn show_status_notices(
                 timeout_ms,
                 silent: true,
             });
-        list.show_notice(slot, post.as_ref(), now, &|s| font.text_width(s) as i32);
+        list.show_notice_with_cadence(slot, post.as_ref(), cadence, now, &|s| {
+            font.text_width(s) as i32
+        });
     }
 }
 
@@ -1636,6 +1841,41 @@ fn post_message_inner(
     sounds: &mut UiSounds,
     post: &crate::ui::messages::MessagePost<'_>,
 ) {
+    // VERA's chat box keeps every system message in its System tab; the
+    // top-left area keeps them unless its setting hides them.
+    if let Some(mode) = messages.chat_box_mode {
+        let text = csf
+            .map(|table| table.text(post.text))
+            .unwrap_or(std::borrow::Cow::Borrowed(post.text));
+        messages.chat_box.push(
+            crate::ui::chat_box::ChatLine {
+                kind: crate::ui::chat_box::ChatLineKind::System,
+                sender: post.prefix.map(str::to_string),
+                text: text.into_owned(),
+                rgb: post.rgb,
+                clock_min: local_clock_min(),
+            },
+            now_ms,
+        );
+        if mode == crate::ui::main_menu_dialogs::options::ChatBoxTopLeft::Hidden {
+            if !post.silent {
+                sounds.push(UiSound::IncomingMessage);
+            }
+            return;
+        }
+    }
+    add_to_top_left(messages, bit_font, now_ms, lane, csf, sounds, post);
+}
+
+fn add_to_top_left(
+    messages: &mut MatchMessagesState,
+    bit_font: &crate::render::bit_font::BitFont,
+    now_ms: u64,
+    lane: crate::app::presentation::sidebar_surface::MessageLaneView,
+    csf: Option<&crate::assets::csf_file::CsfFile>,
+    sounds: &mut UiSounds,
+    post: &crate::ui::messages::MessagePost<'_>,
+) {
     messages.list.set_typing(lane.typing);
     messages.list.set_view(lane.x, lane.y, lane.width);
     let outcome = add_localized_message(
@@ -1648,6 +1888,16 @@ fn post_message_inner(
     if outcome.play_sound {
         sounds.push(UiSound::IncomingMessage);
     }
+}
+
+/// The player's local time of day in minutes after midnight, for the chat
+/// box's timestamps; midnight where the platform cannot say.
+pub fn local_clock_min() -> u16 {
+    let now = crate::util::time::SystemTime::now()
+        .duration_since(crate::util::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    crate::util::native_file_time::local_hour_minute(now)
+        .map_or(0, |(hour, minute)| u16::from(hour) * 60 + u16::from(minute))
 }
 
 /// TextLabel72A4A0 reads scheme+308's original HSV, unlike the unit
@@ -1739,8 +1989,8 @@ pub fn lane_contains_window_px(
     px >= lx && px < lx + lw && py >= ly && py < ly + lh
 }
 
-/// Android: the open chat edit's text and caret, for seeding the input method.
-#[cfg(target_os = "android")]
+/// Android/Horizon: the open chat edit's text and caret, for seeding the input method.
+#[cfg(any(target_os = "android", target_os = "horizon"))]
 pub fn ime_edit_state(messages: &MatchMessagesState) -> Option<(String, usize)> {
     messages.list.edit_ime_state()
 }
@@ -1805,6 +2055,12 @@ pub fn advance_messages(
 ) {
     if *screen != GameScreen::InGame {
         return;
+    }
+    // The box's input can close without the box hearing (another line took
+    // the keys, the view changed the list): it must not stay focused, or
+    // it would keep taking battlefield clicks.
+    if messages.chat_box.focused() && !messages.box_owns_edit() {
+        messages.chat_box.lose_focus(u64::from(wall_ms));
     }
     let requests = messages.list.advance_reveal(wall_ms);
     if requests > 0 {
@@ -1895,6 +2151,15 @@ pub fn message_rows(
 #[cfg(all(test, tests_app_input_d_z))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lobby_that_offers_the_chat_box_turns_it_on_over_the_players_setting() {
+        use crate::ui::main_menu_dialogs::options::ChatBoxTopLeft as T;
+        assert_eq!(match_chat_box_mode(None, T::Classic, false), None);
+        assert_eq!(match_chat_box_mode(None, T::Classic, true), Some(T::Classic));
+        assert_eq!(match_chat_box_mode(Some(T::Hidden), T::Hidden, false), Some(T::Hidden));
+        assert_eq!(match_chat_box_mode(Some(T::Hidden), T::Hidden, true), Some(T::Hidden));
+    }
 
     #[test]
     fn movie_subtitle_rows_keep_native_duration_and_literal_text() {
@@ -2382,6 +2647,70 @@ mod tests {
             expected(25),
             "TextLabel falls back to runtime0 for an invalid scheme"
         );
+    }
+
+    #[test]
+    fn message_ctx_enables_detailed_eva_text_when_compensation_is_active() {
+        let mut settings = RetailOptionsProfile::default();
+        assert!(!settings.detailed_eva_text());
+        assert!(!detailed_eva_text_from_settings(&settings));
+
+        settings.choose_eva_notification_compensation(2);
+        assert!(!settings.detailed_eva_text());
+        assert!(detailed_eva_text_from_settings(&settings));
+
+        let glyphs: Vec<_> = (0x20u16..=0x7E).map(|cp| (cp, 5)).collect();
+        let bit_font = crate::render::bit_font::tests::make_test_font(&glyphs, 5);
+        let sim_runtime = crate::app::match_runtime::sim_host::SimHost::without_drivers_for_test();
+        let house_colors = crate::map::houses::HouseColorMap::new();
+        let lane = crate::app::presentation::sidebar_surface::MessageLaneView {
+            x: 0,
+            y: 0,
+            width: 600,
+            typing: false,
+        };
+
+        let rules =
+            crate::rules::ruleset::RuleSet::from_ini(&crate::rules::ini_parser::IniFile::empty())
+                .unwrap();
+        let mut off_settings = RetailOptionsProfile::default();
+        off_settings.choose_eva_notification_compensation(0);
+        let mut off_messages = MatchMessagesState::default();
+        let mut off_ctx = MessageCtx {
+            messages: &mut off_messages,
+            bit_font: &bit_font,
+            sim_runtime: &sim_runtime,
+            rules: Some(&rules),
+            house_colors: &house_colors,
+            now_ms: 0,
+            replay_playback: false,
+            lane,
+            detailed_eva_text: detailed_eva_text_from_settings(&off_settings),
+            campaign_faction_colors: false,
+        };
+        off_ctx.sync_view();
+        assert!(!off_ctx.detailed_eva_text);
+        let mut sounds = UiSounds::default();
+        post_eva_new_construction(&mut off_ctx, &mut sounds);
+        assert!(off_messages.list.messages().is_empty());
+
+        let mut on_messages = MatchMessagesState::default();
+        let mut on_ctx = MessageCtx {
+            messages: &mut on_messages,
+            bit_font: &bit_font,
+            sim_runtime: &sim_runtime,
+            rules: Some(&rules),
+            house_colors: &house_colors,
+            now_ms: 0,
+            replay_playback: false,
+            lane,
+            detailed_eva_text: detailed_eva_text_from_settings(&settings),
+            campaign_faction_colors: false,
+        };
+        on_ctx.sync_view();
+        assert!(on_ctx.detailed_eva_text);
+        post_eva_new_construction(&mut on_ctx, &mut sounds);
+        assert_eq!(on_messages.list.messages().len(), 1);
     }
 }
 

@@ -36,6 +36,7 @@ pub fn launcher_values_from_profile(
         font: profile.font(),
         left_support_power_layout: profile.left_support_power_layout(),
         left_support_power_scale: profile.left_support_power_scale(),
+        chat_box_top_left: profile.chat_box_top_left(),
         // Without an HD art pack the list shows Off whatever was saved.
         hd_look: crate::ui::main_menu_dialogs::options::HdLook::from_setting(
             profile.hd_art_on() && crate::render::hd_art::pack_available(),
@@ -53,13 +54,19 @@ pub fn launcher_values_from_profile(
     }
     // Off at the left end, then 2 at the first notch.
     values[S::Detail] = u8::from(profile.detail_level() != 0);
-    values[S::Difficulty] = admitted_initial_position(i64::from(profile.difficulty()), 2);
     values[S::Scroll] = admitted_initial_position(6_i64 - i64::from(profile.scroll_rate()), 6);
     // The slider's position is the stored level less the retail strength,
     // so gamemd's own bands sit at the left end.
     values[S::HouseColorStrength] = profile
         .house_color_strength()
         .saturating_sub(crate::rules::house_colors::STRENGTH_RETAIL);
+    values[S::WheelZoomStep] = profile
+        .wheel_zoom_step()
+        .saturating_sub(crate::ui::main_menu_dialogs::options::WHEEL_ZOOM_STEP_MIN);
+    values[S::WheelZoomSmoothness] = profile
+        .wheel_zoom_smoothness()
+        .saturating_sub(crate::ui::main_menu_dialogs::options::WHEEL_ZOOM_SMOOTHNESS_MIN);
+    values[S::EvaNotificationCompensation] = profile.eva_notification_compensation();
     values[S::Score] = admitted_volume_position(profile.score_volume());
     values[S::Sound] = admitted_volume_position(profile.sound_volume());
     values[S::Voice] = admitted_volume_position(profile.voice_volume());
@@ -145,6 +152,7 @@ pub fn launcher_options_from_state(
     strings: &crate::app::strings::Strings,
     launcher_audio_available: bool,
     options_profile: &RetailOptionsProfile,
+    copilots_dirs: &[std::path::PathBuf],
 ) -> OptionsDialogState {
     let labels = launcher_options_labels(shell_route, strings);
     // Read currently attached displays so newly connected/removed screens appear accurately.
@@ -161,6 +169,8 @@ pub fn launcher_options_from_state(
         displays,
     );
     dialog.set_languages(crate::i18n::choices(), crate::i18n::selected_language());
+    let copilots = crate::bot_files::list_wasm_files_in_dirs(copilots_dirs);
+    dialog.set_copilots(copilots, options_profile.copilot().to_owned());
     #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
     read_audio_outputs(&mut dialog, options_profile.audio_output().to_owned());
     let launch = platform.launch_window.size();
@@ -196,6 +206,39 @@ mod tests {
             let mut profile = RetailOptionsProfile::default();
             profile.tick_box(C::BuildPerimeter, on);
             assert_eq!(launcher_values_from_profile(&profile)[C::BuildPerimeter], on);
+        }
+    }
+
+    /// The chat box tick and its top-left list start on the retained
+    /// profile's values.
+    #[test]
+    fn chat_box_settings_reach_the_dialog_from_the_profile() {
+        use crate::ui::main_menu_dialogs::options::ChatBoxTopLeft;
+        for (on, choice) in [
+            (false, ChatBoxTopLeft::SystemOnly),
+            (true, ChatBoxTopLeft::Classic),
+            (true, ChatBoxTopLeft::Hidden),
+        ] {
+            let mut profile = RetailOptionsProfile::default();
+            profile.tick_box(C::ChatBox, on);
+            profile.choose_chat_box_top_left(choice);
+            let values = launcher_values_from_profile(&profile);
+            assert_eq!(values[C::ChatBox], on);
+            assert_eq!(values.chat_box_top_left, choice);
+        }
+    }
+
+    /// The Placement Preview box starts on the retained profile's tick, so the
+    /// page matches the preview behavior the battle uses.
+    #[test]
+    fn placement_preview_tick_reaches_the_dialog_from_the_profile() {
+        for on in [false, true] {
+            let mut profile = RetailOptionsProfile::default();
+            profile.tick_box(C::PlacementPreview, on);
+            assert_eq!(
+                launcher_values_from_profile(&profile)[C::PlacementPreview],
+                on
+            );
         }
     }
 
@@ -244,19 +287,23 @@ mod tests {
     }
 
     #[test]
+    fn campaign_difficulty_never_enters_the_options_dialog_or_its_save_data() {
+        let mut profile = RetailOptionsProfile::default();
+        let initial = launcher_values_from_profile(&profile);
+        for difficulty in 0..=4 {
+            profile.choose_difficulty(difficulty);
+            let projected = launcher_values_from_profile(&profile);
+            assert_eq!(projected, initial);
+            assert_eq!(projected.pack(), initial.pack());
+            assert_eq!(profile.difficulty(), difficulty);
+        }
+    }
+
+    #[test]
     fn profile_projection_uses_reject_to_zero_edges() {
         let default = launcher_values_from_profile(&RetailOptionsProfile::default());
         assert_eq!(default, LauncherOptionsValues::default());
 
-        for (input, expected) in [(0, 0), (2, 2), (3, 0), (4, 0), (-1, 0)] {
-            let mut profile = RetailOptionsProfile::default();
-            profile.choose_difficulty(input);
-            assert_eq!(
-                launcher_values_from_profile(&profile)[S::Difficulty],
-                expected,
-                "Difficulty={input}"
-            );
-        }
         for (input, expected) in [(-1, 0), (0, 6), (6, 0), (7, 0)] {
             let mut profile = RetailOptionsProfile::default();
             profile.choose_scroll_rate(input);

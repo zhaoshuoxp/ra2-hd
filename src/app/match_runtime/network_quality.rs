@@ -60,6 +60,8 @@ pub struct NetworkQualityReport {
     pub catch_up: CatchUpReport,
     pub network: DeliveryReport,
     pub performance: PerformanceReport,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub experience: Option<ExperienceReport>,
     pub pacing: PacingReport,
     pub outcome: OutcomeReport,
     /// Coarse OS and CPU architecture tag (e.g. `windows-x64`, `macos-arm64`,
@@ -183,8 +185,276 @@ pub struct NetworkQualityLive {
 // A slowdown list longer than this is still counted, not listed.
 const MAX_SLOWED_BY: usize = 64;
 
+/// Wall-clock diagnostics for an online match. Long intervals can have many
+/// causes, so retain simulation and drawing evidence independently.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct ExperienceReport {
+    pub blocked_ms: Option<u64>,
+    pub tick_intervals: u32,
+    pub tick_gaps_250: u32,
+    pub tick_gaps_1000: u32,
+    pub tick_gap_max_ms: u32,
+    pub frame_intervals: u32,
+    pub frame_gaps_100: u32,
+    pub frame_gaps_250: u32,
+    pub frame_gap_max_ms: u32,
+    pub peak_units: Option<u32>,
+    pub speed: SpeedReport,
+}
+
+/// How slow the relay ran the match for a player who fell behind, and what
+/// this game's time went to while it was behind itself.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct SpeedReport {
+    /// The relay's lowest frame rate while it ran the match slower than its
+    /// game speed, and the average over that time (`slowed_seconds`).
+    pub slowed_fps_min: Option<u16>,
+    pub slowed_fps_mean: Option<f64>,
+    /// How long this game was behind, each time from when it last kept up,
+    /// and the parts of that time ([`Behind`]).
+    pub behind_ms: u64,
+    pub behind_tick_ms: u64,
+    pub behind_draw_ms: u64,
+    pub behind_screen_ms: u64,
+    pub behind_network_ms: u64,
+    /// The refresh rate of the last screen the window was on, if its system
+    /// says.
+    pub refresh_hz: Option<f64>,
+    pub vsync: bool,
+}
+
+#[derive(Debug, Default)]
+struct Intervals {
+    previous: Option<Instant>,
+    samples: u32,
+    short: u32,
+    long: u32,
+    max_ms: u32,
+}
+
+impl Intervals {
+    fn record(&mut self, now: Instant, short_ms: u32, long_ms: u32) {
+        let Some(last) = self.previous.replace(now) else {
+            return;
+        };
+        let ms = u32::try_from(now.saturating_duration_since(last).as_millis()).unwrap_or(u32::MAX);
+        self.samples = self.samples.saturating_add(1);
+        self.short = self.short.saturating_add(u32::from(ms >= short_ms));
+        self.long = self.long.saturating_add(u32::from(ms >= long_ms));
+        self.max_ms = self.max_ms.max(ms);
+    }
+}
+
+/// Time this game was behind and its parts. A tick on the simulation thread
+/// runs beside a draw, so the parts can add up to more than the whole.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Behind {
+    time: Duration,
+    /// Game ticks on either thread, and the match service around them.
+    ticks: Duration,
+    /// Drawing pictures, without the wait for a free one.
+    draws: Duration,
+    /// Waiting for a free picture: for the screen's refresh with VSync, or
+    /// for the graphics card.
+    screen: Duration,
+    /// Waiting for a due frame from the relay.
+    network: Duration,
+}
+
+/// One pass of the match service, for [`Speed::observe`].
+#[derive(Debug, Clone, Copy)]
+struct SpeedPass {
+    now: Instant,
+    /// Since the pass before it.
+    elapsed: Duration,
+    /// What the pass itself took.
+    service: Duration,
+    /// The frames waiting here, if they say how fast this PC runs the match.
+    waiting: Option<u32>,
+    /// The next frame is overdue and has not arrived.
+    late: bool,
+    /// The relay's frame rate, and whether that is below the game speed.
+    rate: u16,
+    slowed: bool,
+}
+
+#[derive(Debug, Default)]
+struct Speed {
+    slowed_min: Option<u16>,
+    /// Frames the relay ran while it slowed the match.
+    slowed_frames: f64,
+    behind: Behind,
+    /// The time since this game last kept up. It joins `behind` once the
+    /// game counts as behind, so what made it fall behind is included.
+    recent: Behind,
+    waiting_since: Option<Instant>,
+    counted: bool,
+    refresh_millihertz: Option<u32>,
+    vsync: bool,
+}
+
+impl Speed {
+    /// Frames that wait this long make a game behind, and as many as
+    /// [`Self::observe`] asks for: the relay's own rule
+    /// (`vera20k_relay_protocol::PaceLag`), so this is the time that can
+    /// slow a match.
+    const BEHIND_AFTER: Duration = Duration::from_secs(2);
+
+    fn observe(&mut self, pass: SpeedPass) {
+        if pass.slowed {
+            self.slowed_min = Some(self.slowed_min.map_or(pass.rate, |min| min.min(pass.rate)));
+            self.slowed_frames += f64::from(pass.rate) * pass.elapsed.as_secs_f64();
+        }
+        self.recent.time += pass.elapsed;
+        self.recent.ticks += pass.service;
+        if pass.late {
+            self.recent.network += pass.elapsed;
+        }
+        let backlog = u32::from(pass.rate / 8).max(4);
+        if pass.waiting.is_some_and(|waiting| waiting >= backlog) {
+            let since = *self.waiting_since.get_or_insert(pass.now);
+            self.counted |= pass.now.saturating_duration_since(since) >= Self::BEHIND_AFTER;
+            return;
+        }
+        // The frames behind a late one arrive with it.
+        if self.counted || !pass.late {
+            self.behind = self.behind();
+            self.recent = Behind::default();
+        }
+        self.waiting_since = None;
+        self.counted = false;
+    }
+
+    fn behind(&self) -> Behind {
+        let (all, recent) = (self.behind, self.recent);
+        if !self.counted {
+            return all;
+        }
+        Behind {
+            time: all.time + recent.time,
+            ticks: all.ticks + recent.ticks,
+            draws: all.draws + recent.draws,
+            screen: all.screen + recent.screen,
+            network: all.network + recent.network,
+        }
+    }
+
+    /// `slowed` is how long the relay slowed the match.
+    fn report(&self, slowed: Duration) -> SpeedReport {
+        let behind = self.behind();
+        let ms = |time: Duration| time.as_millis() as u64;
+        let slowed = slowed.as_secs_f64();
+        SpeedReport {
+            slowed_fps_min: self.slowed_min.filter(|_| slowed > 0.0),
+            slowed_fps_mean: (slowed > 0.0)
+                .then(|| (self.slowed_frames / slowed * 10.0).round() / 10.0),
+            behind_ms: ms(behind.time),
+            behind_tick_ms: ms(behind.ticks),
+            behind_draw_ms: ms(behind.draws),
+            behind_screen_ms: ms(behind.screen),
+            behind_network_ms: ms(behind.network),
+            refresh_hz: self
+                .refresh_millihertz
+                .map(|millihertz| f64::from(millihertz) / 1000.0),
+            vsync: self.vsync,
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct Experience {
+    foreground: bool,
+    ticks: Intervals,
+    frames: Intervals,
+    blocked_micros: Option<u64>,
+    peak_units: Option<u32>,
+    sampled_at: Option<Instant>,
+    speed: Speed,
+}
+
+impl Experience {
+    fn observe(&mut self, foreground: bool) {
+        self.foreground = foreground;
+        if !foreground {
+            self.ticks.previous = None;
+            self.frames.previous = None;
+        }
+    }
+
+    fn tick(&mut self, now: Instant) {
+        if self.foreground {
+            self.ticks.record(now, 250, 1000);
+        }
+    }
+
+    fn present(&mut self, now: Instant) {
+        if self.foreground {
+            self.frames.record(now, 100, 250);
+        }
+    }
+
+    // Use the observer totals already maintained by each house, minus its
+    // buildings. There is no scan of the units or change to the simulation.
+    fn sample_units(&mut self, now: Instant, count: impl FnOnce() -> u32) {
+        if self
+            .sampled_at
+            .is_some_and(|last| now.saturating_duration_since(last) < Duration::from_secs(1))
+        {
+            return;
+        }
+        self.sampled_at = Some(now);
+        self.peak_units = Some(self.peak_units.unwrap_or(0).max(count()));
+    }
+
+    fn report(&self, played: Duration, slowed: Duration) -> Option<ExperienceReport> {
+        if self.peak_units.is_none() && self.ticks.samples == 0 && self.frames.samples == 0 {
+            return None;
+        }
+        // A clock spanning a suspended observation period cannot be
+        // compared with the shorter observed play time.
+        let blocked_ms = self
+            .blocked_micros
+            .map(|us| us / 1000)
+            .filter(|&ms| u128::from(ms) <= played.as_millis());
+        Some(ExperienceReport {
+            blocked_ms,
+            tick_intervals: self.ticks.samples,
+            tick_gaps_250: self.ticks.short,
+            tick_gaps_1000: self.ticks.long,
+            tick_gap_max_ms: self.ticks.max_ms,
+            frame_intervals: self.frames.samples,
+            frame_gaps_100: self.frames.short,
+            frame_gaps_250: self.frames.long,
+            frame_gap_max_ms: self.frames.max_ms,
+            peak_units: self.peak_units,
+            speed: self.speed.report(slowed),
+        })
+    }
+}
+
+fn mobile_units(sim: &crate::sim::world::Simulation) -> u32 {
+    sim.houses()
+        .order()
+        .iter()
+        .filter_map(|id| {
+            let house = sim.houses().get(id)?;
+            if house.multiplay_passive() || sim.session().is_observer_house(*id) {
+                return None;
+            }
+            let tracking = house.tracking();
+            Some(
+                tracking
+                    .observer_units()
+                    .saturating_sub(tracking.buildings())
+                    .max(0) as u32,
+            )
+        })
+        .fold(0, u32::saturating_add)
+}
+
 #[derive(Debug, Default)]
 pub struct NetworkQualityStats {
+    experience: Experience,
     active: bool,
     last_pass: Option<Instant>,
     deferrals_at_start: u64,
@@ -314,9 +584,14 @@ impl NetworkQualityStats {
         self.desync_parts.is_empty()
     }
 
-    pub fn record_tick(&mut self, tick_ms: f32) {
+    pub fn record_tick(&mut self, tick_ms: f32, sim: &crate::sim::world::Simulation) {
         if self.active {
             self.tick_ms.record(tick_ms);
+            let now = Instant::now();
+            self.experience.tick(now);
+            // The complete world is available here, even when the next tick
+            // is immediately lent to the simulation thread.
+            self.experience.sample_units(now, || mobile_units(sim));
         }
     }
 
@@ -325,6 +600,7 @@ impl NetworkQualityStats {
     /// starts a new interval.
     pub fn picture_stood(&mut self) {
         self.last_present = None;
+        self.experience.frames.previous = None;
     }
 
     /// One presented battlefield picture.
@@ -332,9 +608,28 @@ impl NetworkQualityStats {
         if !self.active {
             return;
         }
+        self.experience.present(now);
         if let Some(last) = self.last_present.replace(now) {
             self.frame_ms
                 .record(now.saturating_duration_since(last).as_secs_f32() * 1000.0);
+        }
+    }
+
+    /// What a presented battlefield picture took this thread, and its wait
+    /// for a free picture to draw into.
+    pub fn record_draw(&mut self, work: Duration, screen_wait: Duration) {
+        if self.active {
+            let recent = &mut self.experience.speed.recent;
+            recent.draws += work;
+            recent.screen += screen_wait;
+        }
+    }
+
+    /// A tick the simulation thread ran, whose time no pass of the service
+    /// holds.
+    pub fn record_lent_tick(&mut self, cost: Duration) {
+        if self.active {
+            self.experience.speed.recent.ticks += cost;
         }
     }
 
@@ -366,6 +661,7 @@ impl NetworkQualityStats {
         let seconds = |span: Duration| (span.as_millis() as f64) / 1000.0;
         NetworkQualityReport {
             played_seconds: seconds(self.played),
+            experience: self.experience.report(self.played, self.slowed),
             catch_up: CatchUpReport {
                 episodes: self.catch_up_episodes,
                 seconds: seconds(self.catch_up),
@@ -425,12 +721,16 @@ impl NetworkQualityStats {
     }
 }
 
-/// Sample one match service pass of an online match in progress.
+/// Sample one match service pass of an online match in progress, which began
+/// at `started`.
 pub fn observe_pass(
     platform: &crate::app::PlatformState,
     screen: &crate::ui::game_screen::GameScreen,
     sim_runtime: &super::sim_host::SimHost,
     live_network: Option<&crate::net::live_commands::LiveCommandSession>,
+    paused: bool,
+    vsync: bool,
+    started: Instant,
     stats: &mut NetworkQualityStats,
 ) {
     let now = Instant::now();
@@ -445,6 +745,10 @@ pub fn observe_pass(
                 crate::app::match_runtime::frame_pacer::wall_clock_ms() as u32,
                 frame,
             ) == Some(NetworkRecoveryStatus::Reconnecting);
+            // The frames that wait for the announcer at the end of a match are
+            // neither a freeze nor a backlog.
+            let result_hold = sim_runtime.house_outcome_wait_pending();
+            let paused = paused || result_hold || runtime.simulation.session().scenario_paused();
             let delivery = live.delivery_counters().unwrap_or_default();
             // Use the match's active game speed ceiling (`match_speed`), not
             // transient relay lag-throttled `pace_fps`.
@@ -465,13 +769,16 @@ pub fn observe_pass(
                 delivery,
                 reconnecting,
                 game_speed,
+                paused,
+                live.pace_backlog().filter(|_| !result_hold),
+                live.relay_frames_per_second().unwrap_or_default(),
             )
         });
     // Capture `desync_hash` only from the full `home_runtime()`, never a
     // stripped `presentation_copy` while the sim worker holds the world.
     let desync_parts = sample
         .as_ref()
-        .filter(|(_, _, delivery, _, _)| needs_desync && delivery.desync_frame.is_some())
+        .filter(|(_, _, delivery, ..)| needs_desync && delivery.desync_frame.is_some())
         .and_then(|_| {
             sim_runtime
                 .home_runtime()
@@ -480,10 +787,16 @@ pub fn observe_pass(
     let pacing = platform.frame_pacer.online_pacing_status();
     let deferrals = platform.frame_pacer.total_render_deferrals();
     let focused = platform.focus.window_active();
-    let Some((backlog, slowed, delivery, reconnecting, game_speed)) = sample else {
+    let Some((backlog, slowed, delivery, reconnecting, game_speed, paused, waiting, rate)) =
+        sample
+    else {
         stats.last_pass = None;
+        stats.experience.observe(false);
         return;
     };
+    stats
+        .experience
+        .observe(focused && !paused && !reconnecting);
     stats.active = true;
     stats.platform.get_or_insert_with(current_platform);
     if let Some(speed) = game_speed {
@@ -517,9 +830,25 @@ pub fn observe_pass(
     if let Some(pacing) = pacing {
         stats.max_reserve_micros = stats.max_reserve_micros.max(pacing.reserve_micros);
         stats.underruns = pacing.underruns;
+        stats.experience.blocked_micros = Some(pacing.blocked_micros);
         stats.underrun_wait_micros = pacing.underrun_wait_micros;
         stats.max_underrun_wait_micros = pacing.max_underrun_wait_micros;
     }
+    let speed = &mut stats.experience.speed;
+    // A system may throttle a hidden window; the pace reports leave it out too.
+    let waiting = waiting.filter(|_| !platform.focus.window_hidden());
+    speed.observe(SpeedPass {
+        now,
+        elapsed,
+        service: now.saturating_duration_since(started),
+        waiting: waiting.filter(|_| !reconnecting),
+        late: waiting.is_some()
+            && (reconnecting || pacing.is_some_and(|pacing| pacing.frame_late)),
+        rate,
+        slowed,
+    });
+    speed.vsync = vsync;
+    speed.refresh_millihertz = platform.frame_pacer.screen_millihertz();
     stats.max_backlog_frames = stats.max_backlog_frames.max(backlog);
     stats.delivery = delivery;
     stats.live = NetworkQualityLive {
@@ -592,6 +921,187 @@ pub fn close(stats: &mut NetworkQualityStats) -> Option<NetworkQualityReport> {
 #[cfg(all(test, tests_app_match))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn experience_separates_tick_and_draw_gaps_and_breaks_inactive_intervals() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut stats = NetworkQualityStats {
+            active: true,
+            played: Duration::from_secs(8),
+            ..Default::default()
+        };
+        assert!(stats.summarize().experience.is_none());
+        stats.experience.observe(true);
+        for ms in [0, 249, 499, 1499] {
+            stats.experience.tick(at(ms));
+        }
+        for ms in [0, 99, 199, 449] {
+            stats.record_present(at(ms));
+        }
+        stats.picture_stood();
+        stats.record_present(at(2499));
+        stats.experience.observe(false);
+        stats.experience.tick(at(3000));
+        stats.record_present(at(3000));
+        stats.experience.observe(true);
+        stats.experience.tick(at(6000));
+        stats.record_present(at(6000));
+        stats.experience.blocked_micros = Some(154_999);
+        let value = serde_json::to_value(stats.summarize()).unwrap();
+        assert_eq!(
+            value["experience"],
+            serde_json::json!({
+                "tick_intervals":3, "tick_gaps_250":2, "tick_gaps_1000":1, "tick_gap_max_ms":1000,
+                "frame_intervals":3, "frame_gaps_100":2, "frame_gaps_250":1, "frame_gap_max_ms":250,
+                "blocked_ms":154, "peak_units":null,
+                "speed":{
+                    "slowed_fps_min":null, "slowed_fps_mean":null, "behind_ms":0,
+                    "behind_tick_ms":0, "behind_draw_ms":0, "behind_screen_ms":0,
+                    "behind_network_ms":0, "refresh_hz":null, "vsync":false
+                }
+            })
+        );
+        stats.experience.blocked_micros = Some(9_000_000);
+        assert!(stats.summarize().experience.unwrap().blocked_ms.is_none());
+        stats.reset(0);
+        assert!(stats.summarize().experience.is_none());
+    }
+
+    /// A 60 FPS match's passes. Before each the game draws a picture in 4 ms
+    /// after a wait of 12 ms, beside a tick of 3 ms, and each takes 1 ms.
+    struct Passes {
+        stats: NetworkQualityStats,
+        now: Instant,
+        last: Instant,
+    }
+
+    impl Passes {
+        fn new() -> Self {
+            let now = Instant::now();
+            Self {
+                stats: NetworkQualityStats {
+                    active: true,
+                    ..NetworkQualityStats::default()
+                },
+                now,
+                last: now,
+            }
+        }
+
+        /// `count` passes 20 ms apart, each leaving `waiting` frames.
+        fn run(&mut self, count: u32, waiting: Option<u32>, late: bool) {
+            let ms = Duration::from_millis;
+            for _ in 0..count {
+                self.now += ms(20);
+                self.stats.record_draw(ms(4), ms(12));
+                self.stats.record_lent_tick(ms(3));
+                let elapsed = self.now - std::mem::replace(&mut self.last, self.now);
+                self.stats.experience.speed.observe(SpeedPass {
+                    now: self.now,
+                    elapsed,
+                    service: ms(1),
+                    waiting,
+                    late,
+                    rate: 60,
+                    slowed: false,
+                });
+            }
+        }
+
+        /// `behind_*` in the report's order: all, ticks, draws, screen, network.
+        fn behind(&self) -> [u64; 5] {
+            let speed = self.stats.experience.speed.report(Duration::ZERO);
+            [
+                speed.behind_ms,
+                speed.behind_tick_ms,
+                speed.behind_draw_ms,
+                speed.behind_screen_ms,
+                speed.behind_network_ms,
+            ]
+        }
+    }
+
+    /// Frames make a game behind once they have waited two seconds, and the
+    /// time counts from before the stall that left them, its cause included.
+    #[test]
+    fn time_behind_starts_with_the_stall_and_splits_by_cause() {
+        let mut passes = Passes::new();
+        passes.run(100, Some(6), false);
+        // One draw takes a second longer, and 65 frames wait after it.
+        let stall = Duration::from_secs(1);
+        passes.now += stall;
+        passes.stats.record_draw(stall, Duration::ZERO);
+        passes.run(100, Some(65), false);
+        assert_eq!(passes.behind(), [0; 5], "not yet two seconds");
+        passes.run(1, Some(65), false);
+        assert_eq!(passes.behind(), [3020, 404, 1404, 1212, 0]);
+        // The pass that caught up is the last to count.
+        passes.run(100, Some(6), false);
+        assert_eq!(passes.behind()[0], 3040);
+
+        // Two seconds without the next frame, which brings the ones behind it.
+        let before = passes.behind();
+        passes.run(100, Some(0), true);
+        passes.run(101, Some(120), false);
+        passes.run(100, Some(0), false);
+        let [time, _, _, _, network] = passes.behind();
+        assert_eq!((time - before[0], network), (202 * 20, 100 * 20));
+
+        // Not behind: a backlog or a late frame made up in time, and frames
+        // that wait in a paused match or a hidden window.
+        let before = passes.behind();
+        passes.run(50, Some(65), false);
+        passes.run(1, Some(6), false);
+        passes.run(50, Some(0), true);
+        passes.run(50, Some(30), false);
+        passes.run(200, None, false);
+        assert_eq!(passes.behind(), before);
+    }
+
+    #[test]
+    fn slowed_time_reports_the_relays_lowest_and_average_rate() {
+        let now = Instant::now();
+        let mut speed = Speed::default();
+        let mut slowed_time = Duration::ZERO;
+        let mut observe = |seconds, rate, slowed| {
+            let elapsed = Duration::from_secs(seconds);
+            if slowed {
+                slowed_time += elapsed;
+            }
+            speed.observe(SpeedPass {
+                now,
+                elapsed,
+                service: Duration::ZERO,
+                waiting: Some(0),
+                late: false,
+                rate,
+                slowed,
+            });
+            let report = speed.report(slowed_time);
+            (report.slowed_fps_min, report.slowed_fps_mean)
+        };
+        assert_eq!(observe(60, 60, false), (None, None));
+        assert_eq!(observe(3, 45, true), (Some(45), Some(45.0)));
+        assert_eq!(observe(6, 26, true), (Some(26), Some(32.3)));
+        assert_eq!(observe(60, 60, false), (Some(26), Some(32.3)));
+    }
+
+    #[test]
+    fn sampled_peak_keeps_the_highest_observation_and_bounds_work() {
+        let now = Instant::now();
+        let mut stats = Experience::default();
+        stats.sample_units(now, || 9);
+        stats.sample_units(now + Duration::from_millis(999), || panic!("sampled twice"));
+        stats.sample_units(now + Duration::from_secs(1), || 71_000);
+        stats.sample_units(now + Duration::from_secs(2), || 600);
+        let report = stats
+            .report(Duration::from_secs(2), Duration::ZERO)
+            .unwrap();
+        assert_eq!(report.peak_units, Some(71_000));
+        assert_eq!(report.tick_intervals, 0);
+        assert_eq!(report.blocked_ms, None);
+    }
 
     /// Quantiles read the bucket edge at or above the rank: one slow frame
     /// in twenty already sets the 5th-percentile frame rate.
@@ -670,6 +1180,39 @@ mod tests {
             },
             platform: Some("linux-x64"),
             game_speed: Some(30),
+            experience: Experience {
+                ticks: Intervals {
+                    samples: 22_400,
+                    short: 5,
+                    long: 1,
+                    max_ms: 1_400,
+                    ..Intervals::default()
+                },
+                frames: Intervals {
+                    samples: 45_000,
+                    short: 9,
+                    long: 2,
+                    max_ms: 1_450,
+                    ..Intervals::default()
+                },
+                blocked_micros: Some(90_250),
+                peak_units: Some(640),
+                speed: Speed {
+                    slowed_min: Some(19),
+                    slowed_frames: 210.0,
+                    behind: Behind {
+                        time: Duration::from_millis(9_500),
+                        ticks: Duration::from_millis(3_250),
+                        draws: Duration::from_millis(2_125),
+                        screen: Duration::from_millis(6_000),
+                        network: Duration::from_millis(40),
+                    },
+                    refresh_millihertz: Some(59_940),
+                    vsync: true,
+                    ..Speed::default()
+                },
+                ..Experience::default()
+            },
             ..NetworkQualityStats::default()
         };
         stats.live.skipped_draws = 17;

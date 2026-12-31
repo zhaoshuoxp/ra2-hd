@@ -12,8 +12,9 @@ use std::ops::Range;
 use std::ptr::NonNull;
 use std::sync::Arc;
 
+use crate::decide::ProjectileSpec;
 use crate::sections::Sections;
-use crate::triggers::{ActionDef, NAME_MODULE_ACTION, TriggerDef};
+use crate::triggers::{ACTION_CREATE_PROJECTILE, ActionDef, NAME_MODULE_ACTION, TriggerDef};
 use crate::{
     ActionParams, ClientHost, ENTRY_COST, Export, Fault, FindPage, HOST_CALL_COST, INI_EVENT,
     INI_KEY, INI_REGISTRY, INI_SECTIONS, Invalid, MAX_NOTIFY_BYTES, MAX_SCAN, NAME_ACTION_KIND,
@@ -31,6 +32,11 @@ pub(crate) struct Ctx {
     pub client: Option<NonNull<dyn ClientHost>>,
     /// The first invalid argument or budget fault a host call raised.
     pub fault: Option<Fault>,
+    /// The desktop runtime's diagnostic for the call that just trapped: the
+    /// raw Wasmtime error chain and its captured Wasm backtrace. Consumed by
+    /// `module::run` instead of the fixed trap text; runtimes that have no
+    /// such diagnostic leave it unset.
+    pub trap_detail: Option<String>,
     /// The module's custom sections; `lookup(ModuleAction)` reads them.
     pub sections: Arc<Sections>,
     /// The export running, for imports unavailable in `vera_init`.
@@ -38,12 +44,19 @@ pub(crate) struct Ctx {
     /// The budget the running call started with; `find` sizes its pages by it.
     pub budget: u64,
     /// Client modules: the running call is `client_init`, where only
-    /// `client_lookup`, `client_name_of`, `client_has_kind` and `client_log`
-    /// are available (appendix 2.1).
+    /// `client_lookup`, `client_name_of`, `client_has_kind`, `client_log` and
+    /// `client_budget_left` are available (appendix 2.1).
     pub client_init: bool,
     /// Client modules: `client_random`'s xorshift64 state, never 0.
     pub rng: u64,
+    /// Decoder modules: the session blob `session_blob` hands out.
+    pub session: Arc<[u8]>,
+    /// Decoder modules: the lines `log` wrote, the latest [`MAX_DECODER_LOG`].
+    pub decoder_log: Vec<String>,
 }
+
+/// The decoder log lines a context keeps.
+pub(crate) const MAX_DECODER_LOG: usize = 64;
 
 // SAFETY: `host` and `client` are non-null only inside a module call, which
 // holds the `&mut dyn SimHost` or `&mut dyn ClientHost` it came from for its
@@ -59,11 +72,14 @@ impl Ctx {
             host: None,
             client: None,
             fault: None,
+            trap_detail: None,
             sections,
             export: None,
             budget: 0,
             client_init: false,
             rng: 1,
+            session: Arc::from(&[][..]),
+            decoder_log: Vec::new(),
         }
     }
 }
@@ -103,9 +119,9 @@ macro_rules! for_each_import {
         $wrap!("set", set(reference: i64, prop: i32, value: i64) -> i32);
         $wrap!("modify", modify(reference: i64, prop: i32, op: i32, value: i64, frames: i32, source: i64, group: i32, out: i32) -> i32);
         $wrap!("unmodify", unmodify(modifier: i64) -> i32);
-        $wrap!("find", find(query: i32, len: i32, out: i32, cap: i32, res: i32) -> i32);
         $wrap!("var_get", var_get(scope: i64, var: i32, out: i32) -> i32);
         $wrap!("var_set", var_set(scope: i64, var: i32, value: i64) -> i32);
+        $wrap!("find", find(query: i32, len: i32, out: i32, cap: i32, res: i32) -> i32);
         $wrap!("action", action(kind: i32, target: i64, ptr: i32, len: i32, out: i32) -> i32);
         $wrap!("trigger_create", trigger_create(ptr: i32, len: i32, out: i32) -> i32);
         $wrap!("trigger_remove", trigger_remove(trigger: i64) -> i32);
@@ -116,20 +132,84 @@ macro_rules! for_each_import {
         $wrap!("send_notify", send_notify(to: i64, id: i32, ptr: i32, len: i32) -> i32);
         $wrap!("order", order(house: i64, ptr: i32, len: i32) -> i32);
         $wrap!("ini_register", ini_register(kind: i32, section: i32, ptr: i32, len: i32, key: i32, out: i32) -> i32);
+        $wrap!("budget_left", budget_left() -> i32);
     };
 }
 pub(crate) use for_each_import;
+
+/// Compile-time cross-check that a world's ABI `IMPORTS` table and its host
+/// macro declare the exact same import names in the same order without
+/// duplicates.
+pub(crate) const fn assert_import_names_match(abi: &[(&str, &str)], host: &[&str]) {
+    assert!(
+        abi.len() == host.len(),
+        "ABI import table and host macro have different lengths"
+    );
+    let mut i = 0;
+    while i < abi.len() {
+        let a = abi[i].0.as_bytes();
+        let b = host[i].as_bytes();
+        assert!(
+            a.len() == b.len(),
+            "ABI import table and host macro disagree on an import name"
+        );
+        let mut j = 0;
+        while j < a.len() {
+            assert!(
+                a[j] == b[j],
+                "ABI import table and host macro disagree on an import name"
+            );
+            j += 1;
+        }
+        let mut k = i + 1;
+        while k < abi.len() {
+            let c = abi[k].0.as_bytes();
+            let mut same = a.len() == c.len();
+            let mut m = 0;
+            while same && m < a.len() {
+                if a[m] != c[m] {
+                    same = false;
+                }
+                m += 1;
+            }
+            assert!(!same, "duplicate import name in ABI table");
+            k += 1;
+        }
+        i += 1;
+    }
+}
+
+const _: () = {
+    let mut names = [""; vera20k_wasm_ext_abi::IMPORTS.len()];
+    let mut idx = 0usize;
+    macro_rules! record {
+        ($name:literal, $f:ident ( $($arg:ident : $ty:ty),* ) -> $ret:ty) => {
+            assert!(
+                idx < names.len(),
+                "for_each_import! has more entries than abi::IMPORTS"
+            );
+            names[idx] = $name;
+            idx += 1;
+        };
+    }
+    for_each_import!(record);
+    assert!(
+        idx == names.len(),
+        "for_each_import! has fewer entries than abi::IMPORTS"
+    );
+    assert_import_names_match(vera20k_wasm_ext_abi::IMPORTS, &names);
+};
 
 pub(crate) type R<T> = Result<T, Stop>;
 
 /// Charges one host call and hands back the host. A host call that runs past
 /// the budget stops the module as a budget fault.
-fn enter<'a>(g: &'a mut dyn Guest, extra: u64) -> R<&'a mut dyn SimHost> {
+pub(crate) fn enter<'a>(g: &'a mut dyn Guest, extra: u64) -> R<&'a mut dyn SimHost> {
     charge(g, HOST_CALL_COST.saturating_add(extra))?;
     host(g)
 }
 
-fn host<'a>(g: &'a mut dyn Guest) -> R<&'a mut dyn SimHost> {
+pub(crate) fn host<'a>(g: &'a mut dyn Guest) -> R<&'a mut dyn SimHost> {
     match g.ctx().host {
         // SAFETY: see `Ctx::host`.
         Some(mut host) => Ok(unsafe { host.as_mut() }),
@@ -336,7 +416,7 @@ fn read_action_texts(g: &mut dyn Guest, def: &mut TriggerDef) -> R<()> {
 
 /// Write imports are unavailable in `on_decide` (appendix 1.1, "decide"):
 /// calling one is an invalid call, which stops the module.
-fn deny_in_decide(g: &mut dyn Guest, import: &str) -> R<()> {
+pub(crate) fn deny_in_decide(g: &mut dyn Guest, import: &str) -> R<()> {
     match g.ctx().export {
         Some(Export::Decide) => Err(fail(
             g,
@@ -353,6 +433,16 @@ fn in_init(g: &dyn Guest) -> bool {
 
 pub(crate) fn frame(g: &mut dyn Guest) -> R<i32> {
     Ok(enter_reads(g, 0)?.frame())
+}
+
+/// `budget_left` / `client_budget_left`: operations remaining in the running
+/// call after charging this call's own [`HOST_CALL_COST`]. Available in every
+/// export (`vera_init`, `on_rules`, `on_decide`, `client_init`, ...) and reads
+/// the load-time rewrite's meter, so every runtime reports the same count,
+/// clamped to `i32::MAX`.
+pub(crate) fn budget_left(g: &mut dyn Guest) -> R<i32> {
+    charge(g, HOST_CALL_COST)?;
+    Ok(i32::try_from(g.meter()).unwrap_or(i32::MAX))
 }
 
 pub(crate) fn random(g: &mut dyn Guest, lo: i32, hi: i32, out: i32) -> R<i32> {
@@ -679,7 +769,22 @@ pub(crate) fn action(g: &mut dyn Guest, kind: i32, target: i64, ptr: i32, len: i
         0 => String::new(),
         len => read_str(g, params.text, len)?,
     };
-    let result = host(g)?.action(kind, target, &params, &text);
+    let result = if kind == ACTION_CREATE_PROJECTILE {
+        let bytes = copy_input(g, params.extra, params.extra_len)?;
+        let Some(spec) =
+            ProjectileSpec::from_bytes(&bytes).filter(|_| bytes.len() == ProjectileSpec::SIZE)
+        else {
+            let why = format!(
+                "CreateProjectile takes one ProjectileSpec of {} bytes, not {}",
+                ProjectileSpec::SIZE,
+                bytes.len()
+            );
+            return Err(fail(g, Invalid(why)));
+        };
+        host(g)?.create_projectile(target, &params, &spec)
+    } else {
+        host(g)?.action(kind, target, &params, &text)
+    };
     let (handle, status) = result.map_err(|e| fail(g, e))?;
     write(g, out, &handle.to_le_bytes())?;
     Ok(status as i32)
@@ -861,4 +966,114 @@ pub(crate) fn ini_register(
     let id = if status == Status::Ok { id } else { 0 };
     write(g, out, &id.to_le_bytes())?;
     Ok(status as i32)
+}
+
+#[cfg(test)]
+mod import_table_crosscheck_tests {
+    fn parse_abi_sig(sig: &str) -> (Vec<&'static str>, &'static str) {
+        let (params_part, ret_part) = match sig.split_once("->") {
+            Some((p, r)) => (p.trim(), Some(r.trim())),
+            None => (sig.trim(), None),
+        };
+        let inner = params_part
+            .strip_prefix('(')
+            .and_then(|s| s.strip_suffix(')'))
+            .unwrap_or_else(|| panic!("malformed ABI param list: {sig:?}"));
+        let params = if inner.trim().is_empty() {
+            Vec::new()
+        } else {
+            inner
+                .split(',')
+                .map(|raw| {
+                    let token = raw.split(':').next_back().unwrap().trim();
+                    match token {
+                        "i64" => "i64",
+                        "i32" | "ptr" | "len" => "i32",
+                        other => panic!("unexpected ABI param type {other:?} in {sig:?}"),
+                    }
+                })
+                .collect()
+        };
+        let ret = match ret_part {
+            None => "()",
+            Some(r) => match r.split(':').next_back().unwrap().trim() {
+                "i64" => "i64",
+                "i32" | "status" | "ptr" => "i32",
+                other => panic!("unexpected ABI return type {other:?} in {sig:?}"),
+            },
+        };
+        (params, ret)
+    }
+
+    fn assert_world_matches(
+        world: &str,
+        abi: &[(&str, &str)],
+        host: &[(&str, Vec<&'static str>, &'static str)],
+    ) {
+        assert_eq!(abi.len(), host.len(), "{world}: import count mismatch");
+        for ((abi_name, abi_sig), (host_name, host_params, host_ret)) in abi.iter().zip(host.iter())
+        {
+            assert_eq!(abi_name, host_name, "{world}: import name/order mismatch");
+            let (abi_params, abi_ret) = parse_abi_sig(abi_sig);
+            assert_eq!(
+                &abi_params, host_params,
+                "{world}.{abi_name}: param types disagree between ABI {abi_sig:?} and host macro"
+            );
+            assert_eq!(
+                abi_ret, *host_ret,
+                "{world}.{abi_name}: return type disagrees between ABI {abi_sig:?} and host macro"
+            );
+        }
+    }
+
+    #[test]
+    fn all_wasm_import_worlds_match_abi_tables_and_signatures() {
+        let mut sim_host = Vec::new();
+        macro_rules! record_sim {
+            ($name:literal, $f:ident ( $($arg:ident : $ty:ty),* ) -> $ret:ty) => {
+                sim_host.push(($name, vec![$(stringify!($ty)),*], stringify!($ret)));
+            };
+        }
+        crate::host::for_each_import!(record_sim);
+        assert_world_matches("sim", vera20k_wasm_ext_abi::IMPORTS, &sim_host);
+
+        let mut copilot_host = Vec::new();
+        macro_rules! record_copilot {
+            ($mod:ident, $name:literal, $f:ident ( $($arg:ident : $ty:ty),* ) -> $ret:ty) => {
+                copilot_host.push(($name, vec![$(stringify!($ty)),*], stringify!($ret)));
+            };
+        }
+        crate::copilot_host::for_each_copilot_import!(record_copilot);
+        assert_world_matches(
+            "copilot",
+            vera20k_wasm_ext_abi::COPILOT_IMPORTS,
+            &copilot_host,
+        );
+
+        let mut client_host = Vec::new();
+        macro_rules! record_client {
+            ($mod:ident, $name:literal, $f:ident ( $($arg:ident : $ty:ty),* ) -> $ret:ty) => {
+                client_host.push(($name, vec![$(stringify!($ty)),*], stringify!($ret)));
+            };
+        }
+        crate::client_host::for_each_client_import!(record_client);
+        assert_world_matches(
+            "client",
+            vera20k_wasm_ext_abi::client::CLIENT_IMPORTS,
+            &client_host,
+        );
+
+        let mut decoder_host = Vec::new();
+        macro_rules! record_decoder {
+            ($mod:ident, $name:literal, $f:ident ( $($arg:ident : $ty:ty),* ) -> $ret:ty) => {
+                decoder_host.push(($name, vec![$(stringify!($ty)),*], stringify!($ret)));
+            };
+        }
+        crate::decoder_host::for_each_decoder_import!(record_decoder);
+        assert_world_matches(
+            "decoder",
+            vera20k_wasm_ext_abi::decoder::DECODER_IMPORTS,
+            &decoder_host,
+        );
+    }
 }

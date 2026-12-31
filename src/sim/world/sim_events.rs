@@ -612,20 +612,26 @@ pub enum SimSoundEvent {
         owner: InternedId,
         world: crate::sim::anim_class::AnimWorldCoord,
     },
-    /// Tank-bunker walls-up cue — emitted on install. App resolves to
+    /// Tank-bunker walls-up cue — emitted on install. The app plays the
+    /// building type's `BunkerWallsUpSound=` when set, otherwise
     /// [AudioVisual] BunkerWallsUpSound (retail "TankBunkerUp"), at the
     /// bunker's Location (`BuildingClass::UpdateBunker @ 0x00458E50` state 5,
     /// `0x0045934A..0x0045936F`).
     BunkerWallsUp {
         world: crate::sim::anim_class::AnimWorldCoord,
+        /// The resolved cue; `None` when no key names a sound.
+        sound: Option<SoundName>,
     },
     /// Tank-bunker walls-down cue — emitted on normal exit / clear teardown.
-    /// App resolves to [AudioVisual] BunkerWallsDownSound (retail "TankBunkerDown"),
+    /// The app plays the building type's `BunkerWallsDownSound=` when set,
+    /// otherwise [AudioVisual] BunkerWallsDownSound (retail "TankBunkerDown"),
     /// at the bunker's Location (`ClearBunker @ 0x00459470`,
     /// `0x004594A2..0x004594C8`; `EmptyBunker @ 0x004595C0`,
     /// `0x004595E7..0x0045960D`).
     BunkerWallsDown {
         world: crate::sim::anim_class::AnimWorldCoord,
+        /// The resolved cue; `None` when no key names a sound.
+        sound: Option<SoundName>,
     },
     /// A paratrooper left the paradrop plane (`AircraftClass::Drop_Payload`
     /// plays `[AudioVisual] ChuteSound=` at the plane's Location,
@@ -835,6 +841,10 @@ pub struct SimFireEvent {
     pub weapon_slot: WeaponSlot,
     /// Selected weapon section id.
     pub weapon_id: InternedId,
+    /// Native weapon-array index returned by the selection ladder (`Fire_At`'s
+    /// `wpIdx`). Phobos' `0x006FF42B` firing-anim hook stores it as
+    /// `FiringAnim_WeaponIndex` for the update's `GetFLH`.
+    pub weapon_index: i32,
     /// Firing object's facing at the fire tick.
     #[cfg(any(test, feature = "test-support"))]
     pub facing: u8,
@@ -873,6 +883,7 @@ impl SimFireEvent {
             attacker_id,
             weapon_slot: crate::sim::combat::combat_weapon::WeaponSlot::Primary,
             weapon_id: crate::sim::intern::test_intern("TESTWEAPON"),
+            weapon_index: 0,
             facing: 0,
             origin_snapshot: FireOriginSnapshot { facing: 0 },
             target: crate::sim::combat::TargetKind::Cell(0, 0),

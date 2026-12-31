@@ -39,35 +39,6 @@ mod tests;
 #[path = "order_voice_tests.rs"]
 mod order_tests;
 
-/// Techno `+0x4F8`: the next ordinary VoiceDeploy attempt is silenced. The
-/// constructor clears it (`0x006F30FA`). A SlaveManager relocation sets it
-/// ([`Self::suppress`], `0x006B01C4`) before the refinery's undeploy voice,
-/// and the common `TechnoClass::VoiceDeploy @ 0x00708E00` clears it after
-/// its attempt ([`Self::clear`], `0x00708E6A`/`0x00708EA0`), even when the
-/// type has no voice. The Building resource-Archive voice (`0x00459C20`)
-/// bypasses both the test and the clear. This control history is distinct
-/// from the audio pending line.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(transparent)]
-pub struct DeployVoiceSuppression(bool);
-
-impl DeployVoiceSuppression {
-    /// Whether the next VoiceDeploy is silenced.
-    pub(crate) const fn get(self) -> bool {
-        self.0
-    }
-
-    /// The SlaveManager relocation's store (`0x006B01C4`).
-    pub fn suppress(&mut self) {
-        self.0 = true;
-    }
-
-    /// VoiceDeploy's clear after its attempt (`0x00708E6A`, `0x00708EA0`).
-    pub(crate) fn clear(&mut self) {
-        self.0 = false;
-    }
-}
-
 impl Simulation {
     /// TechnoSelect6FBFA0 admits VoiceSelect only for House50B6F0 or
     /// HouseType+1A6 (MultiplayPassive), and only while the caller's selection
@@ -310,7 +281,12 @@ fn attack_voice_request<'a>(
         rules,
         entity,
         object,
-        &combat_weapon::attacker_facts(entity, entities.mission_at(slot), object),
+        &combat_weapon::attacker_facts_with_gattling_stage(
+            entity,
+            entities.mission_at(slot),
+            object,
+            entities.gattling_at(slot).stage(),
+        ),
         target.as_ref(),
         entities,
         terrain_objects,
@@ -451,13 +427,12 @@ pub fn deploy_voice_request<'a>(
     entity_id: u64,
     voices_enabled: bool,
 ) -> Option<&'a str> {
-    use crate::map::entities::EntityCategory;
     use crate::sim::combat::TargetKind;
 
     let entity = entities.get(entity_id)?;
     let audible_owner = control_projection(session, houses).can_order(entity.owner());
     let object = interner.object_type(entity.type_ref(), rules)?;
-    if entity.category() == EntityCategory::Structure
+    if entity.category().is_structure()
         && object.resource_gatherer
         && object.resource_destination
         && let Some(TargetKind::Cell(x, y)) = entity.archive_target()
@@ -478,7 +453,7 @@ pub fn deploy_voice_request<'a>(
     let request = if entity.deploy_voice_suppressed() {
         None
     } else {
-        let sound = if entity.category() == EntityCategory::Infantry && entity.is_deployed() {
+        let sound = if entity.category().is_infantry() && entity.is_deployed() {
             object.voice_undeploy()
         } else {
             object.voice_deploy()

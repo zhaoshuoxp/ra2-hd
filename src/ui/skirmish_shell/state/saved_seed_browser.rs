@@ -178,7 +178,10 @@ fn spec(mode: SavedSeedMode) -> NodeSpec {
             .id(id.into())
             .with(Prop::Label, caption)
     };
-    let list = NodeSpec::new(NodeKind::List).id(LIST.into());
+    // The wheel moves it the rows the host asks (`page::wheel_rows`).
+    let list = NodeSpec::new(NodeKind::List)
+        .id(LIST.into())
+        .with(Prop::WheelStep, Value::Int(1));
     let inset = Value::Rect(super::super::layout::FRAMED_EDIT_TEXT_INSET);
     let edit = NodeSpec::new(NodeKind::Edit)
         .id(EDIT.into())
@@ -289,7 +292,7 @@ impl<I> SavedSeedBrowserState<I> {
 
     /// Android: the browser's own widget tree, whose focused `Edit` takes the
     /// platform's text (`app::input::ime`).
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "horizon"))]
     pub fn ime_ui(&self) -> &DialogController {
         &self.ui
     }

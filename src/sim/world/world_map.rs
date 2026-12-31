@@ -65,6 +65,9 @@ pub struct WorldMap {
     /// (`ice`, docs/en/ts-ice.md). Empty unless the map runs ice.
     #[serde(default)]
     pub(super) ice_cracks: Vec<super::ice::CrackedIce>,
+    /// Timed charges fixed to the ice, in planting order.
+    #[serde(default)]
+    pub(super) ice_charges: super::ice::IceCharges,
     /// The second step of the last terrain dent, Firestorm's one pending
     /// slot (`terrain_deformation`). Only terrain deformation fills it.
     pub(super) terrain_dent: Option<super::terrain_deformation::PendingTerrainDent>,
@@ -82,6 +85,77 @@ pub struct WorldMap {
     /// Per-cell smudge state (craters, scorches). Seeded from map [Smudge]
     /// entries at init, mutated by combat death-handling at runtime.
     pub(crate) smudge_grid: Option<crate::sim::smudge_grid::SmudgeGrid>,
+}
+
+/// Keep allocation identities between pictures, independently of navigation.
+#[derive(Default)]
+pub(super) struct PictureGrids {
+    terrain: Option<ResolvedTerrainGrid>,
+    overlays: Option<crate::sim::overlay_grid::OverlayGrid>,
+    smudges: Option<crate::sim::smudge_grid::SmudgeGrid>,
+}
+
+impl WorldMap {
+    pub(super) fn take_picture_grids(&mut self) -> PictureGrids {
+        PictureGrids {
+            terrain: self.resolved_terrain.take(),
+            overlays: self.overlay_grid.take(),
+            smudges: self.smudge_grid.take(),
+        }
+    }
+
+    pub(super) fn presentation_copy(
+        &mut self,
+        mut grids: PictureGrids,
+        dummy: SharedCellDummy,
+    ) -> Self {
+        fn update<T: Clone>(
+            live: &mut Option<T>,
+            view: &mut Option<T>,
+            sync: impl FnOnce(&mut T, &mut T),
+        ) {
+            match live {
+                Some(live) => sync(live, view.get_or_insert_with(|| live.clone())),
+                None => *view = None,
+            }
+        }
+        crate::sim::parallel::alongside(
+            || {
+                update(
+                    &mut self.resolved_terrain,
+                    &mut grids.terrain,
+                    ResolvedTerrainGrid::sync_into,
+                )
+            },
+            || {
+                update(&mut self.overlay_grid, &mut grids.overlays, |grid, to| {
+                    grid.sync_into(to)
+                });
+                update(&mut self.smudge_grid, &mut grids.smudges, |grid, to| {
+                    grid.sync_into(to)
+                });
+            },
+        );
+        Self {
+            zone_grid: None,
+            path_grid: None,
+            structure_navigation_cells: Default::default(),
+            resolved_terrain: grids.terrain,
+            shared_cell_dummy: dummy,
+            native_local_cell_cursor: self.native_local_cell_cursor.clone(),
+            native_allocated_cell_cursor: self.native_allocated_cell_cursor.clone(),
+            real_cell_bridge_flags_0x1180: self.real_cell_bridge_flags_0x1180.clone(),
+            dynamic_terrain_cells: self.dynamic_terrain_cells.clone(),
+            ice_cracks: self.ice_cracks.clone(),
+            ice_charges: self.ice_charges.clone(),
+            terrain_dent: self.terrain_dent.clone(),
+            bridge_state: self.bridge_state.clone(),
+            pending_bridge_collapses: self.pending_bridge_collapses.clone(),
+            overlay_grid: grids.overlays,
+            crate_authority: self.crate_authority.clone(),
+            smudge_grid: grids.smudges,
+        }
+    }
 }
 
 impl WorldMap {
@@ -108,6 +182,7 @@ impl WorldMap {
             real_cell_bridge_flags_0x1180: RealCellBridgeFlags0x1180::default(),
             dynamic_terrain_cells: Default::default(),
             ice_cracks: Vec::new(),
+            ice_charges: Default::default(),
             terrain_dent: None,
             bridge_state: None,
             pending_bridge_collapses: Default::default(),

@@ -4,7 +4,10 @@
 //! and `RulesExt::LoadFromINIFile`). Only keys with a stock-safe default are
 //! here; the switch itself is `rules.phobos()`.
 
+use std::hash::{Hash, Hasher};
+
 use crate::rules::ini_parser::IniFile;
+use crate::rules::ini_parser::ini_value::PartialIntPair;
 
 /// Phobos globals consumed by shrapnel admission and targeting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -43,6 +46,11 @@ pub struct PhobosGlobals {
     /// one instead of refusing (`Ext/House/Hooks.cpp`: the
     /// `BeaconsPlacedOrder` hooks and `0x4AC9B2`).
     pub auto_remove_earliest_beacon: bool,
+    /// `[General] BuildingGuardRetryDelay=`, constructor default unset
+    /// (`Ext/Rules/Body.cpp:579`): the armed building `Mission_Guard` retry in
+    /// frames, a single value or a two-value range. A BuildingType's
+    /// `GuardRetryDelay=` wins.
+    pub building_guard_retry_delay: Option<PartialIntPair>,
     /// `[General] DestroyAnim.Random=`, constructor default **yes**
     /// (`Ext/Rules/Body.cpp:222`, `Body.h:681`): a destroyed unit's
     /// `DestroyAnim=` list takes a random entry; `no` selects by facing.
@@ -54,6 +62,28 @@ pub struct PhobosGlobals {
     /// switch must also be on for the mode to become the default group;
     /// explicit `WeaponGroupAsN` labels still separate modes.
     pub type_select_use_ifv_mode: bool,
+    /// `[General] AmbientDamage.IgnoreTarget=`, constructor default **no**
+    /// (`Ext/Rules/Body.h:187`, read at `Body.cpp:271`): ambient damage skips
+    /// the weapon's main target unless a weapon sets
+    /// `AmbientDamage.IgnoreTarget=` itself (`Ext/Techno/Hooks.WeaponEffects.cpp`,
+    /// hooks `0x70C862`/`0x70CA8B`/`0x75F415`).
+    pub ambient_damage_ignore_target: bool,
+    /// `[AudioVisual] FiringAnim.Update=`, constructor default **no**
+    /// (`Ext/Rules/Body.h:430,989`): a firing anim (`Weapon.Anim=`) follows
+    /// its owner's facing and muzzle each frame (`Ext/Anim/Body.cpp:72`, hook
+    /// `0x423B95`). A WeaponType's `Anim.Update` overrides this.
+    pub firing_anim_update: bool,
+    /// `[AudioVisual] LaserZAdjust=`, constructor default `0`
+    /// (`Ext/Rules/Body.h:196,736`): leptons added to a weapon laser's
+    /// ZAdjust at `0x6FD3FD` (`Misc/Hooks.LaserDraw.cpp:60`). A WeaponType's
+    /// `LaserZAdjust` overrides this. Prism support beams do not read it.
+    pub laser_z_adjust: i32,
+    /// `[CombatDamage] AllowBerzerkOnAllies=`, constructor default **no**
+    /// (`Ext/Rules/Body.h:867-868`, read at `Body.cpp:425-426`): a
+    /// `Psychedelic=yes` warhead may berserk allied targets after Phobos
+    /// removes vanilla's hard-coded ally rejection (`Ext/Techno/ReceiveDamage`
+    /// hook `0x701D2E`). `AffectsAllies=no` still filters the target first.
+    pub allow_berzerk_on_allies: bool,
 }
 
 impl Default for PhobosGlobals {
@@ -68,8 +98,13 @@ impl Default for PhobosGlobals {
             laser_position_update_stop_on_firer_convert: false,
             allow_beacon_hot_key_in_single_player: false,
             auto_remove_earliest_beacon: false,
+            building_guard_retry_delay: None,
             destroy_anim_random: true,
             type_select_use_ifv_mode: false,
+            ambient_damage_ignore_target: false,
+            firing_anim_update: false,
+            laser_z_adjust: 0,
+            allow_berzerk_on_allies: false,
         }
     }
 }
@@ -156,6 +191,15 @@ impl PhobosGlobals {
                     )
                 },
             ),
+            building_guard_retry_delay: general.map_or(
+                defaults.building_guard_retry_delay,
+                |section| {
+                    section.read_phobos_nullable_partial_int_pair(
+                        "BuildingGuardRetryDelay",
+                        defaults.building_guard_retry_delay,
+                    )
+                },
+            ),
             destroy_anim_random: general.map_or(defaults.destroy_anim_random, |section| {
                 section.read_bool("DestroyAnim.Random", defaults.destroy_anim_random)
             }),
@@ -165,23 +209,267 @@ impl PhobosGlobals {
                     section.read_bool("TypeSelectUseIFVMode", defaults.type_select_use_ifv_mode)
                 },
             ),
+            ambient_damage_ignore_target: general.map_or(
+                defaults.ambient_damage_ignore_target,
+                |section| {
+                    section.read_bool(
+                        "AmbientDamage.IgnoreTarget",
+                        defaults.ambient_damage_ignore_target,
+                    )
+                },
+            ),
+            firing_anim_update: audio.map_or(defaults.firing_anim_update, |section| {
+                section.read_bool("FiringAnim.Update", defaults.firing_anim_update)
+            }),
+            laser_z_adjust: audio.map_or(defaults.laser_z_adjust, |section| {
+                section.read_phobos_int("LaserZAdjust", defaults.laser_z_adjust)
+            }),
+            allow_berzerk_on_allies: combat.map_or(defaults.allow_berzerk_on_allies, |section| {
+                section.read_phobos_bool("AllowBerzerkOnAllies", defaults.allow_berzerk_on_allies)
+            }),
         }
     }
 
-    /// Whether the gameplay inputs in this block differ from their defaults.
-    /// `TypeSelectUseIFVMode` is a client input switch, so it is not part of
-    /// the simulation rules digest.
+    /// The fields of the legacy `phobos-globals-v3` digest, in the order
+    /// `derive(Hash)` uses before `BuildingGuardRetryDelay` existed: a game
+    /// that leaves the key unset keeps the old digest. The retry delay gets
+    /// its own block.
+    pub(crate) fn hash_legacy<H: Hasher>(&self, state: &mut H) {
+        self.shrapnel_affects_ground.hash(state);
+        self.shrapnel_affects_buildings.hash(state);
+        self.shrapnel_ignore_hit_buildings.hash(state);
+        self.shrapnel_use_weapon_targeting.hash(state);
+        self.shrapnel_obey_warhead_trigger_conditions.hash(state);
+        self.ignore_invoker_state.hash(state);
+        self.laser_position_update_stop_on_firer_convert.hash(state);
+        self.allow_beacon_hot_key_in_single_player.hash(state);
+        self.auto_remove_earliest_beacon.hash(state);
+        self.destroy_anim_random.hash(state);
+        self.type_select_use_ifv_mode.hash(state);
+    }
+
+    /// Whether the gameplay inputs in the legacy `phobos-globals-v3` block
+    /// differ from their defaults. `TypeSelectUseIFVMode` is a client input
+    /// switch, `BuildingGuardRetryDelay` has its own digest block, and so do
+    /// `FiringAnim.Update` and `AircraftWeapon.KickOutPassengers` with their
+    /// per-weapon overrides; the legacy hash leaves those out so a game
+    /// without them keeps the old digest. `LaserZAdjust` is visual only and
+    /// never enters a digest.
     pub(crate) fn rules_digest_default(&self) -> bool {
         let mut gameplay = *self;
-        gameplay.type_select_use_ifv_mode = Self::default().type_select_use_ifv_mode;
-        gameplay == Self::default()
+        gameplay.type_select_use_ifv_mode = false;
+        gameplay.building_guard_retry_delay = None;
+        gameplay.ambient_damage_ignore_target = false;
+        gameplay.firing_anim_update = false;
+        gameplay.laser_z_adjust = 0;
+        gameplay.allow_berzerk_on_allies = false;
+        let mut defaults = Self::default();
+        defaults.type_select_use_ifv_mode = false;
+        defaults.building_guard_retry_delay = None;
+        defaults.ambient_damage_ignore_target = false;
+        gameplay == defaults
+    }
+}
+
+/// Phobos `[AudioVisual]` settings that only change what a voxel draw looks
+/// like. They are read on the same switch as [`PhobosGlobals`] and stay out of
+/// every rules digest: a player whose game sets them still joins a match that
+/// plays identically.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PhobosVisuals {
+    /// `DrawTurretShadow=`, default **no**: a vehicle's VXL turret also draws
+    /// a stencil shadow (`Ext/TechnoType/Hooks.MatrixOp.cpp`). A TechnoType's
+    /// art `TurretShadow=` overrides it.
+    pub draw_turret_shadow: bool,
+    /// `AirShadowBaseScale=`, default **0.5**: the stencil scale of a
+    /// `ConsideredAircraft` unit, taking the place of native's hard-coded
+    /// halving while `HeightShadowScaling` is off.
+    pub air_shadow_base_scale: f32,
+    /// `HeightShadowScaling=`, default **no**: scale an airborne shadow by its
+    /// height instead of by the constant base.
+    pub height_shadow_scaling: bool,
+    /// `HeightShadowScaling.MinScale=`, default **0.0**: the floor of that
+    /// height-derived scale.
+    pub height_shadow_scaling_min_scale: f32,
+    /// `UseFixedVoxelLighting=`, default **no**: drop the `{0, 0, 1}` vector
+    /// native `VXL_CalcNormals` (0x00753D86) adds to the light before it builds
+    /// the Blinn-Phong halfway vector.
+    pub use_fixed_voxel_lighting: bool,
+    /// `VoxelLightSource=`, default unset (the native 0x00887470 light): the
+    /// world-relative light position whose *direction* every voxel shades from.
+    pub voxel_light_source: Option<[f32; 3]>,
+    /// `EBoltZAdjust=`, default 0: the depth adjustment added to every electric
+    /// bolt after the building initial-depth clamp (`Ext/Rules/Body.cpp:281`,
+    /// `Ext/EBolt/Hooks.cpp:203-210`, hook `0x6FD4ED`).
+    pub ebolt_z_adjust: i32,
+    /// `EBoltZAdjust.ClampInitialDepthForBuilding=`, default **yes**: whether
+    /// a building's positive initial EBolt depth is clamped to zero
+    /// (`Ext/Rules/Body.cpp:282`, `Ext/EBolt/Hooks.cpp:194-200`, hook
+    /// `0x6FD4E4`).
+    pub ebolt_z_adjust_clamp_initial_depth_for_building: bool,
+    /// `[AudioVisual] CombatLightDetailLevel=`, default 0: the lowest game
+    /// detail level at which a warhead's `Bright=yes` flash may be created
+    /// (`Ext/Rules/Body.cpp:408`, hook `0x48A62E`).
+    pub combat_light_detail_level: i32,
+    /// `[AudioVisual] CombatLightDetailLevel.CheckColored=`, default **no**:
+    /// whether colored flashes (`CLDisable*`) also obey that detail threshold
+    /// (`Ext/Rules/Body.cpp:409`, hook `0x48A62E`).
+    pub combat_light_detail_level_check_colored: bool,
+}
+
+impl Default for PhobosVisuals {
+    fn default() -> Self {
+        Self {
+            draw_turret_shadow: false,
+            air_shadow_base_scale: 0.5,
+            height_shadow_scaling: false,
+            height_shadow_scaling_min_scale: 0.0,
+            use_fixed_voxel_lighting: false,
+            voxel_light_source: None,
+            ebolt_z_adjust: 0,
+            ebolt_z_adjust_clamp_initial_depth_for_building: true,
+            combat_light_detail_level: 0,
+            combat_light_detail_level_check_colored: false,
+        }
+    }
+}
+
+impl PhobosVisuals {
+    /// `RulesExt::LoadFromINIFile`'s `[AudioVisual]` reads.
+    pub fn from_ini(ini: &IniFile) -> Self {
+        crate::rules::phobos_switch::phobos_read(|| Self::read_ini(ini))
+    }
+
+    fn read_ini(ini: &IniFile) -> Self {
+        let defaults = Self::default();
+        let Some(audio) = ini.section("AudioVisual") else {
+            return defaults;
+        };
+        // `Vector3D<float>` stays unset unless the key is present; its tokens
+        // go through the same CRT atof the native value readers use.
+        let voxel_light_source = audio
+            .read_list("VoxelLightSource", 0x200)
+            .map(|_| {
+                audio
+                    .read_float_tokens(
+                        "VoxelLightSource",
+                        [0.0_f32; 3].map(|value| {
+                            crate::util::native_x87::NativeF32Bits::from_bits(value.to_bits())
+                        }),
+                    )
+                    .map(|bits| f32::from_bits(bits.bits()))
+            })
+            .filter(|source| source.iter().all(|value| value.is_finite()));
+        Self {
+            draw_turret_shadow: audio.read_bool("DrawTurretShadow", defaults.draw_turret_shadow),
+            air_shadow_base_scale: audio.read_double(
+                "AirShadowBaseScale",
+                f64::from(defaults.air_shadow_base_scale),
+            ) as f32,
+            height_shadow_scaling: audio
+                .read_bool("HeightShadowScaling", defaults.height_shadow_scaling),
+            height_shadow_scaling_min_scale: audio.read_double(
+                "HeightShadowScaling.MinScale",
+                f64::from(defaults.height_shadow_scaling_min_scale),
+            ) as f32,
+            use_fixed_voxel_lighting: audio
+                .read_bool("UseFixedVoxelLighting", defaults.use_fixed_voxel_lighting),
+            voxel_light_source,
+            ebolt_z_adjust: audio.read_phobos_int("EBoltZAdjust", defaults.ebolt_z_adjust),
+            ebolt_z_adjust_clamp_initial_depth_for_building: audio.read_phobos_bool(
+                "EBoltZAdjust.ClampInitialDepthForBuilding",
+                defaults.ebolt_z_adjust_clamp_initial_depth_for_building,
+            ),
+            combat_light_detail_level: audio
+                .read_phobos_int("CombatLightDetailLevel", defaults.combat_light_detail_level),
+            combat_light_detail_level_check_colored: audio.read_phobos_bool(
+                "CombatLightDetailLevel.CheckColored",
+                defaults.combat_light_detail_level_check_colored,
+            ),
+        }
+    }
+
+    /// The base scale native's `0.5` becomes, clamped the way Phobos's
+    /// `-log(min(scale, 1.0))` clamps it: a scale at or above 1 is 1, and the
+    /// height arm only runs while the base stays at or below 0.98.
+    pub fn effective_air_shadow_base_scale(self) -> f32 {
+        let scale = self.air_shadow_base_scale;
+        if scale.is_finite() && scale > 0.0 {
+            scale.min(1.0)
+        } else {
+            Self::default().air_shadow_base_scale
+        }
+    }
+
+    /// Whether the height-derived arm is live for this base scale.
+    pub fn height_scaling_active(self) -> bool {
+        self.height_shadow_scaling && self.effective_air_shadow_base_scale() <= 0.98
+    }
+
+    /// `Max(AirShadowBaseScale ^ (height / characteristic), MinScale)` for a
+    /// positive height; a non-positive height or characteristic height keeps
+    /// the shadow unscaled. The aircraft Fly arm and the Unit jumpjet arm read
+    /// it this way (`Hooks.MatrixOp.cpp` 970, 677).
+    pub fn height_shadow_scale(self, height: i32, characteristic_height: i32) -> f32 {
+        if !self.height_scaling_active() || height <= 0 || characteristic_height <= 0 {
+            return 1.0;
+        }
+        let exponent = f64::from(height) / f64::from(characteristic_height);
+        let base = f64::from(self.effective_air_shadow_base_scale());
+        let scale = libm::pow(base, exponent) as f32;
+        let minimum = if self.height_shadow_scaling_min_scale.is_finite() {
+            self.height_shadow_scaling_min_scale.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        scale.max(minimum)
+    }
+
+    /// A Unit shadow on a locomotion other than Jumpjet scales by its height
+    /// above 208 leptons only (`Hooks.MatrixOp.cpp` 697): Phobos gates that arm
+    /// on `height > 208` and divides `height - 208` by `CruiseHeight`.
+    pub fn lifted_height_shadow_scale(self, height: i32, characteristic_height: i32) -> f32 {
+        if height <= 208 {
+            return 1.0;
+        }
+        self.height_shadow_scale(height - 208, characteristic_height)
     }
 }
 
 #[cfg(all(test, tests_rules_o_z))]
 mod tests {
     use super::PhobosGlobals;
+    use super::PhobosVisuals;
     use crate::rules::ini_parser::IniFile;
+
+    #[test]
+    fn building_guard_retry_delay_reads_single_and_range() {
+        use crate::rules::ini_parser::ini_value::PartialIntPair;
+
+        let read = |value: &str| {
+            PhobosGlobals::from_ini(&IniFile::from_str(&format!(
+                "[General]\nBuildingGuardRetryDelay={value}\n"
+            )))
+            .building_guard_retry_delay
+        };
+        assert_eq!(read(""), None, "an absent key leaves the stock delay");
+        assert_eq!(
+            read("5"),
+            Some(PartialIntPair {
+                low: 5,
+                high: 0,
+                values: 1,
+            })
+        );
+        assert_eq!(
+            read("5,9"),
+            Some(PartialIntPair {
+                low: 5,
+                high: 9,
+                values: 2,
+            })
+        );
+    }
 
     #[test]
     fn audio_visual_stop_on_firer_convert_reads_independently() {
@@ -199,6 +487,76 @@ mod tests {
         let globals = PhobosGlobals::from_ini(&both);
         assert!(globals.shrapnel_affects_ground);
         assert!(globals.laser_position_update_stop_on_firer_convert);
+    }
+
+    #[test]
+    fn visuals_read_the_audio_visual_keys_with_native_defaults() {
+        let plain = PhobosVisuals::from_ini(&IniFile::from_str("[AudioVisual]\n"));
+        assert_eq!(plain, PhobosVisuals::default());
+        assert_eq!(plain.effective_air_shadow_base_scale(), 0.5);
+        assert!(!plain.height_scaling_active());
+
+        let tuned = PhobosVisuals::from_ini(&IniFile::from_str(
+            "[AudioVisual]\nDrawTurretShadow=yes\nAirShadowBaseScale=0.25\n\
+             HeightShadowScaling=yes\nHeightShadowScaling.MinScale=0.125\n\
+             UseFixedVoxelLighting=yes\nVoxelLightSource=0.2,-0.9,-0.36\n",
+        ));
+        assert!(tuned.draw_turret_shadow);
+        assert_eq!(tuned.air_shadow_base_scale, 0.25);
+        assert!(tuned.height_scaling_active());
+        assert_eq!(tuned.height_shadow_scaling_min_scale, 0.125);
+        assert!(tuned.use_fixed_voxel_lighting);
+        let source = tuned.voxel_light_source.expect("VoxelLightSource");
+        for (read, written) in source.into_iter().zip([0.2_f32, -0.9, -0.36]) {
+            assert!((read - written).abs() < 1e-6, "{read} vs {written}");
+        }
+    }
+
+    #[test]
+    fn air_shadow_scale_follows_the_base_power_and_its_floor() {
+        let mut visuals = PhobosVisuals {
+            height_shadow_scaling: true,
+            ..Default::default()
+        };
+        // `Max(AirShadowBaseScale ^ (height / characteristic), MinScale)`.
+        assert!((visuals.height_shadow_scale(1000, 2000) - 0.5_f32.sqrt()).abs() < 1e-6);
+        assert!((visuals.height_shadow_scale(2000, 2000) - 0.5).abs() < 1e-6);
+        assert!((visuals.height_shadow_scale(4000, 2000) - 0.25).abs() < 1e-6);
+        visuals.height_shadow_scaling_min_scale = 0.4;
+        assert_eq!(visuals.height_shadow_scale(4000, 2000), 0.4);
+        // A non-positive height or characteristic height keeps it unscaled.
+        assert_eq!(visuals.height_shadow_scale(0, 2000), 1.0);
+        assert_eq!(visuals.height_shadow_scale(500, 0), 1.0);
+        for invalid in [0.0, -0.5, f32::NAN] {
+            visuals.air_shadow_base_scale = invalid;
+            assert_eq!(visuals.effective_air_shadow_base_scale(), 0.5);
+        }
+        // Phobos closes the height arm only above a base of 0.98.
+        visuals.air_shadow_base_scale = 0.98;
+        assert!(visuals.height_scaling_active());
+        assert!((visuals.height_shadow_scale(1000, 2000) - 0.98_f32.sqrt()).abs() < 1e-6);
+        visuals.air_shadow_base_scale = 0.99;
+        assert!(!visuals.height_scaling_active());
+        assert_eq!(visuals.height_shadow_scale(1000, 2000), 1.0);
+    }
+
+    #[test]
+    fn a_lifted_unit_shadow_scales_above_the_208_lepton_offset() {
+        let visuals = PhobosVisuals {
+            height_shadow_scaling: true,
+            ..Default::default()
+        };
+        // `Hooks.MatrixOp.cpp` 697: a Unit on a locomotion other than Jumpjet
+        // scales by `height - 208` over `CruiseHeight`, and only above 208.
+        assert_eq!(visuals.lifted_height_shadow_scale(208, 400), 1.0);
+        assert_eq!(visuals.lifted_height_shadow_scale(100, 400), 1.0);
+        assert!(
+            (visuals.lifted_height_shadow_scale(408, 400) - 0.5_f32.sqrt()).abs() < 1e-6,
+            "200 leptons over the offset halves the shadow at 0.5 per 400"
+        );
+        let mut floored = visuals;
+        floored.height_shadow_scaling_min_scale = 0.6;
+        assert_eq!(floored.lifted_height_shadow_scale(2008, 400), 0.6);
     }
 
     #[test]

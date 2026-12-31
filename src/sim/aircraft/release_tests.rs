@@ -2,7 +2,7 @@
 //! pending ammo charge, its debit on Commence, and a strike that releases
 //! nothing.
 
-use super::tick_aircraft_missions;
+use super::dispatch_mission;
 use crate::map::entities::EntityCategory;
 use crate::rules::{ini_parser::IniFile, ruleset::RuleSet};
 use crate::sim::ammo::TechnoAmmo;
@@ -15,8 +15,6 @@ use crate::sim::movement::locomotor::LocomotorState;
 use crate::sim::snapshot::GameSnapshot;
 use crate::sim::world::Simulation;
 use crate::sim::world::object_ai_post_movement_promote_one;
-#[cfg(any(test, feature = "test-support"))]
-use crate::sim::world::set_logic_order_for_test;
 #[cfg(any(test, feature = "test-support"))]
 use crate::sim::world::set_next_stable_object_id_for_test;
 use serde_json::Value;
@@ -68,14 +66,7 @@ fn fixture(input: &Value) -> (Simulation, RuleSet) {
     sim.substrate.entities.insert_with_hot_for_test(entity, hot);
     set_next_stable_object_id_for_test(&mut sim.substrate.next_stable_object_id, 2);
     sim.interner = test_interner();
-    set_logic_order_for_test(
-        &mut sim.substrate,
-        &mut sim.terrain_objects,
-        &mut sim.projectiles,
-        &mut sim.waves,
-        sim.map.smudge_grid.as_ref(),
-        vec![1],
-    );
+    sim.set_logic_order_for_test(vec![1]);
     (sim, rules)
 }
 
@@ -116,7 +107,12 @@ fn aircraft_mission_entry_debits_match_original_instructions_and_save_restore() 
         restored.restore_after_snapshot_load().unwrap();
         assert_eq!(sim.state_hash(), restored.state_hash());
         for world in [&mut sim, &mut restored] {
-            tick_aircraft_missions(world, &rules);
+            dispatch_mission(
+                world,
+                1,
+                &rules,
+                &mut crate::sim::world::ObjectAiCtx::default(),
+            );
             assert_native(world, row);
         }
         assert_eq!(sim.state_hash(), restored.state_hash());
@@ -203,7 +199,12 @@ fn aircraft_pending_charge_is_hashed_and_init_does_not_clear_it() {
     let entity = sim.substrate.entities.get_mut(1).unwrap();
     entity.ammo_mut().unwrap().begin_release();
     assert_ne!(before, sim.state_hash());
-    tick_aircraft_missions(&mut sim, &rules);
+    dispatch_mission(
+        &mut sim,
+        1,
+        &rules,
+        &mut crate::sim::world::ObjectAiCtx::default(),
+    );
     let entity = sim.substrate.entities.get(1).unwrap();
     assert!(entity.ammo().unwrap().release_pending());
     assert_eq!(entity.ammo().unwrap().current(), 2);
@@ -222,7 +223,12 @@ fn failed_strike_fire_error_releases_nothing() {
     hot.mission_mut().set_handler_state(4);
     hot.attack_target_mut()
         .set_for_test(Some(TargetKind::Cell(10, 9)));
-    tick_aircraft_missions(&mut sim, &rules);
+    dispatch_mission(
+        &mut sim,
+        1,
+        &rules,
+        &mut crate::sim::world::ObjectAiCtx::default(),
+    );
     let entity = sim.substrate.entities.get(1).unwrap();
     assert_eq!(entity.ammo().unwrap().current(), 1);
     assert!(!entity.ammo().unwrap().release_pending());

@@ -108,7 +108,7 @@ fn wall_fixture() -> (
 }
 
 /// A wall as the map loader leaves it: the overlay cell and the bridge facts.
-fn map_wall(sim: &mut Simulation, overlay: u8, data: u8) {
+fn map_wall(sim: &mut Simulation, overlay: crate::rules::overlay_types::OverlayId, data: u8) {
     sim.test_parts_mut().map
         .overlay_grid
         .as_mut()
@@ -131,28 +131,8 @@ fn entry(sim: &Simulation, rules: &RuleSet, id: u64) -> Result<u8, String> {
         .as_ref()
         .unwrap()
         .native_cell_identity((16, 15));
-    foot_can_enter(
-        sim.playfield_bounds(),
-        sim.object_placement_scope_depth(),
-        &sim.test_parts().substrate.occupancy,
-        &sim.test_parts().substrate.raw_cell_occupation,
-        &sim.test_parts().substrate.entities, &sim.test_parts().substrate.slave_managers,
-        &sim.test_parts().interner,
-        &sim.test_parts().terrain_objects,
-        &sim.test_parts().session,
-        &sim.test_parts().debug_tools,
-        &sim.test_parts().fog,
-        &sim.test_parts().house_alliances,
-        &*sim.test_parts().team_script_vm,
-        &sim.test_parts().houses,
-        sim.test_parts().map.resolved_terrain.as_ref(),
-        sim.test_parts().map.overlay_grid.as_ref(),
-        &sim.test_parts().ares_firestorm,
-        id,
-        cell,
-        InfantryEntryArgs::REPAIR,
-        rules,
-    )
+    sim.entry_reads(rules)
+        .foot_can_enter(id, cell, InfantryEntryArgs::REPAIR)
 }
 
 #[test]
@@ -287,6 +267,15 @@ fn the_land_row_refuses_after_the_wall_arm() {
     assert_eq!(entry(&sim, &rules, WALLI), Ok(7));
 }
 
+/// The starting tank a recorded script gives its first order to.
+fn scripted_tank(profile: &serde_json::Value) -> u64 {
+    let order = &profile["commands"][0]["payload"];
+    order["ForceAttackCell"]["attacker_id"]
+        .as_u64()
+        .or_else(|| order["Move"]["entity_id"].as_u64())
+        .expect("the script orders a tank first")
+}
+
 /// Ordinary authored CAFNCB and MTNK/AP, without spawned actors, supplied
 /// wall bytes or forced damage rolls. This is production integration coverage;
 /// native480CB0/480630/480510 comparisons have their own independent inputs.
@@ -358,7 +347,7 @@ fn assert_retail_wall_fire_profile(
     scene.runtime.simulation.hash_state_every(std::num::NonZeroU64::MAX);
     let initial_hash = scene.sim().state_hash();
     let owner = scene.sim().test_parts().session.current_house().unwrap();
-    let mut orders: Vec<_> = profile["commands"]
+    let orders: Vec<_> = profile["commands"]
         .as_array()
         .unwrap()
         .iter()
@@ -371,19 +360,6 @@ fn assert_retail_wall_fire_profile(
             )
         })
         .collect();
-    if wall_name == "GAWALL" {
-        // Aim the ordinary attack order at (33,89), the wall cell beside the
-        // profile's own (33,88). Other Houses' play draws the Scenario stream
-        // before the wall's damage rolls, and since refused steps re-path in
-        // the same frame (`path_batch`) the profile's own cell falls to its
-        // neighbour's PostDestructionWallCleanup (0x00480630), which keeps
-        // the tank's Cell target (see the loop below).
-        for order in &mut orders {
-            if let Command::ForceAttackCell { target_ry, .. } = &mut order.payload {
-                *target_ry = 89;
-            }
-        }
-    }
     let (attacker_id, source) = orders
         .iter()
         .find_map(|order| match order.payload {
@@ -661,6 +637,7 @@ fn retail_unit_per_cell_removes_authored_fence_before_returning() {
         )
     }
     struct CueBoundary {
+        tank: u64,
         delivered: std::cell::Cell<usize>,
         crushed: std::cell::Cell<usize>,
         walled: std::cell::Cell<Option<WallCell>>,
@@ -685,12 +662,7 @@ fn retail_unit_per_cell_removes_authored_fence_before_returning() {
                         "7509E0 playback boundary precedes Cell480CB0"
                     );
                     assert_eq!(
-                        sim.entities()
-                            .get(1376)
-                            .unwrap()
-                            .rocking
-                            .as_ref()
-                            .map_or(0, |r| r.native_bits()[3]),
+                        sim.entities().rocking(self.tank).map_or(0, |r| r.native_bits()[3]),
                         0,
                         "recoil follows sound/damage"
                     );
@@ -703,15 +675,16 @@ fn retail_unit_per_cell_removes_authored_fence_before_returning() {
             self.delivered.get()
         }
     }
-    let mut cue = CueBoundary {
-        delivered: std::cell::Cell::new(0),
-        crushed: std::cell::Cell::new(0),
-        walled: std::cell::Cell::new(None),
-    };
     let Some((root, assets)) = crate::rules::retail_ini_fixture::retail_assets() else {
         return;
     };
     let profile = crate::test_fixture::json("tools/map_observation.authored-fence.example.json");
+    let mut cue = CueBoundary {
+        tank: scripted_tank(profile),
+        delivered: std::cell::Cell::new(0),
+        crushed: std::cell::Cell::new(0),
+        walled: std::cell::Cell::new(None),
+    };
     let mut launch: crate::skirmish_launch::SkirmishLaunchSession =
         serde_json::from_value(profile["launch"].clone()).unwrap();
     let map = launch.selected_map_file.as_deref().unwrap().to_owned();
@@ -735,7 +708,7 @@ fn retail_unit_per_cell_removes_authored_fence_before_returning() {
     let rules = &scene.runtime.resources.rules;
     let registry = scene.runtime.resources.rules.overlay_registry();
     let sim = &mut scene.runtime.simulation;
-    let id = 1376;
+    let id = cue.tank;
     let at = (43, 82);
     let wall = registry.id_for_name("CAFNCB").unwrap();
     let flags = registry.flags(wall).unwrap();
@@ -957,8 +930,11 @@ fn assert_retail_wall_history(native_path: &'static str, wall_name: &str, direct
                     .map(|change| at(&change["after"]))
             })
             .collect::<std::collections::BTreeSet<_>>();
-        let launch: crate::skirmish_launch::SkirmishLaunchSession =
+        let mut launch: crate::skirmish_launch::SkirmishLaunchSession =
             serde_json::from_value(profile["launch"].clone()).unwrap();
+        // The original's histories hold no starting units; two infantry would
+        // otherwise start beside the wall and add to its cells' neighbor counts.
+        launch.options.unit_count = 0;
         let map_name = launch.selected_map_file.as_deref().unwrap().to_owned();
         let selected =
             crate::map::source::load_map_by_name_or_path_with_assets(&root, &map_name, &assets)
@@ -1351,6 +1327,13 @@ fn assert_retail_wall_history(native_path: &'static str, wall_name: &str, direct
 #[test]
 #[ignore = "slow; CI runs it"]
 fn retail_mtnk_move_crushes_fences_through_per_cell_with_body_rocking() {
+    // The retail route crosses both panels. Corridor A* holds the
+    // straight approach one cell longer, crossing only the second.
+    drive_over_fence(false, &[(43, 82), (44, 82)]);
+    drive_over_fence(true, &[(44, 82)]);
+}
+
+fn drive_over_fence(corridor: bool, cells: &[(u16, u16)]) {
     use crate::sim::command::{Command, CommandEnvelope};
     use crate::sim::world::{FrameEffects, TickLane};
     let Some((root, _)) = crate::rules::retail_ini_fixture::retail_assets() else {
@@ -1370,6 +1353,7 @@ fn retail_mtnk_move_crushes_fences_through_per_cell_with_body_rocking() {
         launch,
     )
     .unwrap();
+    scene.runtime.resources_mut().rules.general.astar_corridor = corridor;
     batch_path_searches(&mut scene.runtime.simulation.test_parts_mut().path_batch);
     batch_target_scans(&mut scene.runtime.simulation.test_parts_mut().scan_batch);
     // Periodic frame hashes feed replay and sync checks, which nothing here
@@ -1377,13 +1361,17 @@ fn retail_mtnk_move_crushes_fences_through_per_cell_with_body_rocking() {
     // this unoptimized test build).
     scene.runtime.simulation.hash_state_every(std::num::NonZeroU64::MAX);
     let owner = scene.sim().test_parts().session.current_house().unwrap();
+    let tank = scripted_tank(profile);
+    assert_eq!(
+        scene.sim().resolve(scene.sim().entities().get(tank).unwrap().type_ref()),
+        "MTNK"
+    );
     let command: Command =
         serde_json::from_value(profile["commands"][0]["payload"].clone()).unwrap();
     let order = CommandEnvelope::new(owner, 0, command);
-    let cells = [(43, 82), (44, 82)];
-    let mut clears = [None; 2];
+    let mut clears = vec![None; cells.len()];
     let mut sounds = 0;
-    let mut crossed_before_callback = false;
+    let mut crossed_before_callback = vec![false; cells.len()];
     let mut tilted = false;
     for step in 1..=profile["ticks"].as_u64().unwrap() {
         let output = scene
@@ -1400,17 +1388,17 @@ fn retail_mtnk_move_crushes_fences_through_per_cell_with_body_rocking() {
             )
             .unwrap();
         let sim = scene.sim();
-        let actor = sim.entities().get(1376).unwrap();
+        let actor = sim.entities().get(tank).unwrap();
         let grid = sim.test_parts().map.overlay_grid.as_ref().unwrap();
-        if (actor.position.rx(), actor.position.ry()) == cells[0]
-            && grid.cell(cells[0].0, cells[0].1).overlay_id.is_some()
-        {
-            crossed_before_callback = true;
-        }
-        if let Some(ref rocking) = actor.rocking {
+        if let Some(rocking) = sim.entities().rocking(tank) {
             tilted |= rocking.native_bits()[3] & 0x8000_0000 != 0;
         }
         for (index, &(x, y)) in cells.iter().enumerate() {
+            if (actor.position.rx(), actor.position.ry()) == (x, y)
+                && grid.cell(x, y).overlay_id.is_some()
+            {
+                crossed_before_callback[index] = true;
+            }
             if clears[index].is_none() && grid.cell(x, y).overlay_id.is_none() {
                 clears[index] = Some(step);
                 assert!(sim.test_parts().dirty_cells.radar().contains(&(x, y)));
@@ -1429,8 +1417,8 @@ fn retail_mtnk_move_crushes_fences_through_per_cell_with_body_rocking() {
             .count();
     }
     assert!(
-        crossed_before_callback,
-        "physical crossing must not trigger the removed global sweep"
+        crossed_before_callback.iter().all(|crossed| *crossed),
+        "crossings must precede removal for corridor={corridor}, clears={clears:?}, sounds={sounds}"
     );
     assert!(
         tilted,
@@ -1450,10 +1438,25 @@ fn retail_mtnk_move_crushes_fences_through_per_cell_with_body_rocking() {
         "VERA improvement: newly isolated end post (45, 82) collapses by default"
     );
     assert_eq!(
-        sounds, 2,
+        sounds,
+        cells.len(),
         "one sound at each actual admitted overlay callback"
     );
-    let (actor, actor_hot) = scene.sim().entities().get_with_hot(1376).unwrap();
+    if corridor {
+        assert!(
+            scene
+                .sim()
+                .test_parts()
+                .map
+                .overlay_grid
+                .as_ref()
+                .unwrap()
+                .cell(43, 82)
+                .overlay_id
+                .is_some()
+        );
+    }
+    let (actor, actor_hot) = scene.sim().entities().get_with_hot(tank).unwrap();
     assert_eq!((actor.position.rx(), actor.position.ry()), (45, 81));
     assert_eq!(
         actor_hot.mission().current().known(),

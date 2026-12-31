@@ -75,6 +75,7 @@ impl Session {
                     raw_slot_index: seat.raw_slot_index,
                     file: file.clone(),
                     sha256: crate::bot_files::digest_of(file)?,
+                    policy: Default::default(),
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;
@@ -104,7 +105,19 @@ impl Session {
 
     /// A session over a runtime the caller built, for a match loaded some
     /// other way and for tests that need no retail files.
-    pub fn from_runtime(runtime: SimRuntime, house: InternedId, max_ticks: Option<u64>) -> Self {
+    pub fn from_runtime(
+        mut runtime: SimRuntime,
+        house: InternedId,
+        max_ticks: Option<u64>,
+    ) -> Self {
+        // Each observation hashes the state it reports (`observe`). The
+        // periodic frame hashes feed replay logs and sync checks, which this
+        // CLI does not produce, and a launch hashes every frame by default:
+        // an interval no tick reaches skips them. A frame that ends the match
+        // still hashes.
+        runtime
+            .simulation
+            .hash_state_every(std::num::NonZeroU64::MAX);
         Self {
             runtime,
             house,
@@ -113,8 +126,13 @@ impl Session {
         }
     }
 
-    fn sim(&self) -> &Simulation {
+    pub(super) fn sim(&self) -> &Simulation {
         &self.runtime.simulation
+    }
+
+    #[cfg(test)]
+    pub(super) fn sim_mut_for_test(&mut self) -> &mut Simulation {
+        &mut self.runtime.simulation
     }
 
     pub fn eof(&self) -> Event {
@@ -151,17 +169,13 @@ impl Session {
             return Err(reason.into());
         }
         for &id in order.actors() {
-            if !sim
-                .entities()
-                .get_with_hot(id)
-                .is_some_and(|(actor, hot)| {
-                    let status = hot.status();
-                    actor.owner() == self.house
-                        && hot.is_alive()
-                        && status.is_active()
-                        && !status.in_limbo()
-                })
-            {
+            if !sim.entities().get_with_hot(id).is_some_and(|(actor, hot)| {
+                let status = hot.status();
+                actor.owner() == self.house
+                    && hot.is_alive()
+                    && status.is_active()
+                    && !status.in_limbo()
+            }) {
                 return Err(format!("object {id} is not an active local actor"));
             }
         }
@@ -370,7 +384,7 @@ impl Session {
             names.resolve(self.house),
         );
         let house = House {
-            name: names.resolve(self.house).to_owned(),
+            name: sim.house_display_name(self.house).to_owned(),
             credits: economy.map_or(0, |economy| economy.credits()),
             spent_credits: economy.map_or(0, |economy| economy.spent_credits()),
             power_output,
@@ -393,7 +407,7 @@ impl Session {
             rows.push(Object {
                 id,
                 type_name: names.resolve(entity.type_ref()).to_owned(),
-                owner: names.resolve(entity.owner()).to_owned(),
+                owner: sim.house_display_name(entity.owner()).to_owned(),
                 category: entity.category(),
                 x,
                 y,

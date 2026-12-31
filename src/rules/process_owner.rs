@@ -56,6 +56,33 @@ enum NativeLangRuleRead {
     SelectionFailed,
 }
 
+/// Consumer-facing reduction of one [`NativeLangRuleRead`]. Only an accepted
+/// read adds a LangRule layer; a rejected or indeterminate digest fails cold
+/// start and suppresses the root `[ColorAdd]`/mode tail of scenario resets.
+struct NativeLangRuleInputs {
+    ini: Option<IniFile>,
+    digest_rejected: bool,
+}
+
+impl NativeLangRuleRead {
+    fn into_inputs(self) -> NativeLangRuleInputs {
+        match self {
+            Self::Accepted(ini) => NativeLangRuleInputs {
+                ini: Some(ini),
+                digest_rejected: false,
+            },
+            Self::DigestRejected | Self::DigestIndeterminate => NativeLangRuleInputs {
+                ini: None,
+                digest_rejected: true,
+            },
+            Self::Absent | Self::SelectionFailed => NativeLangRuleInputs {
+                ini: None,
+                digest_rejected: false,
+            },
+        }
+    }
+}
+
 impl NativeLangRuleSource {
     fn read_for_process(&self) -> NativeLangRuleRead {
         match self {
@@ -116,9 +143,8 @@ pub struct NativeRulesSourceSnapshot {
     /// games
     /// ([`NativeRulesProcessOwner::use_personal_rules`]).
     personal_rules: PersonalRules,
-    /// VERA: the selected mod supplies the rules root
-    /// (`AssetManager::mod_supplies`), whose computers play Original AI
-    /// unless it sets `[General] VeraAI=` (`rules::vera_ai::mod_scenario_root`).
+    /// The selected mod supplies the rules root. Preserve its historical
+    /// AI default for recordings in `rules::vera_ai::mod_scenario_root`.
     mod_rules: bool,
     /// The game is an Ares game (`AssetManager::ships_ares`: it mounted
     /// `ares.mix`, or the player's Ares setting is On): Ares plays in every
@@ -143,17 +169,16 @@ impl NativeRulesSourceSnapshot {
     /// Rebuild the cold registry from the same immutable source selection.
     /// Load_Game_Rules52CD70 runs this before any scenario-specific reads.
     fn cold_registry(&self) -> Result<NativeTypeConstructionTrace, RulesError> {
-        let langrule = match self
-            .langrule
-            .as_ref()
-            .map(NativeLangRuleSource::read_for_process)
-        {
-            Some(NativeLangRuleRead::Accepted(ini)) => Some(ini),
-            Some(NativeLangRuleRead::DigestRejected | NativeLangRuleRead::DigestIndeterminate) => {
-                return Err(RulesError::LangRuleDigestRejected);
-            }
-            None | Some(NativeLangRuleRead::Absent | NativeLangRuleRead::SelectionFailed) => None,
-        };
+        let NativeLangRuleInputs {
+            ini: langrule,
+            digest_rejected,
+        } = self.langrule.as_ref().map_or_else(
+            || NativeLangRuleRead::Absent.into_inputs(),
+            |source| source.read_for_process().into_inputs(),
+        );
+        if digest_rejected {
+            return Err(RulesError::LangRuleDigestRejected);
+        }
         process_native_rules_cold_start(
             NativeRulesRegistryState::new(self.ships_ares),
             &self.selected_rules_root,
@@ -282,13 +307,15 @@ impl NativeRulesPhaseReceipt {
 pub struct NativeScenarioRulesReceipt {
     pre_reset: NativeRulesPhaseReceipt,
     post_reset: NativeRulesPhaseReceipt,
-    campaign_countries: BTreeMap<String, crate::rules::ruleset::CountryIdx>,
+    campaign_countries: BTreeMap<usize, crate::rules::ruleset::CountryIdx>,
 }
 
 impl NativeScenarioRulesReceipt {
     /// These constructors interleave with campaign houses and their supers,
     /// after the two rules phases. Each belongs to the house that triggered it.
-    pub fn take_campaign_countries(&mut self) -> BTreeMap<String, crate::rules::ruleset::CountryIdx> {
+    pub fn take_campaign_countries(
+        &mut self,
+    ) -> BTreeMap<usize, crate::rules::ruleset::CountryIdx> {
         std::mem::take(&mut self.campaign_countries)
     }
 
@@ -336,6 +363,19 @@ pub enum NativeScenarioRulesPrefix<'a> {
         preparation: NativeNonCampaignPrefixPreparation,
         mode_rules_override: Option<&'a IniFile>,
     },
+}
+
+impl<'a> NativeScenarioRulesPrefix<'a> {
+    /// The mode's or campaign's own INI, below the map.
+    pub fn named_rules(&self) -> Option<&'a IniFile> {
+        match self {
+            Self::NonCampaign(named) | Self::Campaign(named) | Self::RandomMap(named) => *named,
+            Self::PreparedNonCampaign {
+                mode_rules_override,
+                ..
+            } => *mode_rules_override,
+        }
+    }
 }
 
 impl NativeScenarioRulesLoad {
@@ -794,6 +834,17 @@ impl NativeRulesProcessOwner {
         &self.sources.personal_rules
     }
 
+    /// VERA: play the Phobos setting `setting` from the next scenario on, as
+    /// a replay plays the setting it was recorded with.
+    pub fn use_phobos_setting(&mut self, setting: crate::util::phobos_launch::PhobosSetting) {
+        self.sources.phobos_setting = setting;
+    }
+
+    /// Effective Phobos setting at the admitted scenario root.
+    pub fn phobos_setting(&self) -> crate::util::phobos_launch::PhobosSetting {
+        self.sources.phobos_setting
+    }
+
     /// The skirmish Game Options' Terrain Deformation box, read by the next scenario.
     pub fn set_terrain_deformation(&mut self, on: bool) {
         self.sources.personal_rules.set_terrain_deformation(on);
@@ -824,15 +875,27 @@ impl NativeRulesProcessOwner {
             .set_building_production_queue(on);
     }
 
-    /// The Options page's Original AI, read by the next scenario.
-    pub fn set_original_ai(&mut self, on: bool) {
-        self.sources.personal_rules.set_original_ai(on);
-    }
-
     /// The skirmish Game Options' Fix Original Gameplay Bugs box, read by the
     /// next scenario.
     pub fn set_fix_original_bugs(&mut self, on: bool) {
         self.sources.personal_rules.set_fix_original_bugs(on);
+    }
+
+    /// The skirmish/multiplayer Game Options' Unit Rebalance box, read by the
+    /// next scenario.
+    pub fn set_unit_rebalance(&mut self, on: bool) {
+        self.sources.personal_rules.set_unit_rebalance(on);
+    }
+
+    /// The skirmish Game Options' Dropships box, read by the next scenario.
+    pub fn set_dropship_loadout(&mut self, on: bool) {
+        self.sources.personal_rules.set_dropship_loadout(on);
+    }
+
+    pub fn set_production_queue_limit(&mut self, total: i32) {
+        self.sources
+            .personal_rules
+            .set_production_queue_limit(total);
     }
 
     pub fn set_retail_pathfinding(&mut self, on: bool) {
@@ -844,10 +907,16 @@ impl NativeRulesProcessOwner {
         self.sources.personal_rules.set_per_factory_queues(on);
     }
 
+    /// The Allow Automation switch (`AutomationAllowed`, RFC 0001 6i), read by
+    /// the next scenario.
+    pub fn set_automation_allowed(&mut self, on: bool) {
+        self.sources.personal_rules.set_automation_allowed(on);
+    }
+
     /// The root every scenario's Rules start from: the selected root with the
     /// Options switches applied, and for a root the selected mod supplies
     /// VERA AI's default (`rules::vera_ai::mod_scenario_root`).
-    pub(crate) fn scenario_root(&self) -> Cow<'_, IniFile> {
+    pub fn scenario_root(&self) -> Cow<'_, IniFile> {
         let root = self
             .sources
             .personal_rules
@@ -961,6 +1030,13 @@ impl NativeRulesProcessOwner {
         }
         processed.validate_saved_state()?;
         let mut rules = RuleSet::from_processed_rules(processed)?;
+        rules.match_cheat=processed.saved_match_cheat()?;
+        if rules.match_cheat().is_some_and(|p|p.any_mobile_clones()) && (rules.ares_form() || rules.npatch()) {
+            return Err(RulesError::InvalidSavedState("stock mobile clones do not support Ares or NPatch"));
+        }
+        if rules.match_cheat().is_some_and(|p|p.income()!=1) && rules.ares_form() {
+            return Err(RulesError::InvalidSavedState("match income profile does not support Ares storage"));
+        }
         self.bind_type_audio_references(&mut rules, processed);
         Ok(rules)
     }
@@ -1009,13 +1085,8 @@ impl NativeRulesProcessOwner {
     /// Build the shell-facing compatibility projection without changing the
     /// one native registry owner.
     pub fn startup_compatibility_projection(&self) -> Result<ProcessedRulesLayers, RulesError> {
-        let langrule = match self.read_langrule_for_process() {
-            NativeLangRuleRead::Accepted(ini) => Some(ini),
-            NativeLangRuleRead::Absent
-            | NativeLangRuleRead::DigestRejected
-            | NativeLangRuleRead::DigestIndeterminate
-            | NativeLangRuleRead::SelectionFailed => None,
-        };
+        let NativeLangRuleInputs { ini: langrule, .. } =
+            self.read_langrule_for_process().into_inputs();
         self.startup_layers(langrule.as_ref())
             .process_with_fixed_art_and_registry_state_recovering(
                 &self.sources.fixed_art,
@@ -1155,18 +1226,10 @@ impl NativeRulesProcessOwner {
         &self,
         mode_rules_override: Option<&IniFile>,
     ) -> (RulesLayerStack, bool) {
-        let langrule = self.read_langrule_for_process();
-        let skip_root_color_add_and_mode = matches!(
-            langrule,
-            NativeLangRuleRead::DigestRejected | NativeLangRuleRead::DigestIndeterminate
-        );
-        let langrule = match langrule {
-            NativeLangRuleRead::Accepted(ini) => Some(ini),
-            NativeLangRuleRead::Absent
-            | NativeLangRuleRead::DigestRejected
-            | NativeLangRuleRead::DigestIndeterminate
-            | NativeLangRuleRead::SelectionFailed => None,
-        };
+        let NativeLangRuleInputs {
+            ini: langrule,
+            digest_rejected: skip_root_color_add_and_mode,
+        } = self.read_langrule_for_process().into_inputs();
         let mut layers = self.startup_layers(langrule.as_ref());
         if !skip_root_color_add_and_mode && let Some(mode) = mode_rules_override {
             layers.push(RulesLayerKind::GameMode, mode.clone());
@@ -1344,6 +1407,9 @@ impl NativeRulesProcessOwner {
         F: FnOnce(RuleSet) -> T,
     {
         let campaign = matches!(&prefix, NativeScenarioRulesPrefix::Campaign(_));
+        if campaign && self.sources.personal_rules.match_cheat().is_some() {
+            return Err(RulesError::ExtModule("match cheat profile requires offline Skirmish".into()));
+        }
         let clear_classes = !matches!(&prefix, NativeScenarioRulesPrefix::RandomMap(_));
         let (pre_reset_trace, mode_rules_override) = match prefix {
             NativeScenarioRulesPrefix::NonCampaign(mode)
@@ -1398,18 +1464,10 @@ impl NativeRulesProcessOwner {
         };
         let (pre_reset_events, pre_reset_super_count, pre_reset_state) =
             pre_reset_trace.into_parts();
-        let langrule = self.read_langrule_for_process();
-        let skip_root_color_add_and_mode = matches!(
-            langrule,
-            NativeLangRuleRead::DigestRejected | NativeLangRuleRead::DigestIndeterminate
-        );
-        let langrule = match langrule {
-            NativeLangRuleRead::Accepted(ini) => Some(ini),
-            NativeLangRuleRead::Absent
-            | NativeLangRuleRead::DigestRejected
-            | NativeLangRuleRead::DigestIndeterminate
-            | NativeLangRuleRead::SelectionFailed => None,
-        };
+        let NativeLangRuleInputs {
+            ini: langrule,
+            digest_rejected: skip_root_color_add_and_mode,
+        } = self.read_langrule_for_process().into_inputs();
         let layers = self.scenario_layers(
             mode_rules_override,
             map_rules_overrides,
@@ -1452,7 +1510,21 @@ impl NativeRulesProcessOwner {
         } else {
             BTreeMap::new()
         };
-        let mut rules = match RuleSet::from_processed_rules(&processed) {
+        // The marker is written only AFTER map/mod/extension processing.
+        // A fresh source attempting to supply it is refused even while OFF.
+        let approved=self.sources.personal_rules.match_cheat().cloned();
+        let projected=processed.install_match_cheat(approved.as_ref()).and_then(|()|{
+            let mut rules=RuleSet::from_processed_rules(&processed)?;
+            if approved.as_ref().is_some_and(|p|p.income()!=1) && rules.ares_form(){
+                return Err(RulesError::ExtModule("match income profile does not support Ares storage".into()));
+            }
+            if approved.as_ref().is_some_and(|p|p.any_mobile_clones()) && (rules.ares_form() || rules.npatch()) {
+                return Err(RulesError::ExtModule("stock mobile clones do not support Ares or NPatch".into()));
+            }
+            rules.match_cheat=approved;
+            Ok(rules)
+        });
+        let mut rules = match projected {
             Ok(rules) => rules,
             Err(error) => {
                 let (_, post_reset_trace) = processed.into_ini_and_native_type_construction_trace();

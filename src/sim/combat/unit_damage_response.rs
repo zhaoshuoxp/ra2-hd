@@ -17,7 +17,6 @@
 //! writes no timer; the destination setter, the radio and the mission queue it
 //! calls keep their own.
 
-use crate::map::entities::EntityCategory;
 use crate::map::resolved_terrain::ResolvedTerrainGrid;
 use crate::rules::ruleset::RuleSet;
 use crate::sim::ares_tunnel::AresTunnels;
@@ -28,6 +27,7 @@ use crate::sim::dirty_cells::DirtyCells;
 use crate::sim::entity_store::EntityStore;
 use crate::sim::find_nearby_cell::nearby_passable_cell;
 use crate::sim::game_entity::GameEntity;
+use crate::sim::game_entity::GameEntityRuntime;
 use crate::sim::house_diplomacy::HouseAlliances;
 use crate::sim::houses::Houses;
 use crate::sim::intern::StringInterner;
@@ -48,7 +48,6 @@ use crate::sim::scenario_session::ScenarioSession;
 use crate::sim::teams::TeamRoster;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::vision::FogState;
-use crate::sim::wave::WaveStore;
 use crate::sim::world::AlphaShapes;
 use crate::sim::world::CallFollowUp;
 use crate::sim::world::FrameChannel;
@@ -145,7 +144,6 @@ pub(crate) fn drop_unit_cargo_crate(
     sounds: &mut FrameChannel<SimSoundEvent>,
     lighting_sources: &mut LightingSources,
     projectiles: &mut ProjectileStore,
-    waves: &mut WaveStore,
     houses: &Houses,
     map: &mut WorldMap,
     dirty_cells: &mut DirtyCells,
@@ -224,7 +222,6 @@ pub(crate) fn drop_unit_cargo_crate(
             sounds,
             lighting_sources,
             projectiles,
-            waves,
             houses,
             map,
             dirty_cells,
@@ -291,7 +288,7 @@ pub(crate) fn unit_damage_response(
         return;
     };
     let owner = unit.owner();
-    if unit.category() != EntityCategory::Unit
+    if !unit.category().is_unit()
         || teams.team_of(id).is_some()
         || unit.seldom.tether.partner().is_some()
         || crate::sim::combat::combat_weapon::is_ally_by_object(

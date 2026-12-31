@@ -1,6 +1,5 @@
 //! Destination, reachability and exact-5 fire-admission helpers.
 
-use crate::map::entities::EntityCategory;
 use crate::map::resolved_terrain::ResolvedTerrainGrid;
 use crate::rules::object_type::ObjectType;
 use crate::rules::ruleset::RuleSet;
@@ -111,6 +110,7 @@ pub(super) fn primary_range_leptons(
 pub(super) fn candidate_admitted(
     occupancy: &OccupancyGrid,
     entities: &EntityStore,
+    spawn_managers: &crate::sim::spawn_manager::SpawnManagerStore,
     bombs: &crate::sim::bomb::BombList,
     voxel_anims: &VoxelAnimStore,
     interner: &StringInterner,
@@ -169,6 +169,7 @@ pub(super) fn candidate_admitted(
     let peek = FireSubject {
         occupancy,
         entities,
+        spawn_managers,
         bombs,
         voxel_anims,
         interner,
@@ -191,7 +192,7 @@ pub(super) fn candidate_admitted(
     if peek == FireError::Illegal {
         return false;
     }
-    if candidate.category() == EntityCategory::Unit
+    if candidate.category().is_unit()
         && (candidate_object.resource_gatherer || candidate.bunker.link().installed_in().is_some())
     {
         return false;

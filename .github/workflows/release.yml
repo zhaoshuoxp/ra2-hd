@@ -311,6 +311,9 @@ jobs:
             libbz2-1.0 libffi8 libgdbm-compat4 libgdbm6 liblzma5 libncursesw6 \
             libreadline8 libsqlite3-0 libssl3 libuuid1 zlib1g \
             libasound2-dev pkg-config file desktop-file-utils
+          if [ "${{ matrix.target }}" = linux-arm64 ]; then
+            apt-get -o Acquire::Retries=3 install -y --no-install-recommends lld
+          fi
       # The program embeds text files (shaders, the capture contract); keep
       # their LF bytes instead of the Windows runner's CRLF checkout.
       - name: Check out with LF line endings
@@ -379,6 +382,7 @@ jobs:
           cp "dist/pgo-optimized/${{ matrix.program }}" VERA.INI.example LICENSE-GPL \
             dist/THIRD_PARTY_LICENSES.html "dist/$name/"
           cp data/Maps/Arctic_Circle_16_Ice_Passages.map "dist/$name/Maps/"
+          python tools/bullion_vault/package.py "dist/$name/BundledMods/VERA20kExtended.zip"
           cp data/Terrain/vera_ice.mix data/Terrain/vera_ice_tiles.ini "dist/$name/Terrain/"
           python - "dist/$name/${{ matrix.program }}" <<'PYTHON'
           from pathlib import Path
@@ -542,6 +546,8 @@ jobs:
               throw "setup did not install the release's $path"
             }
           }
+          python tools/bullion_vault/package.py --check (Join-Path $app 'BundledMods\VERA20kExtended.zip')
+          if ($LASTEXITCODE -ne 0) { throw 'setup installed an incorrect VERA20k Extended archive' }
           $mapFile = 'Arctic_Circle_16_Ice_Passages.map'
           $map = Join-Path $app "Maps\$mapFile"
           $receipt = Join-Path $app 'Maps\.Arctic_Circle_16_Ice_Passages.installed'
@@ -573,10 +579,18 @@ jobs:
           $tileIni = Join-Path $app 'Terrain\vera_ice_tiles.ini'
           Set-Content $tileIni 'A terrain definition from an earlier release.'
           Set-Content $map 'player edits'
+          $personalMod = Join-Path $app 'Mods\VERA20kExtended'
+          New-Item -ItemType Directory -Path $personalMod -Force | Out-Null
+          $personalIni = Join-Path $personalMod 'mod.ini'
+          Set-Content $personalIni 'player edits'
+          Set-Content (Join-Path $app 'BundledMods\VERA20kExtended.zip') 'old archive'
           $second = New-Game $yuri
           $code = Install $second
           if ($code -ne 0) { Get-Content $log; throw "upgrade failed with exit code $code" }
           if ((Get-Content $map) -ne 'player edits') { throw 'upgrade overwrote an edited map' }
+          if ((Get-Content $personalIni) -ne 'player edits') { throw 'upgrade overwrote an edited mod' }
+          python tools/bullion_vault/package.py --check (Join-Path $app 'BundledMods\VERA20kExtended.zip')
+          if ($LASTEXITCODE -ne 0) { throw 'upgrade left the old VERA20k Extended archive in place' }
           if ((Get-FileHash $tileIni).Hash -ne (Get-FileHash 'data\Terrain\vera_ice_tiles.ini').Hash) {
             throw 'upgrade left the previous terrain definition in place'
           }
@@ -603,8 +617,10 @@ jobs:
           if (Test-Path (Join-Path $app 'unins000.exe')) { throw 'uninstall did not finish' }
           if (Test-Path (Join-Path $app 'vera20k.exe')) { throw 'uninstall left vera20k.exe behind' }
           if ((Get-Content $map) -ne 'player edits') { throw 'uninstall removed an edited map' }
+          if ((Get-Content $personalIni) -ne 'player edits') { throw 'uninstall removed an edited mod' }
           if (Test-Path (Join-Path $app 'languages')) { throw 'uninstall left the languages behind' }
           if (Test-Path (Join-Path $app 'Terrain')) { throw 'uninstall left the release terrain behind' }
+          if (Test-Path (Join-Path $app 'BundledMods')) { throw 'uninstall left the bundled mod archive behind' }
           if (-not (Test-Path (Join-Path $app 'VERA.INI'))) { throw 'uninstall removed VERA.INI' }
 
           # With nothing from before, setup finds the game: in a Steam library
@@ -697,11 +713,15 @@ jobs:
           app="$mount/VERA20K.app"
           plist="$app/Contents/Info.plist"
           test -L "$mount/Applications"
-          # The window's arrow and layout (dmg_settings.py).
+          # The window's Retina background, volume icon and layout (dmg_settings.py).
           test -f "$mount/.background.tiff"
+          test -f "$mount/.VolumeIcon.icns"
+          # dmgbuild ignores SetFile's exit status; verify kHasCustomIcon (bit 0x04 in FinderInfo byte 8).
+          xattr -px com.apple.FinderInfo "$mount" | python3 -c 'import sys; info = bytes.fromhex(sys.stdin.read()); assert len(info) >= 16 and (info[8] & 0x04), "volume lacks custom icon flag"'
           test -f "$mount/.DS_Store"
           map=Arctic_Circle_16_Ice_Passages.map
           cmp "data/Maps/$map" "$app/Contents/Resources/Maps/$map"
+          python tools/bullion_vault/package.py --check "$app/Contents/Resources/BundledMods/VERA20kExtended.zip"
           for file in vera_ice.mix vera_ice_tiles.ini; do
             cmp "data/Terrain/$file" "$app/Contents/Resources/Terrain/$file"
           done
@@ -769,6 +789,7 @@ jobs:
             || { echo "the program needs $glibc, newer than Ubuntu 22.04's 2.35" >&2; exit 1; }
           map=Arctic_Circle_16_Ice_Passages.map
           cmp "data/Maps/$map" "$root/usr/share/vera20k/Maps/$map"
+          python tools/bullion_vault/package.py --check "$root/usr/share/vera20k/BundledMods/VERA20kExtended.zip"
           for file in vera_ice.mix vera_ice_tiles.ini; do
             cmp "data/Terrain/$file" "$root/usr/share/vera20k/Terrain/$file"
           done
@@ -842,7 +863,7 @@ jobs:
           - target: macos-x64
             app: VERA20K.app
           - target: launcher-macos
-            app: VERA 20000 LAUNCHER.app
+            app: VERA20K Launcher.app
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1166,10 +1187,10 @@ jobs:
           fi
 
   # The library tests on each platform a dev build ships, from the commit it
-  # builds. No CI runs by itself, so this is where a change first has to pass on
-  # Windows and Linux before it reaches testers. They run beside the builds,
-  # and `publish` needs them. As in the per-platform workflows, there is no
-  # retail game data here: retail-data tests print SKIPPED and pass.
+  # builds. nightly-tests.yml runs the same ones on main once a day; here they
+  # have to pass on the exact commit before it reaches testers. They run beside
+  # the builds, and `publish` needs them. As in the per-platform workflows, there
+  # is no retail game data here: retail-data tests print SKIPPED and pass.
   test:
     # A release republishes a tested dev build's files; only a dev build tests.
     if: inputs.promote == ''
@@ -1432,7 +1453,7 @@ jobs:
           for image in "${images[@]}"; do
             app=VERA20K.app
             case "$(basename "$image")" in
-              vera20k-launcher-*) app='VERA 20000 LAUNCHER.app' ;;
+              vera20k-launcher-*) app='VERA20K Launcher.app' ;;
             esac
             python3 .github/release/macos/notarize.py verify "$image" --app "$app"
           done

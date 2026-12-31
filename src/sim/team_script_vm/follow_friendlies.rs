@@ -77,7 +77,7 @@ pub(super) fn team_follow_friendly_center(
             let Some(candidate) = slot.entity() else {
                 continue;
             };
-            if teams.member_team.get(&candidate.stable_id()) == Some(&team_id)
+            if teams.team_of(candidate.stable_id()) == Some(team_id)
                 // 6EAF7E/6EB079: the CANDIDATE asks whether the team
                 // owner is allied. Do not turn this into a mutual test.
                 || !alliances
@@ -106,8 +106,8 @@ pub(super) fn team_follow_friendly_center(
     let Some(friendly) = best else {
         return (None, None);
     };
-    let zone = friendly
-        .active_tube()
+    let zone = entities
+        .active_tube(friendly.stable_id())
         .and_then(|state| terrain?.tube(state.tube_id()))
         .map_or(TeamTarget::Object(friendly.stable_id()), |tube| {
             // CalcCenter's Script10 arm resolves the exit at6EB17E.

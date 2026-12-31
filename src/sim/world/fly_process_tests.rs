@@ -444,7 +444,6 @@ fn fixture(input: &serde_json::Value) -> (Simulation, RuleSet) {
         &sim.map.resolved_terrain,
         AIRCRAFT,
         &rules,
-        None,
     );
 
     let owner = sim.substrate.entities.get(AIRCRAFT).unwrap().owner();
@@ -546,7 +545,7 @@ fn stop_fixture(input: &serde_json::Value) -> (Simulation, RuleSet) {
     let enemy = sim.interner.intern("Russians");
     let entity = sim.substrate.entities.get_mut(AIRCRAFT).unwrap();
     if let Some(pitch) = input["pitch"].as_f64() {
-        entity.flight_attitude =
+        *entity.flight_attitude_mut() =
             serde_json::from_value(serde_json::json!({ "pitch": SimFixed::from_num(pitch) }))
                 .unwrap();
     }
@@ -986,6 +985,7 @@ fn fly_stop_matches_native_rows() {
             &sim.substrate.occupancy,
             &sim.substrate.raw_cell_occupation,
             &sim.substrate.entities,
+            &sim.substrate.spawn_managers,
             &sim.substrate.voxel_anims,
             &sim.interner,
             &sim.terrain_objects,
@@ -1355,4 +1355,105 @@ fn no_landing_suppresses_the_landing_trigger_for_extended_aircraft() {
             "{type_name} {mission:?}"
         );
     }
+}
+
+/// Phobos `0x4CF3F9`: in the last 768 leptons of a cruise the level is the
+/// destination's height over the ground, less the deck when the aircraft is
+/// in the destination's cell and that cell has a bridge.
+#[test]
+fn a_cruise_onto_a_bridge_cell_drops_the_deck_height_with_phobos() {
+    for (dx, dy, height, bridge, cruise, phobos, expected) in [
+        (0, 0, 900, true, true, false, 900),
+        (0, 0, 900, true, true, true, 484),
+        (0, 0, 416, true, true, true, 0),
+        (0, 0, 415, true, true, true, 415),
+        (0, 0, 900, false, true, true, 900),
+        (128, 0, 900, true, true, true, 900),
+        (0, 128, 900, true, true, true, 900),
+        (768, 0, 900, true, true, true, 1500),
+        (0, 0, 900, true, false, true, 1500),
+    ] {
+        // Speed 0 keeps the aircraft at the middle of (60, 64).
+        let (mut sim, mut rules) = fixture(&serde_json::json!({
+            "destination": [15488 + dx, 16512 + dy, height],
+            "cruise": cruise, "locked": true, "ini_speed": 0,
+        }));
+        rules.set_phobos_for_test(phobos);
+        install_common_raw_terrain(&mut sim, 128, 128, 0, bridge.then_some((60, 64)));
+        sim.tick_air_movement_with_cell_lists_one(
+            AIRCRAFT,
+            &rules,
+            None,
+            &mut crate::sim::world::FrameEffects::default(),
+        )
+        .unwrap();
+        let aircraft = sim.substrate.entities.get(AIRCRAFT).unwrap();
+        let fly = aircraft.locomotor.as_ref().unwrap().fly_runtime().unwrap();
+        assert_eq!(
+            fly.target_height(),
+            expected,
+            "({dx}, {dy}) height {height} bridge {bridge} cruise {cruise} Phobos {phobos}"
+        );
+    }
+}
+
+#[test]
+fn landing_coordinate_uses_ninth_contact() {
+    let ini = crate::sim::arena_fixture::clear_ground_ini(
+        "[BuildingTypes]\n0=PAD\n[PAD]\nStrength=1000\nNumberOfDocks=9\nHelipad=yes\n[AircraftTypes]\n0=JET\n[JET]\nStrength=100\nDock=PAD\n",
+    );
+    let art = IniFile::from_str(
+        "[PAD]\nFoundation=3x3\nDockingOffset0=-256,-256,0\nDockingOffset8=256,256,64\n",
+    );
+    let mut rules = RuleSet::from_ini_with_fixed_art_for_test(&ini, &art).unwrap();
+    rules.install_art_data(ArtRegistry::from_ini(&art));
+    let mut sim = crate::sim::arena_fixture::rival_arena(&rules, 691);
+    crate::sim::world::intern_rule_type_ids(&mut sim.interner, &rules);
+    sim.resolve_type_handles(&rules);
+    let pad = sim
+        .spawn_object("PAD", "Americans", 14, 14, 0, &rules)
+        .unwrap();
+    let jet = sim
+        .spawn_object("JET", "Americans", 10, 8, 0, &rules)
+        .unwrap();
+    let contacts = &mut sim
+        .substrate
+        .entities
+        .get_mut(pad)
+        .unwrap()
+        .seldom
+        .radio_contacts;
+    assert_eq!(contacts.capacity(), 9);
+    contacts.set_slot(8, jet);
+    let dock = |who| {
+        crate::sim::movement::building_dock_coordinate(
+            sim.entities(),
+            pad,
+            who,
+            sim.map.resolved_terrain.as_ref(),
+            &rules,
+            &sim.interner,
+        )
+        .unwrap()
+    };
+    let center = dock(None);
+    let land = dock(Some(jet));
+    assert_eq!(
+        (land.x - center.x, land.y - center.y, land.z - center.z),
+        (256, 256, 64)
+    );
+}
+
+#[test]
+#[ignore = "requires retail rules and art"]
+fn retail_airfield_keeps_all_four_pad_positions() {
+    let Some(rules) = crate::rules::retail_ini_fixture::retail_unlayered_rules_with_art() else {
+        return;
+    };
+    let airfield = rules.object("GAAIRC").unwrap();
+    let offsets: Vec<_> = airfield.pads.iter().map(|pad| pad.lepton_offset).collect();
+    assert_eq!(
+        offsets,
+        [(0, -128, 0), (0, 128, 0), (256, -128, 0), (256, 128, 0)]
+    );
 }

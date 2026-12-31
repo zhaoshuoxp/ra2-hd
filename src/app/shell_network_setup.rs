@@ -13,12 +13,23 @@ pub use cooperative::resume as resume_cooperative;
 pub mod maps;
 #[cfg(all(test, tests_app_online))]
 mod network_build;
+mod ready_policy;
+mod seat_credits;
+pub(crate) use seat_credits::COMMAND as SEAT_CREDITS_COMMAND;
+pub use ready_policy::{hand_ready_room, published_auto_ready};
+pub(crate) use ready_policy::room_policy;
+pub mod lan_join;
+mod lan_steps;
+pub use lan_steps::{
+    AgreedRequest, LanGoStep, LanOptionsPublished, LanRecheckError, SetupRequestStep, lan_go_step,
+    lan_setup_request, publish_lan_options, recheck_lan, send_agreed_request,
+};
 mod service;
 pub use service::{
-    HOST_LEFT_LABEL, HostOptions, NetworkSetupEvent, SetupServiceOutcome,
-    accept_network_map_source, accept_network_random_map_preview, fail_go_handoff_with_notice,
-    invalidate_network_agreement, poll, prepare_lan_guest_handoff, refuse_local_acceptance,
-    service_event, set_network_map_progress,
+    GoFailure, HOST_LEFT_LABEL, HostOptions, NetworkSetupEvent, SetupServiceOutcome,
+    accept_network_map_source, accept_network_random_map_preview, fail_go_handoff_with_message,
+    fail_go_handoff_with_notice, invalidate_network_agreement, poll, prepare_lan_guest_handoff,
+    refuse_local_acceptance, service_event, set_network_map_progress,
 };
 mod team_menus;
 mod teams;
@@ -31,10 +42,10 @@ pub use actions::{
 };
 pub use view::{SetupViewContext, view};
 pub use wol::{
-    WolStartUser, balance_teams, guest_users_listed, kicked_key, local_left, map_status,
-    open_wol_joined_setup, player_choices, player_ready, resident_seed, send_first_choices,
-    user_joined, user_kicked, user_left, verify, verify_layout, verify_mismatch_parts,
-    verify_pointer, verify_poll_scroll, verify_sync,
+    RoomMemberEvent, WolStartUser, balance_teams, guest_users_listed, kicked_key, local_left,
+    map_status, open_wol_joined_setup, player_choices, player_ready, resident_seed,
+    room_member_event, send_first_choices, undo_start, user_joined, user_kicked, user_left, verify,
+    verify_layout, verify_mismatch_parts, verify_pointer, verify_poll_scroll, verify_sync,
 };
 
 use crate::app::PlatformState;
@@ -62,7 +73,6 @@ use crate::ui::multiplayer_setup::{MultiplayerSetupState, SetupDialog, SetupFlav
 use crate::ui::shell::controller::DialogController;
 use crate::ui::skirmish_shell::SkirmishShellState;
 use crate::ui::wol_chat::WolChatLine;
-use crate::ui::wol_lobby::RoomWatching;
 use crate::util::config::GameConfig;
 use crate::util::time::Instant;
 
@@ -127,10 +137,13 @@ pub struct NetworkSetupProtocol {
     /// guest first hears from everyone already there, and an online host's
     /// room seats the players back from a match again as joiners.
     quiet_joins_until: Option<Instant>,
-    /// VERA's online room: its host's Watching from Create Game, which its
-    /// options carry until the online lobby refuses it. Off in every other
-    /// setup, whose options leave it out.
-    watching: RoomWatching,
+    /// VERA's online room: live watching is always enabled (`Some(true)` ->
+    /// `"live"`), `None` in Quick Match, LAN, guest rooms, or once a legacy
+    /// lobby without `/v1/matches` refuses it.
+    watching: Option<bool>,
+    /// VERA's rooms: what the room policy keeps for the local player
+    /// (`ready_policy`).
+    ready: ready_policy::ReadyState,
     requests: Vec<NetworkSetupRequest>,
 }
 
@@ -150,6 +163,7 @@ enum HostMove {
 enum LanGoWait {
     HostSending {
         pending: Vec<usize>,
+        reviewed: bool,
     },
     HostDrain {
         pending: Vec<usize>,
@@ -170,6 +184,9 @@ enum LanGoWait {
 impl LanGoWait {
     fn receive_mode(&self) -> LanGoReceiveMode {
         match self {
+            // A reviewed launch can still be withdrawn while GO is waiting
+            // for capacity. The drain begins only after transport admission.
+            Self::HostSending { reviewed: true, .. } => LanGoReceiveMode::Normal,
             Self::HostReplies { .. } => LanGoReceiveMode::RepliesOnly,
             _ => LanGoReceiveMode::Defer,
         }
@@ -178,7 +195,7 @@ impl LanGoWait {
     fn packets_queued(self, now: u32) -> anyhow::Result<Self> {
         use crate::app::match_runtime::session::WallBucketTimer;
         match self {
-            Self::HostSending { pending } => Ok(Self::HostDrain {
+            Self::HostSending { pending, .. } => Ok(Self::HostDrain {
                 pending,
                 timer: WallBucketTimer::start(now, 1200),
             }),
@@ -326,7 +343,8 @@ impl NetworkSetupProtocol {
             asked_place: None,
             queue_place: None,
             quiet_joins_until: (!dialog.wol() && !host).then(|| Instant::now() + QUIET_JOINS),
-            watching: RoomWatching::Off,
+            watching: None,
+            ready: ready_policy::ReadyState::default(),
             requests: if wol_host {
                 // C2 0x497: the advertisement 78F000.
                 vec![
@@ -352,6 +370,23 @@ impl NetworkSetupProtocol {
         }
     }
 
+    /// A hosted online room whose start is checking its players' connections.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn verifying_for_test(quick_match: bool, names: Vec<String>) -> Self {
+        let dialog = SetupDialog {
+            host: true,
+            flavor: SetupFlavor::Wol,
+            modern: true,
+        };
+        Self {
+            locked: true,
+            start_phase: StartPhase::Submitted,
+            wol_verify: Some(crate::ui::wol_verify::WolVerifyDialog::open(names)),
+            requests: Vec::new(),
+            ..Self::new(dialog, quick_match)
+        }
+    }
+
     /// No join is told for a moment: see `quiet_joins_until`.
     pub fn quiet_joins(&mut self) {
         self.quiet_joins_until = Some(Instant::now() + QUIET_JOINS);
@@ -361,12 +396,24 @@ impl NetworkSetupProtocol {
         self.start_phase = phase;
     }
 
-    /// The host aborts its countdown: the start preparation ends and the
-    /// lobby's `start` is never sent.
+    /// The host aborts its countdown: any unpolled StartGame request is pruned,
+    /// start preparation ends, and the lobby's `start` is never sent.
     pub fn abort_start(&mut self) {
         self.start_held = false;
         self.set_start_phase(StartPhase::Idle);
+        self.requests
+            .retain(|request| !matches!(request, NetworkSetupRequest::StartGame { .. }));
         self.requests.push(NetworkSetupRequest::CancelStart);
+    }
+
+    /// Called by the live service after it drops `StartPreparation` for a
+    /// `CancelStart` request. Resets any stale `Preparing` phase back to `Idle`
+    /// without clobbering a newer countdown (`start_held == true` or
+    /// `StartPhase::Submitted`) armed between `abort_start` and poll drain.
+    pub fn on_cancel_start_processed(&mut self) {
+        if !self.start_held && !matches!(self.start_phase, StartPhase::Submitted) {
+            self.set_start_phase(StartPhase::Idle);
+        }
     }
 
     /// Holds the lobby's `start` while the host's countdown runs, or lets it go.
@@ -379,6 +426,18 @@ impl NetworkSetupProtocol {
         self.start_held
     }
 
+    /// The room's Auto-ready: the host's switch, which its options carry to
+    /// the guests ([`Self::set_auto_ready`]).
+    pub fn auto_ready(&self) -> bool {
+        self.ready.auto_ready
+    }
+
+    /// A guest takes its host's Auto-ready from each options revision
+    /// (missing is on).
+    pub fn set_auto_ready(&mut self, on: bool) {
+        self.ready.auto_ready = on;
+    }
+
     /// The host's StartGame with every channel user (C2's `0x790BB9`, Quick
     /// Match's `0x0077EA53..0x0077EB72`), then `[0xB77DEC]` until
     /// OnGameStart answers. A start already under way takes no second one.
@@ -389,6 +448,18 @@ impl NetworkSetupProtocol {
         self.set_start_phase(StartPhase::Submitted);
         self.requests.push(NetworkSetupRequest::StartGame { users });
         true
+    }
+
+    fn reviewed_go_pending(&self) -> bool {
+        matches!(self.lan_go, Some(LanGoWait::HostSending { reviewed: true, .. }))
+    }
+
+    fn cancel_reviewed_go(&mut self) {
+        if self.reviewed_go_pending() {
+            self.lan_go = None;
+            self.locked = false;
+            self.requests.retain(|request| !matches!(request, NetworkSetupRequest::Go { .. }));
+        }
     }
 
     pub fn lan_go_send_pending(&self) -> bool {
@@ -415,6 +486,16 @@ impl NetworkSetupProtocol {
         std::mem::take(&mut self.requests)
     }
 
+    /// The requests a lobby takes for a room whose start it still prepares:
+    /// only the leave, which makes the others moot. Without one they wait.
+    pub fn take_leave_request(&mut self) -> Vec<NetworkSetupRequest> {
+        if !self.requests.contains(&NetworkSetupRequest::Leave) {
+            return Vec::new();
+        }
+        self.requests.clear();
+        vec![NetworkSetupRequest::Leave]
+    }
+
     fn record_remote_user_left(&mut self, host: bool, operator: bool) {
         if host {
             self.requests.push(NetworkSetupRequest::PublishOptions);
@@ -435,28 +516,22 @@ impl NetworkSetupProtocol {
         ]);
     }
 
-    /// The room's Watching as its options carry it (docs/en/lobby-protocol.md
-    /// "Watching"): `delayed` or `live`, and nothing while it is off, which
-    /// the lobby reads as off. `lobby_watches` is what the online lobby's
-    /// list of matches to watch answered: a lobby from before watching
-    /// (`Some(false)`) is never sent it.
+    /// The room's spectators watching mode as its options carry it
+    /// (docs/en/lobby-protocol.md "Watching"): `live` when spectators are on,
+    /// `off` when turned off, and omitted for Quick Match, LAN, guests, or a
+    /// legacy lobby that does not support `/v1/matches` (`Some(false)`).
     pub fn published_watching(&self, lobby_watches: Option<bool>) -> Option<&'static str> {
         if lobby_watches == Some(false) {
             return None;
         }
-        match self.watching {
-            RoomWatching::Delayed => Some("delayed"),
-            RoomWatching::Live => Some("live"),
-            RoomWatching::Off => None,
-        }
+        self.watching.map(|allow| if allow { "live" } else { "off" })
     }
 
     /// A lobby confirmed to lack the match list cannot share Watching.
     pub fn stop_legacy_watching(&mut self) -> bool {
-        if self.watching == RoomWatching::Off {
+        if self.watching.take().is_none() {
             return false;
         }
-        self.watching = RoomWatching::Off;
         self.requests.push(NetworkSetupRequest::PublishOptions);
         true
     }
@@ -540,6 +615,14 @@ pub fn verify_up(protocol: Option<&NetworkSetupProtocol>) -> bool {
 /// The admitted setup's start; Idle without a setup.
 pub fn start_phase(protocol: Option<&NetworkSetupProtocol>) -> StartPhase {
     protocol.map_or(StartPhase::Idle, |protocol| protocol.start_phase)
+}
+
+/// VERA: a start that fails in this room leaves it open, so its players stay
+/// signed in, read why in its chat and can start again; the original game
+/// leaves the room and signs out. A Quick Match pairing ends with its start,
+/// and a launcher's match has no room here.
+pub fn start_keeps_room(protocol: Option<&NetworkSetupProtocol>) -> bool {
+    protocol.is_some_and(|protocol| !protocol.quick_match && !protocol.external)
 }
 
 /// A launcher or watch supplied the admitted setup, with no dialog.
@@ -761,7 +844,7 @@ pub fn dialog(
 }
 
 /// The setup dialog this process presents. Only native diagnostics keep the
-/// guest's Accept and the WOL Page buttons (`SetupDialog::modern`).
+/// WOL Page buttons; VERA's guest Accept stands in the host's Start place (`SetupDialog::modern`).
 pub fn setup_dialog(
     wol: Option<&WolVisit>,
     shell_layout: &ShellLayout,
@@ -855,8 +938,12 @@ pub fn open_host_setup(
     // change in the room's Game Options. Each room starts on VERA20K
     // pathfinding. Quick Match skips all personal overrides.
     if !(dialog.wol() && crate::app::shell_wol::lobby::quick_match_runner(wol)) {
-        launch.options.host_rules =
+        let mut host_rules =
             crate::skirmish_launch::HostRules::from_own(process_assets.personal_rules());
+        // Offline Skirmish automation never carries silently into hosted rooms;
+        // a host opts in explicitly through the room's Game Options.
+        host_rules.automation_allowed = false;
+        launch.options.host_rules = host_rules;
     }
     if let Err(error) = install_setup(
         platform,
@@ -1072,13 +1159,12 @@ fn install_setup(
                 session.set_network_vacancy(row as u8, vacancy)?;
             }
         }
-        // A VERA room holds the people its host allowed at Create Game and
-        // opens its spectator row if spectators may join, but for Quick
-        // Match's matchbot game.
+        // A VERA room holds the people its host chose at Create Game and always
+        // opens its spectator row, except for Quick Match's matchbot game.
         if dialog.modern && !quick_match {
             let limits = room_prefs.room_limits();
             session.set_network_people_limit(limits.players)?;
-            session.set_network_spectators(limits.spectators)?;
+            session.set_network_spectators(true)?;
         }
         if let Some(file) = session
             .network_setup()
@@ -1107,10 +1193,15 @@ fn install_setup(
     {
         protocol.campaign_catalog = campaign_room::discover(config.game_config(), process_assets);
     }
-    // VERA's online room publishes its host's Watching from Create Game,
-    // also when it comes back after a match; Quick Match's lobby decides.
-    if dialog.host && dialog.modern && dialog.wol() && !quick_match {
-        protocol.watching = room_prefs.wol_room_watching();
+    // VERA's online room always publishes live watching; Quick Match leaves
+    // watching omitted so the lobby makes it live-watchable (passworded rooms
+    // require the room password to watch).
+    if dialog.host && dialog.wol() && !quick_match {
+        protocol.watching = Some(true);
+    }
+    // A host's room starts with its host's last Auto-ready.
+    if dialog.host && dialog.modern && !quick_match {
+        protocol.ready.auto_ready = room_prefs.auto_ready().unwrap_or(true);
     }
     *protocol_slot = Some(protocol);
     if !quick_match && session.host() {
@@ -1217,13 +1308,13 @@ pub fn remember_setup(
 ) {
     let profile = profile(dialog(wol, shell_layout, session, session_mode));
     if session.host()
-        && let Some(launch) = session.network_setup()
+        && let Some(launch) = session.network_lobby_setup()
     {
         let vacancies = session.network_remembered_vacancies();
         let choices = std::array::from_fn(|row| session.network_row_choices(row as u8));
         multiplayer_shell_runtime.remember_network_setup(
             profile,
-            launch,
+            &launch,
             vacancies,
             choices,
             maps.catalog(),
@@ -1615,6 +1706,25 @@ mod tests {
         assert!(guest.take_service_requests().is_empty());
     }
 
+    /// While the lobby still prepares a start this game gave up, the room's
+    /// requests wait. A leave goes at once, and takes the others with it.
+    #[test]
+    fn only_a_leave_goes_before_a_given_up_start_has_ended() {
+        let mut room = NetworkSetupProtocol::verifying_for_test(false, Vec::new());
+        room.requests.push(NetworkSetupRequest::PublishOptions);
+        assert!(room.take_leave_request().is_empty());
+        room.requests.push(NetworkSetupRequest::Leave);
+        assert_eq!(room.take_leave_request(), vec![NetworkSetupRequest::Leave]);
+        assert!(room.take_service_requests().is_empty());
+
+        room.requests.push(NetworkSetupRequest::PublishOptions);
+        assert!(room.take_leave_request().is_empty());
+        assert_eq!(
+            room.take_service_requests(),
+            vec![NetworkSetupRequest::PublishOptions]
+        );
+    }
+
     /// The online service prepares the host's StartGame before it submits
     /// it: a Quick Match guest's next `A` then sends no second one.
     #[test]
@@ -1641,9 +1751,9 @@ mod tests {
         assert_eq!(host.start_phase, StartPhase::Preparing);
     }
 
-    /// A VERA room's options carry its host's Watching, and leave it out
-    /// while it is off. A lobby from before watching drops it once: the
-    /// room publishes again without it, and a later refusal moves on.
+    /// A VERA room's options carry its host's spectators setting (`live` or
+    /// `off`). A lobby from before watching drops it once: the room publishes
+    /// again without it, and a later refusal moves on.
     #[test]
     fn a_lobby_from_before_watching_drops_it_once() {
         let mut room = NetworkSetupProtocol::new(
@@ -1656,10 +1766,10 @@ mod tests {
         );
         room.take_service_requests();
         assert_eq!(room.published_watching(None), None);
-        room.watching = RoomWatching::Live;
+        room.watching = Some(false);
+        assert_eq!(room.published_watching(None), Some("off"));
+        room.watching = Some(true);
         assert_eq!(room.published_watching(None), Some("live"));
-        room.watching = RoomWatching::Delayed;
-        assert_eq!(room.published_watching(None), Some("delayed"));
         assert!(room.stop_legacy_watching());
         assert_eq!(
             room.take_service_requests(),
@@ -1684,7 +1794,7 @@ mod tests {
             false,
         );
         room.take_service_requests();
-        room.watching = RoomWatching::Live;
+        room.watching = Some(true);
         assert_eq!(room.published_watching(Some(false)), None);
         assert_eq!(room.published_watching(Some(true)), Some("live"));
         assert!(room.take_service_requests().is_empty());
@@ -1728,7 +1838,7 @@ mod tests {
             let start = case["start"].as_u64().unwrap() as u32;
             let now = case["now"].as_u64().unwrap() as u32;
             let queued = case["queued"].as_u64().unwrap() as usize;
-            let phase = LanGoWait::HostSending { pending: vec![1] }
+            let phase = LanGoWait::HostSending { pending: vec![1], reviewed: false }
                 .packets_queued(start)
                 .unwrap()
                 .observe(now, queued, true);
@@ -1757,9 +1867,38 @@ mod tests {
     }
 
     #[test]
+    fn reviewed_go_accepts_withdrawals_until_transport_admits_the_packets() {
+        let setup = || {
+            let mut room = NetworkSetupProtocol::new(
+                SetupDialog { host: true, flavor: SetupFlavor::Lan, modern: true }, false,
+            );
+            room.locked = true;
+            room.requests.push(NetworkSetupRequest::Go { agreed_seed: 7, max_ahead_frames: 2 });
+            room.lan_go = Some(LanGoWait::HostSending { pending: vec![1], reviewed: true });
+            room
+        };
+        let mut room = setup();
+        assert_eq!(lan_go_receive_mode(Some(&room)), LanGoReceiveMode::Normal);
+        assert!(room.lan_go_send_pending());
+        room.cancel_reviewed_go();
+        assert!(!room.locked);
+        assert!(!room.lan_go_send_pending());
+        assert!(!room.take_service_requests().iter().any(|r| matches!(r, NetworkSetupRequest::Go { .. })));
+
+        let mut protocol = Some(setup());
+        mark_lan_go_packets_queued(&mut protocol, 100).unwrap();
+        assert_eq!(lan_go_receive_mode(protocol.as_ref()), LanGoReceiveMode::Defer);
+        protocol.as_mut().unwrap().cancel_reviewed_go();
+        assert!(protocol.as_ref().unwrap().locked);
+        assert!(!observe_lan_go_transport(&mut protocol, 101, 0, true));
+        assert_eq!(lan_go_receive_mode(protocol.as_ref()), LanGoReceiveMode::RepliesOnly);
+    }
+
+    #[test]
     fn lan_go_admission_reply_and_timeout_phases_remain_separate() {
         let mut phase = LanGoWait::HostSending {
             pending: vec![1, 2],
+            reviewed: false,
         };
         phase.acknowledge(1);
         assert_eq!(phase.receive_mode(), LanGoReceiveMode::Defer);
@@ -1863,5 +2002,77 @@ mod tests {
             session.network_return_context(),
             Some(NetworkReturnContext::Wol)
         );
+    }
+
+    #[test]
+    fn abort_start_prunes_queued_start_game_and_allows_subsequent_start() {
+        let dialog = SetupDialog {
+            flavor: SetupFlavor::Wol,
+            modern: true,
+            host: true,
+        };
+        let mut protocol = NetworkSetupProtocol::new(dialog, false);
+        protocol.set_auto_ready(false);
+        let _ = protocol.take_service_requests();
+
+        // Host clicks Start (submitting StartGame) and immediately cancels before
+        // poll drains requests.
+        protocol.hold_start(true);
+        assert!(protocol.submit_start(vec!["Host".into(), "Guest".into()]));
+        assert!(protocol.start_phase.in_progress());
+        protocol.abort_start();
+
+        assert_eq!(protocol.start_phase, StartPhase::Idle);
+        assert!(!protocol.start_held());
+        let drained = protocol.take_service_requests();
+        assert!(
+            !drained
+                .iter()
+                .any(|req| matches!(req, NetworkSetupRequest::StartGame { .. })),
+            "abort_start must prune queued StartGame before poll drains requests: {drained:?}"
+        );
+        assert_eq!(drained, vec![NetworkSetupRequest::CancelStart]);
+
+        // Even if StartGame had already published auto-ready on an earlier poll,
+        // resetting phase to Idle lets take_ready_reask re-publish auto_ready: false
+        // and lets a subsequent Start click succeed.
+        protocol.set_start_phase(StartPhase::Preparing);
+        protocol.start_sent_as_auto_ready();
+        assert!(!protocol.take_ready_reask());
+        protocol.hold_start(false);
+        protocol.set_start_phase(StartPhase::Idle);
+        assert!(protocol.take_ready_reask());
+        assert!(
+            protocol.submit_start(vec!["Host".into(), "Guest".into()]),
+            "subsequent Start must succeed after cancel returns phase to Idle"
+        );
+
+        // Rapid Cancel -> Start before poll drains requests produces
+        // `[CancelStart, StartGame]` with `start_held == true` and
+        // `StartPhase::Submitted`. Processing `CancelStart` must NOT clear
+        // `start_held` or reset the newly armed StartGame's phase.
+        protocol.abort_start();
+        protocol.hold_start(true);
+        assert!(protocol.submit_start(vec!["Host".into(), "Guest".into()]));
+        let rapid = protocol.take_service_requests();
+        assert_eq!(rapid.len(), 2);
+        assert!(matches!(rapid[0], NetworkSetupRequest::CancelStart));
+        assert!(matches!(rapid[1], NetworkSetupRequest::StartGame { .. }));
+        protocol.on_cancel_start_processed();
+        assert!(
+            protocol.start_held(),
+            "CancelStart must preserve start_held for a newer StartGame queued behind it"
+        );
+        assert_eq!(
+            protocol.start_phase,
+            StartPhase::Submitted,
+            "CancelStart must preserve Submitted phase for a newer StartGame queued behind it"
+        );
+
+        // Stale Preparing phase with no newer start armed is still reset to Idle.
+        protocol.hold_start(false);
+        protocol.set_start_phase(StartPhase::Preparing);
+        protocol.on_cancel_start_processed();
+        assert_eq!(protocol.start_phase, StartPhase::Idle);
     }
 }

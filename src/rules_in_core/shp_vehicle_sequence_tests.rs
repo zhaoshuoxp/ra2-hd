@@ -215,6 +215,8 @@ fn make_art_entry(walk: Option<u16>, firing: Option<u16>) -> ArtEntry {
         turret_offset: [0, 0, 0],
         y_draw_offset: 0,
         x_draw_offset: 0,
+        use_turret_shadow: false,
+        weapon1_turret_locked: false,
         building_anims: Vec::new(),
         building_anim_power: [Default::default(); 21],
         building_gate_stages: 9,
@@ -230,7 +232,9 @@ fn make_art_entry(walk: Option<u16>, firing: Option<u16>) -> ArtEntry {
         secondary_fire_pixel_offset: None,
         primary_fire_dual_offset: false,
         is_anim_delayed_fire: false,
+        is_anim_delayed_burst: true,
         silo_damage: false,
+        phobos_aircraft_docking_dir_default_to_pose_dir: None,
         refinery_use_normal_active_anim: false,
         z_shape_point_move_on_buildup: false,
         delayed_fire_delay: 0,
@@ -257,6 +261,11 @@ fn make_art_entry(walk: Option<u16>, firing: Option<u16>) -> ArtEntry {
         z_shape_point_move: (0, 0),
         normal_z_adjust: 0,
         building_double_thick: false,
+        phobos_turret_shadow: None,
+        phobos_shadow_indices: Vec::new(),
+        phobos_shadow_index_frame: 0,
+        phobos_shadow_indices_frames: Vec::new(),
+        phobos_shadow_size_characteristic_height: None,
     }
 }
 

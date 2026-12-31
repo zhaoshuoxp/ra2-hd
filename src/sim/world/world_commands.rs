@@ -13,7 +13,6 @@
 use crate::sim::world::FrameEffects;
 
 use super::Simulation;
-use crate::map::entities::EntityCategory;
 use crate::map::resolved_terrain::ResolvedTerrainGrid;
 use crate::rules::ruleset::RuleSet;
 use crate::sim::anim_class::spawn_move_flash;
@@ -45,7 +44,6 @@ use crate::sim::intern::{InternKey, InternedId, StringInterner};
 use crate::sim::mission::MissionType;
 use crate::sim::mission::retask::commit_stop_miner_guard;
 use crate::sim::mission::retask::queue_megamission;
-use crate::sim::movement::assign_null_destination;
 use crate::sim::passenger::open_topped_passengers_take_target;
 #[cfg(any(test, feature = "test-support"))]
 use crate::sim::pathfinding::PathGrid;
@@ -130,6 +128,30 @@ mod admission;
 mod records;
 mod selection;
 mod wall_sale;
+
+/// Decoded sender, grant, and planning metadata carried from
+/// [`Simulation::admit_and_decode_command`] to the command-family dispatchers.
+#[derive(Clone, Copy)]
+struct CommandExecContext<'k> {
+    command_owner: InternKey<'k>,
+    sender: Option<i8>,
+    house_order: bool,
+    module_order: bool,
+    has_grants: bool,
+    granted_source: Option<(i8, InternedId)>,
+    planned: bool,
+    auxiliary: MegaMissionTarget,
+}
+
+/// Output of [`Simulation::admit_and_decode_command`]: the admitted command
+/// (possibly decoded from a native record or narrowed by Wasm admission) plus
+/// its execution context and path-batch metadata.
+struct AdmittedCommand<'a, 'k> {
+    cmd: std::borrow::Cow<'a, Command>,
+    ctx: CommandExecContext<'k>,
+    together: Option<crate::sim::command::MoveTogetherRecord>,
+    ordinary_actor: Option<u64>,
+}
 
 /// A command's acting subject. Markers and destinations do not confer control.
 enum CommandSubject<'a> {
@@ -228,49 +250,52 @@ impl MegaMissionExecution {
     }
 }
 
-/// `ObjectClass+0x83`, IsSelected: the object is in the player's current
-/// selection. It lives with its owners: `ObjectClass::Select @ 0x005F4520`
-/// sets it ([`Simulation::techno_select`], `selection::try_select_object`),
-/// `ObjectClass::Deselect @ 0x005F44A0` clears it
-/// ([`Simulation::object_deselect`]), and `Command::Select` commits a
-/// snapshot through `apply_selection_snapshot`. VERA keeps the
-/// current-objects vector as the app's selection ledger (input order and
-/// pending commands), which it reconciles with this byte after the frame.
-/// Combat reads it for selected-unit effects.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(transparent)]
-pub struct Selection {
-    selected: bool,
-}
-
-impl Selection {
-    /// The object is selected.
-    pub const fn is_selected(self) -> bool {
-        self.selected
-    }
-
-    /// `ObjectClass::Select`'s write. The MCV deploy and undeploy
-    /// reselections (`world_spawn`) still write it directly.
-    pub(in crate::sim) fn select(&mut self) {
-        self.selected = true;
-    }
-
-    /// `ObjectClass::Deselect`'s write.
-    pub(in crate::sim) fn deselect(&mut self) {
-        self.selected = false;
-    }
-
-    /// Install a fixture's byte.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn set_selected_for_test(&mut self, selected: bool) {
-        self.selected = selected;
-    }
-}
-
 impl Simulation {
+    fn boarding_in_transport_cell(&self, id: u64, rules: &RuleSet) -> bool {
+        use crate::map::entities::EntityCategory;
+        use crate::sim::mission::MissionType;
+
+        let entities = &self.substrate.entities;
+        let Some((actor, hot)) = entities.get_with_hot(id) else {
+            return false;
+        };
+        if !matches!(
+            actor.category(),
+            EntityCategory::Infantry | EntityCategory::Unit
+        ) || hot.mission().effective().known() != Some(MissionType::Enter)
+        {
+            return false;
+        }
+        let Some((carrier, state)) = actor
+            .seldom
+            .radio_contacts
+            .slot(0)
+            .and_then(|contact| entities.get_with_hot(contact))
+        else {
+            return false;
+        };
+        carrier.category().is_unit()
+            && state.status().is_active()
+            && !state.status().in_limbo()
+            && state.status().on_bridge() == hot.status().on_bridge()
+            && carrier.position.rx() == actor.position.rx()
+            && carrier.position.ry() == actor.position.ry()
+            && self
+                .interner
+                .object_type(carrier.type_ref(), rules)
+                .is_some_and(|kind| kind.passengers > 0)
+    }
+
     /// VERA `PerFactoryQueues=yes` plays for the houses people control: a
     /// computer house's order (a Wasm module's, a bot seat's) keeps stock
     /// production.
+    /// The actual command receiver's queue routing, not merely the rules
+    /// flag. WASM diagnostics must not advertise independent queues when
+    /// this house still takes the shared production path.
+    pub fn uses_per_factory_commands(&self, rules: &RuleSet, owner: InternedId) -> bool {
+        self.plays_per_factory(rules, owner)
+    }
+
     fn plays_per_factory<'k>(&self, rules: &RuleSet, owner: impl Into<InternKey<'k>>) -> bool {
         rules.general.per_factory_queues
             && self
@@ -460,10 +485,134 @@ impl Simulation {
         overlay_registry: Option<&crate::rules::overlay_types::OverlayTypeRegistry>,
         frame_effects: &mut FrameEffects<'_>,
     ) -> Result<(), CommandRefusal> {
-        let command_owner = command_owner.into();
+        let admitted = self.admit_and_decode_command(sender, command_owner.into(), cmd, rules)?;
+        let cmd = admitted.cmd.as_ref();
+        let ctx = &admitted.ctx;
+        let mut skip_postlude = false;
+        let result = match cmd {
+            Command::OpenOptions
+            | Command::SetLatencyFudge { .. }
+            | Command::MegaMission { .. }
+            | Command::PlanningRecord { .. }
+            | Command::SynchronizedRecord { .. }
+            | Command::AssignControlGroup { .. }
+            | Command::Select { .. }
+            | Command::SelectGesture { .. } => self.apply_record_and_selection_command(
+                ctx,
+                cmd,
+                rules,
+                overlay_registry,
+                frame_effects,
+            ),
+            Command::Scatter { .. }
+            | Command::Move { .. }
+            | Command::MoveToObject { .. }
+            | Command::Stop { .. }
+            | Command::Attack { .. }
+            | Command::ForceAttackCell { .. }
+            | Command::AttackMove { .. }
+            | Command::Guard { .. } => self.apply_unit_movement_and_combat_command(
+                ctx,
+                cmd,
+                rules,
+                overlay_registry,
+                frame_effects,
+                &mut skip_postlude,
+            ),
+            Command::DeployMcv { .. }
+            | Command::UndeployBuilding { .. }
+            | Command::ToggleInfantryDeploy { .. }
+            | Command::SetRally { .. }
+            | Command::ArchiveObject { .. } => self.apply_deploy_and_rally_command(
+                ctx,
+                cmd,
+                rules,
+                overlay_registry,
+                frame_effects,
+                &mut skip_postlude,
+            ),
+            Command::CameoAtFactory { .. }
+            | Command::QueueProduction { .. }
+            | Command::QueueProductionAtFactory { .. }
+            | Command::SuspendProduction { .. }
+            | Command::SuspendProductionAtFactory { .. }
+            | Command::TogglePrimaryFactory { .. }
+            | Command::CycleProducerFocus { .. }
+            | Command::PlaceReadyBuilding { .. }
+            | Command::PlaceProducedMobile { .. }
+            | Command::CancelProductionByType { .. }
+            | Command::CancelProductionAtFactory { .. }
+            | Command::SellBuilding { .. }
+            | Command::SellWallAtCell { .. }
+            | Command::SetBuildingOnLine { .. } => self.apply_production_and_building_command(
+                ctx,
+                cmd,
+                rules,
+                overlay_registry,
+                frame_effects,
+                &mut skip_postlude,
+            ),
+            Command::SetGameSpeed { .. }
+            | Command::LiveGameSpeed { .. }
+            | Command::Cheer
+            | Command::ModuleMessage { .. }
+            | Command::DropshipLoadout { .. }
+            | Command::DropshipDraft { .. }
+            | Command::Destruct
+            | Command::ExitMatch
+            | Command::MoveFlash { .. }
+            | Command::Ally { .. }
+            | Command::RemovePlayer { .. } => self.apply_session_and_diplomacy_command(
+                ctx,
+                cmd,
+                rules,
+                overlay_registry,
+                frame_effects,
+            ),
+            Command::ToggleRepair { .. }
+            | Command::UnloadPassengers { .. }
+            | Command::PlantC4 { .. }
+            | Command::CaptureBuilding { .. }
+            | Command::LaunchSuperWeapon { .. }
+            | Command::CompletePaidSuperWeapon { .. }
+            | Command::CancelPaidSuperWeapon { .. }
+            | Command::BeginPaidSuperWeapon { .. }
+            | Command::EjectBunker { .. } => self.apply_tactical_special_command(
+                ctx,
+                cmd,
+                rules,
+                overlay_registry,
+                frame_effects,
+            ),
+        };
+        if result.is_ok() && !skip_postlude {
+            self.finish_path_batch_for_command(
+                cmd,
+                ctx,
+                admitted.together,
+                admitted.ordinary_actor,
+                rules,
+            );
+        }
+        result
+    }
+
+    /// Prelude of [`Self::apply_command_with_overlays`]: decodes native
+    /// `MoveTogetherRecord` / `MegaMissionRecord` payloads, verifies sender
+    /// grants, foreign-actor / subject-eligibility gates, Wasm `IgnoreOrders`
+    /// and `CommandAllowed` admission, and detaches ordinary actors from
+    /// planning mode.
+    fn admit_and_decode_command<'a, 'k>(
+        &mut self,
+        sender: CommandSender,
+        command_owner: InternKey<'k>,
+        cmd: &'a Command,
+        rules: &RuleSet,
+    ) -> Result<AdmittedCommand<'a, 'k>, CommandRefusal> {
+        let module_order = sender == CommandSender::ModuleOrder;
         let (sender, house_order) = match sender {
             CommandSender::Player(source) => (source, false),
-            CommandSender::HouseOrder => (None, true),
+            CommandSender::HouseOrder | CommandSender::ModuleOrder => (None, true),
         };
         // A semantic envelope cannot promote an embedded record into an
         // authenticated source. DoList supplies this byte from its raw entry.
@@ -477,7 +626,6 @@ impl Simulation {
         // Event command receivers clear Plan tokens before applying ordinary
         // orders. Flag2 acknowledges its path without detaching it; use the
         // same payload dispatcher while keeping state installed for callbacks.
-        let decoded_native;
         let mut auxiliary = MegaMissionTarget::Null;
         let planned = matches!(cmd, Command::PlanningRecord { record }
             if super::planning::planning_dispatch_record(record));
@@ -496,15 +644,14 @@ impl Simulation {
             }
             _ => None,
         };
-        let cmd = if let Some(order) = together {
+        let cmd: std::borrow::Cow<'a, Command> = if let Some(order) = together {
             // Use the ordinary Move receiver for ownership, eligibility,
             // planning cancellation and the destination itself.
-            decoded_native = Command::Move {
+            std::borrow::Cow::Owned(Command::Move {
                 entity_id: u64::from(order.actor),
                 target_rx: order.destination.0,
                 target_ry: order.destination.1,
-            };
-            &decoded_native
+            })
         } else if let Some(record) = native_mission {
             let Some((typed, _)) = MegaMissionRecord::decode_planned(record) else {
                 return Err(CommandRefusal::Other);
@@ -526,27 +673,29 @@ impl Simulation {
                 return Err(CommandRefusal::Other);
             };
             if planned {
-                if has_grants {
+                let actor = u64::try_from(typed.source_id).map_err(|_| CommandRefusal::Other)?;
+                // A jet can be recalled between publication and execution. Its
+                // detached route must not override the new airfield destination.
+                let flight =
+                    !self.ext_modules.is_empty() && self.flight_panel(actor, rules).is_some();
+                if has_grants || flight {
                     // The generated record retires its own in-flight latch
                     // even when its source exited before this execution.
                     // The live-source gate below still refuses its effects.
                     let issuing_house =
                         command_sender_owner(&self.session, &self.houses, record.house_id());
                     if issuing_house != self.interner.key_id(command_owner)
-                        || !u64::try_from(typed.source_id).is_ok_and(|actor| {
-                            planning_acknowledge_generated(&mut self.planning, actor, record)
-                        })
+                        || !planning_acknowledge_generated(&mut self.planning, actor, record)
                     {
                         return Err(CommandRefusal::Other);
                     }
-                } else if let Ok(actor) = u64::try_from(typed.source_id) {
+                } else {
                     planning_acknowledge(&mut self.planning, actor);
                 }
             }
-            decoded_native = envelope.payload;
-            &decoded_native
+            std::borrow::Cow::Owned(envelope.payload)
         } else {
-            cmd
+            std::borrow::Cow::Borrowed(cmd)
         };
         let granted_source = sender.and_then(|source| {
             resolve_command_grant_source(
@@ -570,7 +719,7 @@ impl Simulation {
                 self.map.overlay_grid.as_ref(),
                 command_owner,
                 granted_source,
-                cmd,
+                cmd.as_ref(),
                 rules,
                 None,
                 house_order,
@@ -586,13 +735,42 @@ impl Simulation {
                 &self.houses,
                 self.map.resolved_terrain.as_ref(),
                 self.map.overlay_grid.as_ref(),
-                cmd,
+                cmd.as_ref(),
                 rules,
                 sender,
             )
         {
             return Err(CommandRefusal::Other);
         }
+        // VERA extension, a Wasm module's `IgnoreOrders` modifier
+        // (`ext_state::modifiers`): the actors that hold it drop out of the
+        // order, a player's or a module's. The legs of a path it already
+        // follows are no new order.
+        let admission = if planned {
+            crate::sim::ext_modules::CommandAdmission::Allowed
+        } else {
+            crate::sim::ext_modules::obeying_actors(
+                self.playfield_bounds(),
+                self.playfield_size_height(),
+                &self.interner,
+                &self.session,
+                &self.houses,
+                self.map.resolved_terrain.as_ref(),
+                &self.substrate.entities,
+                self.ext_modules.modifiers(),
+                rules,
+                cmd.as_ref(),
+            )
+        };
+        let cmd = match admission {
+            crate::sim::ext_modules::CommandAdmission::Allowed => cmd,
+            crate::sim::ext_modules::CommandAdmission::Refused => {
+                return Err(CommandRefusal::IgnoresOrders);
+            }
+            crate::sim::ext_modules::CommandAdmission::Narrowed(command) => {
+                std::borrow::Cow::Owned(command)
+            }
+        };
         // VERA extension, Wasm module `CommandAllowed` (RFC 0001 appendix
         // 4.5, `sim::ext_modules::decide`): EventClass::Execute @ 0x004C6CB0
         // has no such check. A module may refuse the command for a bound
@@ -609,40 +787,31 @@ impl Simulation {
             self.map.resolved_terrain.as_ref(),
             &self.trigger_runtime,
             rules,
-            cmd,
+            cmd.as_ref(),
         );
         let asked = asks.len();
         let allowed: Vec<u64> = asks
             .into_iter()
             .filter_map(|(actor, ask)| (!self.decide(rules, ask).refuses()).then_some(actor))
             .collect();
-        let narrowed;
-        let cmd = match crate::sim::ext_modules::command_admission(cmd, asked, allowed) {
+        let cmd = match crate::sim::ext_modules::command_admission(cmd.as_ref(), asked, allowed) {
             crate::sim::ext_modules::CommandAdmission::Allowed => cmd,
             crate::sim::ext_modules::CommandAdmission::Refused => {
                 return Err(CommandRefusal::Vetoed);
             }
             crate::sim::ext_modules::CommandAdmission::Narrowed(command) => {
-                narrowed = command;
-                &narrowed
+                std::borrow::Cow::Owned(command)
             }
         };
-        let ordinary_actor = match cmd {
-            Command::Stop { entity_id }
-            | Command::Scatter { entity_id }
-            | Command::DeployMcv { entity_id }
-            | Command::ToggleRepair { entity_id }
-            // EventClass::Execute @ 0x004C6CB0, SELL arm 0x004C6F20:
-            // PlanningDetach precedes the target's alive/owner refusal.
-            | Command::SellBuilding { entity_id } => Some(*entity_id),
-            // The VERA-only bunker-eject record is Event9 DEPLOY on the
-            // bunker's occupant: 0x004C76CA detaches that Unit's planning.
+        let ordinary_actor = match cmd.as_ref() {
+            // The bunker-eject record is a deploy order on the bunker's
+            // occupant, so detach that unit from planning mode.
             Command::EjectBunker { bunker_id } => self
                 .substrate
                 .entities
                 .get(*bunker_id)
                 .and_then(|bunker| bunker.bunker.occupant()),
-            _ => cmd.megamission_actor(),
+            _ => cmd.ordered_object(),
         };
         if !planned && let Some(actor) = ordinary_actor {
             planning_detach_actor(
@@ -653,7 +822,42 @@ impl Simulation {
                 actor,
             );
         }
-        let result = match cmd {
+        Ok(AdmittedCommand {
+            cmd,
+            ctx: CommandExecContext {
+                command_owner,
+                sender,
+                house_order,
+                module_order,
+                has_grants,
+                granted_source,
+                planned,
+                auxiliary,
+            },
+            together,
+            ordinary_actor,
+        })
+    }
+
+    fn apply_record_and_selection_command(
+        &mut self,
+        ctx: &CommandExecContext<'_>,
+        cmd: &Command,
+        rules: &RuleSet,
+        overlay_registry: Option<&crate::rules::overlay_types::OverlayTypeRegistry>,
+        frame_effects: &mut FrameEffects<'_>,
+    ) -> Result<(), CommandRefusal> {
+        let CommandExecContext {
+            command_owner,
+            sender,
+            house_order,
+            module_order: _,
+            has_grants,
+            granted_source,
+            planned: _,
+            auxiliary,
+        } = *ctx;
+        match cmd {
             Command::OpenOptions => {
                 // Execute_DoList64C8D8..64C911 dispatches OPTIONS only for
                 // the current House. Event4C7929 suppresses playback, then
@@ -705,7 +909,7 @@ impl Simulation {
                 )
                 .result(),
             Command::PlanningRecord { record } => {
-                CommandRefusal::Other.unless(apply_planning_record(
+                let edit = apply_planning_record(
                     &self.substrate.occupancy,
                     &mut self.substrate.entities,
                     &self.substrate.miners,
@@ -722,7 +926,12 @@ impl Simulation {
                     command_owner,
                     record,
                     rules,
-                ))
+                )
+                .ok_or(CommandRefusal::Other)?;
+                if !house_order {
+                    self.apply_planning_selection(edit, record.house_id(), rules, frame_effects);
+                }
+                Ok(())
             }
             Command::SynchronizedRecord { record } => {
                 if let Some((owner, command, preferred_building)) = superweapon_command_from_record(
@@ -827,6 +1036,7 @@ impl Simulation {
                 for &stable_id in entity_ids {
                     selection::try_select_object(
                         &mut self.substrate.entities,
+                        &self.substrate.spawn_managers,
                         &mut self.substrate.call_follow_ups,
                         &self.interner,
                         &self.session,
@@ -841,6 +1051,34 @@ impl Simulation {
                 }
                 Ok(())
             }
+            Command::SelectGesture { mutation, planning } => {
+                self.apply_selection_gesture(mutation, *planning, rules, frame_effects);
+                Ok(())
+            }
+            _ => unreachable!("dispatched by apply_command_with_overlays"),
+        }
+    }
+
+    fn apply_unit_movement_and_combat_command(
+        &mut self,
+        ctx: &CommandExecContext<'_>,
+        cmd: &Command,
+        rules: &RuleSet,
+        overlay_registry: Option<&crate::rules::overlay_types::OverlayTypeRegistry>,
+        frame_effects: &mut FrameEffects<'_>,
+        skip_postlude: &mut bool,
+    ) -> Result<(), CommandRefusal> {
+        let CommandExecContext {
+            command_owner: _,
+            sender: _,
+            house_order: _,
+            module_order: _,
+            has_grants: _,
+            granted_source: _,
+            planned: _,
+            auxiliary,
+        } = *ctx;
+        match cmd {
             Command::Scatter { entity_id } => {
                 // Event7 4C7859..4C78D5: clear planning tokens, then Foot,
                 // alive, on-map and untethered. There is no HP/owner/mission
@@ -950,6 +1188,7 @@ impl Simulation {
                             )
                     })
                 {
+                    *skip_postlude = true;
                     return Ok(());
                 }
                 // `0x004C752A..0x004C7577`: off a bridge, an actor on a flat
@@ -962,8 +1201,18 @@ impl Simulation {
                     self.map.resolved_terrain.as_ref(),
                     *entity_id,
                 ) {
+                    *skip_postlude = true;
                     return Ok(());
                 }
+                // BREAK here would strand the passenger under the transport.
+                // Let Per_Cell_Process finish boarding once they share a cell.
+                if rules.general.fix_original_bugs
+                    && self.boarding_in_transport_cell(*entity_id, rules)
+                {
+                    *skip_postlude = true;
+                    return Ok(());
+                }
+                self.fuel_player_order(*entity_id, super::fuel::DispatchOrder::Hold, rules);
                 // Event6 IDLE4C74CB..4C76BB retains the committed/queued
                 // mission and its dispatch timer. Only the ore-miner exception
                 // below writes Guard. Ordinary Move/Attack handlers see the
@@ -975,28 +1224,40 @@ impl Simulation {
                 // `+0x528`, `+0x686`) reset the legacy waypoint path, whose
                 // index YR never sets (`aircraft::move_mission`); VERA keeps no
                 // state for it.
-                if let Some(entity) = self.substrate.entities.get_mut(*entity_id)
-                    && entity.category() != crate::map::entities::EntityCategory::Structure
+                if let Some(entity) = self.substrate.entities.get_mut_if_object_alive(*entity_id)
+                    && !entity.category().is_structure()
                 {
                     entity.navigation.clear_nav_list();
                 }
                 // Event6 sends BREAK to every sparse contact (vt28065ACE0
                 // at4C75E0), before NULL destination4C75ED/target4C75F8.
                 // Unlike MEGAMISSION it never clears Foot pending-entry+500.
-                crate::sim::radio::broadcast_object_message(
-                    &mut self.substrate,
-                    &self.interner,
-                    &self.house_alliances,
-                    &self.houses,
-                    &self.ares_tunnels,
-                    &self.terrain_objects,
-                    self.map.resolved_terrain.as_ref(),
-                    self.session.binary_frame(),
-                    &mut self.lifecycle_test_events,
-                    *entity_id,
-                    crate::sim::radio::RadioMessage::Break,
-                    rules,
-                );
+                // Fix Original Gameplay Bugs: an aircraft on its pad keeps it,
+                // or another lands on top of it (Phobos 0x4C75DA). One still
+                // coming down loses it anyway to the Fly Stop below and lands
+                // as natively.
+                let keeps_pad = rules.stop_keeps_aircraft_pad()
+                    && self
+                        .substrate
+                        .entities
+                        .get_with_hot(*entity_id)
+                        .is_some_and(|(entity, hot)| aircraft_holds_its_pad(entity, hot.mission()));
+                if !keeps_pad {
+                    crate::sim::radio::broadcast_object_message(
+                        &mut self.substrate,
+                        &self.interner,
+                        &self.house_alliances,
+                        &self.houses,
+                        &self.ares_tunnels,
+                        &self.terrain_objects,
+                        self.map.resolved_terrain.as_ref(),
+                        self.session.binary_frame(),
+                        &mut self.lifecycle_test_events,
+                        *entity_id,
+                        crate::sim::radio::RadioMessage::Break,
+                        rules,
+                    );
+                }
                 // `0x004C75ED`: the class setter's null destination, which
                 // reaches the active locomotor's Stop_Moving (a Teleport's
                 // drops only an armed warp, a moving Jumpjet's re-targets the
@@ -1008,33 +1269,7 @@ impl Simulation {
                 // TarCom skips the Stop (`0x004D9672`). Building455D50 clears
                 // an eligible rally ArchiveTarget without touching Foot NavCom;
                 // its native matrix is factory_destination.json.
-                assign_null_destination(
-                    self.playfield_bounds(),
-                    self.playfield_size_height(),
-                    self.object_placement_scope_depth(),
-                    &mut self.substrate,
-                    &mut self.interner,
-                    &self.terrain_objects,
-                    &self.session,
-                    &self.debug_tools,
-                    &mut self.scenario_rng,
-                    &self.fog,
-                    &self.house_alliances,
-                    &mut self.lifecycle_test_events,
-                    &mut self.sound_events,
-                    &*self.team_script_vm,
-                    &self.houses,
-                    self.map.zone_grid.as_ref(),
-                    &self.map.path_grid,
-                    &self.map.resolved_terrain,
-                    &self.map.shared_cell_dummy,
-                    self.map.overlay_grid.as_ref(),
-                    &self.ares_firestorm,
-                    &self.ares_tunnels,
-                    &self.trigger_runtime,
-                    *entity_id,
-                    rules,
-                );
+                self.assign_null_destination(*entity_id, rules);
                 self.apply_call_follow_ups(rules, frame_effects);
                 // Event Stop4C75F8 invokes virtual+3C8 AFTER its null
                 // destination4C75ED, including the Infantry class effects.
@@ -1046,7 +1281,7 @@ impl Simulation {
                         .substrate
                         .entities
                         .get(*entity_id)
-                        .is_some_and(|entity| entity.lift.target().is_some())
+                        .is_some_and(|entity| entity.lift().target().is_some())
                 {
                     self.release_locomotor(
                         *entity_id,
@@ -1066,33 +1301,7 @@ impl Simulation {
                     .and_then(|entity| self.object_type(entity.type_ref(), rules))
                     .is_some_and(|object| object.balloon_hover);
                 if balloon {
-                    assign_null_destination(
-                        self.playfield_bounds(),
-                        self.playfield_size_height(),
-                        self.object_placement_scope_depth(),
-                        &mut self.substrate,
-                        &mut self.interner,
-                        &self.terrain_objects,
-                        &self.session,
-                        &self.debug_tools,
-                        &mut self.scenario_rng,
-                        &self.fog,
-                        &self.house_alliances,
-                        &mut self.lifecycle_test_events,
-                        &mut self.sound_events,
-                        &*self.team_script_vm,
-                        &self.houses,
-                        self.map.zone_grid.as_ref(),
-                        &self.map.path_grid,
-                        &self.map.resolved_terrain,
-                        &self.map.shared_cell_dummy,
-                        self.map.overlay_grid.as_ref(),
-                        &self.ares_firestorm,
-                        &self.ares_tunnels,
-                        &self.trigger_runtime,
-                        *entity_id,
-                        rules,
-                    );
+                    self.assign_null_destination(*entity_id, rules);
                     self.apply_call_follow_ups(rules, frame_effects);
                     let _ = self.assign_target_represented(*entity_id, None, rules, frame_effects);
                 }
@@ -1144,7 +1353,7 @@ impl Simulation {
                     .substrate
                     .entities
                     .get(*entity_id)
-                    .is_some_and(|e| e.category() == crate::map::entities::EntityCategory::Unit)
+                    .is_some_and(|e| e.category().is_unit())
                 {
                     commit_stop_miner_guard(
                         &mut self.substrate,
@@ -1216,7 +1425,73 @@ impl Simulation {
                     frame_effects,
                 )
                 .result(),
+            _ => unreachable!("dispatched by apply_command_with_overlays"),
+        }
+    }
+
+    fn apply_deploy_and_rally_command(
+        &mut self,
+        ctx: &CommandExecContext<'_>,
+        cmd: &Command,
+        rules: &RuleSet,
+        overlay_registry: Option<&crate::rules::overlay_types::OverlayTypeRegistry>,
+        frame_effects: &mut FrameEffects<'_>,
+        skip_postlude: &mut bool,
+    ) -> Result<(), CommandRefusal> {
+        let CommandExecContext {
+            command_owner,
+            sender: _,
+            house_order: _,
+            module_order,
+            has_grants: _,
+            granted_source,
+            planned: _,
+            auxiliary,
+        } = *ctx;
+        match cmd {
             Command::DeployMcv { entity_id } => {
+                // Phobos `DeployCommandClass_Execute` (hook 0x730B09): a
+                // BuildingType with DeployFire enters the Unload mission.
+                // Factory, GapGenerator, a loaded absorber and every other
+                // Unload arm keep their priority inside Mission_Unload.
+                let building_deploy = rules.phobos()
+                    && self
+                        .substrate
+                        .entities
+                        .get(*entity_id)
+                        .is_some_and(|entity| {
+                            entity.category().is_structure()
+                                && entity.building_online()
+                                && self
+                                    .object_type(entity.type_ref(), rules)
+                                    .is_some_and(|object| object.building_deploy_fire_admitted())
+                        });
+                if building_deploy {
+                    if !command_entity_allowed(
+                        &self.substrate.entities,
+                        &self.interner,
+                        &self.session,
+                        &self.houses,
+                        command_owner,
+                        granted_source,
+                        *entity_id,
+                        CommandCapability::Tactical,
+                    ) {
+                        return Err(CommandRefusal::Other);
+                    }
+                    *skip_postlude = true;
+                    return self
+                        .apply_megamission_command(
+                            *entity_id,
+                            MissionType::Unload,
+                            None,
+                            None,
+                            auxiliary,
+                            rules,
+                            frame_effects,
+                        )
+                        .result();
+                }
                 // Event09's4C76BC receiver has no actor-owner comparison.
                 // D/self-click selection checks belong to their producers.
                 CommandRefusal::Other.unless(crate::sim::deploy::issue_order(
@@ -1248,7 +1523,9 @@ impl Simulation {
                     &self.interner,
                     &self.session,
                     &self.houses,
+                    &self.ext_modules,
                     granted_source,
+                    module_order,
                     *entity_id,
                     rules,
                 );
@@ -1266,18 +1543,13 @@ impl Simulation {
                 self.apply_call_follow_ups(rules, frame_effects);
                 CommandRefusal::Other.unless(undeployed)
             }
-            // The synchronized self-deploy order is the Unload MEGAMISSION
-            // (see the transport arm of `UnloadPassengers`); the concrete
-            // Infantry51F6E0 handler selects Doing27/31 on the object's visit.
-            // CanDeploySlashUnload (`0x00700D50`) is the sender's admission
-            // (deploy key, `Simulation::can_deploy_slash_unload`), not this
-            // receiver's.
-            //
-            // RESIDUAL: this arm uses the clicked-mission owner instead of
-            // Event9 (`0x004C76D7..0x004C7818`). Trigger: a deployer infantry
-            // in Construction/Selling, a WeaponsFactory cell or a rejected
-            // ground projection. Effect: it can deploy where native ignores D.
-            // Frequency: rare; downstream risk: low.
+            // Native Event9 DEPLOY (`0x004C76D7..0x004C7818`) is the shared
+            // receiver for MCVs, deployers, deploy-fire units, transports and
+            // bunker occupants. `deploy::issue_order` owns its flat-cell
+            // projection, Construction/Selling mission and WeaponsFactory cell
+            // gates before the Break/null-destination/null-target/Unload tail.
+            // Local D-key records decode to `DeployMcv` above; semantic
+            // producers (AI and module orders) share this receiver too.
             Command::ToggleInfantryDeploy { entity_id } => {
                 if !command_entity_allowed(
                     &self.substrate.entities,
@@ -1291,26 +1563,22 @@ impl Simulation {
                 ) {
                     return Err(CommandRefusal::Other);
                 }
-                let Some(actor) = self.substrate.entities.get(*entity_id) else {
+                let Some(actor) = self.substrate.entities.get_if_object_alive(*entity_id) else {
                     return Err(CommandRefusal::Other);
                 };
-                if actor.category() != EntityCategory::Infantry
+                if !actor.category().is_infantry()
                     || !self
                         .object_type(actor.type_ref(), rules)
                         .is_some_and(|object| object.deployer)
                 {
                     return Err(CommandRefusal::Other);
                 }
-                self.apply_megamission_command(
+                CommandRefusal::Other.unless(crate::sim::deploy::issue_order(
+                    self,
                     *entity_id,
-                    MissionType::Unload,
-                    None,
-                    None,
-                    auxiliary,
                     rules,
                     frame_effects,
-                )
-                .result()
+                ))
             }
             Command::SetRally {
                 rx,
@@ -1342,6 +1610,30 @@ impl Simulation {
                 Some(combat::TargetKind::Entity(*target_id)),
                 rules.refuses_selling_archive(),
             )),
+            _ => unreachable!("dispatched by apply_command_with_overlays"),
+        }
+    }
+
+    fn apply_production_and_building_command(
+        &mut self,
+        ctx: &CommandExecContext<'_>,
+        cmd: &Command,
+        rules: &RuleSet,
+        overlay_registry: Option<&crate::rules::overlay_types::OverlayTypeRegistry>,
+        frame_effects: &mut FrameEffects<'_>,
+        skip_postlude: &mut bool,
+    ) -> Result<(), CommandRefusal> {
+        let CommandExecContext {
+            command_owner,
+            sender: _,
+            house_order,
+            module_order,
+            has_grants: _,
+            granted_source,
+            planned: _,
+            auxiliary: _,
+        } = *ctx;
+        match cmd {
             // Production events act on the event's own house (the
             // EventClass header's house id); the payload names no owner.
             Command::CameoAtFactory {
@@ -1459,14 +1751,14 @@ impl Simulation {
                 // Event17 4C718F resolves a Building, then6386E0 receives
                 // that pointer (NULL is a no-op). Only afterward4C71A7 tests
                 // +90. A failed cast must not detach an unrelated Foot plan.
-                let Some(alive) =
-                    self.substrate
-                        .entities
-                        .get_with_status(*entity_id)
-                        .and_then(|(entity, status)| {
-                            (entity.category() == EntityCategory::Structure)
-                                .then_some(status.is_object_alive())
-                        })
+                let Some(alive) = self
+                    .substrate
+                    .entities
+                    .get_with_status(*entity_id)
+                    .and_then(|(entity, status)| {
+                        (entity.category().is_structure())
+                            .then_some(status.is_object_alive())
+                    })
                 else {
                     return Err(CommandRefusal::Other);
                 };
@@ -1632,6 +1924,7 @@ impl Simulation {
                                 crate::sim::movement::locomotor::MovementLayer::Ground,
                             )
                         });
+                    *skip_postlude = true;
                     return CommandRefusal::Other.unless(
                         building.is_some_and(|building| {
                             production::player_unit_sale_type_admits(
@@ -1665,7 +1958,9 @@ impl Simulation {
                     &self.interner,
                     &self.session,
                     &self.houses,
+                    &self.ext_modules,
                     granted_source,
+                    module_order,
                     *entity_id,
                     rules,
                 ) {
@@ -1795,6 +2090,29 @@ impl Simulation {
                 }
                 CommandRefusal::Other.unless(turned)
             }
+            _ => unreachable!("dispatched by apply_command_with_overlays"),
+        }
+    }
+
+    fn apply_session_and_diplomacy_command(
+        &mut self,
+        ctx: &CommandExecContext<'_>,
+        cmd: &Command,
+        rules: &RuleSet,
+        overlay_registry: Option<&crate::rules::overlay_types::OverlayTypeRegistry>,
+        frame_effects: &mut FrameEffects<'_>,
+    ) -> Result<(), CommandRefusal> {
+        let CommandExecContext {
+            command_owner,
+            sender,
+            house_order: _,
+            module_order: _,
+            has_grants: _,
+            granted_source: _,
+            planned: _,
+            auxiliary: _,
+        } = *ctx;
+        match cmd {
             // Offline game-speed transitions are consumed at master-frame
             // ingress so early authoritative animation work sees the new rate.
             // Reaching the ordinary EventClass-shaped tail must not apply one.
@@ -1861,6 +2179,32 @@ impl Simulation {
                     return Err(CommandRefusal::Other);
                 };
                 self.receive_ext_module_message(owner, *source, data)
+            }
+            // The picks of a player still choosing in the loadout phase: the
+            // draft so far (0x39), and the ones they continue with (0x38).
+            Command::DropshipLoadout { picks, base } | Command::DropshipDraft { picks, base } => {
+                let Some(owner) = self.interner.key_id(command_owner) else {
+                    return Err(CommandRefusal::Other);
+                };
+                if !self.dropship_phase_active()
+                    || !self.dropship_players().contains(&owner)
+                    || self.session.dropship_loadouts().has_committed(owner)
+                    || picks.len().max(base.len()) > 15
+                {
+                    return Err(CommandRefusal::Other);
+                }
+                let continues = matches!(cmd, Command::DropshipLoadout { .. });
+                self.change_dropship_slots(owner, base, picks, rules);
+                if let Some(sender) = executing_sender(&self.session, &self.houses, sender, owner) {
+                    self.session
+                        .dropship_loadouts_mut()
+                        .hear(sender, continues);
+                }
+                if continues {
+                    let slots = self.dropship_picks(owner).slot_picks();
+                    self.commit_dropship_slots(owner, &slots, rules);
+                }
+                Ok(())
             }
             Command::Destruct => {
                 let Some(owner) = self.interner.key_id(command_owner) else {
@@ -1957,7 +2301,6 @@ impl Simulation {
                 &mut self.lifecycle_test_events,
                 &mut self.sound_events,
                 &mut self.projectiles,
-                &mut self.waves,
                 &mut self.map.resolved_terrain,
                 &self.map.shared_cell_dummy,
                 &mut self.map.overlay_grid,
@@ -1966,6 +2309,7 @@ impl Simulation {
                 &mut self.alpha_shapes,
                 rules,
                 (*rx, *ry),
+                Some(&self.houses),
             )),
             Command::Ally { house_index } => {
                 // EventClass::Execute 0x004C6DEE..0x004C6E23: no admission
@@ -2072,6 +2416,29 @@ impl Simulation {
                 self.session.retire_network_command_source(source);
                 Ok(())
             }
+            _ => unreachable!("dispatched by apply_command_with_overlays"),
+        }
+    }
+
+    fn apply_tactical_special_command(
+        &mut self,
+        ctx: &CommandExecContext<'_>,
+        cmd: &Command,
+        rules: &RuleSet,
+        overlay_registry: Option<&crate::rules::overlay_types::OverlayTypeRegistry>,
+        frame_effects: &mut FrameEffects<'_>,
+    ) -> Result<(), CommandRefusal> {
+        let CommandExecContext {
+            command_owner,
+            sender: _,
+            house_order: _,
+            module_order: _,
+            has_grants: _,
+            granted_source,
+            planned: _,
+            auxiliary,
+        } = *ctx;
+        match cmd {
             // Event4C6ED2 resolves Techno and detaches planning6386E0 above,
             // before its only admission: Object+90. Accepted events survive
             // capture; neither sender ownership nor CanRepair is rechecked.
@@ -2119,12 +2486,16 @@ impl Simulation {
                 ) {
                     return Err(CommandRefusal::Other);
                 }
-                let has_passengers = self.substrate.entities.get(*transport_id).is_some_and(|t| {
-                    !t.passenger_role().occupants().is_empty()
-                        || t.passenger_role()
-                            .cargo()
-                            .is_some_and(|cargo| !cargo.is_empty())
-                });
+                let has_passengers = self
+                    .substrate
+                    .entities
+                    .get_if_object_alive(*transport_id)
+                    .is_some_and(|t| {
+                        !t.passenger_role().occupants().is_empty()
+                            || t.passenger_role()
+                                .cargo()
+                                .is_some_and(|cargo| !cargo.is_empty())
+                    });
                 // A gap generator's self click sends the same Unload
                 // (`0x004434FF..0x00443514`) with no cargo; its mission
                 // toggles the super-charge.
@@ -2132,7 +2503,7 @@ impl Simulation {
                     .substrate
                     .entities
                     .get(*transport_id)
-                    .filter(|t| t.category() == crate::map::entities::EntityCategory::Structure)
+                    .filter(|t| t.category().is_structure())
                     .and_then(|t| self.interner.object_type(t.type_ref(), rules))
                     .is_some_and(|object| object.gap_generator);
                 // Ares 3.0 100173A0 (hook 0x44731C): a tunnel entrance
@@ -2211,8 +2582,7 @@ impl Simulation {
                         // aircraft needs only a loaded hold (+0x114, its
                         // What_Action `0x00417DCD..0x00417DDA`), a Carryall's
                         // cargo included.
-                        let is_transport = category
-                            == Some(crate::map::entities::EntityCategory::Aircraft)
+                        let is_transport = category.is_some_and(|c| c.is_aircraft())
                             || self
                                 .substrate
                                 .entities
@@ -2222,36 +2592,9 @@ impl Simulation {
                         if !is_transport {
                             return Err(CommandRefusal::Other);
                         }
-                        if category == Some(crate::map::entities::EntityCategory::Aircraft) {
-                            if !order_actor_admits(&self.substrate.entities, *transport_id) {
-                                return Err(CommandRefusal::Other);
-                            }
-                            // Aircraft readiness has no live transition-latch
-                            // producer, so a queued mission would never
-                            // promote; commit through Assign.
-                            //
-                            // RESIDUAL: native's self-click sends an aircraft
-                            // the same MEGAMISSION (AircraftClass slot +0x144
-                            // case 4, `0x00417BD0`), whose NULL target and
-                            // destination setters this arm does not run.
-                            // Dormant: no retail `[AircraftTypes]` entry has
-                            // `Passengers=`.
-                            let now = self.session.binary_frame();
-                            let _ = self.substrate.mission_assign_exact(
-                                *transport_id,
-                                crate::sim::mission::MissionId::from_known(MissionType::Unload),
-                                now,
-                            );
-                            return Ok(());
-                        }
-                        // The self-click's `ClickedMission(Unload, NULL, NULL)`
-                        // (FootClass slot +0x144 case 4, `0x004D74E0`): the
-                        // event's NULL target and destination stop a moving
-                        // transport where it is, to unload there.
-                        //
-                        // Unit transport D uses deploy::issue_order instead:
-                        // Event9 (`0x004C76D7..0x004C7818`) retains its own
-                        // admission guards and archive/suspended state.
+                        // Both ground transports and aircraft route self-click
+                        // unload through the shared megamission path with null
+                        // target and destination, matching lockstep playback.
                         self.apply_megamission_command(
                             *transport_id,
                             MissionType::Unload,
@@ -2290,10 +2633,11 @@ impl Simulation {
                 {
                     return Err(CommandRefusal::Other);
                 }
-                // Validate attacker has C4=yes flag.
-                let c4_ok = self.substrate.entities.get(*attacker_id).and_then(|e| {
+                // Validate attacker has C4=yes or rank-granted C4 ability.
+                let c4_ok = self.substrate.entities.get_if_object_alive(*attacker_id).and_then(|e| {
                     let obj = self.object_type(e.type_ref(), rules)?;
-                    obj.c4.then_some(())
+                    crate::sim::combat::veterancy::holds_c4(e.veterancy.rank_kind(), obj)
+                        .then_some(())
                 });
                 if c4_ok.is_none() {
                     return Err(CommandRefusal::Other);
@@ -2307,7 +2651,7 @@ impl Simulation {
                     .entities
                     .get_with_status(*target_building_id)
                     .and_then(|(b, b_status)| {
-                        if b.category() != crate::map::entities::EntityCategory::Structure {
+                        if !b.category().is_structure() {
                             return None;
                         }
                         if b_status.is_dying() {
@@ -2318,7 +2662,7 @@ impl Simulation {
                             return None;
                         }
                         if crate::sim::superweapon::invulnerability::is_invulnerable(
-                            b.invulnerability.as_ref(),
+                            b.invulnerability(),
                             self.session.binary_frame(),
                         ) {
                             return None;
@@ -2382,7 +2726,7 @@ impl Simulation {
                     .entities
                     .get(*target_building_id)
                     .and_then(|b| {
-                        if b.category() != crate::map::entities::EntityCategory::Structure {
+                        if !b.category().is_structure() {
                             return None;
                         }
                         // The class setter samples the building's +4C.
@@ -2467,15 +2811,28 @@ impl Simulation {
                     frame_effects,
                 ))
             }
-        };
-        if result.is_ok()
-            && let Some(actor) = ordinary_actor
+            _ => unreachable!("dispatched by apply_command_with_overlays"),
+        }
+    }
+
+    /// Postlude of [`Self::apply_command_with_overlays`]: cancels arrival/pace
+    /// state and joins or prepares A* corridor path batches after an admitted
+    /// command succeeds.
+    fn finish_path_batch_for_command(
+        &mut self,
+        cmd: &Command,
+        ctx: &CommandExecContext<'_>,
+        together: Option<crate::sim::command::MoveTogetherRecord>,
+        ordinary_actor: Option<u64>,
+        rules: &RuleSet,
+    ) {
+        if let Some(actor) = ordinary_actor
             && let Some(batch) = self.path_batch.as_mut()
         {
             batch.cancel_arrival(actor);
             batch.cancel_pace(actor);
             if let Some(order) = together
-                && !house_order
+                && !ctx.house_order
                 && let Some((unit, core)) = self.substrate.entities.get_with_core(actor)
                 && core.status().is_live_on_map(core.is_alive())
             {
@@ -2488,8 +2845,8 @@ impl Simulation {
                 );
             }
             if rules.general.astar_corridor
-                && !planned
-                && !house_order
+                && !ctx.planned
+                && !ctx.house_order
                 && matches!(
                     cmd,
                     Command::Move { .. }
@@ -2500,7 +2857,7 @@ impl Simulation {
                             ..
                         }
                 )
-                && let Some(unit) = self.substrate.entities.get(actor)
+                && let Some(unit) = self.substrate.entities.get_if_object_alive(actor)
             {
                 batch.prepare_move(
                     &self.substrate.entities,
@@ -2512,7 +2869,6 @@ impl Simulation {
                 );
             }
         }
-        result
     }
 
     /// A superweapon command for `owner`. A refusal is `Prerequisite` when
@@ -2673,10 +3029,11 @@ fn prepare_detonate_event(
     planning: &mut PlanningState,
     carrier: u64,
 ) -> bool {
-    // Every entity in the store is a Techno.
-    let Some(entity) = entities.get(carrier) else {
+    // Every entity in the store is a Techno; a half-dead pending-delete
+    // carrier already lost its native pointer at UnInit.
+    if !entities.is_object_alive(carrier) {
         return false;
-    };
+    }
     let armed = bombs.has_bomb(carrier);
     planning_detach_actor(entities, session, houses, planning, carrier);
     armed
@@ -2749,17 +3106,10 @@ impl Simulation {
     ///   (#3675): the bunker-eject residual about an ungated command-time
     ///   release is gone with it.
     /// * Aircraft reservation teardown remains a legacy command policy.
-    /// * **The manager abandon** at 0x004C73E1-0x004C73EA calls 0x006B0C80 on
-    ///   `[actor+0x2D8]`, the SlaveManagerClass (not a spawn manager), whenever
-    ///   the queued mission is not Attack; it is not Foot-gated. The funnel
-    ///   below runs it for any actor and Stop's own copy
-    ///   (0x004C769C-0x004C76AC) for a Unit only (0x004C7655-0x004C765F), both
-    ///   through `reset_slave_manager`; the other orders outside
-    ///   the funnel do not yet.
-    /// * **`TeamClass__Remove_Member`** runs in the MEGAMISSION funnel
-    ///   and in its shared prefix; the Event9 DEPLOY route and the dormant
-    ///   aircraft Unload arm bypass that prefix and keep a team member in
-    ///   its team.
+    /// * For any actor, a queued mission other than Attack resets the slave
+    ///   manager through `reset_slave_manager`. Stop does so only for vehicles.
+    /// * Deploy bypasses both that reset and the queued mission's team removal.
+    ///   Unload also skips team removal, including the dormant aircraft path.
     #[cfg(any(test, feature = "test-support"))]
     pub fn order_actor_admits(&self, stable_id: u64) -> bool {
         order_actor_admits(&self.substrate.entities, stable_id)
@@ -2790,17 +3140,10 @@ impl Simulation {
 ///   (#3675): the bunker-eject residual about an ungated command-time
 ///   release is gone with it.
 /// * Aircraft reservation teardown remains a legacy command policy.
-/// * **The manager abandon** at 0x004C73E1-0x004C73EA calls 0x006B0C80 on
-///   `[actor+0x2D8]`, the SlaveManagerClass (not a spawn manager), whenever
-///   the queued mission is not Attack; it is not Foot-gated. The funnel
-///   below runs it for any actor and Stop's own copy
-///   (0x004C769C-0x004C76AC) for a Unit only (0x004C7655-0x004C765F), both
-///   through `reset_slave_manager`; the other orders outside
-///   the funnel do not yet.
-/// * **`TeamClass__Remove_Member`** runs in the MEGAMISSION funnel
-///   and in its shared prefix; the Event9 DEPLOY route and the dormant
-///   aircraft Unload arm bypass that prefix and keep a team member in
-///   its team.
+/// * For any actor, a queued mission other than Attack resets the slave
+///   manager through `reset_slave_manager`. Stop does so only for vehicles.
+/// * Deploy bypasses both that reset and the queued mission's team removal.
+///   Unload also skips team removal, including the dormant aircraft path.
 pub(crate) fn order_actor_admits(entities: &EntityStore, stable_id: u64) -> bool {
     entities.core_of(stable_id).is_some_and(|core| {
         let status = core.status();
@@ -2859,7 +3202,7 @@ pub(crate) fn duplicate_enter_is_noop(
     let Some((slot, receiver)) = entities.get_in_hot_slot(receiver_id) else {
         return false;
     };
-    if receiver.category() == crate::map::entities::EntityCategory::Structure {
+    if receiver.category().is_structure() {
         return false;
     }
     if entities.mission_at(slot).current()
@@ -2874,7 +3217,7 @@ pub(crate) fn duplicate_enter_is_noop(
     };
     let destination_is_building = entities
         .get(destination_id)
-        .is_some_and(|d| d.category() == crate::map::entities::EntityCategory::Structure);
+        .is_some_and(|d| d.category().is_structure());
     if !destination_is_building {
         return false;
     }
@@ -2941,14 +3284,18 @@ impl Simulation {
         let Some(player) = session.current_house() else {
             return;
         };
-        if substrate.entities.get(actor_id).is_some_and(|actor| {
-            combat::combat_weapon::is_ally_by_object(
-                Some(house_alliances),
-                interner,
-                player,
-                actor.owner(),
-            )
-        }) {
+        if substrate
+            .entities
+            .get_if_object_alive(actor_id)
+            .is_some_and(|actor| {
+                combat::combat_weapon::is_ally_by_object(
+                    Some(house_alliances),
+                    interner,
+                    player,
+                    actor.owner(),
+                )
+            })
+        {
             Self::flash_object(
                 interner,
                 session,
@@ -3047,6 +3394,40 @@ impl Simulation {
         {
             return MegaMissionExecution::RepeatedEnter;
         }
+        // In RA2 an Enter order can break the factory contact before
+        // the door opens. Keep the normal exit track until the unit is out.
+        if mission == MissionType::Enter
+            && rules.general.fix_original_bugs
+            && rules.ra2()
+            && let Some(combat::TargetKind::Entity(id)) = destination
+            && self
+                .substrate
+                .entities
+                .get(id)
+                .and_then(|b| super::entity_object_type(&self.interner, b, rules))
+                .is_some_and(|ty| ty.unit_repair)
+            && crate::sim::production::production_spawn::unit_in_contact_war_factory(
+                &self.substrate.occupancy,
+                &self.substrate.entities,
+                &self.interner,
+                entity_id,
+                rules,
+            )
+        {
+            return MegaMissionExecution::TokenRefused;
+        }
+        // A tanker guarding without a fixed post resumes automatic dispatch.
+        // The normal Guard mission releases its previous destination.
+        let mission = if mission == MissionType::AreaGuard
+            && target.is_none()
+            && destination.is_none()
+            && self.fuel_player_order(entity_id, super::fuel::DispatchOrder::Auto, rules)
+        {
+            MissionType::Guard
+        } else {
+            self.fuel_player_order(entity_id, super::fuel::DispatchOrder::Manual, rules);
+            mission
+        };
         // Assign_Target_Command reads the event tokens only for mission 29.
         // The destination/radio owners handle any existing dock contact.
         queue_megamission(
@@ -3085,7 +3466,7 @@ impl Simulation {
             .substrate
             .entities
             .get(entity_id)
-            .is_some_and(|actor| actor.category() != EntityCategory::Structure);
+            .is_some_and(|actor| !actor.category().is_structure());
         if mission == MissionType::AreaGuard && foot {
             // A refused setter is logged, as the ordinary arm below does
             // (a mod type built without a locomotor has no coordinate).
@@ -3121,7 +3502,7 @@ impl Simulation {
             // The order's actor was admitted above; the setters do not remove
             // it from the store, but a peer's record must not stop the game
             // if one ever did.
-            if let Some(actor) = self.substrate.entities.get_mut(entity_id) {
+            if let Some(actor) = self.substrate.entities.get_mut_if_object_alive(entity_id) {
                 actor.set_archive_target(archive);
             }
             return MegaMissionExecution::Executed;
@@ -3132,7 +3513,7 @@ impl Simulation {
         // itself and skips the SetTarget(NULL)/open-topped tail below. Every
         // other Unit MegaMission that reaches this common path clears the
         // latch before the setters; AreaGuard returned above.
-        let unit = self.substrate.entities.category_of(entity_id) == Some(EntityCategory::Unit);
+        let unit = self.substrate.entities.category_of(entity_id).is_some_and(|c| c.is_unit());
         let keep_target = mission == MissionType::Move
             && target.is_none()
             && unit
@@ -3163,12 +3544,12 @@ impl Simulation {
             ) {
                 log::warn!("KeepTargetOnMove destination {entity_id}: {cause}");
             }
-            if let Some(actor) = self.substrate.entities.get_mut(entity_id) {
+            if let Some(actor) = self.substrate.entities.get_mut_if_object_alive(entity_id) {
                 actor.keep_target_on_move = true;
             }
             return MegaMissionExecution::Executed;
         }
-        if unit && let Some(actor) = self.substrate.entities.get_mut(entity_id) {
+        if unit && let Some(actor) = self.substrate.entities.get_mut_if_object_alive(entity_id) {
             actor.keep_target_on_move = false;
         }
         // `0x004C745B`, then the target setter.
@@ -3234,7 +3615,7 @@ impl Simulation {
                 self.map.resolved_terrain.as_ref(),
                 auxiliary,
             );
-            if let Some(actor) = self.substrate.entities.get_mut(entity_id) {
+            if let Some(actor) = self.substrate.entities.get_mut_if_object_alive(entity_id) {
                 actor.navigation.set_nav_com_aux(auxiliary.map(Into::into));
             }
         }
@@ -3248,3 +3629,28 @@ mod battle_opening_tests;
 
 #[cfg(all(test, tests_sim_world_t_z))]
 mod tests;
+
+#[cfg(all(test, tests_sim_world_t_z))]
+mod yard_redeploy_tests;
+
+/// Phobos's Stop exception (`EventClass_RespondToEvent_Stop`, hook
+/// `0x4C75DA`): an aircraft on Sleep, Guard or Enter whose dock (`+0x6CC`)
+/// is its first radio contact. Phobos's Airstrike and IsALoaner tests are
+/// left out, as those planes never get a dock; leaving out a spawner's
+/// aircraft is VERA's own choice.
+fn aircraft_holds_its_pad(
+    entity: &crate::sim::game_entity::GameEntity,
+    mission: crate::sim::mission::MissionCom,
+) -> bool {
+    use crate::sim::mission::MissionType;
+    entity.category().is_aircraft()
+        && entity.seldom.spawn_owner_id.owner().is_none()
+        && matches!(
+            mission.current().known(),
+            Some(MissionType::Sleep | MissionType::Guard | MissionType::Enter)
+        )
+        && entity
+            .ammo()
+            .and_then(|ammo| ammo.dock())
+            .is_some_and(|dock| entity.seldom.radio_contacts.slot(0) == Some(dock))
+}

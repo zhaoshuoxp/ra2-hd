@@ -306,7 +306,7 @@ function nextWave(): void {
 | `addPassenger(transport, passenger)` | 运输工具会装载时立即上车 | v1 |
 | `setProperty(target, prop, value)` | `set` 的动作形式 | v1 |
 | `modify(target, prop, op, value, frames, group): Modifier`、`removeModifiers(target, group, prop = -1)` | 修饰器的动作形式；`prop` 为 −1 时移除这一组所有属性的修饰器 | v1 |
-| `detonateWeapon(at, weapon: TypeRef, source)` | 不发射抛射体，直接在地格或对象处引爆武器 | v1 |
+| `detonateWeapon(at, weapon: TypeRef, source)` | 在地格或对象处直接完整引爆武器（伤害、辐射、碎片和弹头效果），没有飞行过程 | v1 |
 | `detonateWarhead(at, warhead: TypeRef, damage)` | 弹头的范围伤害 | v1 |
 | `fireWeapon(shooter, slot, at = NO_HANDLE, cell = 0)` | 立即用 0 或 1 号武器向它的目标、对象 `at` 或地格 `cell` 开火；不能开火时返回 `Refused` | v1 |
 | `launchSuperWeapon(house, kind: TypeRef, at: Ref)` | 发射这一方的超级武器 | v1 |
@@ -327,8 +327,8 @@ function nextWave(): void {
 | 无 | `revealAll`、`timerStart`、`timerStop`、`growShroud`、`ionStormStop`、`lockInput`、`unlockInput`、`announceWin`、`announceLose`、`endScenario`、`toggleTrainCargo`、`clearSmudges`、`homeCamera` |
 | 字符串 | `declareWinner(country)`、`declareLoser(country)`、`showText(label)`、`destroyTrigger(id)`、`playTheme(theme)`、`playSpeech(eva)`、`forceTrigger(id)`、`enableTrigger(id)`、`disableTrigger(id)`、`destroyTag(id)`、`timerText(label)` |
 | 数字 | `playMovie`、`timerExtend(seconds)`、`timerShorten`、`timerSet`、`setGlobal(n)`、`clearGlobal`、`ionStormStart(duration)`、`setLocal(n)`、`clearLocal`、`setAmbientLight`、`wakeGroup`、`playRadarMovie`、`pauseGame`、`setSidebarTab`、`chronoScreenEffect` |
-| TeamType（`Rules.teamType`） | `createTeam(team)`、`destroyTeams(team)`、`reinforce(team)`、`reinforceAt(team, waypoint)`、`reinforceByChrono(team, waypoint)` |
-| 路径点 | `dropZoneFlare`、`revealAround`、`revealZone`、`lightningStrike`、`ionCannonStrike`、`nukeStrike`、`chemStrike`、`reshroudAt`、`ironCurtainAt`、`jumpCamera`；`playAnimAt(at, anim)`、`detonateWeaponAt(at, weaponId: i32)`、`centerCamera(at, speed)`、`meteorShower(at, intensity)`、`createCrate(at, kind)`、`lightningStormStrike(at, house)`、`createBuildingAt(at, kind: TypeRef, house)` |
+| TeamType（`Rules.teamType`） | `createTeam(team)`、`destroyTeams(team)`、`reinforce(team)`、`reinforceAt(team, at)`、`reinforceByChrono(team, at)` |
+| 路径点、地格或对象 | `dropZoneFlare`、`revealAround`、`revealZone`、`lightningStrike`、`ionCannonStrike`、`nukeStrike`、`chemStrike`、`reshroudAt`、`ironCurtainAt`、`jumpCamera`；`playAnimAt(at, anim)`、`detonateWeaponAt(at, weaponId: i32)`、`centerCamera(at, speed)`、`meteorShower(at, intensity)`、`createCrate(at, kind)`、`lightningStormStrike(at, house)`、`createBuildingAt(at, kind: TypeRef, house)` |
 | 类型 | `setTechLevel(kind, level)`、`flashCameo(kind, frames)` |
 | 所属方 | `autoBaseBuilding(house, on)`、`reshroud`、`wakeSleepers`、`wakeHarmless`、`radarBlackout(house, frames)`、`oneTimeSuperWeapon(house, kind)`、`repeatingSuperWeapon(house, kind)`、`superWeaponSetCharge(house, kind, percent)`、`superWeaponReset(house, kind)`、`teleportAll(house, to)`、`setAlternateBase(house, at)`、`clearAlternateBase(house)`、`flashBuildings(house, kind, frames)` |
 | 对象 | `changeHouse(target, house)`、`destroyObject`、`sellBuilding`、`turnOffBuilding`、`turnOnBuilding` |
@@ -385,7 +385,7 @@ function nextWave(): void {
 | `.value(v)`、`.id(id)` | 最近一个事件的参数（原版事件的所属方下标或数量、类型 ID） |
 | `.where(prop, op, value)`、`.whereOther(...)`、`.whereHouse(...)` | 最近一个事件的筛选条件：针对主体、另一个对象、触发器的所属方 |
 | `.whereVar(target: VarTarget, v: Var, op, value)` | 针对 `VarTarget.Global`、`Subject`、`Other` 或 `House` 的变量的条件 |
-| `.bind(reference)` | 一个对象、一个 TechnoType（这个类型的所有对象，包括以后造的）、一个武器、弹头或抛射体类型（用于 `Fire`），或一个地格（原版事件 25 和 26） |
+| `.bind(reference)` | 一个对象、一个 TechnoType（这个类型的所有对象，包括以后造的）、一个武器、弹头或抛射体类型（用于 `Fire`），或一个地格（原版事件 25、26 和 31） |
 | `.house(house)` | 触发器的所属方，代替主体的所属方 |
 | `.difficulty(mask)` | 只在这些难度生效：第 0 位简单，1 普通，2 困难 |
 | `.once()` | 每个实例只触发一次 |
@@ -453,7 +453,8 @@ function nextWave(): void {
 | 原版事件 1..61（`EnteredBy`、`DestroyedByAnyHouse`、`CreditsExceed`、`ElapsedTime`、`ComesNearWaypoint`……） | `StockEvent`：`subject`、`other`、`house`、`boundCell` | v1 |
 | Ares 事件 62..88 | `StockEvent` | 只在开启 Ares 时 |
 | `MissionChanged` | `MissionChangedEvent`：`object`、`mission` | later：不会触发 |
-| `HitByWarhead`、`SpawnFire`、`HitTarget`、`ProjectileIncoming`、`HouseTransfer`、`ProductionCancelled` | — | later：不会触发 |
+| `HitByWarhead`、`HitTarget`、`ProjectileIncoming` | `EventRecord`（[附录 4.3](../rfcs/0001-wasm-extension-modules-api.md)） | preview，RFC 0.6.14 |
+| `SpawnFire`、`HouseTransfer`、`ProductionCancelled` | — | later：不会触发 |
 
 `IniEntry` 和 `IniKey` 记录不经过触发器投递（[INI 注册](#ini-注册)）。
 
@@ -603,16 +604,17 @@ onFrame(new Every(15), () => {
 | --- | --- | --- |
 | 读取：`get`、`get_many`、`find`、`var_get`、`rules_get`、名字、`has_kind`、`random`、`log` | 总是 | |
 | `order` | 自己的阵营 | 其他任何阵营 |
-| `set` | 自己阵营的 `ControlDomains`、自己单位的 `Mission`、自己触发器的 `Enabled` | 其他所有属性和对象 |
+| `set` | 自己阵营的 `ControlDomains`、`IgnorePrerequisites` 和 `InstantProduction`，自己单位的 `Mission`，自己触发器的 `Enabled` | 其他所有属性和对象 |
 | `trigger_create` | 所有动作都是 `Module` 投递、且不做决策的触发器 | 带其他动作，或带决策（`decide_key`） |
 | `trigger_remove`、`trigger_bind`、`trigger_unbind` | 自己的触发器 | 其他模块的触发器 |
-| `action`、`modify`、`unmodify`、`var_set`、`rules_set`、`ini_register`、`send_notify` | | 总是 |
+| `action` | 对自己阵营的 `AddMoney` | 其他所有动作 |
+| `modify`、`unmodify`、`var_set`、`rules_set`、`ini_register`、`send_notify` | | 总是 |
 
 mod 和地图的模块不能给机器人的阵营下指令、设置任务或认领领域。机器人可以在自己的阵营上写 `ControlDomains`，把某个领域交还给游戏 AI。
 
 **预算和内存。** 每个机器人每帧有 500,000 次运算，`[VeraWasm]` 的键和 `WasmBudget` 都改不了它；内存 32 MiB。顶层代码（`vera_init`）和 `onScenarioStart` 的一次性预算是 5,000,000。使用 `onRules` 或在 `vera.json` 里声明 `vars` 的机器人不会被安排上座位，对局不会开始。
 
-**机器人停止时。** 陷阱、超出预算或无效调用会让这个机器人单独停止，所有机器在同一帧停止它。每名玩家都会看到机器人的文件、座位和原因。它的阵营保留全部四个领域并闲置：单位仍会自卫，但游戏 AI 不会接管。
+**机器人停止时。** 陷阱、超出预算或无效调用会让这个机器人单独停止，所有机器在同一帧停止它。每名玩家都会看到机器人的文件、座位和原因。它排在队列里的生产会被取消并退款，之后游戏 AI 接管它的阵营，一直打到对局结束；这个阵营仍是机器人的座位，其他模块不能认领它。
 
 **日志。** 机器人显示在聊天栏里的行会标明它：`ts-bot.wasm (seat 2): ...`。它们和所有模块共用每帧 8 行的显示上限；日志文件全部保留。
 

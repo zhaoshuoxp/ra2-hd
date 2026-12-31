@@ -138,6 +138,7 @@ export interface LauncherConfig {
   favoriteReplays?: string[];
   savedMapSeeds?: SavedMapSeed[];
   autoCheckUpdates?: boolean;
+  shareLauncherCounts?: boolean;
   skippedEngineVersion?: string | null;
   skippedLauncherVersion?: string | null;
   discordRpcEnabled?: boolean;
@@ -275,7 +276,6 @@ export interface BuildIdentity {
   network_build: string;
   phobos: boolean;
   npatch: boolean;
-  verax: boolean;
   target: string;
   commit?: string | null;
 }
@@ -814,8 +814,8 @@ export async function pickReplayFileDialog(): Promise<string | null> {
   const picked = await open({
     multiple: false,
     directory: false,
-    title: 'Open VERA20k Replay (.json / .json.gz)',
-    filters: [{ name: 'VERA20k Replays', extensions: ['json', 'gz'] }],
+    title: 'Open VERA20k Replay (.vrep / .json / .json.gz)',
+    filters: [{ name: 'VERA20k Replays', extensions: ['vrep', 'json', 'gz'] }],
   });
   return typeof picked === 'string' ? picked : null;
 }
@@ -889,6 +889,8 @@ export interface LobbyChannelSummary {
   ping: number;
   name: string;
   ex_info: string;
+  other_version?: boolean;
+  version?: string | null;
   room_summary?: {
     map?: string;
     teams?: number[];
@@ -913,6 +915,8 @@ export interface LobbyMatchSummary {
   max_watchers?: number;
   delay_seconds?: number;
   keyed?: boolean;
+  other_version?: boolean;
+  version?: string | null;
   room_summary?: {
     map?: string;
     teams?: number[];
@@ -1012,6 +1016,33 @@ export async function fetchLobbyStats(lobbyUrl?: string | null): Promise<LobbySt
 export async function fetchLobbyStatus(lobbyUrl?: string | null): Promise<SessionStatusEvent | null> {
   if (!isTauriRuntime()) return null;
   return invoke<SessionStatusEvent>('lobby_status', { lobbyUrl: lobbyUrl ?? null });
+}
+
+/** Native storage owns the original session and launch data. */
+export interface RejoinOffer {
+  matchId: string;
+  mapName: string;
+  expiresEpochMs: number;
+}
+
+export async function fetchRejoinOffer(): Promise<RejoinOffer | null> {
+  return invoke<RejoinOffer | null>('lobby_rejoin_offer');
+}
+
+export async function forgetRejoin(matchId: string): Promise<void> {
+  return invoke('lobby_forget_rejoin', { matchId });
+}
+
+export interface RejoinedGame {
+  pid: number;
+  backToRoom: boolean;
+  hostOptions: Record<string, unknown>;
+  officialRuleset: Record<string, unknown> | null;
+  mapPath: string | null;
+}
+
+export async function rejoinSavedMatch(veraBin: string, ra2Dir: string, matchId: string): Promise<RejoinedGame> {
+  return invoke<RejoinedGame>('lobby_rejoin_saved', { veraBin, ra2Dir, matchId });
 }
 
 export async function fetchRememberedAccount(lobbyUrl?: string | null): Promise<RememberedInfo | null> {
@@ -1218,9 +1249,16 @@ export async function watchLiveMatch(
   veraBin: string,
   ra2Dir: string,
   matchId: string,
-  modFolder: string | null = null
+  modFolder: string | null = null,
+  password: string | null = null
 ): Promise<LaunchResponse> {
-  return invoke<LaunchResponse>('lobby_watch_match', { veraBin, ra2Dir, modFolder, matchId });
+  return invoke<LaunchResponse>('lobby_watch_match', {
+    veraBin,
+    ra2Dir,
+    modFolder,
+    matchId,
+    ...(password ? { password } : {}),
+  });
 }
 
 export async function createLobbyRoom(

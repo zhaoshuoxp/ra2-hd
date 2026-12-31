@@ -196,7 +196,7 @@ pub struct ChromeNodes {
     /// before its buttons.
     bar_base: NodeId,
     /// Command `i`'s button, the thumb last.
-    pub command_bar: [NodeId; 12],
+    pub command_bar: [NodeId; crate::ui::sidebar::command_bar::BAR_BUTTONS],
 }
 
 /// What the sidebar's and the command bar's drawing reads of the chrome:
@@ -211,7 +211,7 @@ pub(crate) struct ChromePaintNodes {
     /// The bar's one part, its rail, caps and tiles.
     pub(crate) bar_parts: [NodeId; 1],
     /// Command `i`'s button, the thumb last.
-    pub(crate) bar_buttons: [NodeId; 12],
+    pub(crate) bar_buttons: [NodeId; crate::ui::sidebar::command_bar::BAR_BUTTONS],
 }
 
 impl ChromeNodes {
@@ -391,6 +391,8 @@ fn build(gui: &mut Gui) -> Result<ChromeNodes, Refused> {
     // The full-frame tactical catcher is the fallback: create it after every
     // chrome node so a floating layout's minimap or bar wins an overlap.
     let tactical = catcher(gui, root)?;
+    // A module's window finds the room it may move in by this name.
+    gui.set(tactical, Prop::Name, Value::Text("Battlefield".to_owned()))?;
     Ok(ChromeNodes {
         layer,
         serial: BUILDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1,
@@ -1086,8 +1088,12 @@ pub fn route_mouse_button(
         effect: ChromeEffect::None,
         hovered_before: None,
     };
-    let replay = frontend.replays_playing;
-    if !replay && match_state.is_input_locked() {
+    let observer_arrows_only = frontend.replays_playing
+        || match_state.sim_runtime.runtime().is_some_and(|rt| {
+            let session = rt.simulation.session();
+            session.is_watching() || session.replay_observer()
+        });
+    if !observer_arrows_only && match_state.is_input_locked() {
         return early(ChromeRoute::Consumed);
     }
     // VERA's radar order owns one button. The retail gadget's sticky byte
@@ -1122,7 +1128,7 @@ pub fn route_mouse_button(
     // The edge is routed as it comes, so the event's point is the live
     // cursor (G6).
     let (x, y) = match_state.input.cursor_px();
-    let replay_arrow = if replay {
+    let replay_arrow = if observer_arrows_only {
         let Some((gui, nodes)) = chrome(&match_state.match_presentation) else {
             return early(ChromeRoute::NotConsumed);
         };
@@ -1290,6 +1296,7 @@ pub fn refresh_pointer(
 /// modal takes the pointer. No delayed release may fire the pre-lock button;
 /// toggle/mode state stays with its sidebar owner.
 pub fn cancel(presentation: &mut MatchPresentationState) {
+    presentation.cancel_unit_panel_gesture();
     let (dialog_ui, sidebar) = presentation.chrome_and_dialog_ui_mut();
     sidebar.in_game_chrome_mut().hover_point = None;
     if let Some(layer) = sidebar
@@ -1382,7 +1389,7 @@ fn apply_cameo_hover_tooltip(presentation: &mut MatchPresentationState, before: 
 
 pub enum SidebarScroll {
     Arrow(bool),
-    ObserverWheel(f32),
+    ObserverWheel { ui_lines: f32, zoom_lines: f32 },
 }
 
 /// The arrows scroll one page and play a button sound. In shell replays the
@@ -1404,7 +1411,10 @@ pub fn scroll_sidebar(
         .map_or(0, |view| view.layout.side2_tile_count);
     let (down, amount) = match input {
         SidebarScroll::Arrow(down) => (down, visible_rows),
-        SidebarScroll::ObserverWheel(lines) => {
+        SidebarScroll::ObserverWheel {
+            ui_lines,
+            zoom_lines,
+        } => {
             if settings.mouse_wheel_zoom()
                 && crate::app::input::camera::cursor_over_battlefield(
                     platform,
@@ -1415,10 +1425,17 @@ pub fn scroll_sidebar(
                     settings,
                 )
             {
-                crate::app::input::camera::wheel_zoom(&mut match_state.input, lines);
+                crate::app::input::camera::wheel_zoom(
+                    platform,
+                    renderer,
+                    frontend.screen,
+                    match_state.camera_mut(),
+                    settings,
+                    zoom_lines,
+                );
                 return;
             }
-            let Some(action) = wheel_notch(lines) else {
+            let Some(action) = wheel_notch(ui_lines) else {
                 return;
             };
             (action == WheelAction::SidebarDown, 1)
@@ -1432,8 +1449,14 @@ pub fn scroll_sidebar(
         .projection_mut()
         .model;
     let queued = model.queue_scroll(active_tab, down, visible_rows, amount);
-    if queued && frontend.replays_playing {
-        // The final replay frame can remain on screen without another tick.
+    if queued
+        && (frontend.replays_playing
+            || match_state.sim_runtime.runtime().is_some_and(|rt| {
+                let session = rt.simulation.session();
+                session.is_watching() || session.replay_observer()
+            }))
+    {
+        // A paused or final replay/watch frame can remain on screen without another tick.
         model.step_pending_scroll(visible_rows, 1);
         crate::app::presentation::sidebar_render::republish_sidebar_projection(
             platform,

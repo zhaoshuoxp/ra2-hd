@@ -86,7 +86,13 @@ impl ProjectileCollisionWorld<'_> {
             .is_allied(self.interner, source.owner(), other.owner())
     }
 
-    fn overlay(&self, cell: &CellRef<'_>) -> (Option<u8>, Option<crate::sim::intern::InternedId>) {
+    fn overlay(
+        &self,
+        cell: &CellRef<'_>,
+    ) -> (
+        Option<crate::rules::overlay_types::OverlayId>,
+        Option<crate::sim::intern::InternedId>,
+    ) {
         match cell {
             CellRef::Real(cell) => self.overlays.map_or((None, None), |grid| {
                 let overlay = grid.cell(cell.rx, cell.ry);
@@ -199,37 +205,40 @@ impl ProjectileCollisionWorld<'_> {
             .is_some_and(|warhead| warhead.em_effect);
         let target = match projectile.target() {
             ProjectileTarget::Entity(id) => {
-                self.entities.get_with_status(id).map(|(target, target_status)| {
-                    let coords = self.location(target);
-                    let object_type = self.interner.object_type(target.type_ref(), self.rules);
-                    let offset_coords = crate::sim::movement::ground_pose::object_target_coords(
-                        target,
-                        target_status.on_bridge(),
-                        self.terrain,
-                        object_type,
-                    );
-                    ImpactLadderTarget {
-                        coords,
-                        aim: coords,
-                        offset_coords: ProjectileCoord::new(
-                            offset_coords.x,
-                            offset_coords.y,
-                            offset_coords.z,
-                        ),
-                        in_air: self.high_flying(projectile.target()),
-                        ground_layer: super::display_registry::entity_layer(
+                self.entities
+                    .get_with_status(id)
+                    .map(|(target, target_status)| {
+                        let coords = self.location(target);
+                        let object_type = self.interner.object_type(target.type_ref(), self.rules);
+                        let offset_coords = crate::sim::movement::ground_pose::object_target_coords(
                             target,
-                            target_status,
+                            target_status.on_bridge(),
                             self.terrain,
-                            Some((self.rules, self.interner)),
-                        ) == super::display_layers::DisplayLayer::GROUND,
-                        distance: self
-                            .target_distance(location, projectile.target())
-                            .expect("represented impact target"),
-                        building_offset: target.category() == EntityCategory::Structure
-                            && object_type.is_some_and(|kind| kind.target_coord_offset() != [0; 3]),
-                    }
-                })
+                            object_type,
+                        );
+                        ImpactLadderTarget {
+                            coords,
+                            aim: coords,
+                            offset_coords: ProjectileCoord::new(
+                                offset_coords.x,
+                                offset_coords.y,
+                                offset_coords.z,
+                            ),
+                            in_air: self.high_flying(projectile.target()),
+                            ground_layer: super::display_registry::entity_layer(
+                                target,
+                                target_status,
+                                self.terrain,
+                                Some((self.rules, self.interner)),
+                            ) == super::display_layers::DisplayLayer::GROUND,
+                            distance: self
+                                .target_distance(location, projectile.target())
+                                .expect("represented impact target"),
+                            building_offset: target.category().is_structure()
+                                && object_type
+                                    .is_some_and(|kind| kind.target_coord_offset() != [0; 3]),
+                        }
+                    })
             }
             // Terrain is Object RTTI36, not a Techno or Building. Its +48,
             // +58 (410540) and +A4 (41BDD0) all use the retained Location.
@@ -617,7 +626,7 @@ impl ProjectileCollisionWorld<'_> {
         let (location, building) = match target {
             ProjectileTarget::Entity(id) => {
                 let target = self.entities.get(id)?;
-                let building = (target.category() == EntityCategory::Structure)
+                let building = (target.category().is_structure())
                     .then(|| self.interner.object_type(target.type_ref(), self.rules))
                     .flatten()
                     .map(|kind| {
@@ -666,10 +675,10 @@ impl ProjectileCollisionWorld<'_> {
             alliances: Some(self.alliances),
             // The walk itself answers on the switch; a game without Ares
             // never asks a cell for its buildings.
-            buildings: Some(crate::sim::combat::line_of_fire::CellBuildings {
-                occupancy: self.occupancy,
-                entities: self.entities,
-            }),
+            buildings: Some(crate::sim::combat::line_of_fire::CellBuildings::of(
+                self.occupancy,
+                self.entities,
+            )),
         };
         let owner = self.entities.get(projectile.source_id());
         cell_blocks_line_of_fire(
@@ -920,6 +929,69 @@ mod tests {
         }
     }
 
+    /// A shell asks a cell for its building (`0x0047C520`) and its nearest
+    /// object (`0x0047C3D0`) through one list, so a wreck or body that
+    /// something stands before is found by neither.
+    #[test]
+    fn a_shell_meets_only_casualties_still_linked_in_their_cell() {
+        let (casualty, tank) = (1, 2);
+        for category in [EntityCategory::Structure, EntityCategory::Infantry] {
+            for (ahead, dead) in [(false, false), (false, true), (true, false), (true, true)] {
+                let mut sim = Simulation::new();
+                install_common_raw_terrain(&mut sim, 4, 4, 0, None);
+                insert_entity(&mut sim, casualty, category);
+                let position = &mut sim.substrate.entities.get_mut(casualty).unwrap().position;
+                position.set_sub_x_for_test(SimFixed::from_num(8));
+                position.set_sub_y_for_test(SimFixed::from_num(8));
+                insert_entity(&mut sim, tank, EntityCategory::Unit);
+                let mut list = |id, category| {
+                    let order = CellListInsertion::from_category(category);
+                    let ground = MovementLayer::Ground;
+                    sim.substrate.occupancy.add(2, 3, id, ground, None, order);
+                };
+                list(casualty, category);
+                if ahead {
+                    list(tank, EntityCategory::Unit);
+                }
+                if dead {
+                    sim.substrate
+                        .entities
+                        .health_mut_for_test(casualty)
+                        .unwrap()
+                        .set_for_test(0);
+                    let rules = RuleSet::empty_for_test();
+                    sim.notify_pointer_expired(casualty, UninitContext::new(rules));
+                }
+                let collision = world(
+                    &sim.substrate.occupancy,
+                    &sim.substrate.entities,
+                    &sim.interner,
+                    &sim.terrain_objects,
+                    &sim.house_alliances,
+                    sim.map.resolved_terrain.as_ref(),
+                    &sim.map.shared_cell_dummy,
+                    sim.map.overlay_grid.as_ref(),
+                    &sim.ares_firestorm,
+                );
+                let cell = collision.cell(ProjectileCoord::new(2 * 256 + 128, 3 * 256 + 128, 0));
+                let found = if category.is_structure() {
+                    collision.building(&cell)
+                } else {
+                    collision
+                        .nearest(&cell)
+                        .map(|(id, _)| id)
+                        .filter(|&id| id == casualty)
+                };
+                let linked = !(ahead && dead);
+                assert_eq!(
+                    found,
+                    linked.then_some(casualty),
+                    "{category:?} ahead={ahead} dead={dead}"
+                );
+            }
+        }
+    }
+
     fn coord(row: &Value, key: &str, default: [i32; 3]) -> ProjectileCoord {
         let values = row
             .get(key)
@@ -1164,7 +1236,7 @@ mod tests {
                     coord(target, "coord", [640, 640, 500]),
                     category,
                 );
-                let name = if category == EntityCategory::Structure {
+                let name = if category.is_structure() {
                     "BUILD"
                 } else if target["rocket"].as_bool().unwrap_or(false) {
                     if target["dmisl"].as_bool().unwrap_or(false) {
@@ -1182,7 +1254,7 @@ mod tests {
                     .get_mut_with_status_for_test(2)
                     .unwrap();
                 entity.set_type_ref_for_test(type_ref);
-                if category == EntityCategory::Structure {
+                if category.is_structure() {
                     // Construction stamps the type's ART `Foundation=`.
                     entity
                         .seldom
@@ -1390,7 +1462,7 @@ mod tests {
             .unwrap();
             // Construction stamps the type's foundation on each building.
             for entity in sim.substrate.entities.values_mut() {
-                if entity.category() == EntityCategory::Structure {
+                if entity.category().is_structure() {
                     entity
                         .seldom
                         .type_facts
@@ -1540,14 +1612,11 @@ mod tests {
         sim.set_next_stable_object_id_for_test(sim.next_stable_object_id().max(101));
         crate::sim::world::sim_object_admission::admit_projectile(
             &mut sim.substrate,
-            &mut sim.terrain_objects,
             &mut sim.lifecycle_outputs,
             &mut sim.lifecycle_test_events,
             &mut sim.projectiles,
-            &mut sim.waves,
             sim.map.resolved_terrain.as_ref(),
             &sim.map.shared_cell_dummy,
-            sim.map.smudge_grid.as_ref(),
             sim.session.binary_frame(),
             100,
             shot,
@@ -1697,8 +1766,20 @@ mod tests {
                 .unwrap()
                 .position
                 .set_exact_z_leptons_for_test(Some(z - if voxel { 300 } else { 0 }));
-            assert!(sim.substrate.entities.status(source).unwrap().in_playfield());
-            assert!(sim.substrate.entities.status(target).unwrap().in_playfield());
+            assert!(
+                sim.substrate
+                    .entities
+                    .status(source)
+                    .unwrap()
+                    .in_playfield()
+            );
+            assert!(
+                sim.substrate
+                    .entities
+                    .status(target)
+                    .unwrap()
+                    .in_playfield()
+            );
             sim.substrate
                 .entities
                 .body_facing_mut_for_test(source)
@@ -1786,9 +1867,14 @@ mod tests {
                 .set_for_test(None);
             let snapshot = GameSnapshot::save(&runtime.simulation, 0, 0, "native motion", 0);
             let mut restored = GameSnapshot::load(&snapshot).unwrap().sim;
-            let mut serialized_expected = runtime.simulation.projectiles.get(id).unwrap().clone();
-            serialized_expected.set_in_logic_vector_for_test(false);
-            assert_eq!(restored.projectiles.get(id), Some(&serialized_expected));
+            assert_eq!(
+                restored.projectiles.get(id),
+                runtime.simulation.projectiles.get(id)
+            );
+            assert_eq!(
+                restored.in_logic_vector(id),
+                runtime.simulation.in_logic_vector(id)
+            );
             restored.restore_after_snapshot_load().unwrap();
             assert_eq!(
                 restored.projectiles.get(id).unwrap().velocity(),
@@ -2007,7 +2093,7 @@ mod tests {
             let overlay = cell["overlay"].as_i64().unwrap_or(-1);
             if overlay >= 0 {
                 let mut grid = crate::sim::overlay_grid::OverlayGrid::new(8, 8);
-                grid.place_overlay(2, 2, overlay as u8, 0);
+                grid.place_overlay(2, 2, overlay as u16, 0);
                 sim.map.overlay_grid = Some(grid);
             }
             if row["source"].as_bool().unwrap_or(true) {

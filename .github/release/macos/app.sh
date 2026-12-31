@@ -9,8 +9,8 @@
 # asks for the Yuri's Revenge folder on its first launch (src/app/app_bundle.rs).
 # This build stage seals the app with an ad-hoc signature. A separate, protected
 # Release job applies Developer ID signing and notarization before publishing.
-# The image
-# window shows only the app, an arrow and Applications (dmg_settings.py);
+# The image window shows only VERA20K, a branded Retina backdrop pointing to
+# Applications, and Applications (dmg_background.swift, dmg_settings.py);
 # README.txt, the licenses, maps, terrain and languages are in the app's Resources.
 set -euo pipefail
 package="$1"
@@ -31,7 +31,7 @@ plutil -lint "$app/Contents/Info.plist" "$here/zh-Hans.lproj/InfoPlist.strings"
 cp "$package/vera20k" "$app/Contents/MacOS/VERA20K"
 cp "$package/README.txt" "$package/LICENSE-GPL" "$package/THIRD_PARTY_LICENSES.html" \
   "$app/Contents/Resources/"
-cp -R "$package/Maps" "$package/Terrain" "$package/languages" "$here/zh-Hans.lproj" "$app/Contents/Resources/"
+cp -R "$package/BundledMods" "$package/Maps" "$package/Terrain" "$package/languages" "$here/zh-Hans.lproj" "$app/Contents/Resources/"
 # The icon at every size macOS uses: Red Alert 2's red star on a tile that fills
 # macOS's icon grid (icon_tile.swift).
 swift "$here/icon_tile.swift" "$here/../icon.png" "$stage/icon.png"
@@ -44,6 +44,8 @@ for size in 16 32 128 256 512; do
     --out "$iconset/icon_${size}x${size}@2x.png" > /dev/null
 done
 iconutil -c icns -o "$app/Contents/Resources/VERA20K.icns" "$iconset"
+swift "$here/dmg_background.swift" "$here/../logo.png" "$here/kirov.png" \
+  "$stage/dmg-background.png" "$stage/dmg-background@2x.png"
 codesign --force --sign - "$app"
 codesign --verify --strict --verbose=2 "$app"
 
@@ -54,7 +56,9 @@ python3 -m venv "$stage/venv"
 # "Resource busy".
 for attempt in 1 2 3; do
   rm -f "$dmg"
-  if "$stage/venv/bin/dmgbuild" -s "$here/dmg_settings.py" -D app="$app" VERA20K "$dmg"; then
+  if "$stage/venv/bin/dmgbuild" -s "$here/dmg_settings.py" \
+    -D app="$app" -D background="$stage/dmg-background.png" \
+    -D icon="$app/Contents/Resources/VERA20K.icns" VERA20K "$dmg"; then
     exit 0
   fi
   sleep $((attempt * 5))

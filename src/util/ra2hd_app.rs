@@ -200,7 +200,6 @@ WideMainMenu=yes
 HdRadar=yes
 VSync=yes
 AutosaveMinutes=10
-OriginalAI=yes
 ";
 
 #[cfg(unix)]

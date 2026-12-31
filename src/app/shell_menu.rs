@@ -22,6 +22,7 @@ use crate::ui::shell::controller::DialogController;
 
 pub fn open_shell_menu(
     platform: &PlatformState,
+    config: &crate::app::config::Config,
     renderer: &RendererState,
     shell_art: &mut ShellArt,
     chrome: &ShellChromeOwner,
@@ -43,14 +44,21 @@ pub fn open_shell_menu(
     }
     let csf = |key: &str, fallback: &str| strings.label(key, fallback);
     let shell_box = shell_menu(&csf);
-    let settings = Box::new(super::shell_main_menu::launcher_options_from_state(
+    let mut settings = Box::new(super::shell_main_menu::launcher_options_from_state(
         platform,
         &renderer.performance_overlay,
         chrome.shell_route(),
         strings,
         launcher_audio_available,
         options_profile,
+        &[],
     ));
+    let plan = crate::app::persistence::play_profiles::menu_plan(
+        config.game_config().map(|cfg| cfg.paths.settings_dir()),
+        config.active_mod_profile(),
+        options_profile,
+    );
+    settings.set_menu_plan(plan);
     super::shell_main_menu::open_shell_message_box(
         &platform.window,
         renderer,
@@ -80,7 +88,7 @@ pub fn shell_menu_pointer_output(
     else {
         return (false, None);
     };
-    let layout = shell_layout::shell_menu_settings_layout(size, bit_font);
+    let layout = shell_layout::shell_menu_settings_layout(size, bit_font, dialog.menu_plan());
     let (x, y) = input.cursor_px();
     let list_open = dialog.shell_list_open();
     match pressed {
@@ -90,6 +98,28 @@ pub fn shell_menu_pointer_output(
     }
     let output = dialog.drain_output();
     (list_open && pressed == Some(true), Some(output))
+}
+
+/// Route a mouse-wheel event over an open drop-down inside the Esc shell menu.
+pub fn shell_menu_wheel(
+    gpu: &GpuContext,
+    bit_font: &BitFont,
+    main_menu: &mut MainMenuOwner,
+    input: &MatchInputState,
+    lines: f32,
+) -> bool {
+    let size = shell_layout::shell_screen_size(gpu);
+    let Some(dialog) = main_menu
+        .shell_message_box_mut()
+        .and_then(ShellMessageBox::menu_settings_mut)
+    else {
+        return false;
+    };
+    let layout = shell_layout::shell_menu_settings_layout(size, bit_font, dialog.menu_plan());
+    let (x, y) = input.cursor_px();
+    let handled = dialog.shell_mouse_wheel(lines, x, y, &layout);
+    let _ = dialog.drain_output();
+    handled
 }
 
 /// Close an open dropdown inside the Esc menu, returning its drained output if

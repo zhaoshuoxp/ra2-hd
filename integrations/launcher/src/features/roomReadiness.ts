@@ -1,7 +1,7 @@
 import type { ActiveRoomState, LauncherOnlineRoomState } from '../state/store';
 
 type Room = LauncherOnlineRoomState;
-export type Readiness = NonNullable<Room['localSync']> | 'ready' | 'versionMismatch' | 'rulesMismatch';
+export type Readiness = NonNullable<Room['localSync']> | 'ready' | 'notReady' | 'versionMismatch' | 'rulesMismatch';
 
 /** The lobby resets acknowledgments on every revision but only announces a
  * continuing incompatibility once, even when the host changes settings. */
@@ -9,6 +9,8 @@ export function resetRoomReports(room: Room, sameHost = false) {
   room.readyMap = {};
   room.mapStatusMap = {};
   room.localSync = null;
+  room.pendingReadyPayload = null;
+  room.readyTogglePending = false;
   if (!sameHost) {
     room.allReadyNotifiedKey = null;
     room.rankedByLobby = null;
@@ -51,6 +53,12 @@ export function noteCompatibility(room: Room, payload: Record<string, unknown>):
   }
 }
 
+/** The lobby never says when a version or rules difference is gone. Its notice
+ * is for show, and only the lobby can judge whether a match may start. */
+export function withoutNotices(room: Room): Room {
+  return { ...room, compatibility: new Map() };
+}
+
 export function roomReadiness(room: Room, name: string, local: boolean, host: boolean): Readiness {
   const issue = room.compatibility.get(name);
   if (issue) return issue;
@@ -60,7 +68,8 @@ export function roomReadiness(room: Room, name: string, local: boolean, host: bo
   if (map === 2) return 'downloading';
   if (map === 0) return 'mapNeeded';
   if (map !== 1) return 'syncing';
-  return host || room.readyMap[name] === true ? 'ready' : 'syncing';
+  if (host || room.readyMap[name] === true) return 'ready';
+  return room.autoReady ? 'syncing' : 'notReady';
 }
 
 /** Both the room header and chat count spectators and exclude computer seats. */

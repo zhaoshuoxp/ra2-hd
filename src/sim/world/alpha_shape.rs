@@ -140,6 +140,13 @@ impl AlphaShapes {
         self.take(object);
     }
 
+    /// Whether `object` currently owns an enabled shape.
+    fn has_live(&self, object: u64) -> bool {
+        self.shapes
+            .iter()
+            .any(|shape| shape.object == object && !shape.disabled)
+    }
+
     /// Remove `object`'s shape: only Ares does, and its map holds at most
     /// one per object.
     ///
@@ -309,6 +316,31 @@ fn alpha_source<'r>(
     Some(AlphaSource { coord, image })
 }
 
+/// Whether this object is a building whose `NoAlphaImageOnBuildup=` answer
+/// (type override, else `[AudioVisual]` global) is true. Phobos'
+/// `ObjectClass_Place` hook (`0x5F5045`) skips the initial glow for any such
+/// building, whatever its mission; its `UpdateAlphaShape` hook (`0x5F3E78`)
+/// additionally withholds one only while the mission is Construction.
+fn building_no_alpha_image_on_buildup(
+    entities: &EntityStore,
+    interner: &StringInterner,
+    object: u64,
+    rules: &RuleSet,
+) -> bool {
+    if !rules.phobos() {
+        return false;
+    }
+    let Some(entity) = entities.get(object) else {
+        return false;
+    };
+    entity.category().is_structure()
+        && entity_object_type(interner, entity, rules).is_some_and(|object_type| {
+            object_type
+                .no_alpha_image_on_buildup()
+                .unwrap_or(rules.general.no_alpha_image_on_buildup)
+        })
+}
+
 impl Simulation {
     /// The AlphaShapeClass block of `ObjectClass::Unlimbo`
     /// (`0x005F5045..0x005F5100`) for `object`, of `kind`, once its Unlimbo
@@ -334,8 +366,10 @@ impl Simulation {
 
 /// The AlphaShapeClass block of `ObjectClass::Unlimbo`
 /// (`0x005F5045..0x005F5100`) for `object`, of `kind`, once its Unlimbo
-/// succeeded. The ctor's `DirtyScreenRect` has no port: the A plane
-/// redraws whenever the shape list changes.
+/// succeeded. Phobos' `ObjectClass_Place_NoAlphaImageOnBuildup` hook
+/// (`0x5F5045`) skips the initial creation for a building whose
+/// `NoAlphaImageOnBuildup=` answer is true. The ctor's `DirtyScreenRect` has
+/// no port: the A plane redraws whenever the shape list changes.
 pub(crate) fn unlimbo_alpha_shape(
     entities: &EntityStore,
     anims: &AnimStore,
@@ -350,6 +384,11 @@ pub(crate) fn unlimbo_alpha_shape(
     kind: ObjectKind,
     rules: &RuleSet,
 ) {
+    if kind == ObjectKind::Entity
+        && building_no_alpha_image_on_buildup(entities, interner, object, rules)
+    {
+        return;
+    }
     if let Some(source) = alpha_source(
         entities,
         anims,
@@ -520,6 +559,13 @@ pub(crate) fn update_alpha_shape(
     kind: ObjectKind,
     rules: &RuleSet,
 ) {
+    let phobos_buildup_only = !rules.ares();
+    if phobos_buildup_only
+        && (kind != ObjectKind::Entity
+            || !building_no_alpha_image_on_buildup(entities, interner, object, rules))
+    {
+        return;
+    }
     let Some(source) = alpha_source(
         entities,
         anims,
@@ -551,6 +597,21 @@ pub(crate) fn update_alpha_shape(
         alpha_shapes.delete(object);
         return;
     }
+    if phobos_buildup_only {
+        if alpha_shapes.has_live(object) {
+            return;
+        }
+        let [x, y] = crate::sim::world::Simulation::alpha_screen(source.coord);
+        let [width, height] = image.canvas();
+        alpha_shapes.construct(
+            object,
+            [x - width / 2, y - height / 2],
+            source.image,
+            false,
+            false,
+        );
+        return;
+    }
     if binary_frame % 2 == 0 {
         return;
     }
@@ -573,7 +634,11 @@ pub(crate) fn update_alpha_shape(
 /// `+0x518` type of a Unit or Infantry), or a Building outside
 /// Construction (vt+0x184 not `0x12`) that is not operational
 /// (`BuildingClass::Is_Operational_For_Output` vt+0x350, `0x004555D0`).
-///
+/// Phobos' `ObjectClass_AI_UpdateAlphaShape` hook (`0x5F3E78`) additionally
+/// withholds a Building that is in Construction when its
+/// `NoAlphaImageOnBuildup=` answer (type override, else `[AudioVisual]`
+/// global) is true.
+
 /// Only a Techno's Limbo is read: the other kinds run their AI only from
 /// Logic, which Limbo leaves. RESIDUAL: a destroyed local Anim keeps its
 /// local-list visit until the frame's drain, so under Ares that visit can
@@ -594,6 +659,14 @@ fn alpha_shape_withheld(
     let Some((entity, status)) = entities.get_with_status(object) else {
         return false;
     };
+    if !rules.ares() {
+        return status.in_limbo()
+            || (entity.category().is_structure()
+                && entities
+                    .mission(object)
+                    .is_some_and(|mission| mission.is_construction())
+                && building_no_alpha_image_on_buildup(entities, interner, object, rules));
+    }
     if status.in_limbo()
         || status.is_offline()
         || entity.cloak().is_some_and(|cloak| cloak.state() == 2)
@@ -609,10 +682,7 @@ fn alpha_shape_withheld(
         entity.category(),
         EntityCategory::Unit | EntityCategory::Infantry
     ) && entity
-        .seldom
-        .disguise
-        .as_ref()
-        .filter(|disguise| disguise.is_disguised())
+        .active_disguise()
         .and_then(|disguise| disguise.type_id())
         .is_some_and(|disguise| {
             rules
@@ -620,7 +690,12 @@ fn alpha_shape_withheld(
                 .is_some()
         });
     disguised_as_terrain
-        || (entity.category() == EntityCategory::Structure
+        || (entity.category().is_structure()
+            && entities
+                .mission(object)
+                .is_some_and(|mission| mission.is_construction())
+            && building_no_alpha_image_on_buildup(entities, interner, object, rules))
+        || (entity.category().is_structure()
             && entities
                 .mission(object)
                 .is_some_and(|mission| mission.effective().raw() != 0x12)
@@ -719,7 +794,7 @@ pub fn alpha_shape_draws<'a>(
             });
             let invisible = object.is_some_and(|object| {
                 object.invisible
-                    || (techno.category() == EntityCategory::Structure && object.invisible_in_game)
+                    || (techno.category().is_structure() && object.invisible_in_game)
             });
             // A forced query's zero answer reads neither of the sensor
             // inputs.
@@ -729,11 +804,7 @@ pub fn alpha_shape_draws<'a>(
                 techno.seldom.discovery.owned_by_current_house(),
                 crate::sim::cloak_disguise::VisualCharacterQuery::sensor(true, false, false),
             );
-            let disguised = techno
-                .seldom
-                .disguise
-                .as_ref()
-                .is_some_and(|disguise| disguise.is_disguised());
+            let disguised = techno.active_disguise().is_some();
             if character != 0 || disguised {
                 return None;
             }
@@ -754,3 +825,7 @@ pub fn alpha_shape_draws<'a>(
 #[cfg(all(test, tests_sim_world_a_b))]
 #[path = "alpha_shape_tests.rs"]
 mod tests;
+
+#[cfg(all(test, tests_sim_world_a_b))]
+#[path = "no_alpha_buildup_tests.rs"]
+mod no_alpha_buildup;

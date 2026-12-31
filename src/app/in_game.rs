@@ -58,7 +58,7 @@ impl App {
         }
     }
 
-    pub(super) fn return_to_main_menu(state: &mut AppState) {
+    pub(crate) fn return_to_main_menu(state: &mut AppState) {
         if let Some(runtime) = state.match_state.sim_runtime.write_sim(SimWrite::Lifecycle) {
             // Main55D283 calls BattleControlTerminated686570 on shell return;
             // its retained Scenario mission counter resets to the ctor's 1.
@@ -75,7 +75,7 @@ impl App {
     /// Wait_For_Players result 8 clears GameActive without an EXIT event, so
     /// Main_Game returns past the router without 0x00686570's EVA and fades
     /// (0x0064806C..0x006482A6, 0x0055D347).
-    pub(super) fn return_disconnected_to_main_menu(state: &mut AppState) {
+    pub(crate) fn return_disconnected_to_main_menu(state: &mut AppState) {
         Self::record_match_result(
             &mut state.external_launch,
             &state.match_state,
@@ -190,6 +190,7 @@ impl App {
             false,
         );
         state.match_state.menus.set_options_page_category(None);
+        state.match_state.dropship_screen = None;
         state.match_state.menus.set_in_game_menu(crate::ui::pause_menu::InGameMenuState::Closed);
         state.match_state.match_presentation.reset_dialog_ui();
         state.match_state.menus.reset_diplomacy_page();
@@ -197,6 +198,7 @@ impl App {
         state.match_state.menus.set_saved_game_browser(None);
         state.match_state.network_wait = Default::default();
         state.match_state.network_failure = None;
+        let was_watching = state.match_state.is_watching();
         if let Some(report) = crate::app::lan_service::return_transport(
             &state.match_state.sim_runtime,
             &mut state.match_state.live_network,
@@ -210,7 +212,7 @@ impl App {
         // Runtime and presentation resources remain retained in the shell.
         let _ = crate::app::match_runtime::sim_tick_driver::flush_replay_log(state);
         state.match_state.control.set_frame_stopped(false);
-        if !state.match_state.match_diagnostics.is_replay_playback() {
+        if !state.match_state.match_diagnostics.is_replay_playback() && !was_watching {
             Self::capture_returned_multiplayer_scenario(
                 &mut state.frontend,
                 &state.match_state.sim_runtime,
@@ -225,6 +227,11 @@ impl App {
         if let Some(ref mut sfx) = state.audio.sfx_player {
             sfx.stop_all();
         }
+        state.audio.mute_for_restore(
+            false,
+            f64::from(state.settings.sound_volume()),
+            f64::from(state.settings.voice_volume()),
+        );
         state.audio.restore_sound_master();
         state.match_state.match_audio.reset_for_new_match();
         state.match_state.input.set_zoom_immediate(1.0);
@@ -414,9 +421,7 @@ impl App {
         // dashboard's subscription, which no activation edge reports. This edge
         // still applies it now so the regain is audible on the spot.
         audio.apply_score_output_gate();
-        if let Some(player) = audio.sfx_player.as_mut() {
-            player.set_focus_output_active(audible);
-        }
+        audio.apply_sfx_output_gate();
         if platform.focus.pauses_on_focus_loss()
             && active
             && match_state.session_mode().is_single_player()
@@ -481,6 +486,7 @@ impl App {
             presentation,
         );
         if !hidden {
+            platform.window_shown();
             platform.window.request_redraw();
         }
     }
@@ -600,8 +606,26 @@ impl App {
         use crate::ui::pause_menu::InGameMenuState;
 
         let previous = match_state.menus.in_game_menu();
+        let next = previous.move_to(next, match_state.dropship_screen.is_some());
         if previous == next {
             return;
+        }
+        if previous == InGameMenuState::DropshipLoadout {
+            if next.is_open() {
+                // The menu opens over the loadout screen, which keeps its
+                // picks; a unit in the hand goes back to its slot.
+                crate::app::dropship_screen::release_pointer(
+                    match_state.dropship_screen.as_mut(),
+                    match_state.sim_runtime.runtime(),
+                );
+            } else {
+                // A player who leaves the screen without continuing keeps the
+                // picks so far: the phase must not wait on a screen that is
+                // gone.
+                crate::app::dropship_driver::commit_picks_so_far(match_state);
+                match_state.dropship_screen = None;
+                Self::start_battle_theme(match_state, process_assets, audio);
+            }
         }
         if !previous.is_open() && next.is_open() && !Self::state_machine_admits_modal(match_state) {
             return;
@@ -711,6 +735,7 @@ impl App {
         if next == InGameMenuState::GameControls {
             crate::app::input::pause_menu::open_controls(
                 platform,
+                config,
                 &renderer.performance_overlay,
                 frontend.chrome.shell_route(),
                 &match_state.session,
@@ -744,6 +769,24 @@ impl App {
             platform.frame_pacer.reset_for_immediate_frame();
         }
         platform.window.request_redraw();
+    }
+
+    /// The loadout screen is over: its opening theme (`DropshipTheme` music
+    /// when set, else the edition's `LOADING` track) gives way to the map's
+    /// own `[Basic] Theme=` or the normal in-match list.
+    pub(crate) fn start_battle_theme(
+        match_state: &MatchState,
+        process_assets: &ProcessAssets,
+        audio: &mut AppAudioRuntime,
+    ) {
+        if let Some(assets) = process_assets.manager() {
+            let now_ms = crate::app::match_runtime::frame_pacer::wall_clock_ms();
+            audio.request_scenario_theme(
+                match_state.map_meta.basic().theme.as_deref(),
+                assets,
+                now_ms,
+            );
+        }
     }
 
     /// `State_Machine @ 0x0048C8B0`'s admission of a requested modal
@@ -839,7 +882,7 @@ impl App {
                 next,
             ),
             ModalOutcome::LeaveMatch { destruct } => {
-                if destruct {
+                if destruct && !match_state.is_watching() {
                     Self::queue_local_destruct(match_state);
                 }
                 Self::exit_match_to_shell(
@@ -865,8 +908,10 @@ impl App {
                 // 0x0048CAB2: DESTRUCT and the latch clear; no EXIT. The
                 // latch keeps every modal closed until the House is
                 // Defeated, which re-arms it (0x0048C911).
-                Self::queue_local_destruct(match_state);
-                match_state.menus.set_modal_latch(false);
+                if !match_state.is_watching() {
+                    Self::queue_local_destruct(match_state);
+                    match_state.menus.set_modal_latch(false);
+                }
                 Self::enter_in_game_menu_state(
                     platform,
                     config,
@@ -1008,6 +1053,30 @@ impl App {
         // no modal for a player who is not defeated.
         match_state.menus.set_modal_latch(false);
         if match_state.scenario_exit.is_some() {
+            return;
+        }
+        if match_state.is_watching() {
+            if let Some(live) = match_state.live_network.as_mut() {
+                live.keep_running_for_exit();
+            }
+            Self::enter_in_game_menu_state(
+                platform,
+                config,
+                renderer,
+                shell_art,
+                frontend,
+                dialogs,
+                shell_layout,
+                match_state,
+                rules_source,
+                shell_rules,
+                process_assets,
+                strings,
+                audio,
+                persistence,
+                settings,
+                crate::ui::pause_menu::InGameMenuState::Closed,
+            );
             return;
         }
         let Some(owner) =
@@ -1264,7 +1333,7 @@ impl App {
     /// earned do not depend on how it ended, and the games this mode follows
     /// (RA3, SC2, AoE2) show their result page after a resign. A mission, a
     /// network match and a co-op round keep their own destinations: the first
-    /// owns its result dialogs, the second reports through cncnet, the third
+    /// owns its result dialogs, the second reports through spawn_launch, the third
     /// has `CooperativeResult`.
     fn aborted_score_destination(
         match_state: &mut crate::app::match_runtime::state::MatchState,
@@ -1446,12 +1515,12 @@ impl App {
             // Keep the stopped world and its campaign identity until the movie
             // returns. The shared movie presenter runs on the shell screen.
             state.frontend.chrome.set_screen(GameScreen::MainMenu);
-            Self::start_fullscreen_movie(
+            Self::fullscreen_movie(
                 state,
-                &movie,
-                crate::app::shell_driver::MovieReturn::CampaignResult(Box::new(
-                    destination,
-                )),
+                crate::app::shell_driver::MovieStep::Start(
+                    &movie,
+                    crate::app::shell_driver::MovieReturn::CampaignResult(Box::new(destination)),
+                ),
             );
         } else {
             Self::complete_scenario_exit(state, destination);
@@ -1521,7 +1590,10 @@ impl App {
                 crate::app::online_driver::coop_open_result(state, victory)
             }
             ScenarioExitDestination::AuthoredCampaignResult(outcome) => {
-                crate::app::online_driver::stage_result_open(state, outcome)
+                crate::app::online_driver::stage_result_event(
+                    state,
+                    crate::app::match_runtime::stage_result::StageEvent::Finished(outcome),
+                )
             }
             ScenarioExitDestination::MainMenu => {
                 Self::return_to_main_menu(state);

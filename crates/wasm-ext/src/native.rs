@@ -13,14 +13,20 @@ mod backend;
 use backend::*;
 
 use crate::client_host::{self, for_each_client_import};
+use crate::copilot_host::{self, for_each_copilot_import};
+use crate::decoder_host::{self, for_each_decoder_import};
 use crate::host::{self, Ctx, Guest, for_each_import};
 use crate::instrument::METER;
 use crate::module::{Arg, Runtime, TrapKind, World};
+use crate::COPILOT_IMPORT_MODULE;
 
 pub struct Embedded {
     store: Store<Ctx>,
     instance: Instance,
     memory: Option<Memory>,
+    deadline: Option<std::time::Duration>,
+    /// A Copilot guest's traps keep the runtime's own error detail.
+    trap_details: bool,
 }
 
 /// An import's view of the calling module.
@@ -71,10 +77,21 @@ impl Guest for Cx<'_, '_> {
     }
 }
 
+impl Embedded {
+    /// Classifies a trap, and keeps the runtime's error detail for a Copilot
+    /// guest's stop reason.
+    fn record_trap(&mut self, error: &Error) -> TrapKind {
+        if self.trap_details {
+            self.store.data_mut().trap_detail = trap_detail(error);
+        }
+        trap_kind(error)
+    }
+}
+
 /// A linker holding `world`'s imports.
 fn linker(engine: &Engine, world: World) -> Linker<Ctx> {
     let mut linker = Linker::new(engine);
-    let import_module = world.import_module();
+    let mut import_module = world.import_module();
     // The simulation list names [`host`] functions, the client list its
     // module.
     macro_rules! wrap {
@@ -98,18 +115,47 @@ fn linker(engine: &Engine, world: World) -> Linker<Ctx> {
         World::Sim => {
             for_each_import!(wrap);
         }
+        World::Copilot => {
+            for_each_import!(wrap);
+            import_module = COPILOT_IMPORT_MODULE;
+            for_each_copilot_import!(wrap);
+        }
         World::Client => {
             for_each_client_import!(wrap);
+        }
+        World::Decoder => {
+            for_each_decoder_import!(wrap);
         }
     }
     linker
 }
 
+/// The module compiled: a decoder on its epoch-interrupted engine (compiled to
+/// machine code where the process may run it), else on the deterministic engine
+/// simulation and client modules use.
+fn compile(bytes: &[u8], world: World) -> Result<(&'static Engine, Module), String> {
+    if world == World::Decoder {
+        if let Some(engine) = decoder_machine_code_engine()
+            && let Ok(module) = Module::new(engine, bytes)
+        {
+            return Ok((engine, module));
+        }
+        let engine = decoder_engine();
+        let module = Module::new(engine, bytes).map_err(|e| format!("{e:#}"))?;
+        return Ok((engine, module));
+    }
+    let engine = engine();
+    let module = Module::new(engine, bytes).map_err(|e| format!("{e:#}"))?;
+    Ok((engine, module))
+}
+
 impl Runtime for Embedded {
     fn instantiate(bytes: &[u8], ctx: Ctx, world: World) -> Result<Self, String> {
-        let engine = engine();
-        let module = Module::new(engine, bytes).map_err(|e| format!("{e:#}"))?;
+        let (engine, module) = compile(bytes, world)?;
         let mut store = Store::new(engine, ctx);
+        if world == World::Decoder {
+            init_decoder_store(&mut store);
+        }
         let instance = instantiate(&linker(engine, world), &mut store, &module)
             .map_err(|e| format!("{e:#}"))?;
         let memory = instance.get_memory(&mut store, "memory");
@@ -117,6 +163,8 @@ impl Runtime for Embedded {
             store,
             instance,
             memory,
+            deadline: None,
+            trap_details: world == World::Copilot,
         })
     }
 
@@ -125,6 +173,9 @@ impl Runtime for Embedded {
     }
 
     fn call(&mut self, name: &str, args: &[Arg]) -> Result<(), TrapKind> {
+        let _deadline = self
+            .deadline
+            .map(|limit| arm_deadline(&mut self.store, limit));
         let result = match *args {
             [] => self
                 .instance
@@ -142,9 +193,35 @@ impl Runtime for Embedded {
                 .instance
                 .get_typed_func::<(f32, f32), ()>(&mut self.store, name)
                 .and_then(|f| f.call(&mut self.store, (a, b))),
+            [Arg::I32(a)] => self
+                .instance
+                .get_typed_func::<i32, ()>(&mut self.store, name)
+                .and_then(|f| f.call(&mut self.store, a)),
             _ => return Err(TrapKind::Other),
         };
-        result.map_err(|e| trap_kind(&e))
+        result.map_err(|e| self.record_trap(&e))
+    }
+
+    fn call_i32(&mut self, name: &str, args: &[Arg]) -> Result<i32, TrapKind> {
+        let _deadline = self
+            .deadline
+            .map(|limit| arm_deadline(&mut self.store, limit));
+        let result = match *args {
+            [Arg::I32(a)] => self
+                .instance
+                .get_typed_func::<i32, i32>(&mut self.store, name)
+                .and_then(|f| f.call(&mut self.store, a)),
+            [Arg::I32(a), Arg::I32(b)] => self
+                .instance
+                .get_typed_func::<(i32, i32), i32>(&mut self.store, name)
+                .and_then(|f| f.call(&mut self.store, (a, b))),
+            [Arg::I32(a), Arg::I64(b), Arg::I32(c), Arg::I32(d), Arg::I32(e)] => self
+                .instance
+                .get_typed_func::<(i32, i64, i32, i32, i32), i32>(&mut self.store, name)
+                .and_then(|f| f.call(&mut self.store, (a, b, c, d, e))),
+            _ => return Err(TrapKind::Other),
+        };
+        result.map_err(|e| self.record_trap(&e))
     }
 
     fn memory_len(&self) -> usize {
@@ -206,5 +283,9 @@ impl Runtime for Embedded {
         global
             .set(&mut self.store, value)
             .map_err(|e| e.to_string())
+    }
+
+    fn set_deadline(&mut self, deadline: Option<std::time::Duration>) {
+        self.deadline = deadline;
     }
 }

@@ -216,14 +216,10 @@ fn snapshot_capability_rejects_foreign_mode_before_body_decode() {
     let bytes = GameSnapshot::save_validated(&Simulation::new(), 0, 0, "synthetic", 0);
     let mut header = GameSnapshot::read_header(&bytes).unwrap();
     // Flip every capability bit: the result is a foreign mode for any build.
-    // No build records the Ares or NPatch bit any more (both are per-game
-    // switches), so those flip to set.
-    header.compatibility = RulesCompatibility::from_capabilities(
-        true,
-        !crate::rules::PHOBOS_ENABLED,
-        true,
-        !crate::rules::VERAX_ENABLED,
-    );
+    // No build records the Ares, NPatch or retired VeraX bits any more, so
+    // those flip to set.
+    header.compatibility =
+        RulesCompatibility::from_capabilities(true, !crate::rules::PHOBOS_ENABLED, true, true);
     // A complete header with no body proves capability admission runs before
     // Simulation deserialization, even without bound scenario resources.
     let bytes = save_codec::serialize(&header).unwrap();
@@ -285,6 +281,54 @@ fn previous_snapshot_version_stays_listed_and_refuses_body_load() {
     let metadata = GameSnapshot::read_metadata(&bytes).unwrap();
     assert_eq!(metadata.description, "previous");
     assert!(!metadata.is_compatible());
+}
+
+#[test]
+fn classify_save_layout_routes_all_supported_and_rejected_preambles() {
+    assert_eq!(
+        classify_save_layout(SNAPSHOT_ENVELOPE_VERSION, snapshot_layout()),
+        SaveLayoutRoute::Current
+    );
+    for layout in early_columns::LAYOUTS {
+        assert_eq!(
+            classify_save_layout(3, layout),
+            SaveLayoutRoute::EarlyColumns(layout)
+        );
+        assert_eq!(
+            classify_save_layout(SNAPSHOT_ENVELOPE_VERSION, layout),
+            SaveLayoutRoute::LayoutMismatch { found: layout }
+        );
+    }
+    assert_eq!(
+        classify_save_layout(3, snapshot_layout()),
+        SaveLayoutRoute::UnsupportedVersion { found: 3 }
+    );
+    assert_eq!(
+        classify_save_layout(1, 458),
+        SaveLayoutRoute::LegacyMetadataOnly {
+            pre_capability: true
+        }
+    );
+    assert_eq!(
+        classify_save_layout(1, 459),
+        SaveLayoutRoute::LegacyMetadataOnly {
+            pre_capability: false
+        }
+    );
+    assert_eq!(
+        classify_save_layout(1, snapshot_layout()),
+        SaveLayoutRoute::LegacyMetadataOnly {
+            pre_capability: false
+        }
+    );
+    assert_eq!(
+        classify_save_layout(SNAPSHOT_ENVELOPE_VERSION, 0xDEAD_BEEF),
+        SaveLayoutRoute::LayoutMismatch { found: 0xDEAD_BEEF }
+    );
+    assert_eq!(
+        classify_save_layout(99, snapshot_layout()),
+        SaveLayoutRoute::UnsupportedVersion { found: 99 }
+    );
 }
 
 #[test]
@@ -842,5 +886,85 @@ fn snapshot_layout_describes_every_saved_type() {
         assert!(description.contains("\nSimulation struct{"));
         assert_ne!(super::snapshot_layout() & 0x8000_0000, 0);
         assert_eq!(super::snapshot_layout(), super::snapshot_layout());
+    });
+}
+
+#[test]
+fn envelope_prefix_structs_match_game_snapshot_layout_order() {
+    crate::test_fixture::on_game_stack(|| {
+        let struct_fields = |desc: &str, name: &str| -> Vec<String> {
+            let prefix = format!("{name} struct{{");
+            let line = desc
+                .lines()
+                .find(|line| line.starts_with(&prefix))
+                .unwrap_or_else(|| panic!("missing {name} in layout description"));
+            let inner = line
+                .strip_prefix(&prefix)
+                .and_then(|rest| rest.strip_suffix('}'))
+                .expect("well-formed struct layout line");
+            let mut fields = Vec::new();
+            let mut depth = 0usize;
+            let mut start = 0usize;
+            for (idx, ch) in inner.char_indices() {
+                match ch {
+                    '(' | '<' | '{' => depth += 1,
+                    ')' | '>' | '}' => depth = depth.saturating_sub(1),
+                    ',' if depth == 0 => {
+                        fields.push(inner[start..idx].to_owned());
+                        start = idx + 1;
+                    }
+                    _ => {}
+                }
+            }
+            if start < inner.len() {
+                fields.push(inner[start..].to_owned());
+            }
+            fields
+        };
+
+        let snapshot_desc = save_codec::layout::describe::<GameSnapshot>().unwrap();
+        let header_desc = save_codec::layout::describe::<GameSnapshotHeader>().unwrap();
+        let preamble_desc = save_codec::layout::describe::<GameSnapshotPreamble>().unwrap();
+        let legacy_desc = save_codec::layout::describe::<LegacyGameSnapshotHeader>().unwrap();
+
+        let snapshot_fields = struct_fields(&snapshot_desc, "GameSnapshot");
+        let header_fields = struct_fields(&header_desc, "GameSnapshotHeader");
+        let preamble_fields = struct_fields(&preamble_desc, "GameSnapshotPreamble");
+        let legacy_fields = struct_fields(&legacy_desc, "LegacyGameSnapshotHeader");
+
+        assert_eq!(
+            &header_fields[..preamble_fields.len()],
+            preamble_fields.as_slice(),
+            "GameSnapshotPreamble must be an exact prefix of GameSnapshotHeader"
+        );
+        assert_eq!(
+            &snapshot_fields[..header_fields.len()],
+            header_fields.as_slice(),
+            "GameSnapshotHeader must be an exact prefix of GameSnapshot"
+        );
+        // LegacyGameSnapshotHeader is frozen for pre-459 v1 saves (every
+        // GameSnapshotHeader prefix field except `compatibility`, with `layout`
+        // originally named `version`). Compare full `name:type` pairs so
+        // same-type field reorders cannot slip past.
+        assert_eq!(
+            legacy_fields.len(),
+            header_fields.len() - 1,
+            "LegacyGameSnapshotHeader must keep its frozen 9-field v1 prefix"
+        );
+        let normalized_legacy: Vec<String> = legacy_fields
+            .iter()
+            .map(|entry| {
+                if entry == "version:u32" {
+                    "layout:u32".to_owned()
+                } else {
+                    entry.clone()
+                }
+            })
+            .collect();
+        assert_eq!(
+            normalized_legacy.as_slice(),
+            &header_fields[..legacy_fields.len()],
+            "LegacyGameSnapshotHeader field names and types must match GameSnapshotHeader prefix"
+        );
     });
 }

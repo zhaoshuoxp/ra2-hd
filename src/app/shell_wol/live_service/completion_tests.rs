@@ -100,8 +100,50 @@ fn start_waiting_until(deadline: Instant, relay_acknowledged: bool) -> PendingSt
         relay_reported: false,
         probes_started: false,
         latencies_reported: false,
+        began: false,
         resume_pings: None,
         report: None,
+    }
+}
+
+#[test]
+fn relay_connection_and_peer_timing_have_separate_deadlines() {
+    use crate::net::reliable::{LanConnections, RetryTiming};
+    use crate::net::udp::UdpBindConfig;
+
+    let start = Instant::now();
+    let at = |seconds| start + Duration::from_secs(seconds);
+    for spawned in [false, true] {
+        let (mut service, _input, _output) = control_service(None);
+        if spawned {
+            service.configure_spawned(false, Duration::from_secs(60), "Player".into(), false, "m");
+        }
+        let local = SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0));
+        let transport = LanUdpTransport::bind(
+            UdpBindConfig {
+                primary: local,
+                alternate: local,
+            },
+            LanConnections::new(Default::default(), RetryTiming::LAN_GUEST_COMPLETED_GLOBAL),
+        )
+        .unwrap();
+        service.begin_pending_start("m".into(), "Host".into(), transport, None, start);
+        assert_eq!(service.expired_admission(at(30)), None);
+        assert_eq!(service.expired_admission(at(59)), None);
+        assert_eq!(
+            service.expired_admission(at(60)),
+            Some("VERA:StartRelayNotReached")
+        );
+
+        service.acknowledge_pending_relay();
+        assert!(service.start_confirmed_needs_probes("m").unwrap());
+        service.mark_pending_probes_started(at(59));
+        assert!(!service.start_confirmed_needs_probes("m").unwrap());
+        assert_eq!(service.expired_admission(at(88)), None);
+        assert_eq!(
+            service.expired_admission(at(89)),
+            Some("VERA:StartLatencyCheckFailed")
+        );
     }
 }
 
@@ -111,7 +153,7 @@ fn start_waiting_until(deadline: Instant, relay_acknowledged: bool) -> PendingSt
 fn an_expired_start_says_whose_game_could_not_reach_the_relay() {
     let (mut service, input, _output) = control_service(None);
     let now = Instant::now();
-    let expired = now + RELAY_TIMEOUT;
+    let expired = now + service.relay_timeout();
     service.pending = Some(start_waiting_until(expired, false));
     assert_eq!(service.expired_admission(now), None);
     assert_eq!(
@@ -396,6 +438,132 @@ fn a_launchers_game_with_back_to_room_keeps_back_to_room_across_retry() {
 }
 
 #[test]
+fn a_reopened_room_ends_the_match_without_the_reply_to_its_finish() {
+    let now = Instant::now();
+    let next = "11111111-1111-1111-1111-111111111111";
+    let (mut service, _input, _output) = control_service(Some("last"));
+    service.room_came_back();
+    assert_eq!(service.match_id(), Some("last"), "no finish was sent");
+    service.begin_finish(now);
+    let id = service.finishing.as_ref().expect("a finish").request_id;
+    service.room_came_back();
+    assert_eq!(service.match_id(), None);
+    // The room's next start is taken up, here to refuse it, not dropped.
+    let start = json!({"match_id": next});
+    assert!(service.receive_lobby_start(start, |_, _| Ok(())).is_err());
+    assert_eq!(service.match_id(), Some(next));
+    // The late answer to the old finish leaves the next match alone.
+    service.finish_completed(id);
+    assert!(!service.finish_failed(id, http::CommandFailure::AlreadyFinished, now));
+    assert_eq!(service.match_id(), Some(next));
+
+    // A launcher's game still waits for its answer.
+    let (mut service, _input, _output) = control_service(Some("last"));
+    service.spawned = true;
+    service.begin_finish(now);
+    service.room_came_back();
+    assert_eq!(service.match_id(), Some("last"));
+}
+
+/// A start this game gives up ends for everyone by its `finish`. The lobby's
+/// echo settles that `finish` without its reply, but only for the same start.
+#[test]
+fn a_start_this_game_gave_up_is_over_with_the_lobbys_echo() {
+    let now = Instant::now();
+    let (mut service, input, _output) = control_service(None);
+    service.pending = Some(start_waiting_until(now, false));
+    assert_eq!(
+        service.pending_abort_match_id(false),
+        None,
+        "a Quick Match leaves instead"
+    );
+    let id = service.pending_abort_match_id(true).expect("the start");
+    service.take_pending();
+    service.give_up_start(id, now);
+    assert!(matches!(input.try_recv(), Ok(http::Request::HoldMatch(Some(id))) if id == "m"));
+    let Ok(http::Request::Command {
+        id,
+        operation: "finish",
+        payload,
+    }) = input.try_recv()
+    else {
+        panic!("a finish");
+    };
+    assert_eq!(payload, json!({"match_id": "m"}));
+    assert_eq!(service.given_up_start(), Some("m"));
+    assert!(service.giving_up_start());
+
+    assert!(service.given_up_start_ended());
+    assert!(!service.giving_up_start());
+    assert_eq!(service.match_id(), None);
+    assert!(!service.admission_blocked());
+    assert!(!service.given_up_start_ended(), "it ends once");
+    // The answers still on their way change nothing and need no line.
+    service.hold_match(Some("next".into()));
+    service.finish_completed(id);
+    assert!(!service.finish_failed(id, http::CommandFailure::AlreadyFinished, now));
+    assert_eq!(service.match_id(), Some("next"));
+
+    // The lobby's answer to the `finish` is as good as its echo.
+    let (mut service, _input, _output) = control_service(None);
+    service.give_up_start("m".into(), now);
+    let id = service.finishing().expect("a finish").request_id;
+    assert!(!service.finish_failed(id, http::CommandFailure::Retryable, now));
+    assert!(service.giving_up_start(), "a lost one goes again");
+    service.finish_completed(id);
+    assert!(!service.giving_up_start());
+
+    // A launcher's game reports its failed start itself.
+    let (mut service, _input, _output) = control_service(None);
+    service.spawned = true;
+    service.back_to_room = true;
+    service.pending = Some(start_waiting_until(now, false));
+    let id = service.pending_abort_match_id(false).expect("the start");
+    service.give_up_start(id, now);
+    assert!(service.finishing.is_some());
+    assert!(!service.given_up_start_ended());
+}
+
+#[test]
+fn retirement_finishes_the_match_and_logs_out_only_the_games_own_session() {
+    let now = Instant::now();
+    for spawned in [true, false] {
+        let (mut service, input, output) = control_service(Some("match"));
+        service.spawned = spawned;
+        let stopping = service.stopping.clone();
+        let mut cleanup = OnlineCleanup::default();
+        cleanup.retire(service, now);
+        let acknowledge = |expected: &str| {
+            let Ok(http::Request::Command { id, operation, .. }) = input.try_recv() else {
+                panic!("expected {expected}");
+            };
+            assert_eq!(operation, expected);
+            assert!(!stopping.load(Ordering::Acquire));
+            assert!(input.try_recv().is_err());
+            output
+                .send(http::Response::CommandCompleted { id, operation })
+                .unwrap();
+        };
+        acknowledge("finish");
+        cleanup.poll(now);
+        assert!(matches!(
+            input.try_recv(),
+            Ok(http::Request::HoldMatch(None))
+        ));
+        if !spawned {
+            acknowledge("logout");
+            cleanup.poll(now);
+        }
+        assert!(stopping.load(Ordering::Acquire));
+        assert!(input.try_recv().is_err());
+        assert_eq!(cleanup.logout_acknowledged(), !spawned);
+        drop(output);
+        cleanup.poll(now);
+        assert!(!cleanup.pending());
+    }
+}
+
+#[test]
 fn spawned_exit_cleanup_handles_rematch_pending_abort_resume_and_quick_match() {
     use crate::app::external_launch::ExternalMatchResult;
     use super::match_start::begin_spawned_exit_cleanup;
@@ -410,6 +578,7 @@ fn spawned_exit_cleanup_handles_rematch_pending_abort_resume_and_quick_match() {
         relay_reported: false,
         probes_started: false,
         latencies_reported: false,
+        began: false,
         resume_pings,
         report: None,
     };
@@ -468,7 +637,43 @@ fn spawned_exit_cleanup_handles_rematch_pending_abort_resume_and_quick_match() {
     let (mut service, _in, _out) = control_service(Some("m-watch"));
     service.spawned = true;
     service.spawned_watch = Some("m-watch".into());
+    service.was_spawned_watch = true;
     begin_spawned_exit_cleanup(&mut service, ExternalMatchResult::Quit, false, now);
     assert!(service.finishing.is_none());
     assert!(service.leaving.is_none());
+}
+
+#[test]
+fn kicked_spawned_watcher_stops_polling_and_retires_cleanly() {
+    let (mut service, input, _output) = control_service(None);
+    service.configure_spawned(
+        false,
+        RELAY_TIMEOUT,
+        "11111111-1111-1111-1111-111111111111".into(),
+        true,
+        "m-watch",
+    );
+    assert_eq!(service.relay_timeout(), Duration::from_secs(240));
+    assert_eq!(service.spawned_watch(), Some("m-watch"));
+    assert!(service.was_spawned_watch());
+
+    // Receiving `watch_kicked` clears `spawned_watch` while retaining `was_spawned_watch`
+    // and instructing the worker to stop polling `/v1/events`.
+    service.clear_watching();
+    assert_eq!(service.spawned_watch(), None);
+    assert!(service.was_spawned_watch());
+    assert!(matches!(input.try_recv(), Ok(http::Request::StopWatch)));
+
+    // Even after `clear_watching()`, a kicked spawned watcher must never send
+    // player commands (e.g., `leave` or `finish`).
+    service.command("leave", json!({}));
+    assert!(input.try_recv().is_err());
+
+    // Retiring the kicked spawned watcher stops the worker immediately without
+    // sending `finish`, `leave`, or `logout`.
+    let stopping = Arc::clone(&service.stopping);
+    let mut cleanup = OnlineCleanup::default();
+    cleanup.retire(service, Instant::now());
+    assert!(stopping.load(Ordering::Acquire));
+    assert!(input.try_recv().is_err());
 }

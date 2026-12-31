@@ -91,13 +91,17 @@
 use std::ops::ControlFlow;
 
 use super::combat_targeting::AttackerSnapshot;
+#[cfg(test)]
+use super::combat_weapon::get_weapon;
 use super::combat_weapon::{
-    AttackerFacts, SelectedWeapon, WeaponRecord, attacker_facts, controlled_transport_house,
-    current_weapon, fixed_weapon_index_for_target, get_weapon, get_weapon_against,
-    is_ally_by_object, is_armed, is_occupied, occupied_reach_cells_upgraded,
-    passive_scan_class_bits, primary_warhead_spares_medium_and_wood, resolve_selected_weapon,
-    resolve_weapon_index_against, selected_weapon, techno_target_facts, weapon_damage_value,
-    weapon_record_against, what_weapon_should_i_use,
+    AttackerFacts, SelectedWeapon, TargetFacts, attacker_facts,
+    attacker_facts_with_gattling_stage,
+    controlled_transport_house,
+    current_weapon, fixed_weapon_index_with_slots, get_weapon_against, is_ally_by_object, is_armed,
+    is_occupied, occupied_reach_cells_upgraded, passive_scan_class_bits,
+    primary_warhead_spares_medium_and_wood, resolve_selected_weapon, resolve_weapon_index_against,
+    selected_weapon, selected_weapon_from_type, techno_target_facts, weapon_record_against,
+    what_weapon_should_i_use,
 };
 use super::threat_mask::{self, InfantryScanner};
 use super::threat_range::{PhobosTargetType, ScanMission, ScanRange, scan_range};
@@ -118,13 +122,17 @@ use crate::sim::find_nearby_cell::nearby_passable_cell;
 use crate::sim::find_nearby_cell::{
     NearbyArgs, NearbyFootprint, NearbySearchOptions, PassabilityArgs,
 };
+use crate::sim::game_entity::GameEntityRuntime;
 use crate::sim::game_entity::{DistributedFireCandidate, GameEntity};
-use crate::sim::house_diplomacy::HouseAlliances;
+use crate::sim::house_diplomacy::{AskerAllies, HouseAlliances};
 use crate::sim::houses::Houses;
 use crate::sim::intern::{InternedId, StringInterner};
 use crate::sim::mission::MissionType;
 use crate::sim::movement::coord_cell;
-use crate::sim::movement::ground_pose::{object_get_coords, position_world_coord};
+use crate::sim::movement::ground_pose::{
+    object_center_xy, object_get_coords, object_world_z_leptons, position_world_coord,
+    position_world_xy,
+};
 use crate::sim::movement::locomotor::MovementLayer;
 use crate::sim::occupancy::RawCellOccupationGrid;
 use crate::sim::occupancy::{CellObjectMember, OccupancyGrid};
@@ -313,6 +321,36 @@ pub(crate) enum ThreatReference {
     Coords([i32; 3]),
 }
 
+/// A scorer loaded once for [`calculate_threat_score_prepared`]: retaliation
+/// scores the same victim against two candidates, and the live values match
+/// what [`calculate_threat_score`] reads when it loads the scorer itself.
+pub(crate) struct ThreatScorer<'a> {
+    scorer: &'a GameEntity,
+    scorer_status: crate::sim::entity_store::HotStatus,
+    scorer_mission: crate::sim::mission::MissionCom,
+    scorer_type: &'a ObjectType,
+    scorer_coords: DriveCoord,
+}
+
+impl<'a> ThreatScorer<'a> {
+    pub(crate) fn new(
+        scorer: &'a GameEntity,
+        scorer_status: crate::sim::entity_store::HotStatus,
+        scorer_mission: crate::sim::mission::MissionCom,
+        scorer_type: &'a ObjectType,
+        terrain: Option<&ResolvedTerrainGrid>,
+    ) -> Self {
+        let scorer_coords = object_get_coords(scorer, scorer_status.on_bridge(), terrain);
+        Self {
+            scorer,
+            scorer_status,
+            scorer_mission,
+            scorer_type,
+            scorer_coords,
+        }
+    }
+}
+
 /// `TechnoClass::Calculate_Threat_Score @ 0x0070CD10`. The distance term's
 /// scale is chosen by `reference`; see [`ThreatReference`].
 ///
@@ -323,6 +361,7 @@ pub(crate) enum ThreatReference {
 /// `scorer_enemy_house` is the scorer house's current enemy (`+0x5600`,
 /// written by `HouseClass::UpdateAngerNodes @ 0x00504842`); a candidate it
 /// owns earns `[General] EnemyHouseThreatBonus=` (`0x0070CEE6..0x0070CF19`).
+#[cfg(any(test, debug_assertions))]
 pub(crate) fn calculate_threat_score(
     entities: &EntityStore,
     scorer_id: u64,
@@ -337,29 +376,60 @@ pub(crate) fn calculate_threat_score(
     frame: i32,
 ) -> Option<MaskedX87Value> {
     let (scorer_slot, scorer) = entities.get_in_hot_slot(scorer_id)?;
-    let (candidate_slot, candidate) = entities.get_in_hot_slot(candidate_id)?;
     let scorer_status = entities.status_at(scorer_slot);
     let scorer_mission = entities.mission_at(scorer_slot);
+    let scorer_type = interner.object_type(scorer.type_ref(), rules)?;
+    let scorer = ThreatScorer::new(scorer, scorer_status, scorer_mission, scorer_type, terrain);
+    calculate_threat_score_prepared(
+        entities,
+        &scorer,
+        candidate_id,
+        rules,
+        interner,
+        terrain,
+        alliances,
+        coefficients,
+        reference,
+        scorer_enemy_house,
+        frame,
+    )
+}
+
+pub(crate) fn calculate_threat_score_prepared(
+    entities: &EntityStore,
+    scorer: &ThreatScorer<'_>,
+    candidate_id: u64,
+    rules: &RuleSet,
+    interner: &StringInterner,
+    terrain: Option<&ResolvedTerrainGrid>,
+    alliances: Option<&HouseAlliances>,
+    coefficients: ThreatCoefficients,
+    reference: ThreatReference,
+    scorer_enemy_house: Option<InternedId>,
+    frame: i32,
+) -> Option<MaskedX87Value> {
+    let (candidate_slot, candidate) = entities.get_in_hot_slot(candidate_id)?;
     let candidate_core = entities.core_at(candidate_slot);
     let candidate_status = candidate_core.status();
     let candidate_health = candidate_core.health();
     let candidate_mission = entities.mission_at(candidate_slot);
     let pair = ThreatPair {
         frame,
-        scorer,
-        scorer_status,
-        scorer_type: interner.object_type(scorer.type_ref(), rules)?,
+        scorer: scorer.scorer,
+        scorer_status: scorer.scorer_status,
+        scorer_type: scorer.scorer_type,
+        scorer_coords: scorer.scorer_coords,
         candidate,
-        candidate_status,
         candidate_health,
         candidate_mission,
         candidate_slot: Some(candidate_slot),
         candidate_type: interner.object_type(candidate.type_ref(), rules)?,
+        candidate_coords: object_get_coords(candidate, candidate_status.on_bridge(), terrain),
         candidate_allies_scorer: is_ally_by_object(
             alliances,
             interner,
             candidate.owner(),
-            scorer.owner(),
+            scorer.scorer.owner(),
         ),
     };
     // A: the scorer's selected weapon against the candidate.
@@ -368,16 +438,26 @@ pub(crate) fn calculate_threat_score(
         candidate_status,
         pair.candidate_type,
         terrain,
-        is_ally_by_object(alliances, interner, scorer.owner(), candidate.owner()),
+        is_ally_by_object(
+            alliances,
+            interner,
+            scorer.scorer.owner(),
+            candidate.owner(),
+        ),
         frame,
         rules,
         interner,
     );
     let scorer_weapon = resolve_selected_weapon(
         rules,
-        scorer,
+        scorer.scorer,
         pair.scorer_type,
-        &attacker_facts(scorer, scorer_mission, pair.scorer_type),
+        &attacker_facts_with_gattling_stage(
+            scorer.scorer,
+            scorer.scorer_mission,
+            pair.scorer_type,
+            entities.gattling(scorer.scorer.stable_id()).stage(),
+        ),
         Some(&candidate_as_target),
         entities,
         interner,
@@ -385,6 +465,7 @@ pub(crate) fn calculate_threat_score(
     threat_score(
         &pair,
         scorer_weapon.as_ref(),
+        None,
         entities,
         rules,
         interner,
@@ -403,21 +484,24 @@ struct ThreatPair<'e, 'r> {
     scorer: &'e GameEntity,
     scorer_status: crate::sim::entity_store::HotStatus,
     scorer_type: &'r ObjectType,
+    scorer_coords: DriveCoord,
     candidate: &'e GameEntity,
-    candidate_status: crate::sim::entity_store::HotStatus,
     candidate_health: super::Health,
     candidate_mission: crate::sim::mission::MissionCom,
     candidate_slot: Option<crate::sim::entity_store::EntitySlot>,
     candidate_type: &'r ObjectType,
+    candidate_coords: DriveCoord,
     candidate_allies_scorer: bool,
 }
 
 /// [`calculate_threat_score`] with the scorer's selected weapon against the
 /// candidate (its A term) already chosen: a target scan has chosen it for the
 /// candidate's verses gate.
+#[allow(clippy::too_many_arguments)]
 fn threat_score(
     pair: &ThreatPair<'_, '_>,
     scorer_weapon: Option<&SelectedWeapon<'_>>,
+    scorer_as_target_base: Option<TargetFacts<'_>>,
     entities: &EntityStore,
     rules: &RuleSet,
     interner: &StringInterner,
@@ -431,12 +515,13 @@ fn threat_score(
         scorer,
         scorer_status,
         scorer_type,
+        scorer_coords,
         candidate,
-        candidate_status,
         candidate_health,
         candidate_mission,
         candidate_slot,
         candidate_type,
+        candidate_coords,
         candidate_allies_scorer,
     } = pair;
     let coeff_a = load_threat_double(coefficients.my_effectiveness);
@@ -446,53 +531,61 @@ fn threat_score(
     let coeff_e = load_threat_double(coefficients.target_distance);
     let mut score = ScoreX87::load_i32(0);
 
-    // B: the candidate's selected weapon against the scorer. A candidate
-    // already targeting the scorer contributes the negated term (`FCHS` at
-    // `0x0070CEB9`). Both verses terms read `WarheadType::interaction`, which
-    // under Ares is the extension's table, as TechnoClass_EvalThreatRating_
-    // Verses1 (10054310, hook 0x70CEA0) and TechnoClass_EvalThreatRating
-    // (100542E0, hook 0x70CF45) read it.
-    let scorer_as_target = techno_target_facts(
-        scorer,
-        scorer_status,
-        scorer_type,
-        terrain,
-        candidate_allies_scorer,
-        frame,
-        rules,
-        interner,
-    );
-    if let Some(selected) = resolve_selected_weapon(
-        rules,
-        candidate,
-        candidate_type,
-        &attacker_facts(candidate, candidate_mission, candidate_type),
-        Some(&scorer_as_target),
-        entities,
-        interner,
-    ) {
-        let verses = ScoreX87::load_f64(
-            selected
-                .warhead
-                .interaction(crate::sim::shield::warhead_armor_for_target(
-                    interner,
-                    rules,
-                    scorer,
-                    &selected.warhead,
-                ))
-                .multiplier(),
-        );
-        let mut term = ScoreX87::mul(coeff_b, verses);
-        let candidate_target = candidate_slot.map_or_else(
-            || entities.attack_target_of(candidate.stable_id()),
-            |slot| entities.attack_target_at(slot).target(),
-        );
-        if candidate_target
-            .is_some_and(|target| target == super::TargetKind::Entity(scorer.stable_id()))
-        {
-            term = ScoreX87::neg(term);
+    // B: the candidate's selected weapon against the scorer. Unarmed
+    // non-structures cannot have upgrades or garrison weapons, so skip
+    // building attacker/target facts for them altogether.
+    if candidate.category().is_structure() || candidate_type.weapon_record_count() > 0
+    {
+        let scorer_as_target = match scorer_as_target_base {
+            Some(base) => base.with_ally(candidate_allies_scorer),
+            None => techno_target_facts(
+                scorer,
+                scorer_status,
+                scorer_type,
+                terrain,
+                candidate_allies_scorer,
+                frame,
+                rules,
+                interner,
+            ),
+        };
+        if let Some(selected) = resolve_selected_weapon(
+            rules,
+            candidate,
+            candidate_type,
+            &attacker_facts_with_gattling_stage(
+                candidate,
+                candidate_mission,
+                candidate_type,
+                entities.gattling(candidate.stable_id()).stage(),
+            ),
+            Some(&scorer_as_target),
+            entities,
+            interner,
+        ) {
+            let verses = ScoreX87::load_f64(
+                selected
+                    .warhead
+                    .interaction(crate::sim::shield::warhead_armor_for_target(
+                        interner,
+                        rules,
+                        scorer,
+                        &selected.warhead,
+                    ))
+                    .multiplier(),
+            );
+            let mut term = ScoreX87::mul(coeff_b, verses);
+            let candidate_target = candidate_slot.map_or_else(
+                || entities.attack_target_of(candidate.stable_id()),
+                |slot| entities.attack_target_at(slot).target(),
+            );
+            if candidate_target
+                .is_some_and(|target| target == super::TargetKind::Entity(scorer.stable_id()))
+            {
+                term = ScoreX87::neg(term);
+            }
+            score = spill_threat_double(term);
         }
-        score = spill_threat_double(term);
     }
 
     score = special_threat_terms(
@@ -542,17 +635,14 @@ fn threat_score(
     // `0x0070D02C`/`0x0070D03A` for both on the NullCoord branch. Either sum
     // is `(dx² + dz²) + dy²`.
     let (scorer_coord, null_coord) = match reference {
-        ThreatReference::NullCoord | ThreatReference::Coords([0, 0, 0]) => {
-            (object_get_coords(scorer, scorer_status.on_bridge(), terrain), true)
-        }
+        ThreatReference::NullCoord | ThreatReference::Coords([0, 0, 0]) => (scorer_coords, true),
         ThreatReference::Coords([x, y, z]) => (DriveCoord { x, y, z }, false),
     };
-    let candidate_coord = object_get_coords(candidate, candidate_status.on_bridge(), terrain);
-    let distance_leptons = crate::util::native_x87::sqrt_approx_length([
-        scorer_coord.x.wrapping_sub(candidate_coord.x),
-        scorer_coord.z.wrapping_sub(candidate_coord.z),
-        scorer_coord.y.wrapping_sub(candidate_coord.y),
-    ]);
+    let candidate_coord = candidate_coords;
+    let distance_leptons = crate::util::native_x87::distance_3d_leptons(
+        [scorer_coord.x, scorer_coord.z, scorer_coord.y],
+        [candidate_coord.x, candidate_coord.z, candidate_coord.y],
+    );
     let distance = if null_coord {
         // `CDQ ; AND EDX,0xff ; ADD EAX,EDX ; SAR EAX,0x8` at `0x0070D094`.
         lepton_to_cell(distance_leptons)
@@ -636,7 +726,7 @@ fn keeps_score(order: super::ThreatOrder, score: f64, best: f64) -> bool {
 fn phobos_object_distance(scanner: &GameEntity, candidate: &GameEntity) -> i32 {
     let from = crate::sim::movement::ground_pose::object_center_xy(scanner);
     let to = crate::sim::movement::ground_pose::object_center_xy(candidate);
-    let target_foundation = (candidate.category() == EntityCategory::Structure).then(|| {
+    let target_foundation = (candidate.category().is_structure()).then(|| {
         let (width, height) = candidate.seldom.type_facts.foundation().dimensions();
         (i32::from(width), i32::from(height))
     });
@@ -791,46 +881,6 @@ fn scan_radius_cells(
     }
 }
 
-/// VERA-only: one scan's answers to a yes/no question about a candidate's
-/// owner, held inline so a scan allocates nothing for them. The first
-/// [`Self::OWNERS`] owners asked are remembered; any owner past them is
-/// asked again each time, with the same answer.
-#[derive(Clone)]
-struct OwnerMemo {
-    answers: [Option<(InternedId, bool)>; Self::OWNERS],
-}
-
-impl Default for OwnerMemo {
-    fn default() -> Self {
-        Self {
-            answers: [None; Self::OWNERS],
-        }
-    }
-}
-
-impl OwnerMemo {
-    /// VERA's own bound: room for 30 players and the map's own houses
-    /// (Neutral, Special, civilians) together.
-    const OWNERS: usize = 48;
-
-    /// The remembered answer for `owner`, or `ask`'s, remembered when there
-    /// is room. Owners fill the slots in the order they are first asked.
-    fn answer(&mut self, owner: InternedId, ask: impl FnOnce() -> bool) -> bool {
-        for slot in &mut self.answers {
-            match *slot {
-                Some((asked, answer)) if asked == owner => return answer,
-                Some(_) => {}
-                None => {
-                    let answer = ask();
-                    *slot = Some((owner, answer));
-                    return answer;
-                }
-            }
-        }
-        ask()
-    }
-}
-
 /// Everything one scan needs that does not change between candidates,
 /// shared by every worker that scores them side by side ([`flat_scores`]).
 /// What the scan changes as it goes is its [`ScanState`].
@@ -838,8 +888,27 @@ struct ScanContext<'a> {
     entities: &'a EntityStore,
     /// The live scanner, `Greatest_Threat`'s `this`.
     scanner: &'a GameEntity,
+    scanner_slot: crate::sim::entity_store::EntitySlot,
     scanner_status: crate::sim::entity_store::HotStatus,
     scanner_mission: crate::sim::mission::MissionCom,
+    /// Precomputed scanner world center coordinate (`object_get_coords`).
+    scanner_coords: DriveCoord,
+    /// Precomputed scanner physical location coordinate (`position_world_coord`).
+    scanner_world_coord: DriveCoord,
+    /// Whether the scanner's physical cell resolves to a real allocated cell
+    /// (never stamps the fallback cell).
+    scanner_cell_real: bool,
+    /// Pre-resolved one-way alliance row for `attacker.owner`.
+    asker_allies: Option<AskerAllies<'a>>,
+    /// Precomputed scanner target facts (with `is_ally: false`) for B-term
+    /// scoring in `threat_score`.
+    scanner_as_target_base: TargetFacts<'a>,
+    /// Precomputed `is_armed` for the scanner (used on `ScanRange::CanFireAt`).
+    scanner_armed: bool,
+    /// Whether `threat_avoidance` can adjust scores for this scanner.
+    scanner_supress: bool,
+    /// Whether the session spares harvesters from passive acquisition.
+    no_harvester_auto_attack: bool,
     /// Overlay/alliance state the InRange line-of-fire walk consults
     /// (0x006F7642). Target selection runs the same `TechnoClass::InRange`
     /// the fire site does, so it has to see the same walls and cliffs or a
@@ -890,6 +959,10 @@ struct ScanContext<'a> {
     /// The world GetFireError reads for Evaluate_Candidate's probe
     /// (`0x006F7CE8`) and the scan's other world reads ([`ScanWorld`]).
     fire_world: Option<ScanWorld<'a>>,
+    /// Frame and alliances for the Phobos mind-control threat gate
+    /// (`0x6F88BF`). Kept separate from `fire_world` so callers with a
+    /// world-less scan (`Harvester.CanGuardArea.RequireTarget`) still run it.
+    threat_gate: Option<ThreatGateContext<'a>>,
     /// The scanner's selection-ladder facts (`attacker_facts`), read once.
     scanner_facts: AttackerFacts,
     /// Scenario+0 bit `0x800` while the scan runs: campaign's retained map
@@ -907,6 +980,10 @@ struct ScanContext<'a> {
     /// skips `techno_target_facts`, `what_weapon_should_i_use`, and
     /// `resolve_weapon_index_against`.
     fixed_weapon: Option<(i32, Option<SelectedWeapon<'a>>)>,
+    /// VERA-only: for multi-weapon scanners (`fixed_weapon.is_none()`), slot 0
+    /// and slot 1 weapons resolved once per scan so `evaluate_candidate` avoids
+    /// repeating `weapon_record_against` and `selected_weapon` per candidate.
+    slot_weapons: Option<[Option<(Option<&'a WeaponType>, Option<SelectedWeapon<'a>>)>; 2]>,
     /// VERA-only: [`crate::sim::scenario_session::ScenarioSession::truce_harvester_types`]
     /// resolved once per scan, so the HarvesterImmune gate
     /// (`0x006F8009..0x006F8047`) compares ids instead of re-uppercasing each
@@ -918,6 +995,13 @@ struct ScanContext<'a> {
     /// [`crate::sim::combat::threat_range::object_threat_range`]. Zero for
     /// every scan that cannot ask it.
     area_threat_range: i32,
+}
+
+/// Frame and alliance context for the Phobos mind-control threat gate.
+#[derive(Clone, Copy)]
+pub(crate) struct ThreatGateContext<'a> {
+    pub(crate) frame: i32,
+    pub(crate) alliances: &'a HouseAlliances,
 }
 
 /// The world GetFireError reads for Evaluate_Candidate's probe
@@ -932,6 +1016,7 @@ pub(crate) struct ScanWorld<'a> {
     pub(crate) occupancy: &'a OccupancyGrid,
     pub(crate) raw_occupation: &'a RawCellOccupationGrid,
     pub(crate) entities: &'a EntityStore,
+    pub(crate) spawn_managers: &'a crate::sim::spawn_manager::SpawnManagerStore,
     pub(crate) bombs: &'a crate::sim::bomb::BombList,
     pub(crate) voxel_anims: &'a VoxelAnimStore,
     pub(crate) interner: &'a StringInterner,
@@ -1009,11 +1094,13 @@ impl<'a> ScanWorld<'a> {
         ScannerStanding {
             house,
             human: house.is_none_or(|house| house.is_controlled_by_human(policy)),
-            player_disguise_rules: house.is_none_or(|house| house.uses_player_rules(policy)),
+            player_disguise_rules: house
+                .is_none_or(|house| house.uses_player_economy_or_combat_rules(policy)),
+            bot_player_economy: house.is_some_and(|house| house.bot_uses_player_economy(policy)),
             requires_player_discovery: campaign_discovery
                 && !self.session.execution_topology().is_lockstep(),
             respects_passive_houses: !campaign_discovery,
-            team: (attacker.category != EntityCategory::Structure)
+            team: (!attacker.category.is_structure())
                 .then(|| self.teams.team_for_member(attacker.stable_id))
                 .flatten()
                 .map(|(_, is_base_defense)| is_base_defense),
@@ -1104,45 +1191,41 @@ impl<'a> ScanWorld<'a> {
         )
     }
 
-    /// [`probe_is_illegal`] on the live world.
-    fn probe_is_illegal(
+    /// Fire checks use the same frozen inputs as target selection.
+    pub(in crate::sim) fn fire_subject<'r>(
         &self,
-        ctx: &ScanContext<'_>,
-        state: &mut ScanState,
-        candidate: &GameEntity,
-        candidate_core: crate::sim::entity_store::HotCore,
-        candidate_mission: crate::sim::mission::MissionCom,
-        candidate_obj: &ObjectType,
+        rules: &'r RuleSet,
+        fog: Option<&'r FogState>,
+        firer: &'r GameEntity,
+        obj: &'r ObjectType,
+        target: super::TargetKind,
         weapon_index: i32,
-        preselected: Option<(
-            i32,
-            &crate::rules::weapon_type::WeaponType,
-            Option<&crate::rules::warhead_type::WarheadType>,
-        )>,
-    ) -> bool {
-        probe_is_illegal(
-            ctx,
-            state,
-            self.occupancy,
-            self.entities,
-            self.bombs,
-            self.voxel_anims,
-            self.interner,
-            self.terrain_objects,
-            self.session,
-            self.alliances,
-            self.active_wave_links,
-            self.houses,
-            self.terrain,
-            self.overlays,
-            self.power_states,
-            candidate,
-            candidate_core,
-            candidate_mission,
-            candidate_obj,
+    ) -> super::fire_error_world::FireSubject<'r>
+    where
+        'a: 'r,
+    {
+        super::fire_error_world::FireSubject {
+            occupancy: self.occupancy,
+            entities: self.entities,
+            spawn_managers: self.spawn_managers,
+            bombs: self.bombs,
+            voxel_anims: self.voxel_anims,
+            interner: self.interner,
+            terrain_objects: self.terrain_objects,
+            session: self.session,
+            alliances: self.alliances,
+            active_wave_links: self.active_wave_links,
+            houses: self.houses,
+            terrain: self.terrain,
+            overlays: self.overlays,
+            power_states: self.power_states,
+            rules,
+            fog: fog.map(|v| v.fire_view(self.alliances)),
+            firer,
+            obj,
+            target: Some(target),
             weapon_index,
-            preselected,
-        )
+        }
     }
 }
 
@@ -1151,13 +1234,6 @@ impl<'a> ScanWorld<'a> {
 /// ([`flat_scores`]) each start from a copy, so each worker has its own.
 #[derive(Clone, Default)]
 struct ScanState {
-    /// VERA-only: [`ScanContext::is_ally`]'s answers so far, by candidate
-    /// owner. A scan changes no alliance, and its cell walk asks about the
-    /// same few houses for each object it passes.
-    allies: OwnerMemo,
-    /// VERA-only: [`ScanContext::allies_scanner`]'s answers so far, by
-    /// candidate owner.
-    allies_of_scanner: OwnerMemo,
     /// VERA-only: the scanner's half of the G2b probe's facts, read at the
     /// first probe. A scan changes nothing of the scanner.
     probe_firer: Option<super::fire_error_world::FirerPart>,
@@ -1195,26 +1271,32 @@ impl ScanContext<'_> {
         self.los.alliances
     }
 
-    /// `HouseClass::Is_Ally_ByObject` asked by the scanner's house
-    /// (`0x006F7F22`; the walks read its `+0x21C` too, e.g. `0x006F8A76`,
-    /// `0x006F9D4C`): the house itself or one its own mask names.
-    fn is_ally(&self, state: &mut ScanState, candidate: &GameEntity) -> bool {
-        self.is_ally_owner(state, candidate.owner())
+    /// Whether the scanner's house counts `candidate`'s house as an ally.
+    #[inline]
+    fn is_ally(&self, _state: &mut ScanState, candidate: &GameEntity) -> bool {
+        self.is_ally_owner_direct(candidate.owner())
     }
 
     /// [`Self::is_ally`] for any object `owner` owns.
-    fn is_ally_owner(&self, state: &mut ScanState, owner: InternedId) -> bool {
-        state.allies.answer(owner, || {
-            is_ally_by_object(self.alliances(), self.interner, self.attacker.owner, owner)
-        })
+    #[inline]
+    fn is_ally_owner(&self, _state: &mut ScanState, owner: InternedId) -> bool {
+        self.is_ally_owner_direct(owner)
+    }
+
+    /// O(1) alliance lookup against the pre-resolved [`AskerAllies`] row.
+    #[inline]
+    fn is_ally_owner_direct(&self, owner: InternedId) -> bool {
+        owner == self.attacker.owner
+            || self
+                .asker_allies
+                .is_some_and(|allies| allies.is_allied(owner))
     }
 
     /// Whether `owner`'s house counts the scanner's as an ally, the question
     /// the threat score's B term asks.
-    fn allies_scanner(&self, state: &mut ScanState, owner: InternedId) -> bool {
-        state.allies_of_scanner.answer(owner, || {
-            is_ally_by_object(self.alliances(), self.interner, owner, self.attacker.owner)
-        })
+    #[inline]
+    fn allies_scanner(&self, _state: &mut ScanState, owner: InternedId) -> bool {
+        is_ally_by_object(self.alliances(), self.interner, owner, self.attacker.owner)
     }
 
     /// Whether the cell walk stops at the first non-ally and offers it: a
@@ -1283,6 +1365,41 @@ impl ScanContext<'_> {
         !self.is_ally_owner(state, owner) || self.scans_allies() || self.attacks_allies()
     }
 
+    /// The selected weapon's warhead for a healer scan, when one is resolved
+    /// for this scan. Multi-weapon scanners prefer the negative-damage slot.
+    fn healing_warhead(&self) -> Option<&crate::rules::warhead_type::WarheadType> {
+        if let Some((_, Some(selected))) = &self.fixed_weapon {
+            return Some(selected.warhead);
+        }
+        let slots = self.slot_weapons.as_ref()?;
+        let mut first = None;
+        for (_, selected) in slots.iter().flatten() {
+            let Some(selected) = selected.as_ref() else {
+                continue;
+            };
+            if selected
+                .weapon
+                .damage
+                .wrapping_add(selected.weapon.ambient_damage)
+                < 0
+            {
+                return Some(selected.warhead);
+            }
+            first.get_or_insert(selected.warhead);
+        }
+        first
+    }
+
+    /// Phobos `HealthRatio_Wrapper` / `AresScheme::Prefix`: an active,
+    /// damaged shield that this scan's healing warhead cannot penetrate makes
+    /// a full-health candidate look damaged.
+    fn healing_shield_blocks(&self, candidate: &GameEntity) -> bool {
+        let Some(warhead) = self.healing_warhead() else {
+            return false;
+        };
+        crate::sim::shield::shield_blocks_healing_target(self.rules, candidate, Some(warhead))
+    }
+
     /// The cell walk's arms (`0x006F8A30..0x006F8B3C`): whether it stops at
     /// `candidate`, a Techno other than the scanner.
     fn cell_walk_stops_at(
@@ -1298,11 +1415,14 @@ impl ScanContext<'_> {
             |threshold| obj().map(|obj| candidate_health.compare_ratio(obj.strength, threshold));
         if self.healer {
             // `0x006F8A3F..0x006F8A6B`: a damaged ally (C0: below 1.0, or
-            // unordered).
-            return matches!(
+            // unordered). A full-health ally with an unpenetrated, damaged
+            // shield is damaged for a negative-damage weapon too.
+            let raw_damaged = matches!(
                 ratio(1.0),
                 Some(MaskedX87Ordering::Less | MaskedX87Ordering::Unordered)
-            ) && self.is_ally(state, candidate);
+            );
+            return (raw_damaged || self.healing_shield_blocks(candidate))
+                && self.is_ally(state, candidate);
         }
         // `0x006F8A76..0x006F8AB2`: a non-ally, unless the scanner rides a
         // controlled transport; anything, for a berserk scanner.
@@ -1329,7 +1449,7 @@ impl ScanContext<'_> {
             && self.scanner_mission.current().known() == Some(MissionType::AreaGuard)
             && ratio(self.rules.general.condition_red)
                 .is_some_and(|order| order != MaskedX87Ordering::Greater)
-            && candidate.category() == EntityCategory::Structure
+            && candidate.category().is_structure()
             && obj()
                 .zip(self.fire_world)
                 .is_some_and(|(obj, world)| world.cost_of(candidate.owner(), obj, self.rules) > 0)
@@ -1344,6 +1464,7 @@ impl ScanContext<'_> {
         candidate_status: crate::sim::entity_store::HotStatus,
         candidate_health: super::Health,
         candidate_obj: &ObjectType,
+        warhead: Option<&crate::rules::warhead_type::WarheadType>,
     ) -> bool {
         // `0x006F7EDA..0x006F7F1C`: an `AttackFriendlies=` scanner, an
         // `InfantryClass+0x6D8` infantryman,
@@ -1358,19 +1479,28 @@ impl ScanContext<'_> {
         }
         // `0x006F7F36..0x006F7F49`: only a healer or an engineer takes an
         // ally, and only a damaged one (`0x006F7F4F..0x006F7F67`: C3, equal or
-        // unordered, refuses).
-        if (!self.healer && !self.engineer)
-            || matches!(
-                candidate_health.compare_ratio(candidate_obj.strength, 1.0),
-                MaskedX87Ordering::Equal | MaskedX87Ordering::Unordered
-            )
-        {
+        // unordered, refuses). Phobos `HealthRatio_Wrapper`: a full-health
+        // ally with an active, unpenetrated, damaged shield is damaged.
+        let order = candidate_health.compare_ratio(candidate_obj.strength, 1.0);
+        let raw_refuses = matches!(
+            order,
+            MaskedX87Ordering::Equal | MaskedX87Ordering::Unordered
+        );
+        let shield_damaged = matches!(order, MaskedX87Ordering::Equal)
+            && warhead.is_some_and(|warhead| {
+                crate::sim::shield::shield_blocks_healing_target(
+                    self.rules,
+                    candidate,
+                    Some(warhead),
+                )
+            });
+        if (!self.healer && !self.engineer) || (raw_refuses && !shield_damaged) {
             return true;
         }
-        if self.attacker.category != EntityCategory::Unit {
+        if !self.attacker.category.is_unit() {
             return false;
         }
-        if candidate.category() == EntityCategory::Aircraft {
+        if candidate.category().is_aircraft() {
             // `0x006F7F85..0x006F7FB7`: a vehicle takes an aircraft on the
             // ground (GetHeight, vt+0x1C8), and not on a building's cell (the
             // cell at its GetCoords, `0x00565730`; `0x0047C520` walks `+0xE4`).
@@ -1416,8 +1546,8 @@ impl ScanContext<'_> {
     ) -> bool {
         if self.standing.human
             || !self.standing.respects_passive_houses
-            || candidate.category() != EntityCategory::Structure
-            || self.attacker.category != EntityCategory::Infantry
+            || !candidate.category().is_structure()
+            || !self.attacker.category.is_infantry()
             || self.standing.team == Some(true)
         {
             return false;
@@ -1499,8 +1629,11 @@ struct ScannerStanding<'a> {
     house: Option<&'a crate::sim::house_state::HouseState>,
     /// `HouseClass::IsControlledByHuman @ 0x0050B730` of the owner.
     human: bool,
-    /// Whose units use the player's disguise detection, including Brutal VERA.
+    /// Whose units use the player's disguise detection, including Brutal VERA
+    /// and bot seats on player economy rules.
     player_disguise_rules: bool,
+    /// Whether a bot seat's house takes the player's `[Normal]` combat row.
+    bot_player_economy: bool,
     /// The local player's discovery bytes may filter acquisition.
     requires_player_discovery: bool,
     /// Native passive-owner restrictions and their building exception.
@@ -1519,6 +1652,7 @@ impl<'a> ScannerStanding<'a> {
                 house: None,
                 human: true,
                 player_disguise_rules: true,
+                bot_player_economy: false,
                 requires_player_discovery: false,
                 respects_passive_houses: true,
                 team: None,
@@ -1677,45 +1811,38 @@ pub(crate) fn greatest_threat(
     los: crate::sim::combat::line_of_fire::LineOfFireInputs<'_>,
     fire_world: Option<ScanWorld<'_>>,
     scan_coord: Option<[i32; 3]>,
+    threat_gate: Option<ThreatGateContext<'_>>,
 ) -> ThreatScanOutcome {
     // The scan runs on a live scanner: its one caller,
     // `combat_targeting::greatest_threat_for_entity`, resolves it first.
     let Some((scanner_slot, scanner)) = entities.get_in_hot_slot(attacker.stable_id) else {
         return ThreatScanOutcome::default();
     };
+    // VERA: a Wasm module's `DisableTargeting` (`ext_state::modifiers`).
+    if scanner.module_targeting_disabled() {
+        return ThreatScanOutcome::default();
+    }
     let scanner_status = entities.status_at(scanner_slot);
     let scanner_mission = entities.mission_at(scanner_slot);
-    let scan_coord = scan_coord.unwrap_or_else(|| {
-        let DriveCoord { x, y, z } =
-            object_get_coords(scanner, scanner_status.on_bridge(), terrain);
-        [x, y, z]
-    });
-    let facts = attacker_facts(scanner, scanner_mission, attacker_obj);
-    let standing = ScannerStanding::resolve(fire_world, attacker);
-    let healer = weapon_damage_value(scanner, attacker_obj, entities, rules, interner) < 0;
-    let controller_house = controlled_transport_house(entities, rules, interner, scanner);
-    // House+54E0 within `0xF00` leptons, centre to centre (vt+0x48 of both):
-    // `(dx² + dz²) + dy²` through `Sqrt_Approx` and ftol
-    // (`0x0051E16E..0x0051E1F6`).
-    let lost_building = || {
-        let building = standing.house?.lost_building()?;
-        let from = object_get_coords(scanner, scanner_status.on_bridge(), terrain);
-        let (building_entity, building_status) = entities.get_with_status(building)?;
-        let to = object_get_coords(building_entity, building_status.on_bridge(), terrain);
-        let distance = crate::util::native_x87::sqrt_approx_length([
-            from.x.wrapping_sub(to.x),
-            from.z.wrapping_sub(to.z),
-            from.y.wrapping_sub(to.y),
-        ]);
-        (distance < 0xF00).then_some(building)
-    };
-    let (mask, foot_wrapper_entered) = match scanner_mask(
-        rules,
-        attacker,
+    let scanner_coords = object_get_coords(scanner, scanner_status.on_bridge(), terrain);
+    let scan_coord = scan_coord.unwrap_or([scanner_coords.x, scanner_coords.y, scanner_coords.z]);
+    let facts = attacker_facts_with_gattling_stage(
+        scanner,
+        scanner_mission,
         attacker_obj,
-        facts,
-        |index| {
-            get_weapon_against(
+        entities.gattling_at(scanner_slot).stage(),
+    );
+    let standing = ScannerStanding::resolve(fire_world, attacker);
+    // Resolve slots 0 and 1 once for this scanner so healer check, mask
+    // override, fixed-weapon check, web-duration check, armed check, and
+    // suppression check reuse them without repeating `get_weapon`.
+    let slot0 = get_weapon_against(scanner, attacker_obj, 0, entities, rules, interner, None);
+    let slot1 = get_weapon_against(scanner, attacker_obj, 1, entities, rules, interner, None);
+    let scanner_weapon_at = |index: i32| -> Option<&WeaponType> {
+        match index {
+            0 => slot0,
+            1 => slot1,
+            _ => get_weapon_against(
                 scanner,
                 attacker_obj,
                 index,
@@ -1723,8 +1850,39 @@ pub(crate) fn greatest_threat(
                 rules,
                 interner,
                 None,
-            )
+            ),
+        }
+    };
+    let healer = super::fire_error::weapon_damage_value(
+        attacker_obj.turret_count,
+        attacker_obj.is_gattling,
+        facts.current_weapon_number,
+        |slot| {
+            scanner_weapon_at(slot).map(|weapon| weapon.damage.wrapping_add(weapon.ambient_damage))
         },
+    ) < 0;
+    let controller_house = if scanner.has_attachments() {
+        controlled_transport_house(entities, rules, interner, scanner)
+    } else {
+        None
+    };
+    let lost_building = || {
+        let building = standing.house?.lost_building()?;
+        let from = scanner_coords;
+        let (building_entity, building_status) = entities.get_with_status(building)?;
+        let to = object_get_coords(building_entity, building_status.on_bridge(), terrain);
+        let distance = crate::util::native_x87::distance_3d_leptons(
+            [from.x, from.z, from.y],
+            [to.x, to.z, to.y],
+        );
+        (distance < 0xF00).then_some(building)
+    };
+    let (mask, foot_wrapper_entered) = match scanner_mask(
+        rules,
+        attacker,
+        attacker_obj,
+        facts,
+        scanner_weapon_at,
         standing.human,
         healer,
         scanner,
@@ -1796,11 +1954,15 @@ pub(crate) fn greatest_threat(
     // slots 0 and 1, or Phobos' current turret); do not duplicate that or
     // GetWeaponRange's rank/cargo logic here.
     let current_mission = scanner_mission.current().known();
-    let weapon_range = if mask & 3 != 0
-        && crate::sim::combat::threat_range::guard_range_leptons(
-            attacker_obj,
-            current_mission == Some(MissionType::AreaGuard),
-        ) == 0
+    // An AA patrol fires without giving chase. A large GuardRange must
+    // not let an unreachable aircraft outrank one the missile can hit.
+    let air_guard = attacker.scan_mission == ScanMission::AirGuard;
+    let weapon_range = if air_guard
+        || (mask & 3 != 0
+            && crate::sim::combat::threat_range::guard_range_leptons(
+                attacker_obj,
+                current_mission == Some(MissionType::AreaGuard),
+            ) == 0)
     {
         crate::sim::combat::threat_range::guard_weapon_range(
             scanner,
@@ -1830,7 +1992,11 @@ pub(crate) fn greatest_threat(
         0
     };
     // `0x006F9024..0x006F903E`: a healer on mission Guard (`+0xAC == 5`).
-    let range = scan_range(attacker_obj, mask, weapon_range, healer, current_mission);
+    let range = if air_guard {
+        ScanRange::CanFireAt
+    } else {
+        scan_range(attacker_obj, mask, weapon_range, healer, current_mission)
+    };
     let flags = threat_mask::flags_for(mask);
 
     // `TEST AL,0x3 ; JZ 0x006F9B6E @ 0x006F8FE0`: a mask without bit 0 or 1
@@ -1866,35 +2032,121 @@ pub(crate) fn greatest_threat(
         None
     };
 
-    // Scenario+0 bit `0x800`, read once per scan; the HarvesterImmune gate's
-    // Rules list resolves with it so the ordinary bit-off scan builds nothing.
     let harvester_immune = fire_world.is_some_and(|world| world.harvester_immune());
-    let fixed_weapon = fixed_weapon_index_for_target(
-        rules,
-        scanner,
-        attacker_obj,
-        &facts,
-        true,
-        entities,
-        interner,
-    )
-    .map(|index| {
-        let selected = resolve_weapon_index_against(
-            rules,
-            scanner,
-            attacker_obj,
-            index,
-            entities,
-            interner,
-            None,
+    let no_harvester_auto_attack =
+        fire_world.is_some_and(|world| world.session.no_harvester_auto_attack());
+    let fixed_weapon =
+        fixed_weapon_index_with_slots(rules, attacker_obj, &facts, true, slot0, slot1).map(
+            |index| {
+                let selected = match index {
+                    0 | 1 if !scanner.category().is_structure() => {
+                        scanner_weapon_at(index)
+                            .and_then(|w| selected_weapon_from_type(rules, index, w))
+                    }
+                    _ => resolve_weapon_index_against(
+                        rules,
+                        scanner,
+                        attacker_obj,
+                        index,
+                        entities,
+                        interner,
+                        None,
+                    ),
+                };
+                (index, selected)
+            },
         );
-        (index, selected)
+    let slot_weapons = fixed_weapon.is_none().then(|| {
+        std::array::from_fn(|slot| {
+            let index = slot as i32;
+            if !scanner.category().is_structure() {
+                let weapon = scanner_weapon_at(index)?;
+                let selected = selected_weapon_from_type(rules, index, weapon);
+                return Some((Some(weapon), selected));
+            }
+            let record = weapon_record_against(
+                scanner,
+                attacker_obj,
+                index,
+                entities,
+                rules,
+                interner,
+                None,
+            )?;
+            let weapon = record.weapon(rules);
+            let selected = selected_weapon(rules, index, record);
+            Some((weapon, selected))
+        })
     });
+    let scanner_current_weapon = if attacker_obj.turret_count > 0 {
+        scanner_weapon_at(facts.current_weapon_number)
+    } else {
+        slot0
+    };
+    let scanner_armed = facts.is_occupied_building || scanner_current_weapon.is_some();
+    let scanner_supress = rules.combat_damage.fire_supress / 256 > 1
+        && scanner_current_weapon.is_some_and(|weapon| weapon.supress);
+    let scanner_web_duration = [1i32, 0i32]
+        .into_iter()
+        .filter_map(|index| {
+            if let Some((fixed_idx, Some(sel))) = &fixed_weapon
+                && *fixed_idx == index
+            {
+                return Some(sel.warhead);
+            }
+            if let Some(slots) = &slot_weapons
+                && let Some((_, Some(sel))) = &slots[index as usize]
+            {
+                return Some(sel.warhead);
+            }
+            scanner_weapon_at(index).and_then(|weapon| rules.weapon_warhead(weapon))
+        })
+        .find_map(|warhead| warhead.webby())
+        .map(|web| web.duration);
+    let scanner_world_coord = if scanner.category().is_structure() {
+        position_world_coord(&scanner.position)
+    } else {
+        scanner_coords
+    };
+    let scanner_cell_real = terrain.is_some_and(|grid| {
+        NativeCellQuery::canonical(grid)
+            .find_world(scanner_world_coord.x, scanner_world_coord.y)
+            .is_some()
+    });
+    let asker_allies = los
+        .alliances
+        .map(|alliances| alliances.asker_allies(interner, attacker.owner));
+    let threat_gate = threat_gate.or_else(|| {
+        fire_world.map(|world| ThreatGateContext {
+            frame: world.binary_frame() as i32,
+            alliances: world.alliances,
+        })
+    });
+    let frame = threat_gate.map_or(0, |gate| gate.frame);
+    let scanner_as_target_base = techno_target_facts(
+        scanner,
+        scanner_status,
+        attacker_obj,
+        terrain,
+        false,
+        frame,
+        rules,
+        interner,
+    );
     let ctx = ScanContext {
         entities,
         scanner,
+        scanner_slot,
         scanner_status,
         scanner_mission,
+        scanner_coords,
+        scanner_world_coord,
+        scanner_cell_real,
+        asker_allies,
+        scanner_as_target_base,
+        scanner_armed,
+        scanner_supress,
+        no_harvester_auto_attack,
         los,
         rules,
         interner,
@@ -1915,29 +2167,29 @@ pub(crate) fn greatest_threat(
         standing,
         cells: occupancy,
         healer,
-        engineer: attacker.category == EntityCategory::Infantry && attacker_obj.engineer,
-        berserk: scanner.berserk.is_active(),
-        psycho: attacker.category == EntityCategory::Infantry
+        engineer: attacker.category.is_infantry() && attacker_obj.engineer,
+        berserk: entities.berserk_is_active_at(scanner_slot),
+        psycho: attacker.category.is_infantry()
             && scanner
                 .infantry
                 .as_ref()
                 .is_some_and(|state| state.is_psycho()),
         controller_house,
         fire_world,
+        threat_gate,
         scanner_facts: facts,
         fixed_weapon,
+        slot_weapons,
         harvester_immune,
-        harvester_unit_ids: fire_world.map_or_else(Vec::new, |world| {
-            world.truce_harvester_types(rules, interner)
-        }),
-        frame: fire_world.map_or(0, |world| world.binary_frame() as i32),
-        scanner_web_duration: scanner_web_duration(
-            scanner,
-            attacker_obj,
-            entities,
-            rules,
-            interner,
-        ),
+        harvester_unit_ids: if harvester_immune {
+            fire_world.map_or_else(Vec::new, |world| {
+                world.truce_harvester_types(rules, interner)
+            })
+        } else {
+            Vec::new()
+        },
+        frame,
+        scanner_web_duration,
         area_threat_range,
     };
     let mut state = ScanState::default();
@@ -2092,13 +2344,15 @@ pub(crate) fn greatest_threat(
         && ctx
             .standing
             .house
-            .filter(|_| !ctx.standing.human)
+            .filter(|_| !ctx.standing.human && !ctx.standing.bot_player_economy)
             .is_some_and(|house| {
                 ctx.rules.general.difficulty_rows[house.difficulty().table_index()].destroy_walls
             })
-        && ctx.los.overlay_grid.zip(ctx.los.overlay_registry).is_some_and(
-            |(grid, registry)| grid.has_any_wall(registry),
-        )
+        && ctx
+            .los
+            .overlay_grid
+            .zip(ctx.los.overlay_registry)
+            .is_some_and(|(grid, registry)| grid.has_any_wall(registry))
         && ctx.fire_world.is_some()
         && ctx.terrain.is_some();
     let interior_cells = ctx.terrain.and_then(ResolvedTerrainGrid::interior_cells);
@@ -2117,86 +2371,35 @@ pub(crate) fn greatest_threat(
                 .zone_grid
                 .is_none_or(|zones| zones.bridge_records().is_empty()))
     {
-        ctx.cells.target_edges(ctx.attacker.owner)
+        let no_other_allies = ctx.asker_allies.is_none();
+        ctx.cells
+            .target_edges(ctx.entities, ctx.attacker.owner, no_other_allies, |owner| {
+                ctx.is_ally_owner_direct(owner)
+            })
     } else {
         None
     };
-    let visit_cell = |coord: (i16, i16),
-                          state: &mut ScanState,
-                          best: &mut Option<u64>,
-                          best_score: &mut f64,
-                          collected: &mut Option<Vec<DistributedFireCandidate>>,
-                          wall: &mut Option<((i16, i16), i32)>| {
-        if let Some((width, height)) = size_diamond
-            && !crate::map::playfield::size_diamond_contains(width, height, coord)
-        {
-            return;
+    // Dense cells have no fallback-cell effects. Certify the whole
+    // square once before skipping even its centre. Outside it, each
+    // lookup keeps its packed coordinates, including aliases and misses.
+    let square = |r: i32| {
+        let (side, shift, filled) = dense_filled?;
+        if r < 0 || cx < r || cy < r || ((cx + r) as usize | (cy + r) as usize) >= side {
+            return None;
         }
-        if let Some((slot_hint, candidate_id)) =
-            scan_cell_for_target(&ctx, state, coord, scanner_zone, interior_cells)
-            && let Some((candidate_slot, candidate)) =
-                entities.get_with_slot_hint(slot_hint, candidate_id)
-            // `0x006F9459..0x006F9497`, after `Scan_Cell_For_Target`.
-            && let Some(score) =
-                evaluate_candidate(&ctx, state, walk, candidate, Some(candidate_slot))
-                    .filter(|_| ctx.house_gates_admit(state, candidate))
-        {
-            //6F94A7/6F9654/6F9839/6F99ED: ring append points. Flat
-            //6F9B6E..6F9DA1 deliberately has no corresponding collection.
-            if let Some(entries) = collected {
-                entries.push(DistributedFireCandidate {
-                    target: Some(super::TargetKind::Entity(candidate_id)),
-                    score: score as i32,
-                });
-            }
-            if keeps_score(order, score, *best_score) {
-                *best_score = score;
-                *best = Some(candidate_id);
-            }
-        }
-        // `0x006F9563..0x006F958B` (and the other three passes): each cell
-        // offers a wall while no object is held, strictly better only.
-        // Phobos' attack walk has no wall arm.
-        if can_destroy_walls && best.is_none() {
-            let score = wall_threat_score(&ctx, state, coord);
-            if score > wall.map_or(0, |(_, best)| best) {
-                *wall = Some((coord, score));
-            }
-        }
+        let xs = [(cx - r) as u16, (cx + r) as u16];
+        let ys = [(cy - r) as u16, (cy + r) as u16];
+        interior_cells?
+            .rect_all_allocated(xs[0], ys[0], xs[1], ys[1])
+            .then_some((shift, filled, xs, ys))
     };
-    let visit_occupied = |rx: u16,
-                              ry: u16,
-                              occ: &crate::sim::occupancy::CellOccupancy,
-                              state: &mut ScanState,
-                              best: &mut Option<u64>,
-                              best_score: &mut f64,
-                              collected: &mut Option<Vec<DistributedFireCandidate>>| {
-        let coord = (rx as i16, ry as i16);
-        if let Some((width, height)) = size_diamond
-            && !crate::map::playfield::size_diamond_contains(width, height, coord)
-        {
-            return;
-        }
-        if let Some((slot_hint, candidate_id)) =
-            scan_occupied_cell_for_target(&ctx, state, rx, ry, (rx, ry), occ, scanner_zone)
-            && let Some((candidate_slot, candidate)) =
-                entities.get_with_slot_hint(slot_hint, candidate_id)
-            && let Some(score) =
-                evaluate_candidate(&ctx, state, walk, candidate, Some(candidate_slot))
-                    .filter(|_| ctx.house_gates_admit(state, candidate))
-        {
-            if let Some(entries) = collected {
-                entries.push(DistributedFireCandidate {
-                    target: Some(super::TargetKind::Entity(candidate_id)),
-                    score: score as i32,
-                });
-            }
-            if keeps_score(order, score, *best_score) {
-                *best_score = score;
-                *best = Some(candidate_id);
-            }
-        }
-    };
+    if rings > 0
+        && let Some(edges) = target_edges
+        && let Some((shift, _, xs, ys)) = square(rings - 1)
+        && !edges.may_offer(shift, xs, ys)
+    {
+        return result(best, collected, state);
+    }
     // Phobos `DisableOveroptimizationInTargeting` (`Hooks.Targeting.cpp:88`,
     // hook `0x006F9AF4`, length 6) replaces `cdq; and edx,3; add eax,edx` — the
     // divide-by-four's sign handling — with a jump to `0x006F9B1B`. Both band
@@ -2207,198 +2410,69 @@ pub(crate) fn greatest_threat(
     let early_return =
         !(ctx.rules.phobos() && ctx.rules.general.disable_overoptimization_in_targeting);
     for ring in 0..rings {
-        if ring >= 1
-            && let Some(interior) = interior_cells
-            && let Some((side, shift, filled)) = dense_filled
-            && cx - ring >= 0
-            && cy - ring >= 0
-            && (((cx + ring) as usize) | ((cy + ring) as usize)) < side
-        {
-            let x_w = (cx - ring) as u16;
-            let x_e = (cx + ring) as u16;
-            let y_n = (cy - ring) as u16;
-            let y_s = (cy + ring) as u16;
-            // 1. Horizontal edges: (-ring..=ring) yielding (cx + d, cy - ring), (cx + d, cy + ring).
-            if interior.row_all_allocated(y_n, x_w, x_e)
-                && interior.row_all_allocated(y_s, x_w, x_e)
+        let mut visit = |coord: (i16, i16), dense: Option<(u8, bool)>| {
+            if let Some((width, height)) = size_diamond
+                && !crate::map::playfield::size_diamond_contains(width, height, coord)
             {
-                if let Some(edges) = target_edges {
-                    edges.paired::<true>(shift, [y_n, y_s], [x_w, x_e], |x, y| {
-                        if let Some(occ) = ctx
-                            .cells
-                            .get_dense_slot((usize::from(x) << shift) | usize::from(y))
-                        {
-                            visit_occupied(
-                                x,
-                                y,
-                                occ,
-                                &mut state,
-                                &mut best,
-                                &mut best_score,
-                                &mut collected,
-                            );
-                        }
-                    });
-                } else {
-                    let y_n_usize = usize::from(y_n);
-                    let y_s_usize = usize::from(y_s);
-                    for rx in usize::from(x_w)..=usize::from(x_e) {
-                        let col_base = rx << shift;
-                        let sn = col_base | y_n_usize;
-                        if filled[sn >> 6] & (1u64 << (sn & 63)) != 0
-                            && let Some(occ) = ctx.cells.get_dense_slot(sn)
-                        {
-                            visit_occupied(
-                                rx as u16,
-                                y_n,
-                                occ,
-                                &mut state,
-                                &mut best,
-                                &mut best_score,
-                                &mut collected,
-                            );
-                        }
-                        let ss = col_base | y_s_usize;
-                        if filled[ss >> 6] & (1u64 << (ss & 63)) != 0
-                            && let Some(occ) = ctx.cells.get_dense_slot(ss)
-                        {
-                            visit_occupied(
-                                rx as u16,
-                                y_s,
-                                occ,
-                                &mut state,
-                                &mut best,
-                                &mut best_score,
-                                &mut collected,
-                            );
-                        }
-                    }
-                }
+                return;
+            }
+            let candidate = if let Some((shift, single_non_ally)) = dense {
+                let (x, y) = (coord.0 as u16, coord.1 as u16);
+                let slot = (usize::from(x) << shift) | usize::from(y);
+                ctx.cells.get_dense_slot(slot).and_then(|occ| {
+                    scan_occupied_cell_for_target(
+                        &ctx,
+                        &mut state,
+                        x,
+                        y,
+                        (x, y),
+                        occ,
+                        scanner_zone,
+                        single_non_ally,
+                    )
+                })
             } else {
-                for d in -ring..=ring {
-                    visit_cell(
-                        ((cx + d) as i16, y_n as i16),
-                        &mut state,
-                        &mut best,
-                        &mut best_score,
-                        &mut collected,
-                        &mut wall,
-                    );
-                    visit_cell(
-                        ((cx + d) as i16, y_s as i16),
-                        &mut state,
-                        &mut best,
-                        &mut best_score,
-                        &mut collected,
-                        &mut wall,
-                    );
+                scan_cell_for_target(&ctx, &mut state, coord, scanner_zone, interior_cells)
+            };
+            if let Some((hint, id)) = candidate
+                && let Some((slot, entity)) = entities.get_with_slot_hint(hint, id)
+                && let Some(score) = evaluate_candidate(&ctx, &mut state, walk, entity, Some(slot))
+                    .filter(|_| ctx.house_gates_admit(&mut state, entity))
+            {
+                if let Some(entries) = &mut collected {
+                    entries.push(DistributedFireCandidate {
+                        target: Some(super::TargetKind::Entity(id)),
+                        score: score as i32,
+                    });
+                }
+                if keeps_score(order, score, best_score) {
+                    best_score = score;
+                    best = Some(id);
                 }
             }
-            // 2. Vertical edges: (1 - ring..ring) yielding (cx - ring, cy + e), (cx + ring, cy + e).
-            {
-                let y_lo = y_n + 1;
-                let y_hi = y_s - 1;
-                if shift >= 6
-                    && interior.col_all_allocated(x_w, y_lo, y_hi)
-                    && interior.col_all_allocated(x_e, y_lo, y_hi)
-                {
-                    if let Some(edges) = target_edges {
-                        edges.paired::<false>(shift, [x_w, x_e], [y_lo, y_hi], |y, x| {
-                            if let Some(occ) = ctx
-                                .cells
-                                .get_dense_slot((usize::from(x) << shift) | usize::from(y))
-                            {
-                                visit_occupied(
-                                    x,
-                                    y,
-                                    occ,
-                                    &mut state,
-                                    &mut best,
-                                    &mut best_score,
-                                    &mut collected,
-                                );
-                            }
-                        });
-                    } else {
-                        let w_base = usize::from(x_w) << shift;
-                        let e_base = usize::from(x_e) << shift;
-                        let w_word_base = w_base >> 6;
-                        let e_word_base = e_base >> 6;
-                        for (rel_word, mask) in
-                            crate::util::bit_span::span_words(usize::from(y_lo), usize::from(y_hi))
-                        {
-                            let ww = filled[w_word_base + rel_word] & mask;
-                            let we = filled[e_word_base + rel_word] & mask;
-                            let mut both = ww | we;
-                            while both != 0 {
-                                let bit = both.trailing_zeros() as usize;
-                                both &= both - 1;
-                                let y = (rel_word << 6) | bit;
-                                let bit_mask = 1u64 << bit;
-                                if ww & bit_mask != 0
-                                    && let Some(occ) = ctx.cells.get_dense_slot(w_base | y)
-                                {
-                                    visit_occupied(
-                                        x_w,
-                                        y as u16,
-                                        occ,
-                                        &mut state,
-                                        &mut best,
-                                        &mut best_score,
-                                        &mut collected,
-                                    );
-                                }
-                                if we & bit_mask != 0
-                                    && let Some(occ) = ctx.cells.get_dense_slot(e_base | y)
-                                {
-                                    visit_occupied(
-                                        x_e,
-                                        y as u16,
-                                        occ,
-                                        &mut state,
-                                        &mut best,
-                                        &mut best_score,
-                                        &mut collected,
-                                    );
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    for e in 1 - ring..ring {
-                        let y = (cy + e) as i16;
-                        visit_cell(
-                            (x_w as i16, y),
-                            &mut state,
-                            &mut best,
-                            &mut best_score,
-                            &mut collected,
-                            &mut wall,
-                        );
-                        visit_cell(
-                            (x_e as i16, y),
-                            &mut state,
-                            &mut best,
-                            &mut best_score,
-                            &mut collected,
-                            &mut wall,
-                        );
+            if can_destroy_walls && best.is_none() {
+                let score = wall_threat_score(&ctx, &mut state, coord);
+                if score > wall.map_or(0, |(_, best)| best) {
+                    wall = Some((coord, score));
+                }
+            }
+        };
+        if let Some((shift, filled, xs, ys)) = square(ring) {
+            if let Some(edges) = target_edges {
+                edges.ring(shift, xs, ys, |x, y, single| {
+                    visit((x as i16, y as i16), Some((shift, single)))
+                });
+            } else {
+                for (x, y) in square_ring_cells((cx, cy), ring) {
+                    let slot = ((x as usize) << shift) | y as usize;
+                    if filled[slot >> 6] & (1u64 << (slot & 63)) != 0 {
+                        visit((x as i16, y as i16), Some((shift, false)));
                     }
                 }
             }
         } else {
             for (x, y) in square_ring_cells((cx, cy), ring) {
-                // Native ring coordinates cross the packed CellStruct seam before
-                // Map568300 tests Size's diamond. Loaded-world callers own Size;
-                // mapless walk fixtures retain their rectangular coordinate domain.
-                visit_cell(
-                    (x as i16, y as i16),
-                    &mut state,
-                    &mut best,
-                    &mut best_score,
-                    &mut collected,
-                    &mut wall,
-                );
+                visit((x as i16, y as i16), None);
             }
         }
         if early_return && best.is_some() && is_early_return_ring(ring, radius) {
@@ -2500,7 +2574,7 @@ fn phobos_greatest_threat(
             continue;
         }
         // `TemporalTargetingMe || BeingWarpedOut`.
-        if candidate.temporal.chain_head().is_some() || candidate_status.is_warped_out() {
+        if candidate.temporal().chain_head().is_some() || candidate_status.is_warped_out() {
             continue;
         }
         // `InvisibleInGame` buildings, and the immunity skip for buildings in
@@ -2509,7 +2583,10 @@ fn phobos_greatest_threat(
             continue;
         }
         let skip_immune = agent_mode && candidate_obj.category == ObjectCategory::Building;
-        if !candidate_obj.legal_target || (!skip_immune && candidate_obj.immune) {
+        if !candidate_obj.legal_target
+            || !candidate.module_targetable()
+            || (!skip_immune && candidate_obj.immune)
+        {
             continue;
         }
         let target_kind = Some(super::TargetKind::Entity(candidate.stable_id()));
@@ -2637,7 +2714,30 @@ fn phobos_greatest_threat(
                 continue;
             }
         }
-        if !zone_admits(ctx, candidate, candidate_status.on_bridge(), scanner_zone, weapon_index) {
+        if !zone_admits(
+            ctx,
+            candidate,
+            candidate_status.on_bridge(),
+            scanner_zone,
+            weapon_index,
+        ) {
+            continue;
+        }
+        // Phobos `Mission_Attack`'s own scan picks its target without the
+        // native `CanAutoTargetObject` path, so the `0x6F88BF` mind-control
+        // threat-delay gate is applied here before the score can pick it.
+        if let Some(gate) = ctx.threat_gate
+            && super::combat_targeting::mind_control_threat_blocked(
+                ctx.entities,
+                ctx.interner,
+                Some(gate.alliances),
+                ctx.rules,
+                ctx.scanner.owner(),
+                ctx.berserk,
+                candidate,
+                gate.frame,
+            )
+        {
             continue;
         }
         let score = match order {
@@ -2670,10 +2770,7 @@ fn phobos_greatest_threat(
 /// enemies. This is deliberately not `Mission_Attack`'s scan: it has no
 /// target-zone, legal-target, immunity or weapon gate, and its ally test has no
 /// mind-control exception.
-fn phobos_move_greatest_threat(
-    ctx: &ScanContext<'_>,
-    state: &mut ScanState,
-) -> Option<u64> {
+fn phobos_move_greatest_threat(ctx: &ScanContext<'_>, state: &mut ScanState) -> Option<u64> {
     let ScanMission::PhobosMove {
         target,
         list,
@@ -2824,7 +2921,7 @@ fn phobos_is_in_air(
 
 fn phobos_cell_is_water(ctx: &ScanContext<'_>, candidate: &GameEntity) -> bool {
     ctx.terrain
-        .and_then(|terrain| terrain.cell(candidate.position.rx(), candidate.position.ry()))
+        .and_then(|terrain| terrain.hot_cell_at(candidate.position.rx(), candidate.position.ry()))
         .is_some_and(|cell| {
             cell.land_type == crate::rules::terrain_rules::LandType::Water.as_index()
         })
@@ -3062,7 +3159,11 @@ fn phobos_target_matches(
 ///
 /// [`can_fire_at_target`]: crate::sim::combat::can_fire_at_target
 fn wall_threat_score(ctx: &ScanContext<'_>, state: &mut ScanState, cell: (i16, i16)) -> i32 {
-    let Some(house) = ctx.standing.house.filter(|_| !ctx.standing.human) else {
+    let Some(house) = ctx
+        .standing
+        .house
+        .filter(|_| !ctx.standing.human && !ctx.standing.bot_player_economy)
+    else {
         return 0;
     };
     if !ctx.rules.general.difficulty_rows[house.difficulty().table_index()].destroy_walls {
@@ -3177,7 +3278,7 @@ fn scanner_mask<'r>(
                 ),
                 class_bits,
                 primary_warhead_spares_medium_and_wood: || {
-                    primary_warhead_spares_medium_and_wood(rules, attacker_obj, attacker.veterancy)
+                    primary_warhead_spares_medium_and_wood(rules, attacker_obj, scanner)
                 },
             },
         )?,
@@ -3545,7 +3646,10 @@ fn scan_cell_for_target(
         {
             let rx = coord.0 as u16;
             let ry = coord.1 as u16;
-            debug_assert_eq!((rx, ry), (terrain.cells()[index].rx, terrain.cells()[index].ry));
+            debug_assert_eq!(
+                (rx, ry),
+                (terrain.cells()[index].rx, terrain.cells()[index].ry)
+            );
             (rx, ry)
         } else {
             let (rx, ry) = terrain.native_cell_coord(cell);
@@ -3563,9 +3667,11 @@ fn scan_cell_for_target(
         (coord.0 as u16, coord.1 as u16),
         occupancy,
         zone,
+        false,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 #[inline]
 fn scan_occupied_cell_for_target(
     ctx: &ScanContext<'_>,
@@ -3575,53 +3681,91 @@ fn scan_occupied_cell_for_target(
     zone_coord: (u16, u16),
     occupancy: &crate::sim::occupancy::CellOccupancy,
     zone: Option<u32>,
+    single_non_ally: bool,
 ) -> Option<(Option<crate::sim::entity_store::EntitySlot>, u64)> {
-    // `0x006F898F..0x006F89B4`: a cell outside the scanner's zone offers
-    // nothing (`MapClass::GetZoneID @ 0x0056D230`, bridge resolution on).
-    // Tested after the occupancy lookup so empty cells (~90% of ring cells)
-    // skip zone queries completely.
-    if let Some(zone) = zone
-        && ctx
-            .zone_grid
+    let zone_is_pure = ctx
+        .zone_grid
+        .is_none_or(|zones| zones.bridge_records().is_empty());
+    let zone_rejects = || {
+        let Some(zone) = zone else {
+            return false;
+        };
+        ctx.zone_grid
             .zip(ctx.terrain)
             .is_some_and(|(zones, terrain)| {
                 zones
-                    .get_zone_id_native(
-                        terrain,
-                        zone_coord,
-                        ctx.attacker_obj.movement_zone,
-                        true,
-                    )
+                    .get_zone_id_native(terrain, zone_coord, ctx.attacker_obj.movement_zone, true)
                     .is_some_and(|cell_zone| cell_zone != zone)
             })
-    {
-        return None;
-    }
+    };
     let layer = if occupancy.is_empty_on(MovementLayer::Bridge) {
         MovementLayer::Ground
     } else {
         MovementLayer::Bridge
     };
     if !ctx.offers_first_non_ally() {
+        if zone_rejects() {
+            return None;
+        }
         return walk_cell_list(ctx, state, rx, ry, layer).map(|id| (None, id));
     }
-    // VERA-only: an ordinary scanner's walk ends at the first non-ally and
-    // offers it, so it asks only whose each member is, from the owner column
-    // and not the members' records. A terrain member only drops what the walk
-    // holds, which is an ally it would not offer. Debug builds compare the
-    // answer with the full walk (the live-read check).
+    if single_non_ally {
+        if zone_rejects() {
+            return None;
+        }
+        let offered = occupancy
+            .iter_layer(layer)
+            .find(|occ| {
+                ctx.entities
+                    .owner_with_slot_hint(occ.slot, occ.entity_id)
+                    .is_some()
+            })
+            .map(|occ| (occ.slot, occ.entity_id));
+        #[cfg(debug_assertions)]
+        {
+            let checked = occupancy.iter_layer(layer).find_map(|occ| {
+                if occ.entity_id == ctx.attacker.stable_id {
+                    return None;
+                }
+                ctx.entities
+                    .owner_with_slot_hint(occ.slot, occ.entity_id)
+                    .filter(|&owner| !ctx.is_ally_owner_direct(owner))
+                    .map(|_| (occ.slot, occ.entity_id))
+            });
+            debug_assert_eq!(
+                offered.map(|(_, id)| id),
+                checked.map(|(_, id)| id),
+                "single_non_ally target_edges fast path disagreed with live owner walk at ({rx}, {ry})"
+            );
+        }
+        if cfg!(debug_assertions) && crate::sim::live_read_check_enabled() {
+            let full = walk_cell_list(ctx, state, rx, ry, layer);
+            assert!(
+                offered.map(|(_, id)| id) == full,
+                "the target-grid walk disagrees with the full walk at ({rx}, {ry})"
+            );
+        }
+        return offered;
+    }
+    // When high bridges are present, run the zone query before filtering allies
+    // so broken-bridge lookups preserve fallback-cell stamp order. Otherwise
+    // skip zone queries on all-allied cells.
+    if !zone_is_pure && zone_rejects() {
+        return None;
+    }
     let offered = occupancy.iter_layer(layer).find_map(|occ| {
         if occ.entity_id == ctx.attacker.stable_id {
             return None;
         }
         ctx.entities
             .owner_with_slot_hint(occ.slot, occ.entity_id)
-            .filter(|&owner| !ctx.is_ally_owner(state, owner))
+            .filter(|&owner| !ctx.is_ally_owner_direct(owner))
             .map(|_| (occ.slot, occ.entity_id))
     });
-    // The cross-check walks the list again and so writes `state`'s memos and
-    // counters a second time: debug builds with the live-read check only.
-    if cfg!(debug_assertions) && crate::sim::touch_log::live_read_check_enabled() {
+    if zone_is_pure && offered.is_some() && zone_rejects() {
+        return None;
+    }
+    if cfg!(debug_assertions) && crate::sim::live_read_check_enabled() {
         let full = walk_cell_list(ctx, state, rx, ry, layer);
         assert!(
             offered.map(|(_, id)| id) == full,
@@ -3667,31 +3811,110 @@ fn walk_cell_list(
         .map(GameEntity::stable_id)
 }
 
-/// `Evaluate_Candidate`'s distance cutoff, `0x006F8049..0x006F8170`: a
-/// positive range refuses a candidate farther than it ([`cutoff_distance`]);
-/// any other range refuses none. Native execution:
-/// `tools/threat_mask_oracle.py`'s `cutoff` rows.
+/// Evaluate-candidate distance cutoff: a positive range refuses a candidate
+/// farther than `range`; any other range refuses none.
+///
+/// Uses an exact squared-distance fast accept/reject bracket around the
+/// 14-bit approximate square-root table so ~99.8% of candidates settle in
+/// integer arithmetic without touching the 64 KB lookup table, falling back to
+/// exact `cutoff_distance` inside the narrow boundary shell.
+#[inline]
 fn candidate_beyond_cutoff(
     scanner: DriveCoord,
     candidate: DriveCoord,
     candidate_high_flying: bool,
     range: i32,
 ) -> bool {
-    range > 0 && cutoff_distance(scanner, candidate, candidate_high_flying) > range
-}
-
-/// The cutoff's distance between the candidate's and the scanner's GetCoords
-/// (vt+0x48), through Sqrt_Approx and ftol: flat when the candidate answers
-/// vt+0x54 (high flying, `0x006F805A..0x006F80CD`, summed `dy² + dx²`), 3-D
-/// otherwise (`0x006F80F4..0x006F815F`, `(dx² + dz²) + dy²`).
-fn cutoff_distance(scanner: DriveCoord, candidate: DriveCoord, candidate_high_flying: bool) -> i32 {
+    if range <= 0 {
+        return false;
+    }
     let dx = scanner.x.wrapping_sub(candidate.x);
     let dy = scanner.y.wrapping_sub(candidate.y);
-    if candidate_high_flying {
-        crate::util::native_x87::sqrt_approx_length([dy, dx])
+    let dz = if candidate_high_flying {
+        0
     } else {
-        crate::util::native_x87::sqrt_approx_length([dx, scanner.z.wrapping_sub(candidate.z), dy])
+        scanner.z.wrapping_sub(candidate.z)
+    };
+    let ax = dx.unsigned_abs();
+    let ay = dy.unsigned_abs();
+    let az = dz.unsigned_abs();
+    if (ax | ay | az) < (1u32 << 25) {
+        let sum = u64::from(ax) * u64::from(ax)
+            + u64::from(ay) * u64::from(ay)
+            + u64::from(az) * u64::from(az);
+        let r = range as u64;
+        // Truncated approximate root is always <= exact sqrt(sum), so
+        // `sum <= r^2` guarantees `cutoff_distance <= range`.
+        if sum <= r * r {
+            debug_assert!(!(cutoff_distance(scanner, candidate, candidate_high_flying) > range));
+            return false;
+        }
+        // Relative downward error of the 14-bit root table plus f32 chop and
+        // truncation is strictly below 2^-12 + 1 lepton; outside `r_hi^2`,
+        // `cutoff_distance > range` is guaranteed.
+        let r_hi = r + (r >> 11) + 3;
+        if r_hi < (1u64 << 31) && sum >= r_hi * r_hi {
+            debug_assert!(cutoff_distance(scanner, candidate, candidate_high_flying) > range);
+            return true;
+        }
     }
+    cutoff_distance(scanner, candidate, candidate_high_flying) > range
+}
+
+/// The cutoff distance between the candidate's and scanner's coordinates:
+/// planar 2-D when the candidate is high-flying, 3-D otherwise.
+#[inline]
+fn cutoff_distance(scanner: DriveCoord, candidate: DriveCoord, candidate_high_flying: bool) -> i32 {
+    if candidate_high_flying {
+        crate::util::native_x87::distance_3d_leptons(
+            [scanner.y, scanner.x, 0],
+            [candidate.y, candidate.x, 0],
+        )
+    } else {
+        crate::util::native_x87::distance_3d_leptons(
+            [scanner.x, scanner.z, scanner.y],
+            [candidate.x, candidate.z, candidate.y],
+        )
+    }
+}
+
+/// Fast underground height check (`current_fly_height < -20`) reusing an
+/// already-computed world XY and real-cell index when available.
+#[inline]
+fn candidate_is_underground(
+    candidate: &GameEntity,
+    on_bridge: bool,
+    candidate_xy: [i32; 2],
+    candidate_cell_real: Option<usize>,
+    terrain: Option<&ResolvedTerrainGrid>,
+) -> bool {
+    let Some(z) = candidate.position.exact_z_leptons() else {
+        return false;
+    };
+    if !on_bridge && let (Some(terrain), Some(idx)) = (terrain, candidate_cell_real) {
+        let height = if let Some(level) = terrain.uniform_flat_level() {
+            z.wrapping_sub(crate::util::lepton::flat_ground_height_leptons(level))
+        } else {
+            let (level, slope_type) =
+                terrain.native_cell_ground_fields(NativeCellIdentity::Real(idx));
+            match crate::util::lepton::ground_height_leptons(
+                level,
+                slope_type,
+                candidate_xy[0],
+                candidate_xy[1],
+            ) {
+                Ok(ground) => z.wrapping_sub(ground),
+                Err(_) => crate::sim::movement::ground_pose::height_at_z(z, 0, false),
+            }
+        };
+        debug_assert_eq!(
+            height,
+            crate::sim::movement::air_movement::current_fly_height(candidate, false, Some(terrain)),
+            "candidate_is_underground fast path disagreed with current_fly_height"
+        );
+        return height < -20;
+    }
+    crate::sim::movement::air_movement::current_fly_height(candidate, on_bridge, terrain) < -20
 }
 
 /// G12's test of a candidate against the scanner's zone ([`evaluate_candidate`]).
@@ -3822,22 +4045,42 @@ fn reaches_from_nearby_cell(
     distance_squared <= range * range
 }
 
-/// `WebDuration=` of the scanner's webbing warhead: Firestorm 2.0
-/// `Evaluate_Object` (`0x0062D516..0x0062D55A`) takes it from GetWeapon(1),
-/// else GetWeapon(0), the first whose warhead webs.
-fn scanner_web_duration(
-    scanner: &GameEntity,
-    scanner_type: &ObjectType,
-    entities: &EntityStore,
-    rules: &RuleSet,
-    interner: &StringInterner,
-) -> Option<i32> {
-    [1, 0]
-        .into_iter()
-        .filter_map(|index| get_weapon(scanner, scanner_type, index, entities, rules, interner))
-        .filter_map(|weapon| rules.weapon_warhead(weapon))
-        .find_map(|warhead| warhead.webby())
-        .map(|web| web.duration)
+/// Candidate facts carried across the admission → scoring boundary of
+/// [`evaluate_candidate`]. Every admission gate has already passed before this
+/// record is constructed; [`score_admitted_candidate`] only scores it (and
+/// runs the post-quarry Phobos mind-control / avoidance hooks).
+struct AdmittedCandidate<'a> {
+    candidate: &'a GameEntity,
+    candidate_slot: Option<crate::sim::entity_store::EntitySlot>,
+    candidate_status: crate::sim::entity_store::HotStatus,
+    candidate_health: super::Health,
+    candidate_mission: crate::sim::mission::MissionCom,
+    candidate_obj: &'a ObjectType,
+    candidate_xy: [i32; 2],
+    candidate_coords_cache: Option<DriveCoord>,
+    selected_owned: Option<SelectedWeapon<'a>>,
+    selected_from_ctx: Option<&'a SelectedWeapon<'a>>,
+    building: bool,
+}
+
+impl<'a> AdmittedCandidate<'a> {
+    fn selected(&self) -> Option<&SelectedWeapon<'a>> {
+        self.selected_from_ctx.or(self.selected_owned.as_ref())
+    }
+}
+
+/// Resolved G1 weapon choice for a candidate before G2b..G27 admission gates.
+struct CandidateWeaponChoice<'a> {
+    weapon_index: i32,
+    selected_owned: Option<SelectedWeapon<'a>>,
+    selected_from_ctx: Option<&'a SelectedWeapon<'a>>,
+    cell_land_type: Option<u8>,
+}
+
+impl<'a> CandidateWeaponChoice<'a> {
+    fn selected(&self) -> Option<&SelectedWeapon<'a>> {
+        self.selected_from_ctx.or(self.selected_owned.as_ref())
+    }
 }
 
 /// `TechnoClass::Evaluate_Candidate @ 0x006F7CA0` — the gate ladder, in native
@@ -3856,20 +4099,30 @@ fn evaluate_candidate(
     candidate: &GameEntity,
     candidate_slot: Option<crate::sim::entity_store::EntitySlot>,
 ) -> Option<f64> {
-    // G1/G2/G4 — select the weapon this attacker would use against this
-    // candidate, then refuse the candidate when that weapon's Verses against
-    // its armor is at or below the `0.02f` floor. Resolve the native selection
-    // without the legacy partial fire-error filter; G2b below owns the full
-    // native probe, including early REARM before later target-legality gates.
+    let admitted = admit_candidate(ctx, state, walk, candidate, candidate_slot)?;
+    score_admitted_candidate(ctx, state, walk, admitted)
+}
+
+/// Admission half of `Evaluate_Candidate` (G1..G27 + Firestorm webbing).
+/// Preserves the exact native gate, side-effect (`GetFireError`, `NativeCellQuery`,
+/// `met_idle_disguise`, AI disguise detection roll) and short-circuit order.
+fn admit_candidate<'a>(
+    ctx: &'a ScanContext<'a>,
+    state: &mut ScanState,
+    walk: WalkArgs,
+    candidate: &'a GameEntity,
+    candidate_slot: Option<crate::sim::entity_store::EntitySlot>,
+) -> Option<AdmittedCandidate<'a>> {
     let candidate_obj = ctx.interner.object_type(candidate.type_ref(), ctx.rules)?;
     let candidate_slot = candidate_slot.or_else(|| {
         ctx.entities
             .get_in_hot_slot(candidate.stable_id())
             .map(|(slot, _)| slot)
     });
-    let (candidate_core, candidate_mission) = candidate_slot.map_or_else(Default::default, |slot| {
-        (ctx.entities.core_at(slot), ctx.entities.mission_at(slot))
-    });
+    let (candidate_core, candidate_mission) = candidate_slot
+        .map_or_else(Default::default, |slot| {
+            (ctx.entities.core_at(slot), ctx.entities.mission_at(slot))
+        });
     let candidate_status = candidate_core.status();
     let candidate_health = candidate_core.health();
     // Phobos `ScriptExt::EvaluateObjectWithMask`'s `[AITargetTypes]` arm: a
@@ -3884,47 +4137,84 @@ fn evaluate_candidate(
             return None;
         }
     }
-    let (weapon_index, owned_selected, candidate_cell_land_type) =
-        if let Some((index, _)) = &ctx.fixed_weapon {
-            #[cfg(debug_assertions)]
-            {
-                let check_facts = techno_target_facts(
-                    candidate,
-                    candidate_status,
-                    candidate_obj,
-                    ctx.terrain,
-                    ctx.is_ally(state, candidate),
-                    ctx.frame,
-                    ctx.rules,
-                    ctx.interner,
-                );
-                let target = Some(super::TargetKind::Entity(candidate.stable_id()));
-                let check_index = what_weapon_should_i_use(
-                    ctx.rules,
-                    ctx.attacker_obj,
-                    &ctx.scanner_facts,
-                    Some(&check_facts),
-                    |slot| {
-                        get_weapon_against(
-                            ctx.scanner,
-                            ctx.attacker_obj,
-                            slot,
-                            ctx.entities,
-                            ctx.rules,
-                            ctx.interner,
-                            target,
-                        )
-                    },
-                );
-                debug_assert_eq!(
-                    *index, check_index,
-                    "fixed_weapon_index_for_target disagreed with what_weapon_should_i_use"
-                );
-            }
-            (*index, None, None)
-        } else {
-            let scanner_facts = &ctx.scanner_facts;
-            let candidate_facts = techno_target_facts(
+
+    let weapon = select_candidate_weapon(
+        ctx,
+        state,
+        candidate,
+        candidate_status,
+        candidate_obj,
+    );
+    let (candidate_xy, candidate_cell_real_present) = admit_weapon_and_state_gates(
+        ctx,
+        state,
+        candidate,
+        candidate_core,
+        candidate_status,
+        candidate_health,
+        candidate_mission,
+        candidate_obj,
+        &weapon,
+    )?;
+    let candidate_coords_cache = admit_spatial_allegiance_and_range_gates(
+        ctx,
+        state,
+        walk,
+        candidate,
+        candidate_status,
+        candidate_health,
+        candidate_obj,
+        &weapon,
+        candidate_xy,
+        candidate_cell_real_present,
+    )?;
+    let building = candidate.category().is_structure();
+    if !admit_target_policy_and_layer_gates(
+        ctx,
+        state,
+        walk,
+        candidate,
+        candidate_slot,
+        candidate_status,
+        candidate_health,
+        candidate_obj,
+        candidate_xy,
+        candidate_cell_real_present,
+        building,
+    ) {
+        return None;
+    }
+
+    Some(AdmittedCandidate {
+        candidate,
+        candidate_slot,
+        candidate_status,
+        candidate_health,
+        candidate_mission,
+        candidate_obj,
+        candidate_xy,
+        candidate_coords_cache,
+        selected_owned: weapon.selected_owned,
+        selected_from_ctx: weapon.selected_from_ctx,
+        building,
+    })
+}
+
+/// G1 — select the weapon this attacker would use against `candidate`.
+/// Resolves the native selection without the legacy partial fire-error filter;
+/// G2b in [`admit_weapon_and_state_gates`] owns the full native probe.
+fn select_candidate_weapon<'a>(
+    ctx: &'a ScanContext<'a>,
+    state: &mut ScanState,
+    candidate: &GameEntity,
+    candidate_status: crate::sim::entity_store::HotStatus,
+    candidate_obj: &ObjectType,
+) -> CandidateWeaponChoice<'a> {
+    let (weapon_index, selected_owned, cell_land_type) = if let Some((index, _)) = &ctx.fixed_weapon
+    {
+        #[cfg(debug_assertions)]
+        {
+            let check_facts = techno_target_facts(
                 candidate,
                 candidate_status,
                 candidate_obj,
@@ -3934,28 +4224,70 @@ fn evaluate_candidate(
                 ctx.rules,
                 ctx.interner,
             );
-            let cell_land = match candidate_facts {
-                crate::sim::combat::combat_weapon::TargetFacts::Techno {
-                    cell_land_type, ..
-                } => Some(cell_land_type),
-                _ => None,
-            };
-            // G1 `0x006F7CBE..0x006F7CD5`: SelectWeapon's index always answers, and
-            // GetWeapon of it may hold no weapon — an unarmed scanner (a map type
-            // without a weapon; retail engineers and spies carry kit weapons). The
-            // ladder below carries such a scanner on instead of refusing its
-            // candidates: `test ebp,ebp ; je 0x6f7d55 @ 0x006F7D19` skips the verses
-            // gate, and G13's zero-range arm asks `Is_Armed` separately
-            // (`0x006F817A..0x006F8198`). A weapon whose warhead section is missing
-            // (`resolve_weapon_index` answers `None`) takes the same null-weapon
-            // path. Native tests a null WeaponType apart from its slot elsewhere (the
-            // candidate's current weapon, `0x006F85D3..0x006F85DD`), so the pair can
-            // diverge only on that data error.
             let target = Some(super::TargetKind::Entity(candidate.stable_id()));
-            let mut records: [Option<Option<WeaponRecord<'_>>>; 2] = [None; 2];
-            let mut record_at = |index: i32| -> Option<WeaponRecord<'_>> {
-                if let Some(slot) = usize::try_from(index).ok().and_then(|i| records.get_mut(i)) {
-                    *slot.get_or_insert_with(|| {
+            let check_index = what_weapon_should_i_use(
+                ctx.rules,
+                ctx.attacker_obj,
+                &ctx.scanner_facts,
+                Some(&check_facts),
+                |slot| {
+                    get_weapon_against(
+                        ctx.scanner,
+                        ctx.attacker_obj,
+                        slot,
+                        ctx.entities,
+                        ctx.rules,
+                        ctx.interner,
+                        target,
+                    )
+                },
+            );
+            debug_assert_eq!(
+                *index, check_index,
+                "fixed_weapon_index_for_target disagreed with what_weapon_should_i_use"
+            );
+        }
+        (*index, None, None)
+    } else {
+        let scanner_facts = &ctx.scanner_facts;
+        let candidate_facts = techno_target_facts(
+            candidate,
+            candidate_status,
+            candidate_obj,
+            ctx.terrain,
+            ctx.is_ally(state, candidate),
+            ctx.frame,
+            ctx.rules,
+            ctx.interner,
+        );
+        let cell_land = match candidate_facts {
+            crate::sim::combat::combat_weapon::TargetFacts::Techno { cell_land_type, .. } => {
+                Some(cell_land_type)
+            }
+            _ => None,
+        };
+        // G1 `0x006F7CBE..0x006F7CD5`: SelectWeapon's index always answers, and
+        // GetWeapon of it may hold no weapon — an unarmed scanner (a map type
+        // without a weapon; retail engineers and spies carry kit weapons). The
+        // ladder below carries such a scanner on instead of refusing its
+        // candidates: `test ebp,ebp ; je 0x6f7d55 @ 0x006F7D19` skips the verses
+        // gate, and G13's zero-range arm asks `Is_Armed` separately
+        // (`0x006F817A..0x006F8198`). A weapon whose warhead section is missing
+        // (`resolve_weapon_index` answers `None`) takes the same null-weapon
+        // path. Native tests a null WeaponType apart from its slot elsewhere (the
+        // candidate's current weapon, `0x006F85D3..0x006F85DD`), so the pair can
+        // diverge only on that data error.
+        let target = Some(super::TargetKind::Entity(candidate.stable_id()));
+        let weapon_index = if let Some(slots) = &ctx.slot_weapons {
+            what_weapon_should_i_use(
+                ctx.rules,
+                ctx.attacker_obj,
+                scanner_facts,
+                Some(&candidate_facts),
+                |index| {
+                    if let Some(entry) = usize::try_from(index).ok().and_then(|i| slots.get(i)) {
+                        entry.as_ref().and_then(|(weapon, _)| *weapon)
+                    } else {
                         weapon_record_against(
                             ctx.scanner,
                             ctx.attacker_obj,
@@ -3965,8 +4297,17 @@ fn evaluate_candidate(
                             ctx.interner,
                             target,
                         )
-                    })
-                } else {
+                        .and_then(|record| record.weapon(ctx.rules))
+                    }
+                },
+            )
+        } else {
+            what_weapon_should_i_use(
+                ctx.rules,
+                ctx.attacker_obj,
+                scanner_facts,
+                Some(&candidate_facts),
+                |index| {
                     weapon_record_against(
                         ctx.scanner,
                         ctx.attacker_obj,
@@ -3976,23 +4317,62 @@ fn evaluate_candidate(
                         ctx.interner,
                         target,
                     )
-                }
-            };
-            let weapon_index = what_weapon_should_i_use(
-                ctx.rules,
-                ctx.attacker_obj,
-                scanner_facts,
-                Some(&candidate_facts),
-                |index| record_at(index).and_then(|record| record.weapon(ctx.rules)),
-            );
-            let selected = record_at(weapon_index)
-                .and_then(|record| selected_weapon(ctx.rules, weapon_index, record));
-            (weapon_index, selected, cell_land)
+                    .and_then(|record| record.weapon(ctx.rules))
+                },
+            )
         };
-    let selected = match &ctx.fixed_weapon {
-        Some((_, fixed)) => fixed.as_ref(),
-        None => owned_selected.as_ref(),
+        let owned_selected =
+            if ctx.slot_weapons.is_some() && usize::try_from(weapon_index).is_ok_and(|i| i < 2) {
+                None
+            } else {
+                weapon_record_against(
+                    ctx.scanner,
+                    ctx.attacker_obj,
+                    weapon_index,
+                    ctx.entities,
+                    ctx.rules,
+                    ctx.interner,
+                    target,
+                )
+                .and_then(|record| selected_weapon(ctx.rules, weapon_index, record))
+            };
+        (weapon_index, owned_selected, cell_land)
     };
+    let selected_from_ctx = match &ctx.fixed_weapon {
+        Some((_, fixed)) => fixed.as_ref(),
+        None => match (&ctx.slot_weapons, usize::try_from(weapon_index).ok()) {
+            (Some(slots), Some(slot)) if slot < 2 => slots[slot]
+                .as_ref()
+                .and_then(|(_, selected)| selected.as_ref()),
+            _ => None,
+        },
+    };
+    CandidateWeaponChoice {
+        weapon_index,
+        selected_owned,
+        selected_from_ctx,
+        cell_land_type,
+    }
+}
+
+/// G2b (`GetFireError`), G3 (`VhpScan::Strong`), G4 (verses floor),
+/// `LandTargeting=2`, G6 (health/dying/limbo), G7 (cloak), NPatch
+/// invulnerability, G8 (playfield), `no_threat`, underground height, and
+/// in-transport gates. Returns `(candidate_xy, candidate_cell_real_present)`
+/// for reuse by subsequent spatial and scoring phases.
+#[allow(clippy::too_many_arguments)]
+fn admit_weapon_and_state_gates(
+    ctx: &ScanContext<'_>,
+    state: &mut ScanState,
+    candidate: &GameEntity,
+    candidate_core: crate::sim::entity_store::HotCore,
+    candidate_status: crate::sim::entity_store::HotStatus,
+    candidate_health: super::Health,
+    candidate_mission: crate::sim::mission::MissionCom,
+    candidate_obj: &ObjectType,
+    weapon: &CandidateWeaponChoice<'_>,
+) -> Option<([i32; 2], bool)> {
+    let selected = weapon.selected();
     // G2b — GetFireError without range, immediately after SelectWeapon
     // (6F7CDB..6F7CF1). Its native cell getters can move the shared dummy even
     // when a later eligibility gate rejects this candidate. It is not a pure
@@ -4003,18 +4383,29 @@ fn evaluate_candidate(
     // (`0x006FC31C`) answers CANT, which this reject does not take.
     if ctx.mask & 0x18200 == 0
         && let Some(world) = ctx.fire_world
-        && world.probe_is_illegal(
-            ctx,
-            state,
+    {
+        let subject = world.fire_subject(
+            ctx.rules,
+            ctx.fog,
+            ctx.scanner,
+            ctx.attacker_obj,
+            super::TargetKind::Entity(candidate.stable_id()),
+            weapon.weapon_index,
+        );
+        let firer = state
+            .probe_firer
+            .get_or_insert_with(|| subject.firer_part_with_slot(Some(ctx.scanner_slot)));
+        let victim = super::fire_error_world::ResolvedTarget::actor(
             candidate,
             candidate_core,
             candidate_mission,
-            candidate_obj,
-            weapon_index,
-            selected.map(|s| (s.index, s.weapon, Some(s.warhead))),
-        )
-    {
-        return None;
+            Some(candidate_obj),
+        );
+        if subject.fire_against(firer, victim, selected, false)
+            == super::fire_error::FireError::Illegal
+        {
+            return None;
+        }
     }
 
     // G3 sits between the fire-error probe and the verses gate.
@@ -4061,9 +4452,9 @@ fn evaluate_candidate(
             Some((ctx.rules, ctx.interner)),
         )
     {
-        let cell_land_type = candidate_cell_land_type.unwrap_or_else(|| {
+        let cell_land_type = weapon.cell_land_type.unwrap_or_else(|| {
             ctx.terrain
-                .and_then(|grid| grid.cell(candidate.position.rx(), candidate.position.ry()))
+                .and_then(|grid| grid.hot_cell_at(candidate.position.rx(), candidate.position.ry()))
                 .map_or(
                     crate::rules::terrain_rules::LandType::Clear.as_index(),
                     |cell| cell.land_type,
@@ -4077,87 +4468,168 @@ fn evaluate_candidate(
     // G6 — `InLimbo`/`Health == 0`. Actual retained Cell lists and separate
     // airborne registrations are not filtered or reconstructed from these
     // facts; eligibility belongs to this receiver.
-    if candidate_health.current() == 0
-        || candidate_status.is_dying()
-        || candidate_status.in_limbo()
+    if candidate_health.current() == 0 || candidate_status.is_dying() || candidate_status.in_limbo()
     {
         return None;
     }
 
-    // G7 — the cloak arm at `0x006F7DA9`. A fully cloaked candidate is illegal
-    // unless the ATTACKER's house holds a sensor on the candidate's own cell,
-    // or the two share an owner. Alliance does not exempt.
-    if crate::sim::cloak_disguise::cloak_rejects_candidate(
-        candidate
-            .cloak()
-            .is_some_and(|cloak| cloak.is_fully_cloaked()),
-        ctx.fog.is_some_and(|fog_state| {
-            // The cell `MapClass[] @ 0x00565730` finds at the candidate's
-            // GetCoords (`0x006F7DC4`): a building's centre cell.
-            let coords = object_get_coords(candidate, candidate_status.on_bridge(), ctx.terrain);
-            fog_state.has_sensor_for_house(
-                ctx.attacker.owner,
-                lepton_to_cell(coords.x) as u16,
-                lepton_to_cell(coords.y) as u16,
-            )
-        }),
-        candidate.owner() == ctx.attacker.owner,
-    ) {
+    // G7 — cloak gate: a fully cloaked candidate is illegal unless the
+    // attacker's house holds a sensor on the candidate's center cell or owns it.
+    if candidate.has_attachments()
+        && crate::sim::cloak_disguise::cloak_rejects_candidate(
+            candidate
+                .cloak()
+                .is_some_and(|cloak| cloak.is_fully_cloaked()),
+            ctx.fog.is_some_and(|fog_state| {
+                let coords =
+                    object_get_coords(candidate, candidate_status.on_bridge(), ctx.terrain);
+                fog_state.has_sensor_for_house(
+                    ctx.attacker.owner,
+                    lepton_to_cell(coords.x) as u16,
+                    lepton_to_cell(coords.y) as u16,
+                )
+            }),
+            candidate.owner() == ctx.attacker.owner,
+        )
+    {
         return None;
     }
 
-    // NPatch (NPExt bug-fix changelog item 41, issue #2937): the passive scan
-    // refuses an invulnerable candidate. Native G1..G13 has no such arm —
-    // the Iron Curtain is enforced receiver-side only — so auto-acquisition
-    // dumps fire into curtained units and every shot is wasted. The capture
-    // and occupy scans (mask `0x200` engineer, `0x8000` occupiable, `0x10000`
-    // tech buildings) fire nothing and keep native.
-    if ctx.rules.npatch_fixes() && ctx.mask & 0x18200 == 0 {
+    if ctx.rules.npatch_fixes() && ctx.mask & 0x18200 == 0 && candidate.has_attachments() {
         let frame = ctx.fire_world.map_or(0, |world| world.binary_frame());
         if crate::sim::superweapon::invulnerability::is_invulnerable(
-            candidate.invulnerability.as_ref(),
+            candidate.invulnerability(),
             frame,
         ) {
             return None;
         }
     }
 
-    // G8 — `TechnoClass+0x3D5`, the represented-in-the-playfield byte.
+    // G8 — represented-in-playfield gate.
     if ctx.require_playfield_membership && !candidate_status.in_playfield() {
         return None;
     }
 
-    // The current mission's `NoThreat=` (`0x006F7DFF..0x006F7E0B`). Retail
-    // sets it on `[Selling]` and `[Harmless]`, so a building being sold is
-    // no candidate.
     if crate::sim::mission::control::current_control(ctx.rules, &candidate_mission)
         .is_some_and(|entry| entry.no_threat)
     {
         return None;
     }
 
-    // The underground gate (`0x006F7E11..0x006F7E1E`), in its native slot
-    // between NoThreat and the in-transport reject: GetHeight (vt+0x1C8,
-    // `ObjectClass::GetHeight @ 0x005F5F40` — the Location's Z less the
-    // ground under it and any bridge deck; VERA's
-    // `air_movement::current_fly_height`, the one port of that virtual every
-    // class shares) below -20 leptons refuses the candidate. That is an
-    // object more than 20 leptons under the ground under it — one riding the
-    // Tunnel locomotor, which VERA does not port and no retail type uses, so
-    // the gate is dormant until that locomotor exists.
-    if crate::sim::movement::air_movement::current_fly_height(
+    // Compute candidate world XY and real-cell identity once and reuse across
+    // the underground height gate, distance cutoff, bridge layer gate, and
+    // threat scoring.
+    let candidate_xy = position_world_xy(&candidate.position);
+    let candidate_cell_real = ctx.terrain.and_then(|terrain| {
+        NativeCellQuery::canonical(terrain).find_world(candidate_xy[0], candidate_xy[1])
+    });
+
+    if candidate_is_underground(
         candidate,
         candidate_status.on_bridge(),
+        candidate_xy,
+        candidate_cell_real,
         ctx.terrain,
-    ) < -20
-    {
+    ) {
         return None;
     }
 
-    if candidate.passenger_role().is_inside_transport() {
+    if candidate.has_attachments() && candidate.passenger_role().is_inside_transport() {
         return None;
     }
 
+    Some((candidate_xy, candidate_cell_real.is_some()))
+}
+
+fn resolve_candidate_coords(
+    ctx: &ScanContext<'_>,
+    candidate: &GameEntity,
+    candidate_status: crate::sim::entity_store::HotStatus,
+    candidate_xy: [i32; 2],
+    cache: &mut Option<DriveCoord>,
+) -> DriveCoord {
+    *cache.get_or_insert_with(|| {
+        let [x, y] = if candidate.category().is_structure() {
+            object_center_xy(candidate)
+        } else {
+            candidate_xy
+        };
+        let z = candidate.position.exact_z_leptons().unwrap_or_else(|| {
+            object_world_z_leptons(candidate, candidate_status.on_bridge(), ctx.terrain)
+        });
+        DriveCoord { x, y, z }
+    })
+}
+
+fn candidate_high_flying(
+    ctx: &ScanContext<'_>,
+    candidate: &GameEntity,
+    candidate_status: crate::sim::entity_store::HotStatus,
+    candidate_cell_real_present: bool,
+) -> bool {
+    if !candidate.category().is_aircraft() {
+        if !candidate_status.cell_marked() {
+            return false;
+        }
+        if !candidate_status.on_bridge()
+            && let Some(terrain) = ctx.terrain
+            && candidate_cell_real_present
+        {
+            let Some(z) = candidate.position.exact_z_leptons() else {
+                return false;
+            };
+            let threshold = crate::util::lepton::HIGH_FLIGHT_THRESHOLD_LEPTONS as i32;
+            if (0..threshold).contains(&z) && terrain.level_span_min() >= 0 {
+                debug_assert!(!crate::sim::movement::air_movement::is_high_flying(
+                    candidate,
+                    candidate_status,
+                    Some(terrain),
+                    Some((ctx.rules, ctx.interner)),
+                ));
+                return false;
+            }
+            if let Some(level) = terrain.uniform_flat_level() {
+                let high = z
+                    .wrapping_sub(crate::util::lepton::flat_ground_height_leptons(level))
+                    >= threshold;
+                debug_assert_eq!(
+                    high,
+                    crate::sim::movement::air_movement::is_high_flying(
+                        candidate,
+                        candidate_status,
+                        Some(terrain),
+                        Some((ctx.rules, ctx.interner)),
+                    )
+                );
+                return high;
+            }
+        }
+    }
+    crate::sim::movement::air_movement::is_high_flying(
+        candidate,
+        candidate_status,
+        ctx.terrain,
+        Some((ctx.rules, ctx.interner)),
+    )
+}
+
+/// G12 (movement zone), G10/G11 (ally arm and self), HarvesterImmune /
+/// NoHarvesterAutoAttack, and G13 (range cutoff / `InRange`). Returns
+/// `Some(candidate_coords_cache)` when admitted.
+#[allow(clippy::too_many_arguments)]
+fn admit_spatial_allegiance_and_range_gates(
+    ctx: &ScanContext<'_>,
+    state: &mut ScanState,
+    walk: WalkArgs,
+    candidate: &GameEntity,
+    candidate_status: crate::sim::entity_store::HotStatus,
+    candidate_health: super::Health,
+    candidate_obj: &ObjectType,
+    weapon: &CandidateWeaponChoice<'_>,
+    candidate_xy: [i32; 2],
+    candidate_cell_real_present: bool,
+) -> Option<Option<DriveCoord>> {
+    let selected = weapon.selected();
     // G12 — the movement-zone gate, `0x006F7E32`-`0x006F7E9C`, in its native
     // slot (between the in-transport reject and the ally arm).
     //
@@ -4191,7 +4663,7 @@ fn evaluate_candidate(
             candidate,
             candidate_status.on_bridge(),
             Some(scanner_zone),
-            weapon_index,
+            weapon.weapon_index,
         )
     {
         return None;
@@ -4210,6 +4682,7 @@ fn evaluate_candidate(
         candidate_status,
         candidate_health,
         candidate_obj,
+        selected.map(|selected| selected.warhead),
     ) || candidate.stable_id() == ctx.attacker.stable_id
     {
         return None;
@@ -4233,79 +4706,39 @@ fn evaluate_candidate(
     // refuses its harvesters in the truce's slot, without the truce bit or
     // its area-damage skip (`0x00489710`), so they are left out of every scan
     // but still hurt.
-    if ctx.fire_world.is_some_and(|world| {
-        world
-            .session
-            .no_harvester_auto_attack_spares(candidate.category(), candidate_obj)
-    }) {
+    if ctx.no_harvester_auto_attack
+        && ctx.fire_world.is_some_and(|world| {
+            world
+                .session
+                .no_harvester_auto_attack_spares(candidate.category(), candidate_obj)
+        })
+    {
         return None;
     }
 
-    // G13 — distance. A non-zero `Threat_Range` is a hard cutoff; a zero one
-    // defers to the attacker's own can-fire-at query, which is the range of the
-    // weapon picked against this very candidate; a NEGATIVE one — the literal
-    // `-1` the mask-0 walk pushes at `0x006F9D70` — satisfies neither
-    // `0 < range` nor `range == 0`, so both gates are skipped and the candidate
-    // is admitted at any separation.
-    //
-    // The zero-range arm (`0x006F817A..0x006F8198`) asks `Is_Armed` (vt+0x2AC)
-    // first, not GetWeapon of the selected slot: an armed scanner runs the
-    // InRange query with SelectWeapon's index, an unarmed one compares the
-    // already-computed whole-lepton cutoff distance with the type's
-    // `GuardRange=` (TechnoType+0x5B8) and passes on `<=`. With no
-    // `GuardRange=` only a same-position candidate passes.
-    let unarmed_range_ok = || {
-        cutoff_distance(
-            object_get_coords(ctx.scanner, ctx.scanner_status.on_bridge(), ctx.terrain),
-            object_get_coords(candidate, candidate_status.on_bridge(), ctx.terrain),
-            crate::sim::movement::air_movement::is_high_flying(
-                candidate,
-                candidate_status,
-                ctx.terrain,
-                Some((ctx.rules, ctx.interner)),
-            ),
-        ) <= ctx
-            .attacker_obj
-            .guard_range
-            .map_or(0, |range| range.to_bits() >> 8)
-    };
+    let mut candidate_coords_cache: Option<DriveCoord> = None;
     let in_range = match ctx.range {
-        // Native runs no InRange here (`JNZ 0x006F81BE @ 0x006F8178`), so no
-        // line-of-fire walk either: the distance alone decides.
         ScanRange::Hard(range) => !candidate_beyond_cutoff(
-            object_get_coords(ctx.scanner, ctx.scanner_status.on_bridge(), ctx.terrain),
-            object_get_coords(candidate, candidate_status.on_bridge(), ctx.terrain),
-            crate::sim::movement::air_movement::is_high_flying(
+            ctx.scanner_coords,
+            resolve_candidate_coords(
+                ctx,
                 candidate,
                 candidate_status,
-                ctx.terrain,
-                Some((ctx.rules, ctx.interner)),
+                candidate_xy,
+                &mut candidate_coords_cache,
+            ),
+            candidate_high_flying(
+                ctx,
+                candidate,
+                candidate_status,
+                candidate_cell_real_present,
             ),
             range,
         ),
         ScanRange::NoCutoff => true,
-        ScanRange::CanFireAt => match (
-            &selected,
-            is_armed(
-                ctx.scanner,
-                ctx.attacker_obj,
-                ctx.entities,
-                ctx.rules,
-                ctx.interner,
-            ),
-        ) {
-            // RESIDUAL: an Is_Armed-true scanner with no weapon in the
-            // selected slot (an occupied building whose occupant is unarmed, a
-            // TurretCount gunner edge) falls back to the unarmed compare;
-            // native runs InRange with the index, whose null-weapon behavior
-            // VERA does not port. Trigger: data errors and gunner states
-            // retail rules do not author. Effect: such a scanner keeps the
-            // GuardRange acceptance instead. Frequency: nil on retail data.
+        ScanRange::CanFireAt => match (selected, ctx.scanner_armed) {
             (Some(selected), true) => match ctx.terrain {
                 Some(terrain) => {
-                    // EvaluateCandidate6F8178 already holds the actual Techno.
-                    // Source and InRange share one native Cell/Dummy domain; pure
-                    // scan fixtures need no synthetic World for this receiver.
                     let cells = NativeCellQuery::canonical(terrain);
                     let target = super::in_range::RangeTarget::Techno(candidate, candidate_status);
                     let mut memo = super::in_range::RangeMemo::default();
@@ -4341,13 +4774,51 @@ fn evaluate_candidate(
                     Some(ctx.entities),
                 ),
             },
-            _ => unarmed_range_ok(),
+            _ => {
+                cutoff_distance(
+                    ctx.scanner_coords,
+                    resolve_candidate_coords(
+                        ctx,
+                        candidate,
+                        candidate_status,
+                        candidate_xy,
+                        &mut candidate_coords_cache,
+                    ),
+                    candidate_high_flying(
+                        ctx,
+                        candidate,
+                        candidate_status,
+                        candidate_cell_real_present,
+                    ),
+                ) <= ctx
+                    .attacker_obj
+                    .guard_range
+                    .map_or(0, |range| range.to_bits() >> 8)
+            }
         },
     };
-    if !in_range {
-        return None;
-    }
+    in_range.then_some(candidate_coords_cache)
+}
 
+/// Campaign discovery, `InvisibleInGame`, class mask, `LegalTarget`, Ares
+/// `CivilianEnemy`/`AutoRepel`, `MultiplayPassive`, G19 (`Insignificant`),
+/// G20 (`VehicleThief` train), G21 (disguise + AI detection roll), mask
+/// `0x100`/`0x200`, G24 (human building gate), Engineer gate, mask `0x40`,
+/// G27 (bridge-layer mismatch), and Firestorm webbing gates.
+#[allow(clippy::too_many_arguments)]
+fn admit_target_policy_and_layer_gates(
+    ctx: &ScanContext<'_>,
+    state: &mut ScanState,
+    walk: WalkArgs,
+    candidate: &GameEntity,
+    candidate_slot: Option<crate::sim::entity_store::EntitySlot>,
+    candidate_status: crate::sim::entity_store::HotStatus,
+    candidate_health: super::Health,
+    candidate_obj: &ObjectType,
+    candidate_xy: [i32; 2],
+    candidate_cell_real_present: bool,
+    building: bool,
+) -> bool {
     // `0x006F81BE..0x006F81F4`: in the campaign (`[0x00A8B238] == 0`), a
     // scanner whose owner is a human player (`IsHumanPlayer @ 0x0050B6F0`,
     // which there equals `standing.human`) passes over a candidate the current
@@ -4358,28 +4829,27 @@ fn evaluate_candidate(
         && ctx.standing.requires_player_discovery
         && !candidate.seldom.discovery.owned_by_current_house()
         && !candidate.seldom.discovery.discovered_by_current_house()
-        && candidate.category() != EntityCategory::Aircraft
+        && !candidate.category().is_aircraft()
     {
-        return None;
+        return false;
     }
 
     // `0x006F81FA..0x006F8214`: an `InvisibleInGame=` building (`+0x1701`).
-    let building = candidate.category() == EntityCategory::Structure;
     if building && candidate_obj.invisible_in_game {
-        return None;
+        return false;
     }
 
     // The class gate, `0x006F821A..0x006F824A`.
     if !threat_mask::admits_class(walk.flags, candidate.category(), || {
         vehicle_like(ctx, candidate, candidate_status, candidate_obj)
     }) {
-        return None;
+        return false;
     }
 
     // TechnoClass::Evaluate_Candidate 0x006F8260..0x006F826E:
     // ObjectType+0x231 (LegalTarget) excludes a candidate before scoring.
     if !candidate_obj.legal_target {
-        return None;
+        return false;
     }
 
     // Ares TechnoClass_CanAutoTargetObject_CivilianEnemy (Ares.dll 10049D00,
@@ -4411,10 +4881,9 @@ fn evaluate_candidate(
     let passive_owner = !considered_enemy
         && ctx.standing.respects_passive_houses
         && ctx.owner_is_passive(candidate);
-    if passive_owner
-        && !ctx.passive_building_exception(candidate, candidate_status, candidate_obj)
+    if passive_owner && !ctx.passive_building_exception(candidate, candidate_status, candidate_obj)
     {
-        return None;
+        return false;
     }
 
     // G19 — `Insignificant=` (`+0x232`), `0x006F8364..0x006F847D`, on an
@@ -4432,7 +4901,7 @@ fn evaluate_candidate(
         && (!building || ctx.owner_is_passive(candidate))
         && !ctx.passive_building_exception(candidate, candidate_status, candidate_obj)
     {
-        return None;
+        return false;
     }
 
     // G20 — `0x006F8487..0x006F84AB` refuses an `IsTrain=` candidate (Type
@@ -4442,46 +4911,38 @@ fn evaluate_candidate(
     // `vehicle_thief` is only read for `[InfantryTypes]`, so it carries the
     // Infantry check.
     if candidate_obj.is_train && ctx.attacker_obj.vehicle_thief {
-        return None;
+        return false;
     }
 
-    // G21 — the disguise arm at `0x006F84B1..0x006F854B`, in its native slot.
-    //
-    // A `DetectDisguise=` attacker TYPE skips the whole arm — the dogs',
-    // Yuri's and the Psi Corps Trooper's role against Spies and Mirage Tanks.
-    // Otherwise a disguised candidate is refused unless its firing blink
-    // (`+0x1EC`/`+0x1F4`, armed by `UnitClass::Fire_At @ 0x0074143E`) is
-    // running and a computer attacker's detection roll succeeds.
-    let candidate_disguised_to_attacker =
-        candidate.is_disguised_to(ctx.attacker.owner, ctx.fog, ctx.alliances(), ctx.interner);
-    let frame = ctx.fire_world.map_or(0, |world| world.binary_frame());
-    let blink = candidate
-        .seldom
-        .disguise
-        .as_ref()
-        .map_or(0, |disguise| disguise.blink_remaining(frame));
-    match crate::sim::cloak_disguise::disguise_rejects_candidate(
-        candidate_disguised_to_attacker,
-        ctx.attacker_obj.detect_disguise,
-        blink,
-        ctx.standing.player_disguise_rules,
-    ) {
-        crate::sim::cloak_disguise::DisguiseGateOutcome::Accept => {}
-        crate::sim::cloak_disguise::DisguiseGateOutcome::Reject => {
-            // VERA-only: a computer scanner refused this candidate only for
-            // want of a blink (`techno_ai::scan_batch`).
-            if candidate_disguised_to_attacker
-                && !ctx.attacker_obj.detect_disguise
-                && blink == 0
-                && !ctx.standing.player_disguise_rules
-            {
-                state.met_idle_disguise = true;
+    // G21 — disguise gate: skip both disguise check and blink lookup when the
+    // attacker detects disguises or the candidate carries no disguise state.
+    if !ctx.attacker_obj.detect_disguise
+        && let Some(disguise) = candidate.disguise_state()
+    {
+        let candidate_disguised_to_attacker =
+            candidate.is_disguised_to(ctx.attacker.owner, ctx.fog, ctx.alliances(), ctx.interner);
+        let frame = ctx.fire_world.map_or(0, |world| world.binary_frame());
+        let blink = disguise.blink_remaining(frame);
+        match crate::sim::cloak_disguise::disguise_rejects_candidate(
+            candidate_disguised_to_attacker,
+            false,
+            blink,
+            ctx.standing.player_disguise_rules,
+        ) {
+            crate::sim::cloak_disguise::DisguiseGateOutcome::Accept => {}
+            crate::sim::cloak_disguise::DisguiseGateOutcome::Reject => {
+                if candidate_disguised_to_attacker
+                    && blink == 0
+                    && !ctx.standing.player_disguise_rules
+                {
+                    state.met_idle_disguise = true;
+                }
+                return false;
             }
-            return None;
-        }
-        crate::sim::cloak_disguise::DisguiseGateOutcome::AiDetectionRoll => {
-            if !ctx.computer_detects_disguise(state) {
-                return None;
+            crate::sim::cloak_disguise::DisguiseGateOutcome::AiDetectionRoll => {
+                if !ctx.computer_detects_disguise(state) {
+                    return false;
+                }
             }
         }
     }
@@ -4490,10 +4951,10 @@ fn evaluate_candidate(
     // mask `0x200` (a computer engineer's) takes only `Capturable=`
     // buildings (`+0x1572`).
     if ctx.mask & 0x100 != 0 {
-        return None;
+        return false;
     }
     if ctx.mask & 0x200 != 0 && !(building && candidate_obj.capturable) {
-        return None;
+        return false;
     }
 
     // G24 — the human-attacker building gate at `0x006F85AB..0x006F8601`, the
@@ -4556,7 +5017,7 @@ fn evaluate_candidate(
             ctx.interner,
         ) == 0)
     {
-        return None;
+        return false;
     }
 
     // Engineer arm,6F860C..8667: only buildings. For allies, HealthRatio
@@ -4569,7 +5030,7 @@ fn evaluate_candidate(
     // a snapshot-only scan has no House and takes CostOf's raw-cost arm.
     if ctx.engineer {
         if !building {
-            return None;
+            return false;
         }
         if ctx.is_ally(state, candidate)
             && (candidate_health
@@ -4580,29 +5041,36 @@ fn evaluate_candidate(
                     |world| world.cost_of(ctx.scanner.owner(), candidate_obj, ctx.rules),
                 ) == 0)
         {
-            return None;
+            return false;
         }
     }
 
     // `0x006F866D..0x006F867C`: mask `0x40` takes only types with
     // `Storage=` (`+0x800`).
     if ctx.mask & 0x40 != 0 && candidate_obj.storage == 0 {
-        return None;
+        return false;
     }
 
-    // G27 uses current raw structural flags and the live objects' OnBridge.
-    // Mapped production supplies both owners; terrain-less/snapshot-only
-    // synthetic scans have no native cell domain and omit this gate.
+    // G27 — bridge-layer mismatch gate. When both objects stand on the same
+    // layer and both cells are real (never stamp the fallback cell), skip the
+    // lookup pair completely.
     if let Some(terrain) = ctx.terrain
+        && !(ctx.scanner_status.on_bridge() == candidate_status.on_bridge()
+            && ctx.scanner_cell_real
+            && candidate_cell_real_present)
         && bridge_layer_rejects_candidate(
             terrain,
-            position_world_coord(&ctx.scanner.position),
+            ctx.scanner_world_coord,
             ctx.scanner_status.on_bridge(),
-            position_world_coord(&candidate.position),
+            DriveCoord {
+                x: candidate_xy[0],
+                y: candidate_xy[1],
+                z: 0,
+            },
             candidate_status.on_bridge(),
         )
     {
-        return None;
+        return false;
     }
 
     // Firestorm 2.0 `TechnoClass::Evaluate_Object` 0x0062CF40
@@ -4612,8 +5080,26 @@ fn evaluate_candidate(
     if let Some(duration) = ctx.scanner_web_duration
         && candidate.web_outlasts_quarter(ctx.frame, duration)
     {
-        return None;
+        return false;
     }
+
+    true
+}
+
+/// Scoring half of `Evaluate_Candidate` (G28/P9): Phobos distance/threat
+/// overrides, native `threat_score`, truncation, `VhpScan::Normal`,
+/// `AllToHunt` / quarry terms, Phobos `0x6F88BF` mind-control delay gate
+/// (strictly before avoidance RNG), `threat_avoidance`, and `finish_score`.
+fn score_admitted_candidate<'a>(
+    ctx: &ScanContext<'a>,
+    state: &mut ScanState,
+    walk: WalkArgs,
+    mut admitted: AdmittedCandidate<'a>,
+) -> Option<f64> {
+    let candidate = admitted.candidate;
+    let candidate_obj = admitted.candidate_obj;
+    let candidate_health = admitted.candidate_health;
+    let candidate_status = admitted.candidate_status;
 
     // G28/P9 — truncate first, then Normal VHPScan, then the house and
     // quarry terms, then final acceptance. The score's A term is G1's
@@ -4642,22 +5128,31 @@ fn evaluate_candidate(
             candidate_obj,
         ));
     }
+    let candidate_coords = resolve_candidate_coords(
+        ctx,
+        candidate,
+        candidate_status,
+        admitted.candidate_xy,
+        &mut admitted.candidate_coords_cache,
+    );
     let pair = ThreatPair {
         frame: ctx.frame,
         scorer: ctx.scanner,
         scorer_status: ctx.scanner_status,
         scorer_type: ctx.attacker_obj,
+        scorer_coords: ctx.scanner_coords,
         candidate,
-        candidate_status,
         candidate_health,
-        candidate_mission,
-        candidate_slot,
+        candidate_mission: admitted.candidate_mission,
+        candidate_slot: admitted.candidate_slot,
         candidate_type: candidate_obj,
+        candidate_coords,
         candidate_allies_scorer: ctx.allies_scanner(state, candidate.owner()),
     };
     let score = threat_score(
         &pair,
-        selected,
+        admitted.selected(),
+        Some(ctx.scanner_as_target_base),
         ctx.entities,
         ctx.rules,
         ctx.interner,
@@ -4666,8 +5161,9 @@ fn evaluate_candidate(
         walk.reference,
         ctx.standing.enemy(),
     );
+    #[cfg(debug_assertions)]
     debug_assert!(
-        !crate::sim::touch_log::live_read_check_enabled()
+        !crate::sim::live_read_check_enabled()
             || score
                 == calculate_threat_score(
                     ctx.entities,
@@ -4704,35 +5200,59 @@ fn evaluate_candidate(
     let all_to_hunt = ctx.standing.house.is_some_and(|house| {
         crate::sim::house_strategy::all_to_hunt_score_override(house, candidate.owner()).is_some()
     });
-    let score = quarry_terms(
-        ctx.mask,
-        score,
-        all_to_hunt,
-        QuarryFacts {
-            building,
-            power_bonus: candidate_obj.power.max(0),
-            max_occupants: candidate_obj.max_number_occupants as i32,
-            needs_engineer: candidate_obj.needs_engineer,
-            factory: candidate_obj.has_factory(),
-            can_be_occupied: candidate_obj.can_be_occupied,
-            occupants: candidate.passenger_role().occupants().count(),
-            armed: is_armed(
-                candidate,
-                candidate_obj,
-                ctx.entities,
-                ctx.rules,
-                ctx.interner,
-            ),
-        },
-    )?;
-    finish_score(threat_avoidance(
-        ctx,
-        state,
-        candidate,
-        candidate_status.on_bridge(),
-        score,
-    ))
-    .map(f64::from)
+    let score = if ctx.mask & 0x1B800 == 0 {
+        if all_to_hunt { 1 } else { score }
+    } else {
+        quarry_terms(
+            ctx.mask,
+            score,
+            all_to_hunt,
+            QuarryFacts {
+                building: admitted.building,
+                power_bonus: candidate_obj.power.max(0),
+                max_occupants: candidate_obj.max_number_occupants as i32,
+                needs_engineer: candidate_obj.needs_engineer,
+                factory: candidate_obj.has_factory(),
+                can_be_occupied: candidate_obj.can_be_occupied,
+                occupants: if candidate.has_attachments() {
+                    candidate.passenger_role().occupants().count()
+                } else {
+                    0
+                },
+                armed: ctx.mask & 0x2000 != 0
+                    && is_armed(
+                        candidate,
+                        candidate_obj,
+                        ctx.entities,
+                        ctx.rules,
+                        ctx.interner,
+                    ),
+            },
+        )?
+    };
+    // Phobos hook `0x6F88BF` (`TechnoClass_CanAutoTargetObject_AttackMindControlledDelay`):
+    // after the quarry terms and before ThreatAvoidance's RNG roll, so a
+    // refused candidate does not consume avoidance randomness.
+    if let Some(gate) = ctx.threat_gate
+        && super::combat_targeting::mind_control_threat_blocked(
+            ctx.entities,
+            ctx.interner,
+            Some(gate.alliances),
+            ctx.rules,
+            ctx.scanner.owner(),
+            ctx.berserk,
+            candidate,
+            gate.frame,
+        )
+    {
+        return None;
+    }
+    let score = if ctx.scanner_supress {
+        threat_avoidance(ctx, state, candidate, candidate_status.on_bridge(), score)
+    } else {
+        score
+    };
+    finish_score(score).map(f64::from)
 }
 
 mod suppression;
@@ -4845,74 +5365,16 @@ fn bridge_layer_rejects_candidate(
     let cells = NativeCellQuery::canonical(terrain);
     let attacker_cell = cells.lookup_world(attacker.x, attacker.y);
     let candidate_cell = cells.lookup_world(candidate.x, candidate.y);
-    cells.flags(attacker_cell) & 0x100 != 0
-        && cells.flags(candidate_cell) & 0x100 != 0
-        && attacker_on_bridge != candidate_on_bridge
-}
-
-/// Evaluate_Candidate's GetFireError probe: the scanner's own code against
-/// `candidate` with `weapon_index`, range unasked.
-#[allow(clippy::too_many_arguments)]
-fn probe_is_illegal(
-    ctx: &ScanContext<'_>,
-    state: &mut ScanState,
-    occupancy: &OccupancyGrid,
-    entities: &EntityStore,
-    bombs: &crate::sim::bomb::BombList,
-    voxel_anims: &VoxelAnimStore,
-    interner: &StringInterner,
-    terrain_objects: &TerrainObjectStore,
-    session: &ScenarioSession,
-    alliances: &HouseAlliances,
-    active_wave_links: &ActiveWaveLinks,
-    houses: &Houses,
-    terrain: Option<&ResolvedTerrainGrid>,
-    overlays: Option<&OverlayGrid>,
-    power_states: &PowerStates,
-    candidate: &GameEntity,
-    candidate_core: crate::sim::entity_store::HotCore,
-    candidate_mission: crate::sim::mission::MissionCom,
-    candidate_obj: &ObjectType,
-    weapon_index: i32,
-    preselected: Option<(
-        i32,
-        &crate::rules::weapon_type::WeaponType,
-        Option<&crate::rules::warhead_type::WarheadType>,
-    )>,
-) -> bool {
-    let subject = super::fire_error_world::FireSubject {
-        occupancy,
-        entities,
-        bombs,
-        voxel_anims,
-        interner,
-        terrain_objects,
-        session,
-        alliances,
-        active_wave_links,
-        houses,
-        terrain,
-        overlays,
-        power_states,
-        rules: ctx.rules,
-        fog: ctx.fog.map(|fog| fog.fire_view(alliances)),
-        firer: ctx.scanner,
-        obj: ctx.attacker_obj,
-        target: Some(super::TargetKind::Entity(candidate.stable_id())),
-        weapon_index,
-    };
-    let firer_part = state
-        .probe_firer
-        .get_or_insert_with(|| subject.firer_part());
-    subject.fire_error_with_entity_target(
-        firer_part,
-        candidate,
-        candidate_core,
-        candidate_mission,
-        Some(candidate_obj),
-        preselected,
-        false,
-    ) == super::fire_error::FireError::Illegal
+    if attacker_on_bridge == candidate_on_bridge {
+        return false;
+    }
+    if !terrain.has_bridge_height_flags()
+        && matches!(attacker_cell, NativeCellIdentity::Real(_))
+        && matches!(candidate_cell, NativeCellIdentity::Real(_))
+    {
+        return false;
+    }
+    cells.flags(attacker_cell) & 0x100 != 0 && cells.flags(candidate_cell) & 0x100 != 0
 }
 
 #[cfg(all(test, tests_sim_combat_d_z))]
@@ -4970,3 +5432,142 @@ mod avoidance_tests;
 #[cfg(all(test, tests_sim_combat_d_z))]
 #[path = "greatest_threat_zone_tests.rs"]
 mod zone_tests;
+
+#[cfg(all(test, tests_sim_combat_d_z))]
+mod cutoff_bracket_tests {
+    use super::{DriveCoord, candidate_beyond_cutoff, cutoff_distance};
+    use crate::util::native_x87::sqrt_approx_length;
+
+    fn reference_beyond(
+        scanner: DriveCoord,
+        candidate: DriveCoord,
+        high_flying: bool,
+        range: i32,
+    ) -> bool {
+        if range <= 0 {
+            return false;
+        }
+        let dist = if high_flying {
+            sqrt_approx_length([
+                scanner.y.wrapping_sub(candidate.y),
+                scanner.x.wrapping_sub(candidate.x),
+            ])
+        } else {
+            sqrt_approx_length([
+                scanner.x.wrapping_sub(candidate.x),
+                scanner.z.wrapping_sub(candidate.z),
+                scanner.y.wrapping_sub(candidate.y),
+            ])
+        };
+        assert_eq!(dist, cutoff_distance(scanner, candidate, high_flying));
+        dist > range
+    }
+
+    #[test]
+    fn cutoff_bracket_matches_exact_distance_across_boundary_shells() {
+        let origin = DriveCoord {
+            x: 12_345,
+            y: 67_890,
+            z: 416,
+        };
+
+        // Non-positive ranges never reject.
+        for range in [i32::MIN, -1024, -1, 0] {
+            let far = DriveCoord {
+                x: origin.x + 50_000,
+                y: origin.y - 30_000,
+                z: origin.z + 2_000,
+            };
+            assert!(!candidate_beyond_cutoff(origin, far, false, range));
+            assert!(!candidate_beyond_cutoff(origin, far, true, range));
+        }
+
+        // Sweep axis-aligned, 2D diagonal, and 3D diagonal deltas across the
+        // exact boundary shell around each range.
+        let ranges = [
+            1, 2, 3, 7, 15, 16, 127, 128, 255, 256, 512, 768, 1024, 1536, 2048, 2560, 4096, 8192,
+            16_384, 32_768, 65_536, 262_144,
+        ];
+        for &range in &ranges {
+            let shell_hi = range + (range >> 11) + 6;
+            let shell_lo = (range - 4).max(0);
+            for d in shell_lo..=shell_hi {
+                for (dx, dy, dz) in [
+                    (d, 0, 0),
+                    (-d, 0, 0),
+                    (0, d, 0),
+                    (0, 0, d),
+                    (d, 0, 9_999),
+                    (d / 2, d, -d / 3),
+                ] {
+                    let cand = DriveCoord {
+                        x: origin.x.wrapping_add(dx),
+                        y: origin.y.wrapping_add(dy),
+                        z: origin.z.wrapping_add(dz),
+                    };
+                    for high in [false, true] {
+                        let expected = reference_beyond(origin, cand, high, range);
+                        let actual = candidate_beyond_cutoff(origin, cand, high, range);
+                        assert_eq!(
+                            actual, expected,
+                            "mismatch for range={range}, delta=({dx},{dy},{dz}), high={high}"
+                        );
+                    }
+                }
+            }
+
+            // 2D and 3D diagonal boundary sweeps where dx == dy (and dz).
+            let diag2 = ((f64::from(range) / std::f64::consts::SQRT_2) as i32).max(1);
+            let diag3 = ((f64::from(range) / 3.0_f64.sqrt()) as i32).max(1);
+            let span = (range >> 11) + 6;
+            for step in -4..=span {
+                let d2 = (diag2 + step).max(0);
+                let cand2 = DriveCoord {
+                    x: origin.x.wrapping_add(d2),
+                    y: origin.y.wrapping_sub(d2),
+                    z: origin.z.wrapping_add(5_000),
+                };
+                for high in [false, true] {
+                    assert_eq!(
+                        candidate_beyond_cutoff(origin, cand2, high, range),
+                        reference_beyond(origin, cand2, high, range)
+                    );
+                }
+
+                let d3 = (diag3 + step).max(0);
+                let cand3 = DriveCoord {
+                    x: origin.x.wrapping_sub(d3),
+                    y: origin.y.wrapping_add(d3),
+                    z: origin.z.wrapping_add(d3),
+                };
+                for high in [false, true] {
+                    assert_eq!(
+                        candidate_beyond_cutoff(origin, cand3, high, range),
+                        reference_beyond(origin, cand3, high, range)
+                    );
+                }
+            }
+        }
+
+        // Large deltas exceeding the fast 2^25 integer path and maximum i32 range.
+        for range in [100_000, 1_000_000, (1 << 26), i32::MAX] {
+            for (dx, dy, dz) in [
+                (1 << 25, 0, 0),
+                (1 << 26, 1 << 25, 1 << 24),
+                (1 << 29, -(1 << 28), 1 << 27),
+            ] {
+                let cand = DriveCoord {
+                    x: origin.x.wrapping_add(dx),
+                    y: origin.y.wrapping_add(dy),
+                    z: origin.z.wrapping_add(dz),
+                };
+                for high in [false, true] {
+                    assert_eq!(
+                        candidate_beyond_cutoff(origin, cand, high, range),
+                        reference_beyond(origin, cand, high, range)
+                    );
+                }
+            }
+        }
+    }
+}

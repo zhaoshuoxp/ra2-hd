@@ -73,6 +73,8 @@ pub(crate) struct MatchState {
     /// frame remains visible but simulation is frozen; its destination is
     /// committed only after the retail fade/voice-wait sequence completes.
     pub(crate) scenario_exit: Option<crate::app::match_runtime::scenario_exit::ScenarioExitCascade>,
+    /// Draft and art for TS `Dropship_Screen` (0x004B6C30); absent after Continue.
+    pub(crate) dropship_screen: Option<crate::app::dropship_screen::DropshipScreen>,
     /// Match elapsed wall time for the retail score screen. App-local and never
     /// serialized, hashed, or read by deterministic simulation.
     pub(crate) scenario_elapsed_clock: crate::app::match_runtime::frame_pacer::ScenarioElapsedClock,
@@ -87,6 +89,8 @@ pub(crate) struct MatchState {
     /// Floating offline Cheat Panel UI state (`app::cheat_panel`). Never
     /// serialized or admitted in online play.
     pub(crate) cheat_panel: crate::app::cheat_panel::CheatPanelState,
+    /// Loopback JSON-RPC server toggled from the Cheat Panel, stopped with the match.
+    pub(crate) cheat_rpc: crate::app::cheat_rpc::CheatRpcOwner,
 }
 
 /// Closed owner for the active map's `[Basic]` and `[Ranking]` sections, source,
@@ -200,6 +204,7 @@ impl MatchControlState {
         self.debug_pause = paused;
     }
 
+    #[cfg(feature = "dev-overlays")]
     pub(crate) fn debug_pause_mut(&mut self) -> &mut bool {
         &mut self.debug_pause
     }
@@ -221,6 +226,7 @@ impl MatchControlState {
         self.spectate_pause
     }
 
+    #[cfg(feature = "telemetry-dashboard")]
     pub(crate) fn set_spectate_pause(&mut self, paused: bool) {
         self.spectate_pause = paused;
     }
@@ -250,9 +256,33 @@ impl MatchState {
                 .scenario_exit
                 .as_ref()
                 .and_then(|exit| exit.verdict()),
-            pointer_over_cheat_panel: false,
-            cheat_panel_dragging: self.cheat_panel.is_dragging(),
+            pointer_over_panel: false,
+            panel_dragged: self.panel_dragged(),
         }
+    }
+
+    /// Whether the mouse drags what lies over the match: the cheat panel,
+    /// or a client module's node that holds the pointer.
+    pub(crate) fn panel_dragged(&self) -> bool {
+        self.cheat_panel.is_dragging()
+            || self.match_presentation.unit_panel().control_grabbed()
+            || crate::app::ui_modules::holds_pointer(&self.ui_modules)
+    }
+
+    /// Whether the pointer is over the cheat panel or a client module's
+    /// node that takes a press there.
+    fn pointer_over_panel(
+        &self,
+        renderer: &crate::app::renderer_state::RendererState,
+        screen: &crate::ui::game_screen::GameScreen,
+    ) -> bool {
+        crate::app::cheat_panel_runtime::pointer_over_panel(
+            renderer,
+            screen,
+            &self.input,
+            &self.cheat_panel,
+            false,
+        ) || crate::app::ui_modules::pointer_over(&self.ui_modules, &self.match_presentation)
     }
 
     pub(crate) fn presentation_view(
@@ -297,14 +327,7 @@ impl MatchState {
         screen: &crate::ui::game_screen::GameScreen,
     ) -> crate::app::presentation::world::PresentationMatch<'_> {
         let mut view = self.presentation_view();
-        view.flags.pointer_over_cheat_panel =
-            crate::app::cheat_panel_runtime::pointer_over_panel(
-                renderer,
-                screen,
-                &self.input,
-                &self.cheat_panel,
-                false,
-            );
+        view.flags.pointer_over_panel = self.pointer_over_panel(renderer, screen);
         view
     }
 
@@ -313,15 +336,9 @@ impl MatchState {
         renderer: &crate::app::renderer_state::RendererState,
         screen: &crate::ui::game_screen::GameScreen,
     ) -> crate::app::presentation::world::PresentationMatchMut<'_> {
-        let pointer_over_cheat_panel = crate::app::cheat_panel_runtime::pointer_over_panel(
-            renderer,
-            screen,
-            &self.input,
-            &self.cheat_panel,
-            false,
-        );
+        let pointer_over_panel = self.pointer_over_panel(renderer, screen);
         let mut view = self.presentation_mut();
-        view.flags.pointer_over_cheat_panel = pointer_over_cheat_panel;
+        view.flags.pointer_over_panel = pointer_over_panel;
         view
     }
 
@@ -356,6 +373,7 @@ impl MatchState {
         &mut crate::ui::sidebar::gadget_flash::SidebarGadgetState,
         &mut bool,
         &mut crate::app::cheat_panel::CheatPanelState,
+        &mut crate::app::cheat_rpc::CheatRpcOwner,
     ) {
         let (house_colors, sidebar_gadgets) =
             self.match_presentation.house_colors_and_gadgets_mut();
@@ -367,6 +385,7 @@ impl MatchState {
             sidebar_gadgets,
             self.control.sandbox_full_visibility_mut(),
             &mut self.cheat_panel,
+            &mut self.cheat_rpc,
         )
     }
 
@@ -426,13 +445,54 @@ impl MatchState {
         self.control.debug_pause() || self.paused_excluding_debug_pause()
     }
 
+    /// Whether anything but an open menu pauses the match. An online match
+    /// runs on behind a menu.
+    pub(crate) fn paused_besides_menus(&self) -> bool {
+        self.control.debug_pause()
+            || self.local_pause_with_menu(false)
+            || self.multiplayer_paused()
+    }
+
     pub(crate) fn local_paused(&self) -> bool {
         self.control.debug_pause() || self.local_paused_excluding_debug_pause()
     }
 
+    /// The `paused` and `menu_open` the frame decision reads. Offline, the
+    /// loadout screen over its phase lets frames run, as online: the phase
+    /// holds the world itself and counts the countdowns. Presentation, the
+    /// Sidebar clocks and every other reader still see the menu's pause.
+    pub(crate) fn frame_pause_inputs(&self) -> (bool, bool) {
+        if !self.session_mode().is_network() && self.dropship_phase_under_screen() {
+            (self.paused_besides_menus(), false)
+        } else {
+            (self.paused(), self.menus.is_open())
+        }
+    }
+
+    /// Whether the loadout screen is on top over a running loadout phase:
+    /// offline, the in-game menu over it pauses the countdown too.
+    fn dropship_phase_under_screen(&self) -> bool {
+        self.menus.in_game_menu() == crate::ui::pause_menu::InGameMenuState::DropshipLoadout
+            && self.choosing_dropship_loadout()
+    }
+
+    /// Whether the player's loadout screen is open, also under the in-game
+    /// menu, over a running loadout phase.
+    pub(crate) fn choosing_dropship_loadout(&self) -> bool {
+        self.dropship_screen.is_some()
+            && self
+                .sim_runtime
+                .runtime()
+                .is_some_and(|runtime| runtime.simulation.dropship_phase_pending_or_active())
+    }
+
     fn local_paused_excluding_debug_pause(&self) -> bool {
+        self.local_pause_with_menu(self.menus.is_open())
+    }
+
+    fn local_pause_with_menu(&self, menu_open: bool) -> bool {
         local_pause_excluding_debug_pause(
-            self.menus.is_open(),
+            menu_open,
             self.match_presentation.effects().narrative_sync().pending(),
             self.control.spectate_hold(),
             self.control.spectate_pause(),
@@ -551,7 +611,7 @@ impl MatchState {
             terrain_rect: self.match_presentation.map_view().terrain_rect(),
             scroll_rate: self.match_presentation.in_game_options().scroll_rate,
             is_replay: self.match_diagnostics.is_replay_playback(),
-            cheat_panel_dragging: self.cheat_panel.is_dragging(),
+            panel_dragged: self.panel_dragged(),
         };
         (&mut self.input, world)
     }
@@ -582,6 +642,7 @@ impl MatchState {
         was_locked: bool,
     ) {
         if locked {
+            self.match_presentation.cancel_unit_panel_gesture();
             self.cheat_panel.cancel_gesture();
         }
         let frontend_view = frontend.presentation_view(self.session_mode());
@@ -927,6 +988,9 @@ impl MatchState {
         owner: &str,
         payload: crate::sim::command::Command,
     ) -> Option<u64> {
+        if self.is_watching() {
+            return None;
+        }
         crate::app::input::commands::try_schedule_command(
             &mut self.sim_runtime,
             &self.match_diagnostics,
@@ -1098,19 +1162,6 @@ impl MatchState {
         );
     }
 
-    /// Snapshot presentation-side cursor hit-test facts for `Layer::Input`.
-    pub(crate) fn cursor_presentation_facts<'a>(
-        &'a self,
-        platform: &crate::app::PlatformState,
-        renderer: &crate::app::renderer_state::RendererState,
-        frontend: &crate::app::frontend::state::FrontendState,
-        rules: Option<&crate::rules::ruleset::RuleSet>,
-        settings: &crate::app::persistence::options_profile::RetailOptionsProfile,
-    ) -> crate::app::input::cursor::CursorPresentationFacts<'a> {
-        self.presentation_view_for_cursor(renderer, frontend.chrome.screen())
-            .cursor_presentation_facts(platform, renderer, frontend.chrome.screen(), rules, settings)
-    }
-
     /// Read or reuse the kept cursor selection and hover targets (`sim_host::home_answer`).
     pub(crate) fn cursor_targets(
         &self,
@@ -1149,7 +1200,8 @@ impl MatchState {
 
     /// Ask, with the world home, every kept question a draw answers beside a
     /// lent tick (`sim_host::home_answer`): cursor targets/feedback, ferry and
-    /// guard-zone clicks, planning hover, and tactical tooltip.
+    /// guard-zone clicks, and tactical tooltip. Reuse the
+    /// cursor's selection order for the unit panel in this same frame.
     #[allow(clippy::too_many_arguments, reason = "entry helper forwards caller arguments")]
     pub(crate) fn answer_kept_questions(
         &self,
@@ -1161,7 +1213,7 @@ impl MatchState {
         overlay_registry: Option<&crate::rules::overlay_types::OverlayTypeRegistry>,
         strings: &crate::app::strings::Strings,
         settings: &crate::app::persistence::options_profile::RetailOptionsProfile,
-    ) {
+    ) -> Vec<u64> {
         let targets = self.cursor_targets(config, rules);
         self.current_cursor_feedback_kind(
             platform,
@@ -1175,16 +1227,6 @@ impl MatchState {
         );
         crate::app::input::ferry::armed_click_accepted(&self.input, &self.sim_runtime);
         crate::app::input::guard_zone::armed_click_accepted(&self.input, &self.sim_runtime);
-        crate::app::input::planning_mode::hover_node(
-            platform,
-            renderer,
-            frontend.chrome.screen(),
-            &self.input,
-            &self.sim_runtime,
-            self.match_presentation.sidebar_layout_spec(),
-            rules,
-            settings,
-        );
         crate::app::input::tooltips::answer_kept_tactical_tip(
             platform,
             config,
@@ -1195,6 +1237,7 @@ impl MatchState {
             strings,
             settings,
         );
+        targets.selected
     }
 
     /// Whether the current cursor sits over the minimap or any live sidebar view.
@@ -1318,38 +1361,6 @@ impl MatchState {
         )
     }
 
-    /// One-frame tactical pick at the cursor for the local player, using the
-    /// home frame's pre-filtered screen spans when the world is home.
-    pub(crate) fn cursor_hover_object(
-        &self,
-        config: &crate::app::config::Config,
-        rules: Option<&crate::rules::ruleset::RuleSet>,
-    ) -> Option<crate::app::input::entity_pick::HoverObject> {
-        let host = &self.sim_runtime;
-        let sim = &host.runtime()?.simulation;
-        let frame = (!host.is_lent())
-            .then(|| self.match_presentation.frame(host))
-            .flatten();
-        let spans = frame
-            .as_deref()
-            .map(|frame| frame.display_members(sim).pick_spans());
-        let owner = self.local_player_owner()?;
-        let (world_x, world_y) = crate::app::input::camera::screen_point_to_world(
-            &self.input,
-            self.input.cursor_x(),
-            self.input.cursor_y(),
-        );
-        crate::app::input::entity_pick::tactical_hover_object_at_point(
-            self.presented_world(config, rules, sim),
-            spans,
-            world_x,
-            world_y,
-            owner,
-            self.control.sandbox_full_visibility(),
-            self.sim_runtime.campaign_input_locked(self.session_mode()),
-        )
-    }
-
     /// Narrow borrowed message-posting context (`Layer::Messages`) built from
     /// disjoint fields of this match state and its shell inputs.
     pub(crate) fn message_ctx<'a>(
@@ -1431,16 +1442,6 @@ impl MatchState {
         self.sim_runtime.runtime()?.simulation.resolved_terrain()
     }
 
-    /// The immutable base resolved-terrain template for the active match
-    /// (static rendering + restore); never the live sim grid.
-    pub(crate) fn terrain_template(
-        &self,
-    ) -> Option<&crate::map::resolved_terrain::ResolvedTerrainGrid> {
-        self.sim_runtime
-            .runtime()
-            .and_then(|rt| rt.resources.terrain_template.as_ref())
-    }
-
     /// Bring VERA's colour override up to date with the world, as the local
     /// house sees it: the relation bands (Alt+A) or the team bands (Alt+T),
     /// whichever toggle is on.
@@ -1460,7 +1461,7 @@ impl MatchState {
             return;
         };
         let sim = &runtime.simulation;
-        let local = if sim.session().replay_observer() {
+        let local = if sim.session().is_observer_view() {
             None
         } else {
             scenario_local_owner(sim)
@@ -1528,6 +1529,12 @@ mod tests {
         assert!(!multiplayer_pause_reached(pause, 43, true));
         assert!(multiplayer_pause_reached(pause, 43, false));
         pause.pending = true;
+        assert!(multiplayer_pause_reached(pause, 43, false));
+        // Live watchers cannot request pause/resume (`available == false`),
+        // but must still honor the authenticated stream pause barrier.
+        pause.available = false;
+        pause.pending = false;
+        assert!(!multiplayer_pause_reached(pause, 42, false));
         assert!(multiplayer_pause_reached(pause, 43, false));
         pause.paused = false;
         assert!(!multiplayer_pause_reached(pause, 43, false));

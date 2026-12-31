@@ -10,7 +10,6 @@ use crate::app::input::cursor::{
     ActionDistanceTarget, capability_cursor_for_hover, select_best_for_action,
 };
 use crate::app::types::CursorFeedbackKind;
-use crate::map::entities::EntityCategory;
 use crate::sim::world::TickLane;
 use serde_json::Value;
 
@@ -35,7 +34,7 @@ fn retail_garrison_scene() -> Option<(crate::headless_scenario::HeadlessScenario
         .entities()
         .values()
         .find(|e| {
-            e.category() == EntityCategory::Structure && sim.resolve(e.type_ref()) == "CASTL03"
+            e.category().is_structure() && sim.resolve(e.type_ref()) == "CASTL03"
         })
         .expect("XMP03T4 places one CASTL03");
     assert_eq!((castle.position.rx(), castle.position.ry()), (82, 112));
@@ -214,8 +213,7 @@ fn retail_gi_group_boards_a_4x4_garrison_from_its_far_side() {
         );
         assert!(occupant_status.in_limbo());
         assert!(!occupant_status.cell_marked());
-        assert!(!occupant.seldom.in_logic_vector.is_member());
-        assert!(!sim.live_object_order_snapshot().contains(&gi));
+        assert!(!sim.in_logic_vector(gi));
     }
     let (castle_entity, castle_core) = sim.entities().get_with_core(castle).unwrap();
     assert_eq!(castle_core.health().current(), castle_strength);
@@ -342,7 +340,7 @@ fn retail_capture_walk_rechecks_admission_and_respects_a_replacement_order() {
             actor.navigation.nav_com()
         );
         assert!(
-            actor_status.cell_marked() && actor.seldom.in_logic_vector.is_member(),
+            actor_status.cell_marked() && runtime.simulation.in_logic_vector(gi),
             "{control}"
         );
         assert!(

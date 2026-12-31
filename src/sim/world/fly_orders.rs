@@ -6,7 +6,6 @@ use crate::sim::world::FrameEffects;
 use std::ops::ControlFlow;
 
 use super::Simulation;
-use crate::map::entities::EntityCategory;
 use crate::map::resolved_terrain::ResolvedTerrainGrid;
 use crate::rules::locomotor_type::LocomotorKind;
 use crate::rules::ruleset::RuleSet;
@@ -120,6 +119,11 @@ impl Simulation {
             self.apply_call_follow_ups(rules, frame_effects);
             return;
         };
+        // Nothing is left to steer once an aircraft's deferred delete has run,
+        // and the pad departure and Foot setter below read the entity.
+        if !self.substrate.entities.contains(id) {
+            return;
+        }
         let high = requested.object_id().is_some_and(|target| {
             self.substrate
                 .entities
@@ -171,7 +175,7 @@ impl Simulation {
             self.substrate
                 .entities
                 .get(target)
-                .is_some_and(|e| e.category() == EntityCategory::Structure)
+                .is_some_and(|e| e.category().is_structure())
         });
         let destination = match building.filter(|_| entering) {
             Some(building) => {
@@ -355,16 +359,7 @@ impl Simulation {
             {
                 return ControlFlow::Break(());
             }
-            crate::sim::radio::transmit_object_message_to_contact(
-                &mut self.substrate,
-                &self.interner,
-                &self.house_alliances,
-                &self.houses,
-                &self.ares_tunnels,
-                &self.terrain_objects,
-                self.map.resolved_terrain.as_ref(),
-                self.session.binary_frame(),
-                &mut self.lifecycle_test_events,
+            self.transmit_object_message_to_contact(
                 id,
                 crate::sim::radio::RadioMessage::Break,
                 rules,
@@ -387,16 +382,7 @@ impl Simulation {
                 frame_effects,
             );
             if answer != RadioResponse::Roger {
-                crate::sim::radio::transmit_object_message_to_contact(
-                    &mut self.substrate,
-                    &self.interner,
-                    &self.house_alliances,
-                    &self.houses,
-                    &self.ares_tunnels,
-                    &self.terrain_objects,
-                    self.map.resolved_terrain.as_ref(),
-                    self.session.binary_frame(),
-                    &mut self.lifecycle_test_events,
+                self.transmit_object_message_to_contact(
                     id,
                     crate::sim::radio::RadioMessage::Break,
                     rules,
@@ -523,10 +509,9 @@ fn aircraft_pad_departure(
     destination: Option<NavTargetRef>,
     rules: &RuleSet,
 ) {
-    let entity = substrate
-        .entities
-        .get(id)
-        .expect("aircraft destination owner");
+    let Some(entity) = substrate.entities.get(id) else {
+        return;
+    };
     let coord = ground_pose::position_world_coord(&entity.position);
     let bridge = resolved_terrain.is_some_and(|terrain| {
         let cell = terrain.native_cell_identity(((coord.x / 256) as i16, (coord.y / 256) as i16));
@@ -759,7 +744,7 @@ impl Simulation {
         //4CCED9 follows ALL BeginTakeoff effects. Its stored-destination ground
         // query must be last, including when both lookups stamp the Cell Dummy.
         let entity = substrate.entities.get_mut(id).unwrap();
-        let aircraft = entity.category() == crate::map::entities::EntityCategory::Aircraft;
+        let aircraft = entity.category().is_aircraft();
         let ready = aircraft
             && entity
                 .mission_leaf
@@ -895,7 +880,7 @@ pub(crate) fn begin_fly_landing(
         return false;
     }
     let entity = entities.get(id).unwrap();
-    let airport_bound = entity.category() == crate::map::entities::EntityCategory::Aircraft
+    let airport_bound = entity.category().is_aircraft()
         && interner
             .object_type(entity.type_ref(), rules)
             .is_some_and(|o| o.airport_bound);
@@ -935,6 +920,7 @@ pub(crate) fn fly_power_off(
     occupancy: &OccupancyGrid,
     raw_occupation: &RawCellOccupationGrid,
     entities: &mut EntityStore,
+    spawn_managers: &crate::sim::spawn_manager::SpawnManagerStore,
     call_follow_ups: &mut CallFollowUps,
     voxel_anims: &VoxelAnimStore,
     interner: &StringInterner,
@@ -977,6 +963,7 @@ pub(crate) fn fly_power_off(
         occupancy,
         raw_occupation,
         &*entities,
+        &*spawn_managers,
         call_follow_ups,
         voxel_anims,
         interner,
@@ -1025,6 +1012,7 @@ pub(crate) fn fly_stop_moving(
     occupancy: &OccupancyGrid,
     raw_occupation: &RawCellOccupationGrid,
     entities: &EntityStore,
+    spawn_managers: &crate::sim::spawn_manager::SpawnManagerStore,
     call_follow_ups: &mut CallFollowUps,
     voxel_anims: &VoxelAnimStore,
     interner: &StringInterner,
@@ -1049,6 +1037,7 @@ pub(crate) fn fly_stop_moving(
         occupancy,
         raw_occupation,
         entities,
+        spawn_managers,
         voxel_anims,
         interner,
         terrain_objects,
@@ -1128,6 +1117,7 @@ pub(crate) fn fly_stop_order(
     occupancy: &OccupancyGrid,
     raw_occupation: &RawCellOccupationGrid,
     entities: &EntityStore,
+    spawn_managers: &crate::sim::spawn_manager::SpawnManagerStore,
     voxel_anims: &VoxelAnimStore,
     interner: &StringInterner,
     terrain_objects: &TerrainObjectStore,
@@ -1145,7 +1135,7 @@ pub(crate) fn fly_stop_order(
 ) -> Option<FlyStopOrder> {
     use crate::sim::mission::{MissionId, MissionType};
     let entity = entities.get(id)?;
-    if entity.category() != crate::map::entities::EntityCategory::Aircraft
+    if !entity.category().is_aircraft()
         || !crate::sim::movement::motion_query::is_moving(entity).unwrap_or(false)
     {
         return None;
@@ -1203,6 +1193,7 @@ pub(crate) fn fly_stop_order(
             occupancy,
             raw_occupation,
             entities,
+            spawn_managers,
             voxel_anims,
             interner,
             terrain_objects,
@@ -1238,6 +1229,44 @@ mod tests {
         object_type::{ObjectCategory, ObjectType},
     };
     use crate::sim::movement::locomotor::LocomotorState;
+
+    /// A destination for an aircraft whose deferred delete already ran used
+    /// to panic in the pad-departure step ("aircraft destination owner").
+    /// The setter now leaves the missing aircraft alone.
+    #[test]
+    fn a_removed_aircraft_ignores_a_new_destination() {
+        use crate::rules::ruleset::RuleSet;
+        use crate::sim::components::NavTargetRef;
+        use crate::sim::world::FrameEffects;
+        let rules = RuleSet::from_ini(&IniFile::from_str(
+            "[AircraftTypes]\n0=ORCA\n\
+             [ORCA]\nStrength=100\nSpeed=12\n\
+             Locomotor={4A582746-9839-11D1-B709-00A024DDAFD1}\n",
+        ))
+        .unwrap();
+        let mut sim = crate::sim::arena_fixture::rival_arena(&rules, 7);
+        let plane = sim
+            .spawn_object("ORCA", "Americans", 10, 10, 0, &rules)
+            .unwrap();
+        let other = sim
+            .spawn_object("ORCA", "Russians", 20, 20, 0, &rules)
+            .unwrap();
+        sim.uninit(plane);
+        sim.process_pending_delete();
+        assert!(!sim.substrate.entities.contains(plane));
+        for requested in [
+            NavTargetRef::Cell { rx: 15, ry: 10 },
+            NavTargetRef::object(other),
+        ] {
+            sim.assign_aircraft_destination(
+                plane,
+                Some(requested),
+                &rules,
+                &mut FrameEffects::default(),
+            );
+        }
+        assert!(!sim.substrate.entities.contains(plane));
+    }
 
     #[test]
     fn fly_link_retains_native_aircraft_only_airport_binding() {

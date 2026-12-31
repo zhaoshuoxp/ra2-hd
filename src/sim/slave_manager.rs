@@ -24,7 +24,7 @@
 //!   keeps a building's build-up in `building_up`
 //!   (`sim::building_construction`) without publishing the Construction
 //!   mission or a BState, so both gates read it with the Selling mission
-//!   (`GameEntity::constructing_or_selling`, `in_construction_bstate`).
+//!   (`MissionCom::is_constructing_or_selling`, `in_construction_bstate`).
 //! - A slave looks for ore within `SlaveMinerSlaveScan` (the Foot
 //!   Scan_For_Tiberium), walks there, digs one level per `HarvestRate` frames
 //!   (`InfantryClass::Mission_Harvest @ 0x00522E70`), carries its full load to
@@ -77,7 +77,6 @@
 
 use std::collections::BTreeMap;
 
-use crate::map::entities::EntityCategory;
 use crate::map::resolved_terrain::ResolvedTerrainGrid;
 use crate::map::resolved_terrain::SharedCellDummy;
 use crate::rules::object_type::ObjectType;
@@ -95,7 +94,6 @@ use crate::sim::house_diplomacy::HouseAlliances;
 use crate::sim::houses::Houses;
 use crate::sim::intern::InternedId;
 use crate::sim::intern::StringInterner;
-use crate::sim::miner::CargoBale;
 use crate::sim::mission::authority::mission_queue_exact;
 use crate::sim::mission::authority::queue_entity_mission_deferred;
 use crate::sim::mission::retask::reset_orders_to_guard;
@@ -114,13 +112,10 @@ use crate::sim::pathfinding::zone_map::ZoneGrid;
 use crate::sim::projectile::ProjectileStore;
 use crate::sim::rng::SimRng;
 use crate::sim::scenario_session::ScenarioSession;
-use crate::sim::smudge_grid::SmudgeGrid;
 use crate::sim::teams::TeamRoster;
 use crate::sim::terrain_object::TerrainObjectStore;
-use crate::sim::timer::CdTimer;
 use crate::sim::trigger_runtime::TriggerRuntime;
 use crate::sim::vision::FogState;
-use crate::sim::wave::WaveStore;
 use crate::sim::world::AlphaShapes;
 use crate::sim::world::CallFollowUp;
 use crate::sim::world::CallFollowUps;
@@ -139,6 +134,10 @@ use crate::sim::world::{
     PlacementEvidence, RevealOutcome, RevealPosition, RevealRequest, SimSoundEvent, Simulation,
     UninitContext,
 };
+
+pub use vera20k_sim_world::sim::slave_manager_state::SlaveLink;
+pub(crate) use vera20k_sim_world::sim::slave_manager_state::SlaveState;
+pub use vera20k_sim_world::sim::slave_manager_state::{ManagerState, SlaveManager, SlaveNode};
 
 /// Infantry actions the slave machine requests (`InfantryClass::Do_Action`).
 const DO_READY: i32 = 0;
@@ -159,292 +158,45 @@ fn terrain_has_cliff_elevation(terrain: Option<&ResolvedTerrainGrid>) -> bool {
     })
 }
 
-/// The manager's own state (`SlaveManagerClass+0x5C`, jump table `0x006B0238`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-pub enum ManagerState {
-    /// 0: idle; a building owner moves on once it has built up.
-    Ready = 0,
-    /// 1: a Slave Miner looks for a field (chain 6).
-    Scanning = 1,
-    /// 2: driving to the field (chain 6).
-    Travelling = 2,
-    /// 3: deploying there (chain 6).
-    Deploying = 3,
-    /// 4: just deployed; the refinery is still building up.
-    Deployed = 4,
-    /// 5: working; idle slaves go out on every visit.
-    Working = 5,
-    /// 6: packing up to move (chain 6).
-    PackingUp = 6,
-}
-
-/// One slave's state (`SlaveControl+4`, jump table `0x006AFD40`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-pub(crate) enum SlaveState {
-    /// 0: inside, ready to go out.
-    Ready = 0,
-    /// 1: looking for ore.
-    Scanning = 1,
-    /// 2: walking to ore.
-    Moving = 2,
-    /// 3: digging.
-    Harvesting = 3,
-    /// 4: carrying its load home.
-    Returning = 4,
-    /// 5: inside after paying, until `SlaveReloadRate` has passed.
-    Reloading = 5,
-    /// 6: lost; regrown after `SlaveRegenRate`.
-    Dead = 6,
-}
-
-/// A `SlaveControl` node (0x14 bytes): the slave, its state and its timer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-pub struct SlaveNode {
-    slave: Option<u64>,
-    state: SlaveState,
-    timer: CdTimer,
-}
-
-impl SlaveNode {
-    /// A fixture's node.
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) const fn for_test(slave: Option<u64>, state: SlaveState, timer: CdTimer) -> Self {
-        Self {
-            slave,
-            state,
-            timer,
-        }
-    }
-
-    /// See the field.
-    #[cfg(any(test, feature = "test-support"))]
-    pub const fn slave(&self) -> Option<u64> {
-        self.slave
-    }
-
-    /// A fixture's value.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn set_slave_for_test(&mut self, slave: Option<u64>) {
-        self.slave = slave;
-    }
-
-    /// See the field.
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) const fn state(&self) -> SlaveState {
-        self.state
-    }
-
-    /// A fixture's value.
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn set_state_for_test(&mut self, state: SlaveState) {
-        self.state = state;
-    }
-
-    /// See the field.
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn timer(&self) -> &CdTimer {
-        &self.timer
-    }
-}
-
-/// `SlaveManagerClass`, held by its master (Techno+0x2D8). Its owner (`+0x24`)
-/// is the entity holding it; FreeSlaves takes it off the master, which stands
-/// for the owner's release (`0x006B0C67`).
-#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-pub struct SlaveManager {
-    /// `+0x28`: the `Enslaves=` type.
-    slave_type: InternedId,
-    /// `+0x30`: `SlaveRegenRate`.
-    regen_rate: i32,
-    /// `+0x34`: `SlaveReloadRate`.
-    reload_rate: i32,
-    /// `+0x38`: the nodes, in the order AI_Update walks them.
-    nodes: Vec<SlaveNode>,
-    /// `+0x50..+0x58`: every 10 frames.
-    ai_timer: CdTimer,
-    /// `+0x5C`.
-    state: ManagerState,
-    /// `+0x60`: the frame stamp the unit-owner states keep.
-    frame: i32,
-}
-
-impl SlaveManager {
-    /// SlaveManagerClass::Load 0x6B11AC..0x6B11C0 restarts the manager's
-    /// AI timer before reading the saved slave records and their timers.
-    pub(crate) fn restart_timer_after_load(&mut self, frame: i32) {
-        self.ai_timer.start(frame, 0);
-    }
-
-    /// The constructor (`0x006AF1A0`) at `now`: a node per slave it tried to
-    /// create, in state 0 with its timer at `now` for 0, and the AI timer at
-    /// `now` for 10. A refused CreateObject still appends its node
-    /// (`0x006AF258..0x006AF2C5`), which AI_Update then loses (state 6); the
-    /// heap leaves that node's state unwritten, and 0 stands for it.
-    pub(crate) fn new(
-        slave_type: InternedId,
-        slaves: impl IntoIterator<Item = Option<u64>>,
-        regen_rate: i32,
-        reload_rate: i32,
-        now: i32,
-    ) -> Self {
-        Self {
-            slave_type,
-            regen_rate,
-            reload_rate,
-            nodes: slaves
-                .into_iter()
-                .map(|slave| SlaveNode {
-                    slave,
-                    state: SlaveState::Ready,
-                    timer: CdTimer::started(now, 0),
-                })
-                .collect(),
-            ai_timer: CdTimer::started(now, 10),
-            state: ManagerState::Ready,
-            frame: 0,
-        }
-    }
-
-    pub fn state(&self) -> ManagerState {
-        self.state
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn frame(&self) -> i32 {
-        self.frame
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn nodes(&self) -> &[SlaveNode] {
-        &self.nodes
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn ai_timer(&self) -> CdTimer {
-        self.ai_timer
-    }
-
-    /// SlaveManagerClass::SuspendWork as Ares inlines it (EnableEMPEffect2
-    /// 10062980, the driver change 100458F3..10045953): the AI timer's start
-    /// becomes -1 and keeps its duration, a duration of 0 raised to 1.
-    pub(crate) fn suspend_work(&mut self) {
-        let duration = self.ai_timer.duration();
-        self.ai_timer = CdTimer::from_raw(-1, if duration == 0 { 1 } else { duration });
-    }
-
-    /// SlaveManagerClass::ResumeWork as Ares inlines it (DisableEMPEffect2
-    /// 10062650, the driver change): a -1 start becomes `now`.
-    pub(crate) fn resume_work(&mut self, now: i32) {
-        self.ai_timer.resume(now);
-    }
-
-    /// The slaves the nodes hold, in node order.
-    pub(crate) fn slaves(&self) -> impl Iterator<Item = u64> + '_ {
-        self.nodes.iter().filter_map(|node| node.slave)
-    }
-
-    /// `0x006B09E0`'s membership walk (IsSlaveAtCell), last node first.
-    pub(crate) fn holds(&self, slave: u64) -> bool {
-        self.nodes
-            .iter()
-            .rev()
-            .any(|node| node.slave == Some(slave))
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn set_for_test(
-        &mut self,
-        state: ManagerState,
-        frame: i32,
-        nodes: Vec<SlaveNode>,
-        ai_timer: CdTimer,
-    ) {
-        self.state = state;
-        self.frame = frame;
-        self.nodes = nodes;
-        self.ai_timer = ai_timer;
-    }
-}
-
 /// World-owned master→SlaveManagerClass records, the only owner of the
 /// class: no entity slot mirrors it. A current save carries them in the
 /// snapshot's store block; an old layout's entity cache moves here on
 /// conversion.
 #[derive(Debug, Clone, Default)]
 pub struct SlaveManagerStore {
-    records: BTreeMap<u64, SlaveManager>,
+    records: crate::sim::side_records::SideRecords<SlaveManager>,
 }
 
 impl SlaveManagerStore {
+    /// Restart only the managers this store owns. Their links are unchanged.
+    pub(crate) fn restart_after_player_load(&mut self, frame: i32) {
+        for manager in self.records.values_mut() {
+            manager.restart_timer_after_load(frame);
+        }
+    }
+
     /// Test-only writer: a fixture that holds the table without a world.
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn install_record_for_test(&mut self, master: u64, manager: SlaveManager) {
         self.records.insert(master, manager);
     }
 
-    pub(crate) fn records(&self) -> &BTreeMap<u64, SlaveManager> {
-        &self.records
+    pub(crate) fn records(&self) -> impl ExactSizeIterator<Item = (u64, &SlaveManager)> {
+        self.records.iter()
     }
 
     /// The record of `master`, if this world holds one.
     pub(crate) fn get(&self, master: u64) -> Option<&SlaveManager> {
-        self.records.get(&master)
+        self.records.get(master)
     }
 
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn get_mut(&mut self, master: u64) -> Option<&mut SlaveManager> {
-        self.records.get_mut(&master)
+        self.records.get_mut(master)
     }
 
     pub(crate) fn replace_records(&mut self, records: BTreeMap<u64, SlaveManager>) {
-        self.records = records;
-    }
-}
-
-/// The slave side, on the slave itself: SlaveOwner (`TechnoClass+0x2DC`),
-/// the master whose manager holds it, and its Storage (`+0x33C`), one bale
-/// per level of ore or gems. The cargo is the Storage of every object
-/// without a [`crate::sim::miner::Miner`], which covers all infantry, a
-/// freed slave and a Full team's masterless SLAV or WEEDGUY. Only this
-/// module writes it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct SlaveLink {
-    owner: Option<u64>,
-    cargo: Vec<CargoBale>,
-}
-
-impl crate::util::sparse::SparseDefault for SlaveLink {
-    fn sparse_default() -> &'static Self {
-        static DEFAULT: std::sync::LazyLock<SlaveLink> =
-            std::sync::LazyLock::new(SlaveLink::default);
-        &DEFAULT
-    }
-}
-
-impl SlaveLink {
-    /// SlaveOwner: the master whose manager holds this slave.
-    pub fn owner(&self) -> Option<u64> {
-        self.owner
-    }
-
-    /// The Storage levels the slave carries, in the order it cut them.
-    pub fn cargo(&self) -> &[CargoBale] {
-        &self.cargo
-    }
-
-    /// [`crate::sim::miner::add_amount`] on this hold: the slave's harvest
-    /// and [`crate::sim::world::ObjectSubstrate::add_storage_bales`].
-    pub(crate) fn add_bales(&mut self, bale: CargoBale, amount: u16) {
-        crate::sim::miner::add_amount(&mut self.cargo, bale, amount);
-    }
-
-    /// A slave of `master` carrying `cargo`, for fixtures.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn for_test(master: Option<u64>, cargo: Vec<CargoBale>) -> Self {
-        Self {
-            owner: master,
-            cargo,
-        }
+        self.records.replace_from_btree(records);
     }
 }
 
@@ -468,7 +220,7 @@ pub(crate) fn deploy_center(
     foundation: Option<(u16, u16)>,
 ) -> Option<(i16, i16)> {
     let cell = owner_cell(owner);
-    if owner.category() != EntityCategory::Structure {
+    if !owner.category().is_structure() {
         return Some(cell);
     }
     let (width, height) = foundation?;
@@ -603,7 +355,7 @@ impl SlaveManagerPlan<'_> {
     /// keeps its node ([`SlaveManager::new`]).
     pub(crate) fn add_slave(&mut self, entities: &mut EntityStore, slave: Option<u64>) {
         if let Some(entity) = slave.and_then(|slave| entities.get_mut(slave)) {
-            entity.seldom.slave.owner = Some(self.master);
+            entity.set_slave_owner(Some(self.master));
         }
         self.slaves.push(slave);
     }
@@ -650,17 +402,17 @@ impl Simulation {
         if !self
             .substrate
             .slave_manager(master)
-            .is_some_and(|manager| manager.ai_timer.expired(now))
+            .is_some_and(|manager| manager.ai_timer().expired(now))
         {
             return Ok(());
         }
         self.substrate
-            .update_slave_manager(master, |manager| manager.ai_timer.start(now, 10));
+            .update_slave_manager(master, |manager| manager.restart_ai_timer(now, 10));
         // `SlaveManagerClass::AI_Update @ 0x006AF6C0`: each node in order.
         let count = self
             .substrate
             .slave_manager(master)
-            .map_or(0, |m| m.nodes.len());
+            .map_or(0, |m| m.nodes().len());
         for index in 0..count {
             let Some(mut node) = slave_ai_node(&self.substrate, master, index, now) else {
                 break;
@@ -687,10 +439,10 @@ impl Simulation {
         frame_effects: &mut FrameEffects<'_>,
     ) -> Result<(), TiberiumImageError> {
         let now = Self::now_frame(&self.session);
-        match node.state {
+        match node.state() {
             SlaveState::Ready => {}
             SlaveState::Scanning => {
-                let Some(slave) = node.slave else {
+                let Some(slave) = node.slave() else {
                     return Ok(());
                 };
                 // 0x006AF73B: the Foot Scan_For_Tiberium over SlaveMinerSlaveScan;
@@ -769,7 +521,7 @@ impl Simulation {
                             rules,
                         );
                         self.apply_call_follow_ups(rules, frame_effects);
-                        node.state = SlaveState::Moving;
+                        node.enter(SlaveState::Moving);
                     }
                     None => {
                         if let Some(entity) = self.substrate.entities.get_mut(slave) {
@@ -792,12 +544,12 @@ impl Simulation {
                             );
                             self.apply_call_follow_ups(rules, frame_effects);
                         }
-                        node.state = SlaveState::Returning;
+                        node.enter(SlaveState::Returning);
                     }
                 }
             }
             SlaveState::Moving => {
-                let Some(slave) = node.slave else {
+                let Some(slave) = node.slave() else {
                     return Ok(());
                 };
                 let Some(entity) = self.substrate.entities.get(slave) else {
@@ -817,13 +569,13 @@ impl Simulation {
                     )
                 {
                     self.substrate.slave_start_harvest(slave);
-                    node.state = SlaveState::Harvesting;
+                    node.enter(SlaveState::Harvesting);
                 } else if !driving {
-                    node.state = SlaveState::Scanning;
+                    node.enter(SlaveState::Scanning);
                 }
             }
             SlaveState::Harvesting => {
-                let Some(slave) = node.slave else {
+                let Some(slave) = node.slave() else {
                     return Ok(());
                 };
                 let Some((entity, hot)) = self.substrate.entities.get_with_hot(slave) else {
@@ -833,7 +585,7 @@ impl Simulation {
                 // 0x00522FC0: Get_Mission (vt+0x184 = 0x005B3040, the current
                 // mission, else the queued one) is Harvest.
                 let harvesting = hot.mission().effective().known() == Some(MissionType::Harvest);
-                if slave_is_full(&self.substrate.entities, &self.interner, slave, rules) {
+                if slave_is_full(&self.substrate, &self.interner, slave, rules) {
                     // 0x006AF8F3: archive its cell and carry the load home.
                     if let Some(entity) = self.substrate.entities.get_mut(slave) {
                         entity.set_archive_target(Some(TargetKind::Cell(cell.0, cell.1)));
@@ -855,7 +607,7 @@ impl Simulation {
                         );
                         self.apply_call_follow_ups(rules, frame_effects);
                     }
-                    node.state = SlaveState::Returning;
+                    node.enter(SlaveState::Returning);
                 } else if hot.status().on_bridge()
                     || !crate::sim::miner::ore_scan::cell_is_tiberium_land(
                         self.map.resolved_terrain.as_ref(),
@@ -867,14 +619,14 @@ impl Simulation {
                     // 0x00522D20: Queue_Mission(Guard, 0).
                     self.substrate
                         .queue_slave_mission(slave, MissionType::Guard);
-                    node.state = SlaveState::Scanning;
+                    node.enter(SlaveState::Scanning);
                 } else if !harvesting {
                     // 0x00522FC0: the mission is no longer Harvest.
-                    node.state = SlaveState::Scanning;
+                    node.enter(SlaveState::Scanning);
                 }
             }
             SlaveState::Returning => {
-                let Some(slave) = node.slave else {
+                let Some(slave) = node.slave() else {
                     return Ok(());
                 };
                 slave_returning_step(
@@ -887,7 +639,6 @@ impl Simulation {
                     &self.house_alliances,
                     &mut self.lifecycle_test_events,
                     &mut self.projectiles,
-                    &mut self.waves,
                     &mut self.houses,
                     &self.map,
                     &mut self.alpha_shapes,
@@ -899,12 +650,12 @@ impl Simulation {
                 self.apply_call_follow_ups(rules, frame_effects);
             }
             SlaveState::Reloading => {
-                if !node.timer.expired(now) {
+                if !node.timer().expired(now) {
                     return Ok(());
                 }
                 // 0x006AFCDF..0x006AFCF4: Strength and EstimatedHealth back to
                 // the type's Strength, then ready.
-                if let Some(slave) = node.slave {
+                if let Some(slave) = node.slave() {
                     let strength = self
                         .substrate
                         .entities
@@ -920,10 +671,10 @@ impl Simulation {
                         }
                     }
                 }
-                node.state = SlaveState::Ready;
+                node.enter(SlaveState::Ready);
             }
             SlaveState::Dead => {
-                if node.timer.expired(now) {
+                if node.timer().expired(now) {
                     // `0x006AF650`: a new slave for the master's house
                     // ([`regrow_slave_order`]), constructed in limbo, then
                     // adopted ([`adopt_regrown_slave`]).
@@ -967,11 +718,10 @@ fn slave_ai_node(
     now: i32,
 ) -> Option<SlaveNode> {
     let manager = substrate.slave_manager(master)?;
-    let mut node = manager.nodes.get(index).copied()?;
+    let mut node = manager.nodes().get(index).copied()?;
     // 0x006AF6EB..0x006AF724: a node whose slave is gone is lost.
-    if node.slave.is_none() && node.state != SlaveState::Dead {
-        node.state = SlaveState::Dead;
-        node.timer.start(now, manager.regen_rate);
+    if node.slave().is_none() && node.state() != SlaveState::Dead {
+        node.die(now, manager.regen_rate());
     }
     Some(node)
 }
@@ -979,11 +729,7 @@ fn slave_ai_node(
 /// AI_Update's write of node `index` back to `master`'s manager after its
 /// step ([`slave_ai_node`]).
 fn store_slave_node(substrate: &mut ObjectSubstrate, master: u64, index: usize, node: SlaveNode) {
-    substrate.update_slave_manager(master, |manager| {
-        if let Some(slot) = manager.nodes.get_mut(index) {
-            *slot = node;
-        }
-    });
+    substrate.update_slave_manager(master, |manager| manager.store_node(index, node));
 }
 
 /// AI_Update state 4 (`0x006AF9FE..0x006AFCD4`).
@@ -997,7 +743,6 @@ fn slave_returning_step(
     alliances: &HouseAlliances,
     lifecycle_test_events: &mut LifecycleTestEvents,
     projectiles: &mut ProjectileStore,
-    waves: &mut WaveStore,
     houses: &mut Houses,
     map: &WorldMap,
     alpha_shapes: &mut AlphaShapes,
@@ -1045,10 +790,8 @@ fn slave_returning_step(
             &mut *native_unique_ids_slot,
             &mut *lifecycle_test_events,
             &mut *projectiles,
-            &mut *waves,
             &mut *houses,
             map.resolved_terrain.as_ref(),
-            map.smudge_grid.as_ref(),
             &mut *alpha_shapes,
             slave,
             master,
@@ -1058,9 +801,11 @@ fn slave_returning_step(
         // Limbo (0x006AFBCC on) applies after the node's Reloading state
         // and timer, which only the manager reads.
         limbo_slave(&mut substrate.call_follow_ups, slave);
-        let reload = substrate.slave_manager(master).map_or(0, |m| m.reload_rate);
-        node.state = SlaveState::Reloading;
-        node.timer.start(Simulation::now_frame(session), reload);
+        let reload = substrate
+            .slave_manager(master)
+            .map_or(0, |m| m.reload_rate());
+        node.enter(SlaveState::Reloading);
+        node.start_timer(Simulation::now_frame(session), reload);
     } else if nav_com.is_none() || drifted {
         send_slave(
             substrate,
@@ -1091,8 +836,8 @@ impl Simulation {
             return Ok(());
         };
         let owner_mission = owner_hot.mission();
-        let building = owner.category() == EntityCategory::Structure;
-        let unit = owner.category() == EntityCategory::Unit;
+        let building = owner.category().is_structure();
+        let unit = owner.category().is_unit();
         let driving = owner.navigation.nav_com().is_some();
         let deploy_pending = owner.seldom.mcv_deploy_pending.is_pending();
         let unloading = owner_mission.effective().known() == Some(MissionType::Unload);
@@ -1343,7 +1088,7 @@ impl Simulation {
                                 );
                                 if self.substrate.slave_manager(master).is_some() {
                                     self.substrate.update_slave_manager(master, |manager| {
-                                        manager.ai_timer.start(now, 30)
+                                        manager.restart_ai_timer(now, 30)
                                     });
                                 }
                                 return Ok(());
@@ -1356,7 +1101,7 @@ impl Simulation {
                             .set_manager_state(master, ManagerState::Deploying, i32::MAX);
                         if self.substrate.slave_manager(master).is_some() {
                             self.substrate.update_slave_manager(master, |manager| {
-                                manager.ai_timer.start(now, 30)
+                                manager.restart_ai_timer(now, 30)
                             });
                         }
                     }
@@ -1800,11 +1545,11 @@ pub(crate) fn reset_live_slaves(substrate: &mut ObjectSubstrate, master: u64) {
         .slave_manager(master)
         .map_or_else(Vec::new, |manager| {
             manager
-                .nodes
+                .nodes()
                 .iter()
                 .rev()
-                .filter(|node| node.state != SlaveState::Dead)
-                .filter_map(|node| node.slave)
+                .filter(|node| node.state() != SlaveState::Dead)
+                .filter_map(|node| node.slave())
                 .collect()
         });
     for slave in slaves {
@@ -1869,10 +1614,10 @@ pub(crate) fn should_recall_slaves(
     let Some(manager) = substrate.slave_manager(master) else {
         return Ok(Recall::Decided(false));
     };
-    if manager.state != ManagerState::Ready {
+    if manager.state() != ManagerState::Ready {
         return Ok(Recall::Decided(false));
     }
-    let stamp = manager.frame;
+    let stamp = manager.frame();
     let Some(owner) = substrate.entities.get(master) else {
         return Ok(Recall::Decided(false));
     };
@@ -1946,7 +1691,7 @@ pub(crate) fn should_recall_slaves(
 pub(crate) fn begin_slave_hunt(substrate: &mut ObjectSubstrate, master: u64) {
     if !substrate
         .slave_manager(master)
-        .is_some_and(|manager| manager.state == ManagerState::Ready)
+        .is_some_and(|manager| manager.state() == ManagerState::Ready)
     {
         return;
     }
@@ -1999,12 +1744,12 @@ impl Simulation {
         let Some(owner) = self.substrate.entities.get(master) else {
             return;
         };
-        let building = owner.category() == EntityCategory::Structure;
+        let building = owner.category().is_structure();
         let destination = if building {
             owner
                 .archive_target()
                 .map(crate::sim::components::NavTargetRef::from)
-        } else if owner.category() == EntityCategory::Unit {
+        } else if owner.category().is_unit() {
             owner.navigation.nav_com()
         } else {
             None
@@ -2111,7 +1856,7 @@ fn find_deploy_cell(
     };
     let owner = entities.get(master)?;
     let object = interner.object_type(owner.type_ref(), rules)?;
-    let foundation = if owner.category() == EntityCategory::Structure {
+    let foundation = if owner.category().is_structure() {
         object.foundation.dimensions()
     } else if let Some(into) = object.deploys_into.as_deref().and_then(|n| rules.object(n)) {
         into.foundation.dimensions()
@@ -2320,18 +2065,19 @@ fn send_slave(
 /// `Storage`) equals 1.0. Every cut is a whole level, so that is a full
 /// store.
 pub(crate) fn slave_is_full(
-    entities: &EntityStore,
+    substrate: &ObjectSubstrate,
     interner: &StringInterner,
     slave: u64,
     rules: &RuleSet,
 ) -> bool {
-    let Some(entity) = entities.get(slave) else {
+    let Some(entity) = substrate.entities.get(slave) else {
         return false;
     };
     let storage = interner
         .object_type(entity.type_ref(), rules)
         .map_or(0, |object| object.storage);
-    storage > 0 && entity.seldom.slave.cargo.len() as i64 == i64::from(storage)
+    storage > 0
+        && entity.storage_bales(substrate.miners.get(slave)).len() as i64 == i64::from(storage)
 }
 
 impl Simulation {
@@ -2352,19 +2098,19 @@ impl Simulation {
         let count = self
             .substrate
             .slave_manager(master)
-            .map_or(0, |m| m.nodes.len());
+            .map_or(0, |m| m.nodes().len());
         for index in (0..count).rev() {
             let Some(node) = self
                 .substrate
                 .slave_manager(master)
-                .and_then(|manager| manager.nodes.get(index).copied())
+                .and_then(|manager| manager.nodes().get(index).copied())
             else {
                 return;
             };
-            if node.state != SlaveState::Ready {
+            if node.state() != SlaveState::Ready {
                 continue;
             }
-            let Some(slave) = node.slave else { continue };
+            let Some(slave) = node.slave() else { continue };
             let Some(drop) =
                 slave_drop_cell(&self.substrate.entities, &self.interner, master, rules)
             else {
@@ -2449,11 +2195,8 @@ impl Simulation {
             {
                 log::debug!("slave {slave} did not scatter: {cause}");
             }
-            self.substrate.update_slave_manager(master, |manager| {
-                if let Some(slot) = manager.nodes.get_mut(index) {
-                    slot.state = SlaveState::Scanning;
-                }
-            });
+            self.substrate
+                .update_slave_manager(master, |manager| manager.rescan_node(index));
         }
     }
 }
@@ -2618,7 +2361,7 @@ struct RegrownSlave {
 fn regrow_slave_order(substrate: &ObjectSubstrate, master: u64) -> Option<RegrownSlave> {
     let slave_type = substrate
         .slave_manager(master)
-        .map(|manager| manager.slave_type)?;
+        .map(|manager| manager.slave_type())?;
     let master = substrate.entities.get(master)?;
     Some(RegrownSlave {
         slave_type,
@@ -2640,7 +2383,7 @@ fn adopt_regrown_slave(
     node: &mut SlaveNode,
     slave: Option<u64>,
 ) {
-    node.slave = slave;
+    node.bind_slave(slave);
     let Some(slave) = slave else {
         return;
     };
@@ -2649,10 +2392,10 @@ fn adopt_regrown_slave(
     // node's state are written.
     limbo_slave(&mut substrate.call_follow_ups, slave);
     if let Some(entity) = substrate.entities.get_mut(slave) {
-        entity.seldom.slave.owner = Some(master);
+        entity.set_slave_owner(Some(master));
     }
-    node.state = SlaveState::Ready;
-    node.timer.start(Simulation::now_frame(session), 0);
+    node.enter(SlaveState::Ready);
+    node.start_timer(Simulation::now_frame(session), 0);
 }
 
 /// `InfantryClass::Mission_Harvest @ 0x00522E70`, the slave's Harvest
@@ -2699,6 +2442,7 @@ pub(crate) fn infantry_mission_harvest(
     let harvest_rate = object.harvest_rate;
     let cell = (entity.position.rx(), entity.position.ry());
     let doing = entity.mission_leaf.as_infantry().map(|leaf| leaf.doing());
+    let held = entity.storage_bales(substrate.miners.get(slave)).len() as i64;
     if storage != 0
         && !substrate.entities.on_bridge(slave)
         && crate::sim::miner::ore_scan::cell_is_tiberium_land(
@@ -2707,7 +2451,7 @@ pub(crate) fn infantry_mission_harvest(
             registry,
             cell,
         )
-        && !slave_is_full(&substrate.entities, &*interner, slave, rules)
+        && held != i64::from(storage)
     {
         if doing != Some(DO_SHOVEL) {
             slave_do_action(
@@ -2742,23 +2486,25 @@ pub(crate) fn infantry_mission_harvest(
             // `0x0051DA96`) applies after the level is taken
             // (`Reduce_Tiberium`), not before it.
         }
-        // ftol(min(1.0, Storage - total)): one level while not full.
-        if let Some(bale) = crate::sim::miner::extract_bale(
-            terrain_objects,
-            ore_growth_config,
-            &mut *ore_growth_state,
-            session,
-            &mut *rng,
-            &*substrate,
-            &mut map.resolved_terrain,
-            &mut map.overlay_grid,
-            &mut *dirty_cells,
-            rules,
-            registry,
-            cell,
-        )? && let Some(entity) = substrate.entities.get_mut(slave)
+        // A type change can leave more than the present capacity.
+        // There is then no positive level to take from the field.
+        if held < i64::from(storage)
+            && let Some(bale) = crate::sim::miner::extract_bale(
+                terrain_objects,
+                ore_growth_config,
+                &mut *ore_growth_state,
+                session,
+                &mut *rng,
+                &*substrate,
+                &mut map.resolved_terrain,
+                &mut map.overlay_grid,
+                &mut *dirty_cells,
+                rules,
+                registry,
+                cell,
+            )?
         {
-            entity.seldom.slave.add_bales(bale, 1);
+            substrate.add_storage_bales(slave, bale, 1);
         }
         return Ok((harvest_rate, false));
     }
@@ -2867,20 +2613,14 @@ pub(crate) fn slave_deposit(
     native_unique_ids_slot: &mut Option<NativeUniqueIdCursor>,
     lifecycle_test_events: &mut LifecycleTestEvents,
     projectiles: &mut ProjectileStore,
-    waves: &mut WaveStore,
     houses: &mut Houses,
     terrain: Option<&ResolvedTerrainGrid>,
-    smudge_grid: Option<&SmudgeGrid>,
     alpha_shapes: &mut AlphaShapes,
     slave: u64,
     master: u64,
     rules: &RuleSet,
 ) {
-    let Some(mut cargo) = substrate
-        .entities
-        .get_mut(slave)
-        .map(|entity| std::mem::take(&mut entity.seldom.slave.cargo))
-    else {
+    let Some(mut cargo) = substrate.take_storage_bales(slave) else {
         return;
     };
     let mut paid = false;
@@ -2903,7 +2643,7 @@ pub(crate) fn slave_deposit(
         && substrate
             .entities
             .get(master)
-            .is_some_and(|owner| owner.category() == EntityCategory::Structure)
+            .is_some_and(|owner| owner.category().is_structure())
     {
         crate::sim::world::building_anim::emit_refinery_smoke(
             substrate,
@@ -2912,9 +2652,7 @@ pub(crate) fn slave_deposit(
             native_unique_ids_slot,
             lifecycle_test_events,
             projectiles,
-            waves,
             terrain,
-            smudge_grid,
             alpha_shapes,
             rules,
             master,
@@ -2934,26 +2672,14 @@ impl Simulation {
         let Some(master) = substrate
             .entities
             .get(slave)
-            .and_then(|entity| entity.seldom.slave.owner)
+            .and_then(|entity| entity.seldom.slave.owner())
         else {
             return;
         };
         let now = Self::now_frame(session);
-        substrate.update_slave_manager(master, |manager| {
-            let regen_rate = manager.regen_rate;
-            if let Some(node) = manager
-                .nodes
-                .iter_mut()
-                .rev()
-                .find(|node| node.slave == Some(slave))
-            {
-                node.slave = None;
-                node.state = SlaveState::Dead;
-                node.timer.start(now, regen_rate);
-            }
-        });
+        substrate.update_slave_manager(master, |manager| manager.bury_slave(slave, now));
         if let Some(entity) = substrate.entities.get_mut(slave) {
-            entity.seldom.slave.owner = None;
+            entity.set_slave_owner(None);
         }
     }
 
@@ -2999,7 +2725,7 @@ impl Simulation {
         let Some(count) = self
             .substrate
             .slave_manager(master)
-            .map(|manager| manager.nodes.len())
+            .map(|manager| manager.nodes().len())
         else {
             return None;
         };
@@ -3016,15 +2742,15 @@ impl Simulation {
             let Some(slave) = self
                 .substrate
                 .slave_manager(master)
-                .and_then(|manager| manager.nodes.get(index))
-                .and_then(|node| node.slave)
+                .and_then(|manager| manager.nodes().get(index))
+                .and_then(|node| node.slave())
             else {
                 continue;
             };
             let Some((entity, status)) = self.substrate.entities.get_mut_with_status(slave) else {
                 continue;
             };
-            entity.seldom.slave.owner = None;
+            entity.set_slave_owner(None);
             if status.in_limbo() {
                 self.slave_dies_inside(slave, killer, rules, frame_effects);
                 continue;
@@ -3125,15 +2851,12 @@ impl Simulation {
             return;
         };
         let now = Self::now_frame(&self.session);
-        for node in &mut manager.nodes {
-            if let Some(slave) = node.slave.take()
-                && let Some(entity) = self.substrate.entities.get_mut(slave)
-            {
-                entity.seldom.slave.owner = None;
+        let entities = &mut self.substrate.entities;
+        manager.release_all_slaves(now, |slave| {
+            if let Some(entity) = entities.get_mut(slave) {
+                entity.set_slave_owner(None);
             }
-            node.state = SlaveState::Dead;
-            node.timer.start(now, manager.regen_rate);
-        }
+        });
         if passive {
             manager.suspend_work();
         } else {
@@ -3142,6 +2865,127 @@ impl Simulation {
         if self.substrate.slave_manager(master).is_none() {
             self.substrate.install_slave_manager_record(master, manager);
         }
+    }
+
+    /// Phobos `FootExt::UpdateTypeData` (`Ext/Foot/Body.cpp:269..340`): the
+    /// slaves of object `master`, just converted into `destination`.
+    ///
+    /// Another `Enslaves=` type, or none, frees the held slaves (`Killed`,
+    /// [`Self::free_slaves`]); a new type then gets the constructor's
+    /// manager. The same type with another `SlavesNumber=` gains nodes that
+    /// grow their slave after the new `SlaveRegenRate`, or loses its last
+    /// ones: a slave inside is recorded as the master's kill and UnInits,
+    /// one outside takes its own Health through `C4Warhead`.
+    pub(crate) fn convert_slave_manager(
+        &mut self,
+        master: u64,
+        destination: &ObjectType,
+        rules: &RuleSet,
+        frame_effects: &mut FrameEffects<'_>,
+    ) {
+        let registry = Some(rules.overlay_registry());
+        let wanted = destination
+            .enslaves
+            .as_deref()
+            .filter(|_| destination.slaves_number > 0)
+            .and_then(|name| {
+                rules.object_in_category(crate::rules::object_type::ObjectCategory::Infantry, name)
+            })
+            .map(|slave| self.interner.intern(&slave.id));
+        let held = self
+            .substrate
+            .slave_manager(master)
+            .map(|manager| (manager.slave_type(), manager.nodes().len()));
+        if let (Some(wanted), Some((slave_type, nodes))) = (wanted, held)
+            && wanted == slave_type
+        {
+            let count = destination.slaves_number as usize;
+            if nodes < count {
+                let now = Self::now_frame(&self.session);
+                self.substrate.update_slave_manager(master, |manager| {
+                    manager.add_dead_nodes(count - nodes, now, destination.slave_regen_rate);
+                });
+            }
+            for _ in count..nodes {
+                let mut node = None;
+                self.substrate
+                    .update_slave_manager(master, |manager| node = manager.pop_node());
+                if let Some(slave) = node.and_then(|node| node.slave()) {
+                    self.retire_excess_slave(master, slave, rules, registry, frame_effects);
+                }
+            }
+            return;
+        }
+        if held.is_some() {
+            self.free_slaves(master, None, None, rules, registry, frame_effects);
+        }
+        if wanted.is_none() {
+            return;
+        }
+        let Some(mut plan) = slave_manager_plan(
+            &self.substrate.entities,
+            &self.interner,
+            &self.session,
+            master,
+            rules,
+        ) else {
+            return;
+        };
+        for _ in 0..plan.count {
+            let slave = self.construct_resolved_object_limbo_at_height(
+                plan.slave_type,
+                plan.owner,
+                plan.cell.0,
+                plan.cell.1,
+                plan.facing,
+                plan.z,
+                rules,
+                frame_effects,
+            );
+            plan.add_slave(&mut self.substrate.entities, slave);
+        }
+        plan.install(&mut self.substrate, &mut self.interner, &self.session);
+    }
+
+    /// The end of a slave whose node a type conversion took away.
+    fn retire_excess_slave(
+        &mut self,
+        master: u64,
+        slave: u64,
+        rules: &RuleSet,
+        registry: Option<&OverlayTypeRegistry>,
+        frame_effects: &mut FrameEffects<'_>,
+    ) {
+        let Some((entity, status)) = self.substrate.entities.get_mut_with_status(slave) else {
+            return;
+        };
+        entity.set_slave_owner(None);
+        if status.in_limbo() {
+            self.slave_dies_inside(slave, Some(master), rules, frame_effects);
+            return;
+        }
+        let Some(health) = self
+            .substrate
+            .entities
+            .health(slave)
+            .map(|health| health.current())
+        else {
+            return;
+        };
+        let c4 = self.interner.intern(&rules.bridge_warheads.c4_name);
+        let event = crate::sim::combat::EntityDamageEvent::direct_receiver(
+            slave,
+            health,
+            0,
+            crate::sim::combat::RAD_NO_ATTACKER,
+            None,
+            c4,
+            crate::sim::combat::ReceiverCallFlags {
+                ignore_defenses: true,
+                arg6: false,
+            },
+        );
+        self.commit_direct_damage_receiver(rules, registry, event, frame_effects);
     }
 
     /// `vt+0xE0` (TechnoClass::RecordKill) for `killer`, then `vt+0xF8`
@@ -3201,7 +3045,7 @@ fn slave_dies_unfreed(
 pub(crate) fn slave_manager_hand_off(substrate: &mut ObjectSubstrate, master: u64) {
     if substrate
         .slave_manager(master)
-        .is_some_and(|manager| manager.state == ManagerState::Ready)
+        .is_some_and(|manager| manager.state() == ManagerState::Ready)
     {
         substrate.set_manager_state(master, ManagerState::Deployed, i32::MAX);
         substrate
@@ -3236,7 +3080,7 @@ impl Simulation {
         self.free_slaves(to, None, None, rules, registry, frame_effects);
         for slave in manager.slaves() {
             if let Some(entity) = self.substrate.entities.get_mut(slave) {
-                entity.seldom.slave.owner = Some(to);
+                entity.set_slave_owner(Some(to));
             }
         }
         self.substrate.install_slave_manager_record(to, manager);
@@ -3253,7 +3097,7 @@ impl crate::sim::world::ObjectSubstrate {
         master: u64,
         update: impl FnOnce(&mut SlaveManager),
     ) -> Option<()> {
-        update(self.slave_managers.records.get_mut(&master)?);
+        update(self.slave_managers.records.get_mut(master)?);
         Some(())
     }
 
@@ -3268,22 +3112,19 @@ impl crate::sim::world::ObjectSubstrate {
     }
 
     pub(crate) fn take_slave_manager_record(&mut self, master: u64) -> Option<SlaveManager> {
-        let manager = self.slave_managers.records.remove(&master)?;
+        let manager = self.slave_managers.records.remove(master)?;
         self.entities.wake(master);
         Some(manager)
     }
 
     pub(crate) fn remove_slave_manager(&mut self, master: u64) {
-        if self.slave_managers.records.remove(&master).is_some() {
+        if self.slave_managers.records.remove(master).is_some() {
             self.entities.wake(master);
         }
     }
 
     fn set_manager_state(&mut self, master: u64, state: ManagerState, frame: i32) {
-        self.update_slave_manager(master, |manager| {
-            manager.state = state;
-            manager.frame = frame;
-        });
+        self.update_slave_manager(master, |manager| manager.enter(state, frame));
     }
     fn queue_slave_mission(&mut self, slave: u64, mission: MissionType) {
         if let Some((entity, entity_mission)) = self.entities.get_mut_with_mission(slave) {
@@ -3307,6 +3148,7 @@ impl crate::sim::world::ObjectSubstrate {
 #[cfg(all(test, tests_sim_p_s))]
 mod tests {
     use super::*;
+    use crate::sim::timer::CdTimer;
 
     #[test]
     fn sparse_slave_link_avoids_default_storage_and_roundtrips() {
@@ -3394,6 +3236,75 @@ mod tests {
         );
         assert_eq!(sim.scenario_rng.logical_state(), before);
         assert!(!sim.object_placement_scope_active());
+    }
+
+    /// Phobos `FootExt::UpdateTypeData`: a master converted into a type with
+    /// more slaves of the same kind gains nodes that grow one, with fewer
+    /// loses the last ones, with another kind gets a full new set, and with
+    /// none loses its manager.
+    #[test]
+    fn a_type_conversion_follows_the_new_types_slaves() {
+        let text = "[General]\nPhobos=yes\n[InfantryTypes]\n0=SLAV\n1=OTHER\n\
+             [VehicleTypes]\n0=TWO\n1=THREE\n2=OTHERS\n3=PLAIN\n\
+             [SLAV]\nStrength=50\nSpeed=4\n[OTHER]\nStrength=50\nSpeed=4\n\
+             [TWO]\nStrength=500\nSpeed=4\nEnslaves=SLAV\nSlavesNumber=2\n\
+             [THREE]\nStrength=500\nSpeed=4\nEnslaves=SLAV\nSlavesNumber=3\nSlaveRegenRate=9\n\
+             [OTHERS]\nStrength=500\nSpeed=4\nEnslaves=OTHER\nSlavesNumber=2\n\
+             [PLAIN]\nStrength=500\nSpeed=4\n";
+        let rules = RuleSet::from_ini(&crate::sim::arena_fixture::clear_ground_ini(text)).unwrap();
+        let mut sim = crate::sim::arena_fixture::rival_arena(&rules, 5);
+        crate::sim::world::intern_rule_type_ids(&mut sim.interner, &rules);
+        sim.resolve_type_handles(&rules);
+        let master = sim
+            .spawn_object("TWO", "Americans", 20, 20, 0, &rules)
+            .unwrap();
+        let slaves = |sim: &Simulation| -> Vec<Option<u64>> {
+            sim.substrate
+                .slave_manager(master)
+                .map(|manager| manager.nodes().iter().map(|node| node.slave()).collect())
+                .unwrap_or_default()
+        };
+        let convert = |sim: &mut Simulation, to: &str| {
+            let target = crate::rules::superweapon_type::DeliveryType {
+                category: crate::rules::object_type::ObjectCategory::Vehicle,
+                id: to.to_owned(),
+            };
+            assert!(sim.convert_techno_type(
+                master,
+                &target,
+                &rules,
+                &mut crate::sim::world::FrameEffects::default()
+            ));
+        };
+        let first = slaves(&sim);
+        assert!(first.len() == 2 && first.iter().all(Option::is_some));
+
+        convert(&mut sim, "THREE");
+        assert_eq!(slaves(&sim), [first[0], first[1], None]);
+        let node = sim.substrate.slave_manager(master).unwrap().nodes()[2];
+        assert_eq!(node.state(), SlaveState::Dead);
+        assert_eq!(node.timer().duration(), 9);
+
+        convert(&mut sim, "TWO");
+        assert_eq!(slaves(&sim), first);
+
+        convert(&mut sim, "OTHERS");
+        let others = slaves(&sim);
+        assert!(others.len() == 2 && others.iter().all(Option::is_some));
+        for slave in first.into_iter().flatten() {
+            assert!(!sim.substrate.entities.is_object_alive(slave));
+        }
+        for slave in others.iter().flatten() {
+            let slave = sim.substrate.entities.get(*slave).unwrap();
+            assert_eq!(sim.interner.resolve(slave.type_ref()), "OTHER");
+            assert_eq!(slave.seldom.slave.owner(), Some(master));
+        }
+
+        convert(&mut sim, "PLAIN");
+        assert!(sim.substrate.slave_manager(master).is_none());
+        for slave in others.into_iter().flatten() {
+            assert!(!sim.substrate.entities.is_object_alive(slave));
+        }
     }
 
     /// `InfantryClass::Unlimbo @ 0x0051DFF0` and the Foot, Techno and Object
@@ -3516,17 +3427,17 @@ mod tests {
                 .slave_managers
                 .get(master)
                 .expect("store record")
-                .nodes
+                .nodes()
                 .as_ptr()
         };
         let before = record_nodes(&sim);
 
         sim.substrate
-            .update_slave_manager(master, |manager| manager.ai_timer.start(40, 10));
+            .update_slave_manager(master, |manager| manager.restart_ai_timer(40, 10));
 
         let record = sim.substrate.slave_managers.get(master);
         assert_eq!(
-            record.map(|manager| manager.ai_timer),
+            record.map(|manager| manager.ai_timer()),
             Some(CdTimer::started(40, 10))
         );
         assert_eq!(

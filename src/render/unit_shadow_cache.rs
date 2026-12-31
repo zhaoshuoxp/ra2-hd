@@ -5,14 +5,67 @@
 //! until the shared pool's flush ([`crate::render::voxel_image_cache`])
 //! frees it.
 
-use super::{UnitAtlas, UnitSpriteEntry, UnitSpriteKey};
+use super::{
+    AtlasWrite, Coverage, MaskStamp, PendingTexels, UnitAtlas, UnitSpriteEntry, UnitSpriteKey,
+};
 
 /// The exact visible body's indexed source and placement in Unit's 256-square
 /// composite. Frame-local sources belong to VxlPoseFrameCache.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct UnitShadowPart {
     pub entry: UnitSpriteEntry,
     pub point: [i32; 2],
     pub posed: bool,
+}
+
+/// The native mask and the four coverage bits at each point of the unit
+/// surface. Only a shadow with an HD stencil needs the second plane.
+pub struct ShadowBody {
+    native: Vec<u8>,
+    subpixels: Option<Vec<u8>>,
+    native_pose: bool,
+}
+
+impl ShadowBody {
+    fn new(hd: bool) -> Self {
+        Self {
+            native: vec![0; 256 * 256],
+            subpixels: hd.then(|| vec![0; 256 * 256]),
+            native_pose: false,
+        }
+    }
+
+    pub(super) fn stamp(
+        &mut self,
+        pixels: &[u8],
+        coverage: Option<&Coverage>,
+        size: [u32; 2],
+        point: [i32; 2],
+    ) {
+        let [width, height] = size;
+        composite_mask_part(&mut self.native, pixels, width, height, point);
+        if let Some(subpixels) = &mut self.subpixels {
+            stamp_coverage(subpixels, pixels, coverage, width, height, point);
+        }
+    }
+
+    pub(in crate::render) fn needs_coverage(&self) -> bool {
+        self.subpixels.is_some()
+    }
+
+    pub(in crate::render) fn stamp_pose(
+        &mut self,
+        pixels: &[u8],
+        hd: Option<&[u8]>,
+        size: [u32; 2],
+        point: [i32; 2],
+    ) {
+        let mask = hd
+            .filter(|samples| self.subpixels.is_some() && samples.len() == 4 * pixels.len())
+            .map(|samples| Coverage::new(samples, size[0]));
+        self.native_pose |= self.needs_coverage() && mask.is_none();
+        self.stamp(pixels, mask.as_ref(), size, point);
+    }
 }
 
 impl UnitAtlas {
@@ -43,62 +96,87 @@ impl UnitAtlas {
 
     /// Fill only on the first supported request since the image cache's
     /// `flushes`-th flush. `stamp` composes the exact parts and anchor
-    /// offsets of this Unit's visible body draw. Hits perform no body
-    /// composition, pixel filtering, or texture upload. A fill reaches the
+    /// offsets of this Unit's visible body draw. A pose seen only at native
+    /// resolution can supply a finer mask on the first close view. That
+    /// refresh leaves the native mask and its accounting intact. A fill reaches the
     /// template's page at the next [`Self::upload`].
     pub fn prepare_native_shadow_with(
         &self,
         key: &UnitSpriteKey,
         flushes: u32,
-        stamp: impl FnOnce(&mut [u8]) -> bool,
+        stamp: impl FnOnce(&mut ShadowBody) -> bool,
     ) -> bool {
-        if self
-            .shadow_masks
-            .borrow()
-            .get(key)
-            .is_some_and(|(filled, _)| *filled == flushes)
+        let cached = self
+            .picture(key)
+            .and_then(|p| p.mask)
+            .filter(|m| m.flushes == flushes);
+        if let Some(mask) = cached
+            && !(self.hd_voxels && mask.refresh_hd)
         {
             return true;
         }
-        let Some(sprite) = self.masked_shadow(key, [0, 0], stamp) else {
+        let mut native_pose = false;
+        let Some(sprite) = self.masked_shadow(key, [0, 0], true, |body| {
+            let stamped = stamp(body);
+            native_pose = body.native_pose;
+            stamped
+        }) else {
+            return cached.is_some();
+        };
+        let mut resident = self.resident.borrow_mut();
+        let Some(&index) = resident.entries.get(key) else {
             return false;
         };
-        let Some(entry) = self.get(key) else {
-            return false;
+        let picture = &mut resident.pictures[index];
+        let native_write = if let Some(mask) = cached {
+            picture.mask = Some(MaskStamp {
+                refresh_hd: false,
+                ..mask
+            });
+            None
+        } else {
+            let entry = picture.entry;
+            let pool_bytes = crate::render::voxel_image_cache::sprite_pool_bytes(
+                &sprite.palette_indices,
+                entry.pixel_size.map(|side| side as u32),
+                [entry.offset_x, entry.offset_y],
+                None,
+            );
+            picture.mask = Some(MaskStamp {
+                refresh_hd: native_pose && !self.hd_voxels,
+                flushes,
+                pool_bytes,
+            });
+            Some(AtlasWrite::Shadow(sprite.palette_indices))
         };
-        // Two owners, once per new shadow pose: the upload queue consumes its
-        // copy when it writes the page, and the retained mask answers
-        // `shadow_pool_bytes` after that.
-        self.resident
-            .borrow_mut()
-            .restage(&entry, sprite.palette_indices.clone());
-        self.shadow_masks
-            .borrow_mut()
-            .insert(key.clone(), (flushes, sprite.palette_indices));
+        if let Some(hd) = sprite.hd {
+            let pixels = std::sync::Arc::unwrap_or_clone(hd).palette_indices;
+            if picture.pending_hd.replace(pixels).is_none() {
+                resident.hd_uploads.push(index);
+            }
+        }
+        if let Some(write) = native_write {
+            resident.uploads.push(PendingTexels { index, write });
+        }
         true
     }
 
     /// The pool bytes `key`'s shadow image takes: its composed mask when one
     /// was retained, else its template.
     pub fn shadow_pool_bytes(&self, key: &UnitSpriteKey) -> Option<u32> {
-        let masks = self.shadow_masks.borrow();
-        let Some((_, mask)) = masks.get(key) else {
-            return self.pool_bytes(key);
-        };
-        let entry = self.get(key)?;
-        Some(crate::render::voxel_image_cache::sprite_pool_bytes(
-            mask,
-            entry.pixel_size.map(|side| side as u32),
-            [entry.offset_x, entry.offset_y],
-            None,
-        ))
+        let picture = self.picture(key)?;
+        picture.source.map(|_| {
+            picture
+                .mask
+                .map_or(picture.pool_bytes, |mask| mask.pool_bytes)
+        })
     }
 
     /// Sample an indexed atlas source through its owning cache. Placement is
     /// supplied by the body's actual draw pieces, including gun pivot offsets.
     pub fn stamp_shadow_part(
         &self,
-        body: &mut [u8],
+        body: &mut ShadowBody,
         part: &UnitSpriteEntry,
         point: [i32; 2],
     ) -> bool {
@@ -106,7 +184,12 @@ impl UnitAtlas {
         let Some(source) = resident.rendered_by_place(part) else {
             return false;
         };
-        composite_mask_part(body, &source.pixels, source.width, source.height, point);
+        body.stamp(
+            &source.pixels,
+            source.coverage.as_ref(),
+            source.entry.pixel_size.map(|v| v as u32),
+            point,
+        );
         true
     }
 
@@ -117,22 +200,24 @@ impl UnitAtlas {
         &self,
         key: &UnitSpriteKey,
         body_offset: [i32; 2],
-        stamp: impl FnOnce(&mut [u8]) -> bool,
+        hd: bool,
+        stamp: impl FnOnce(&mut ShadowBody) -> bool,
     ) -> Option<super::vxl_raster::VxlSprite> {
         self.get(key).filter(|e| e.native_draw_bounds.is_some())?;
         // Copied out, so `stamp` may draw the body parts it asks for.
-        let (mut pixels, width, height, offset, center) = {
+        let (mut pixels, has_hd, width, height, offset, center) = {
             let resident = self.resident.borrow();
             let template = resident.rendered_by_key(key)?;
             (
                 template.pixels.clone(),
-                template.width,
-                template.height,
-                [template.offset_x, template.offset_y],
+                hd && template.coverage.is_some(),
+                template.entry.pixel_size[0] as u32,
+                template.entry.pixel_size[1] as u32,
+                [template.entry.offset_x, template.entry.offset_y],
                 template.shadow_center,
             )
         };
-        let mut body = vec![0u8; 65536];
+        let mut body = ShadowBody::new(has_hd);
         if !stamp(&mut body) {
             return None;
         }
@@ -141,11 +226,30 @@ impl UnitAtlas {
         } else {
             super::vxl_raster::shadow::body_sample_offset(center?, body_offset)?
         };
+        let hd = if let Some(mask) = &body.subpixels {
+            let resident = self.resident.borrow();
+            let template = resident.rendered_by_key(key)?.coverage.as_ref()?;
+            let samples = template.masked(width, |x, y| {
+                let x = 128 + offset[0] as i32 + sample_offset[0] + x;
+                let y = 128 + offset[1] as i32 + sample_offset[1] + y;
+                if (0..256).contains(&x) && (0..256).contains(&y) {
+                    mask[(y * 256 + x) as usize]
+                } else {
+                    0
+                }
+            });
+            Some(std::sync::Arc::new(super::vxl_raster::VxlHd {
+                palette_indices: samples,
+                depth: Vec::new(),
+            }))
+        } else {
+            None
+        };
         super::vxl_raster::shadow::mask_body(
             &mut pixels,
             width,
             offset.map(|v| v as i32),
-            &body,
+            &body.native,
             sample_offset,
         )?;
         Some(super::vxl_raster::VxlSprite {
@@ -155,7 +259,7 @@ impl UnitAtlas {
             height,
             offset_x: offset[0],
             offset_y: offset[1],
-            hd: None,
+            hd,
         })
     }
 }
@@ -169,6 +273,32 @@ pub fn composite_mask_part(
     height: u32,
     point: [i32; 2],
 ) {
+    stamp_mask(body, width, height, point, |i| u8::from(source[i] != 0));
+}
+
+fn stamp_coverage(
+    body: &mut [u8],
+    pixels: &[u8],
+    hd: Option<&Coverage>,
+    width: u32,
+    height: u32,
+    point: [i32; 2],
+) {
+    // A native-only part masks all four samples wherever it is opaque.
+    stamp_mask(body, width, height, point, |i| match hd {
+        Some(coverage) => coverage.mask(i),
+        None if pixels[i] != 0 => 15,
+        None => 0,
+    });
+}
+
+fn stamp_mask(
+    body: &mut [u8],
+    width: u32,
+    height: u32,
+    point: [i32; 2],
+    sample: impl Fn(usize) -> u8,
+) {
     for y in 0..height {
         let dy = point[1] + y as i32;
         if !(0..256).contains(&dy) {
@@ -179,9 +309,7 @@ pub fn composite_mask_part(
             if !(0..256).contains(&dx) {
                 continue;
             }
-            if source[(y * width + x) as usize] != 0 {
-                body[(dy * 256 + dx) as usize] = 1;
-            }
+            body[(dy * 256 + dx) as usize] |= sample((y * width + x) as usize);
         }
     }
 }

@@ -19,6 +19,25 @@ pub(super) struct MapAudioProfile {
     pub(super) coordinate_request_scope: Option<MapCoordinateRequestScope>,
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct MapDropshipLoadoutProfile {
+    pub(super) picks: Vec<String>,
+    /// Optional pointer messages, in capture pixels, sent to the screen
+    /// after the picks and before the "picked" frame: a hover, a drag or a
+    /// right click to show the screen's frames and tooltip.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) pointer: Vec<MapDropshipPointer>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct MapDropshipPointer {
+    pub(super) at: [i32; 2],
+    /// `move`, `down`, `up` or `right`.
+    pub(super) button: String,
+}
+
 /// The battle's Options presentation choices for one capture, as their
 /// `[VERA]` values. Absent, a capture keeps zoom 100%, the Normal sidebar,
 /// the native radar, the sidebar's own pixels and the stock view distance.
@@ -32,13 +51,14 @@ pub(super) struct MapPresentationProfile {
     /// `HdRadar=`: optional, off when absent.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) hd_radar: bool,
-    /// `SmoothSidebar=`: optional, off when absent.
+    /// Opt in to the smoothing used in play. Omit for a native reference.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) smooth_sidebar: bool,
     /// Optional mouse-wheel view distance (`MouseWheelZoom=`), as the
     /// multiple of the stock view the battlefield shows: any value whose
     /// camera zoom (1 / `wheel_zoom`) lies in the wheel's range
-    /// (`camera::MIN_ZOOM`..=`camera::MAX_ZOOM`, so 0.25 to 2). An f64, so the
+    /// (`camera::MIN_ZOOM`..=`camera::MAX_ZOOM`). The battlefield and viewport
+    /// determine the farthest distance after loading. An f64, so the
     /// receipt echoes the profile's decimal exactly (an f32 0.8 reads back as
     /// 0.800000011920929).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -113,13 +133,21 @@ impl MapPresentationProfile {
                 break;
             }
             let (input, world) = match_state.camera_mut();
-            camera::animate_zoom(platform, renderer, screen, input, world, settings);
+            camera::animate_zoom(
+                platform,
+                renderer,
+                screen,
+                input,
+                world,
+                settings,
+                camera::ZoomClock::ExactStep,
+            );
         }
         let zoom = match_state.input.zoom_level();
         ensure!(
             camera::zoom_settled(match_state.input) && (zoom - target).abs() <= 1e-6,
             "presentation.wheel_zoom settled at zoom {zoom}, not {target} \
-             (the GPU's texture limit can raise the minimum zoom)"
+             (the view stops at the playable map edges)"
         );
         Ok(())
     }
@@ -666,6 +694,12 @@ pub(crate) struct MapCaptureProfile {
         skip_serializing_if = "Option::is_none"
     )]
     pub(super) presentation: Option<MapPresentationProfile>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(super) dropship_loadout: Option<MapDropshipLoadoutProfile>,
 }
 
 impl MapCaptureProfile {
@@ -719,7 +753,8 @@ impl MapCaptureProfile {
                     && self.observe_super_weapons.is_none()
                     && self.observe_diplomacy.is_none()
                     && self.observe_sidebar_steps.is_none()
-                    && self.presentation.is_none(),
+                    && self.presentation.is_none()
+                    && self.dropship_loadout.is_none(),
                 "map observation profile v1 cannot declare v2 extension fields"
             );
         }
@@ -728,6 +763,27 @@ impl MapCaptureProfile {
             ensure!(
                 self.gestures.is_none() && self.cursor_position.is_none(),
                 "presentation cannot combine with gestures or cursor_position"
+            );
+        }
+        if let Some(loadout) = &self.dropship_loadout {
+            ensure!(
+                loadout.picks.len() <= 45,
+                "dropship loadout has too many picks"
+            );
+            ensure!(
+                loadout
+                    .picks
+                    .iter()
+                    .all(|id| !id.is_empty() && id.len() <= 128),
+                "dropship picks require nonempty type IDs of at most 128 bytes"
+            );
+            ensure!(
+                loadout.pointer.len() <= 32
+                    && loadout.pointer.iter().all(|step| matches!(
+                        step.button.as_str(),
+                        "move" | "down" | "up" | "right"
+                    )),
+                "dropship pointer takes at most 32 move/down/up/right steps"
             );
         }
         ensure!(
@@ -1068,6 +1124,16 @@ impl MapCaptureProfile {
 
     pub(super) fn observe_owners(&self) -> &[String] {
         self.observe_owners.as_deref().unwrap_or_default()
+    }
+
+    /// Profile owner selectors name loaded Houses. Repeated `[Houses]` entries
+    /// keep distinct internal owner keys but share the stored scenario name,
+    /// so a stored-name selector watches every matching House while an
+    /// explicit identity-key selector still watches its own key.
+    pub(super) fn observes_owner(&self, key: &str, display_name: &str) -> bool {
+        self.observe_owners()
+            .iter()
+            .any(|watch| watch == key || watch == display_name)
     }
 
     pub(super) fn terrain_cells(&self) -> &[[u16; 2]] {

@@ -7,9 +7,51 @@ use super::*;
 use crate::sim::ares_rubble::ares_destroy_into_rubble;
 use crate::sim::ares_tiberium::ares_spill_tiberium;
 use crate::sim::ares_tiberium::ares_tiberium_remains;
+use crate::sim::attach_effect::{
+    attach_effect_death_detonations, attach_effect_revenge_detonations,
+};
 use crate::sim::combat::unit_damage_response::drop_unit_cargo_crate;
-use crate::sim::movement::foot_mark::foot_mark_remove;
 use crate::sim::world::begin_ship_sinking;
+
+pub(crate) struct DeathCue<'r> {
+    choices: &'r [String],
+    replacement: Option<Option<&'r str>>,
+}
+
+impl<'r> DeathCue<'r> {
+    /// Warhead overrides replace or silence the selected cue after its draw.
+    pub(crate) fn select(self, rng: &mut SimRng) -> Option<&'r str> {
+        let selected = select_death_sound(self.choices, rng)?;
+        self.replacement.unwrap_or(Some(selected))
+    }
+}
+
+impl DeathEffects {
+    /// Play each cue before selecting the next so playback keeps its RNG order.
+    pub(crate) fn sound_cues<'r>(
+        session: &ScenarioSession,
+        houses: &Houses,
+        owner: InternedId,
+        obj: &'r ObjectType,
+        warhead: Option<&'r WarheadType>,
+    ) -> [DeathCue<'r>; 2] {
+        let combat = warhead.and_then(WarheadType::ares_combat);
+        [
+            DeathCue {
+                choices: if house_is_human_player(session, houses, owner) {
+                    &obj.voice_die
+                } else {
+                    &[]
+                },
+                replacement: combat.and_then(|c| c.voice_die_override()),
+            },
+            DeathCue {
+                choices: &obj.die_sounds,
+                replacement: combat.and_then(|c| c.die_sound_override()),
+            },
+        ]
+    }
+}
 
 pub(crate) fn handle_death(
     world: &mut Simulation,
@@ -62,7 +104,7 @@ pub(crate) fn handle_death(
             .entities
             .get_with_status(dead_id)
             .map(|(e, status)| {
-                if e.category() == EntityCategory::Structure {
+                if e.category().is_structure() {
                     structure_destroyed = true;
                 }
                 let location = crate::sim::movement::ground_pose::object_location(
@@ -79,10 +121,17 @@ pub(crate) fn handle_death(
             // before the native death arm frees slaves and before the death
             // weapon.
             if callbacks_enabled(&world.receiver_fixture) {
-                world.apply_attach_effect_death_weapons(
+                let detonations = attach_effect_death_detonations(
+                    &world.substrate.entities,
+                    &mut world.interner,
+                    world.map.resolved_terrain.as_ref(),
                     dead_id,
                     rules,
+                );
+                world.commit_projectile_detonations(
+                    rules,
                     overlay_registry,
+                    &detonations,
                     run.effects(),
                 );
             }
@@ -109,65 +158,35 @@ pub(crate) fn handle_death(
                 world.free_all_captures(dead_id, rules, overlay_registry, run.effects());
             }
             if let Some(obj) = world.interner.object_type(type_id, rules) {
-                // TechnoClass::ReceiveDamage70218B/7021FB: each selection is
-                // followed by direct7509E0 admission before the next choice,
-                // Stun and nested DeathWeapon receivers. House50B6F0 gates
-                // VoiceDie; DieSound has no owner gate.
-                let voice = if house_is_human_player(&world.session, &world.houses, owner) {
-                    obj.voice_die.as_slice()
-                } else {
-                    &[]
-                };
-                // The killing hit's warhead: what Techno's death arm reads
-                // from its own ReceiveDamage arguments (stack +0xD0).
-                let killing_combat = if rules.ares() {
+                let warhead = if rules.ares() {
                     damage_events
                         .iter()
                         .rfind(|event| event.target_id == dead_id)
                         .and_then(|event| world.interner.warhead_type(event.warhead_ref, rules))
-                        .and_then(WarheadType::ares_combat)
                 } else {
                     None
                 };
-                // Ares TechnoClass_ReceiveDamage_OverrideVoiceDie (1004ADA0,
-                // hook 0x702185) and _OverrideDieSound (1004AD60, hook
-                // 0x7021F5) replace the cue at its PlayAt, after the draw:
-                // a set override plays instead, its -1 index plays nothing.
-                let overrides: [Option<Option<&str>>; 2] = [
-                    killing_combat.and_then(|combat| combat.voice_die_override()),
-                    killing_combat.and_then(|combat| combat.die_sound_override()),
-                ];
-                for (choices, sound_override) in [voice, obj.die_sounds.as_slice()]
-                    .into_iter()
-                    .zip(overrides)
+                for cue in
+                    DeathEffects::sound_cues(&world.session, &world.houses, owner, obj, warhead)
                 {
-                    if let Some(sound) =
-                        select_death_sound(choices, &mut world.main_rng).and_then(|sound| {
-                            match sound_override {
-                                Some(cue) => cue,
-                                None => Some(sound),
-                            }
-                        })
-                    {
-                        let sound = rules.sound_name(sound);
-                        if callbacks_enabled(&world.receiver_fixture) {
-                            if sound_enabled_in(&world.receiver_fixture) {
-                                world.sound_events.emit(SimSoundEvent::voc_at_world_coord(
-                                    sound,
-                                    location.into(),
-                                ));
-                                run.effects().flush_sound(|| world.client_world(), rules);
-                            }
-                        } else {
-                            death_sounds.push((sound, location.into()));
-                        }
+                    let Some(sound) = cue.select(&mut world.main_rng) else {
+                        continue;
+                    };
+                    let sound = rules.sound_name(sound);
+                    if !callbacks_enabled(&world.receiver_fixture) {
+                        death_sounds.push((sound, location.into()));
+                    } else if sound_enabled_in(&world.receiver_fixture) {
+                        world
+                            .sound_events
+                            .emit(SimSoundEvent::voc_at_world_coord(sound, location.into()));
+                        run.effects().flush_sound(|| world.client_world(), rules);
                     }
                 }
                 // Numeric receiver fixtures retain their explicit packet
                 // seam. Production's global cue belongs to441779 below.
                 #[cfg(test)]
                 if !callbacks_enabled(&world.receiver_fixture)
-                    && _category == EntityCategory::Structure
+                    && _category.is_structure()
                     && obj.die_sounds.is_empty()
                     && let Some(sound) = rules
                         .general
@@ -198,7 +217,6 @@ pub(crate) fn handle_death(
                         &mut world.sound_events,
                         &mut world.lighting_sources,
                         &mut world.projectiles,
-                        &mut world.waves,
                         &world.houses,
                         &mut world.map,
                         &mut world.dirty_cells,
@@ -235,7 +253,6 @@ pub(crate) fn handle_death(
                         &mut world.sound_events,
                         &mut world.lighting_sources,
                         &mut world.projectiles,
-                        &mut world.waves,
                         &world.houses,
                         &mut world.map,
                         &mut world.dirty_cells,
@@ -267,40 +284,25 @@ pub(crate) fn handle_death(
                         let [x, y] = crate::sim::movement::ground_pose::object_center_xy(entity);
                         (x, y)
                     });
+                // Phobos `0x702299` returns early for a techno whose
+                // `Transporter` is set; the passenger relation is that field in
+                // VERA, transports and garrisons alike.
+                let transported =
+                    world.substrate.entities.get(dead_id).is_some_and(|entity| {
+                        entity.passenger_role().inside_transport_id().is_some()
+                    });
                 // Techno702232..70227B jumps to 0x702672 for a low dropped
                 // bomb over water, past the debris, KillPassengers and the
                 // death weapon; ordinary water deaths still run them. The
                 // plan carries that test.
                 if plan.debris {
-                    throw_debris_for_death(
-                        world.object_placement_scope_depth(),
-                        &mut world.substrate,
-                        &mut world.interner,
-                        &mut world.terrain_objects,
-                        &world.ore_growth_config,
-                        &mut world.ore_growth_state,
-                        &world.session,
-                        &mut world.scenario_rng,
-                        &mut world.native_unique_ids,
-                        &mut world.lifecycle_test_events,
-                        &world.receiver_fixture,
-                        &mut world.sound_events,
-                        &mut world.projectiles,
-                        &mut world.waves,
-                        &mut world.houses,
-                        &world.effect_anims,
-                        &mut world.map.resolved_terrain,
-                        &world.map.shared_cell_dummy,
-                        &mut world.map.overlay_grid,
-                        &mut world.map.smudge_grid,
-                        &mut world.dirty_cells,
-                        &mut world.alpha_shapes,
+                    world.death_animations(rules).throw_debris_for_death(
                         obj,
-                        rules,
                         owner,
                         glam::IVec3::new(center.0, center.1, location.z),
                         &mut voxel_debris,
                         &mut explosion_effects,
+                        transported,
                     );
                 }
                 // An exploding object's passengers die with it
@@ -358,11 +360,20 @@ pub(crate) fn handle_death(
                 && let Some(attacker_id) =
                     killing_attacker(&world.substrate.entities, damage_events, dead_id)
             {
-                world.apply_attach_effect_revenge_weapons(
+                let detonations = attach_effect_revenge_detonations(
+                    &world.substrate.entities,
+                    &mut world.interner,
+                    &world.houses,
+                    &world.house_alliances,
+                    world.map.resolved_terrain.as_ref(),
                     dead_id,
                     attacker_id,
                     rules,
+                );
+                world.commit_projectile_detonations(
+                    rules,
                     overlay_registry,
+                    &detonations,
                     run.effects(),
                 );
             }
@@ -407,7 +418,7 @@ pub(crate) fn handle_death(
             continue;
         };
         let category = entity.category();
-        if category == EntityCategory::Structure && !status.is_object_alive() {
+        if category.is_structure() && !status.is_object_alive() {
             continue;
         }
         let bunker_occupant = entity.bunker.occupant();
@@ -415,7 +426,7 @@ pub(crate) fn handle_death(
         // synchronous contacts:442601 continues through442625..442665.
         if callbacks_enabled(&world.receiver_fixture)
             && let Some(contacts) = building_contacts
-            && category == EntityCategory::Structure
+            && category.is_structure()
         {
             // `0x004424A2..0x004424EA`: a bunkered vehicle (+0x2E4) leaves the
             // saved contacts (first match) and is released (`0x004593A0`)
@@ -439,6 +450,7 @@ pub(crate) fn handle_death(
                         &world.map.resolved_terrain,
                         &world.map.shared_cell_dummy,
                         world.map.overlay_grid.as_ref(),
+                        world.map.zone_grid.as_ref(),
                         &world.ares_tunnels,
                         world.session.binary_frame(),
                         dead_id,
@@ -480,7 +492,7 @@ pub(crate) fn handle_death(
 
 /// Concrete receiver work after shared Techno death effects return.
 /// Evidence: Infantry517FA0, Unit737C90 and Building442230 base-call order.
-/// `selected_by_player` is the dying unit's local-player selection on
+/// `selected_by_player` is the dying unit's human-player selection on
 /// receiver entry ([`ReceiverRun::selected_units`]), which the kill's Destroy
 /// callback has since cleared.
 fn finish_concrete_death(
@@ -494,7 +506,7 @@ fn finish_concrete_death(
     effects: &mut DeathEffects,
     frame_effects: &mut FrameEffects<'_>,
 ) {
-    let Some(entity) = world.substrate.entities.get(dead_id) else {
+    let Some((slot, entity)) = world.substrate.entities.get_in_hot_slot(dead_id) else {
         return;
     };
     let category = entity.category();
@@ -503,7 +515,7 @@ fn finish_concrete_death(
         entity.owner(),
         entity.position.rx(),
         entity.position.ry(),
-        entity.animation.is_some(),
+        world.substrate.entities.animation_at(slot).is_some(),
     );
     let mut concrete_smudge_plans = Vec::new();
     // Ares TechnoClass_ReceiveDamage_SuppressUnitLost (1004B020, hook
@@ -562,7 +574,7 @@ fn finish_concrete_death(
     // BuildingClass runs DestructionEffects/SpawnSurvivors only after
     // TechnoClass's synchronous death weapon has returned. Capture the
     // immutable plan now; placement and all RNG stay at that postlude.
-    if category == EntityCategory::Structure {
+    if category.is_structure() {
         // Building442625..44264C follows the completed Techno death arm
         // and NowDead contact callbacks, before DestructionEffects442665.
         if callbacks_enabled(&world.receiver_fixture) {
@@ -600,33 +612,10 @@ fn finish_concrete_death(
                     dead_id,
                 );
                 world.apply_call_follow_ups(rules, frame_effects);
-            } else if !unit_dropped_bomb_water_splash(
-                world.object_placement_scope_depth(),
-                &mut world.substrate,
-                &mut world.interner,
-                &mut world.terrain_objects,
-                &world.ore_growth_config,
-                &mut world.ore_growth_state,
-                &world.session,
-                &mut world.scenario_rng,
-                &mut world.native_unique_ids,
-                &mut world.lifecycle_test_events,
-                &world.receiver_fixture,
-                &mut world.sound_events,
-                &mut world.projectiles,
-                &mut world.waves,
-                &mut world.houses,
-                &world.effect_anims,
-                &mut world.map.resolved_terrain,
-                &world.map.shared_cell_dummy,
-                &mut world.map.overlay_grid,
-                &mut world.map.smudge_grid,
-                &mut world.dirty_cells,
-                &mut world.alpha_shapes,
-                rules,
-                dead_id,
-                &mut effects.explosion_effects,
-            ) {
+            } else if !world
+                .death_animations(rules)
+                .unit_dropped_bomb_water_splash(dead_id, &mut effects.explosion_effects)
+            {
                 world.unit_death_explosion(
                     rules,
                     dead_id,
@@ -636,33 +625,9 @@ fn finish_concrete_death(
                 );
             }
         }
-        EntityCategory::Aircraft => aircraft_death_explosion(
-            world.object_placement_scope_depth(),
-            &mut world.substrate,
-            &mut world.interner,
-            &mut world.terrain_objects,
-            &world.ore_growth_config,
-            &mut world.ore_growth_state,
-            &world.session,
-            &mut world.scenario_rng,
-            &mut world.native_unique_ids,
-            &mut world.lifecycle_test_events,
-            &world.receiver_fixture,
-            &mut world.sound_events,
-            &mut world.projectiles,
-            &mut world.waves,
-            &mut world.houses,
-            &world.effect_anims,
-            &mut world.map.resolved_terrain,
-            &world.map.shared_cell_dummy,
-            &mut world.map.overlay_grid,
-            &mut world.map.smudge_grid,
-            &mut world.dirty_cells,
-            &mut world.alpha_shapes,
-            rules,
-            dead_id,
-            &mut effects.explosion_effects,
-        ),
+        EntityCategory::Aircraft => world
+            .death_animations(rules)
+            .aircraft_death_explosion(dead_id, &mut effects.explosion_effects),
         _ => {}
     }
     // `UnitClass::ReceiveDamage` then lifts the dying unit off its cell
@@ -670,25 +635,12 @@ fn finish_concrete_death(
     // leave. The UnInit that follows finds it already unmarked. Mark leaves
     // the AircraftTracker alone: a falling Jumpjet wreck stays in it until its
     // impact (`0x0054D075`), any other dying unit until its UnInit.
-    let crashable = category == EntityCategory::Unit
+    let crashable = category.is_unit()
         && world
             .object_type(type_id, rules)
             .is_some_and(|object| object.crashable);
-    if category == EntityCategory::Unit && callbacks_enabled(&world.receiver_fixture) {
-        foot_mark_remove(
-            world.playfield_bounds(),
-            &mut world.substrate,
-            &world.interner,
-            &mut world.lifecycle_test_events,
-            &mut world.map.zone_grid,
-            &mut world.map.path_grid,
-            &world.map.structure_navigation_cells,
-            &mut world.map.resolved_terrain,
-            &mut world.map.overlay_grid,
-            dead_id,
-            rules,
-            overlay_registry,
-        );
+    if category.is_unit() && callbacks_enabled(&world.receiver_fixture) {
+        world.foot_mark_remove(dead_id, rules, overlay_registry);
         let dying = crate::sim::crew_survival::DyingTransport {
             attacker: killing_attacker(&world.substrate.entities, damage_events, dead_id),
             ignore_defenses,
@@ -737,7 +689,6 @@ fn finish_concrete_death(
             &mut world.sound_events,
             &mut world.lighting_sources,
             &mut world.projectiles,
-            &mut world.waves,
             &world.houses,
             &mut world.map,
             &mut world.dirty_cells,
@@ -750,13 +701,13 @@ fn finish_concrete_death(
 
     // InfantryClass::ReceiveDamage reads the killing call's InfDeath off its
     // warhead argument with no null test (`0x00518362..0x00518369`).
-    // commit_entities hands every production kill that call's record, whose
+    // commit_entity hands every production kill that call's record, whose
     // warhead its receiver resolved (a record it cannot resolve does no
     // damage). Only a receiver fixture without one falls back, to the
     // constructor's InfDeath.
     // The plan holds it (`DeathPlan::inf_death`), a module's choice or this.
     let inf_death = plan.inf_death;
-    if category == EntityCategory::Infantry {
+    if category.is_infantry() {
         // `InfantryClass::ReceiveDamage` on result 4 (`0x00518077..0x0051808E`):
         // a dying slave leaves its master's node (RemoveSlave).
         Simulation::remove_slave(&world.session, &mut world.substrate, dead_id);
@@ -820,16 +771,16 @@ fn finish_concrete_death(
             .substrate
             .entities
             .get(dead_id)
-            .is_some_and(|entity| entity.sinking.is_active())
+            .is_some_and(|entity| entity.sinking().is_active())
     {
         // Non-Infantry SHP lifetime remains on its existing, VERA-only path.
         // Natively only InfantryClass::ReceiveDamage reads InfDeath; this
         // corpse borrows the infantry table's Die1/Die2 arms.
-        if let Some((entity, status)) = world.substrate.entities.get_mut_with_status(dead_id) {
+        if let Some((status, animation)) = world.substrate.entities.death_sprite_mut(dead_id) {
             status.death_mut().begin();
             if let (Some(sequence), Some(anim)) = (
                 crate::sim::world::InfantryDeathSequence::for_inf_death(inf_death),
-                entity.animation.as_mut(),
+                animation,
             ) {
                 anim.switch_to(sequence.animation());
             }
@@ -846,18 +797,16 @@ fn finish_concrete_death(
         // arm's OVER_OUT to every contact (`stun`) already
         // released its dock slots.
         effects.despawned_ids.push(dead_id);
-    } else if category == EntityCategory::Aircraft && callbacks_enabled(&world.receiver_fixture) {
+    } else if category.is_aircraft() && callbacks_enabled(&world.receiver_fixture) {
         if rules.ares() {
             //41668B ->10048C50 reads the live selected byte here (unlike
             //Unit's entry snapshot), then calls shared survivors100464C0.
-            let selected = world
-                .substrate
-                .entities
-                .get(dead_id)
-                .is_some_and(|aircraft| {
-                    aircraft.seldom.selection.is_selected()
-                        && owner_is_human(&world.session, &world.houses, aircraft.owner())
-                });
+            let selected = world.substrate.entities.is_selected(dead_id)
+                && world
+                    .substrate
+                    .entities
+                    .owner_of(dead_id)
+                    .is_some_and(|owner| owner_is_human(&world.session, &world.houses, owner));
             let dying = crate::sim::crew_survival::DyingTransport {
                 attacker: killing_attacker(&world.substrate.entities, damage_events, dead_id),
                 ignore_defenses,
@@ -909,13 +858,13 @@ fn finish_concrete_death(
         // UnInit, and falls to its impact (a Jumpjet: `jumpjet_crash_impact`)
         // or the end of its death count.
         effects.despawned_ids.push(dead_id);
-    } else if category == EntityCategory::Unit
+    } else if category.is_unit()
         && !crashable
         && world
             .substrate
             .entities
             .get(dead_id)
-            .is_some_and(|entity| entity.sinking.is_active())
+            .is_some_and(|entity| entity.sinking().is_active())
     {
         // Unit738493 checks +3CD after Mark(UP), passenger/crew handling and
         // Crashable; a Crashable type its Crash refused is UnInit even when
@@ -924,7 +873,7 @@ fn finish_concrete_death(
         effects.despawned_ids.push(dead_id);
     } else {
         // A building's UnInit waits for its DestructionEffects below.
-        if category != EntityCategory::Structure {
+        if !category.is_structure() {
             effects.immediate_uninit_ids.push(dead_id);
         }
         effects.despawned_ids.push(dead_id);
@@ -1079,7 +1028,7 @@ fn finish_concrete_death(
     // Case 4 UnInits a building only while the fuse DestructionEffects armed
     // has time left (`0x0044266B..0x00442690`).
     let frame = world.session.binary_frame() as i32;
-    if category == EntityCategory::Structure
+    if category.is_structure()
         && world
             .substrate
             .entities

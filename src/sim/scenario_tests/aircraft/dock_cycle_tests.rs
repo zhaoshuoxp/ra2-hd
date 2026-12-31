@@ -747,3 +747,329 @@ fn retail_harriers_strike_return_reload_and_guard_at_their_airfield() {
         );
     }
 }
+
+/// Stop (Event IDLE) sends BREAK to every contact (`0x004C75E0`), so a
+/// reloaded Harrier guarding on the airfield's only pad loses the pad while
+/// it stands there, and a spent one waiting for a pad lands on top of it.
+/// Fix Original Gameplay Bugs leaves an aircraft on its pad its link
+/// (Phobos `0x4C75DA`), and the waiting one keeps waiting.
+#[test]
+fn stop_frees_a_landed_aircrafts_pad_for_another_to_land_on_natively() {
+    stop_on_a_landed_aircraft_with(false);
+}
+
+#[test]
+fn fix_original_bugs_stop_leaves_a_landed_aircraft_its_pad() {
+    stop_on_a_landed_aircraft_with(true);
+}
+
+fn stop_on_a_landed_aircraft_with(fix: bool) {
+    let mut rules = RuleSet::from_ini(&IniFile::from_str(
+        &RULES.replace("NumberOfDocks=4", "NumberOfDocks=1"),
+    ))
+    .expect("rules");
+    rules.general.fix_original_bugs = fix;
+    assert_eq!(rules.stop_keeps_aircraft_pad(), fix);
+    let (mut sim, first, airfield) = spent_orca(&rules, true);
+    let seen = run_cycle(&mut sim, &rules, first, airfield);
+    assert_eq!(
+        seen.guarding_frames, 300,
+        "the first aircraft reloads and guards"
+    );
+    let second = sim
+        .spawn_object_at_height("ORCA", "Americans", 24, 16, 0, 0, &rules)
+        .expect("second aircraft");
+    sim.test_parts_mut()
+        .substrate
+        .entities
+        .get_mut(second)
+        .unwrap()
+        .ammo_mut()
+        .unwrap()
+        .set_current_for_test(0);
+    for _ in 0..600 {
+        let _ = sim.advance_tick(&[], Some(&rules), None, None, 33);
+    }
+    let linked = |sim: &Simulation, id: u64| {
+        sim.test_parts()
+            .substrate
+            .entities
+            .get(airfield)
+            .is_some_and(|af| af.seldom.radio_contacts.contains(id))
+    };
+    assert!(
+        linked(&sim, first) && !linked(&sim, second),
+        "one pad, one aircraft"
+    );
+    assert!(sim.apply_command(
+        "Americans",
+        &crate::sim::command::Command::Stop { entity_id: first },
+        Some(&rules)
+    ));
+    assert_eq!(
+        linked(&sim, first),
+        fix,
+        "Stop breaks the pad link natively"
+    );
+    let mut overlap_frames = 0;
+    for _ in 0..1200 {
+        let _ = sim.advance_tick(&[], Some(&rules), None, None, 33);
+        let parts = sim.test_parts();
+        let (a, a_hot) = parts.substrate.entities.get_with_hot(first).unwrap();
+        let (b, b_hot) = parts.substrate.entities.get_with_hot(second).unwrap();
+        let landed = |e: &crate::sim::game_entity::GameEntity,
+                      hot: crate::sim::entity_store::HotRow| {
+            air_movement::current_fly_height(
+                e,
+                hot.status().on_bridge(),
+                parts.map.resolved_terrain.as_ref(),
+            ) == 0
+        };
+        if landed(a, a_hot)
+            && landed(b, b_hot)
+            && (a.position.rx(), a.position.ry()) == (b.position.rx(), b.position.ry())
+        {
+            overlap_frames += 1;
+        }
+    }
+    if fix {
+        assert_eq!(overlap_frames, 0);
+        assert!(linked(&sim, first) && !linked(&sim, second));
+    } else {
+        assert!(overlap_frames > 0, "the second aircraft lands on the first");
+        assert!(!linked(&sim, first) && linked(&sim, second));
+    }
+}
+
+/// Stop on an aircraft still coming down onto its pad on Enter, linked to it:
+/// the Fly locomotor's Stop (`0x004CCFD0`) sends the moving aircraft to a
+/// cell near it through its class setter, whose pad tail
+/// (`0x0041ACC0..0x0041ADA6`) sends the pad OVER_OUT, so the link goes even
+/// where Stop's own BREAK is skipped. Mission_Enter asks for the pad again and
+/// the aircraft lands as before. Fix Original Gameplay Bugs leaves this as
+/// natively: every frame after the Stop is the same in both modes.
+#[test]
+fn fix_original_bugs_leaves_stop_on_a_landing_aircraft_as_natively() {
+    let native = stop_on_a_landing_aircraft_with(false);
+    assert_eq!(native, stop_on_a_landing_aircraft_with(true));
+}
+
+/// Each frame after the Stop: height, cell, mission and the two-way link.
+fn stop_on_a_landing_aircraft_with(fix: bool) -> Vec<(i32, (u16, u16), Option<MissionType>, bool)> {
+    let mut rules = RuleSet::from_ini(&IniFile::from_str(
+        &RULES.replace("NumberOfDocks=4", "NumberOfDocks=1"),
+    ))
+    .expect("rules");
+    rules.general.fix_original_bugs = fix;
+    let (mut sim, orca, airfield) = spent_orca(&rules, true);
+    let state = |sim: &Simulation| {
+        let parts = sim.test_parts();
+        let (entity, hot) = parts.substrate.entities.get_with_hot(orca).unwrap();
+        let linked = entity.seldom.radio_contacts.slot(0) == Some(airfield)
+            && parts
+                .substrate
+                .entities
+                .get(airfield)
+                .is_some_and(|af| af.seldom.radio_contacts.contains(orca));
+        (
+            air_movement::current_fly_height(
+                entity,
+                hot.status().on_bridge(),
+                parts.map.resolved_terrain.as_ref(),
+            ),
+            (entity.position.rx(), entity.position.ry()),
+            mission(sim, orca),
+            linked,
+        )
+    };
+    let mut peak = 0;
+    let descending = (0..3000).any(|_| {
+        let _ = sim.advance_tick(&[], Some(&rules), None, None, 33);
+        let (height, _, mission, linked) = state(&sim);
+        peak = peak.max(height);
+        mission == Some(MissionType::Enter) && linked && height > 0 && height < peak.min(400)
+    });
+    assert!(descending, "the aircraft comes down onto its pad");
+    assert!(sim.apply_command(
+        "Americans",
+        &crate::sim::command::Command::Stop { entity_id: orca },
+        Some(&rules)
+    ));
+    let (_, _, mission_after, linked_after) = state(&sim);
+    assert_eq!(mission_after, Some(MissionType::Enter));
+    assert!(!linked_after, "the Fly Stop's move gives the pad up");
+    let trace: Vec<_> = (0..600)
+        .map(|_| {
+            let _ = sim.advance_tick(&[], Some(&rules), None, None, 33);
+            state(&sim)
+        })
+        .collect();
+    let (height, cell, _, linked) = *trace.last().unwrap();
+    assert!(
+        height == 0 && cell == (10, 10) && linked,
+        "it asks for the pad again and lands on it (fix {fix}): {:?}",
+        trace.last()
+    );
+    trace
+}
+
+#[test]
+#[ignore = "physical retail map, rules and art (RA2_DIR)"]
+fn attack_loop_on_an_airfield_cannot_hurry_reload_or_free_a_pad_with_the_fix() {
+    use crate::sim::command::{Command, CommandEnvelope};
+    for fix in [false, true] {
+        let crate::headless_scenario::RetailHarrierDockScene {
+            mut runtime,
+            player: owner,
+            airfield,
+            harriers,
+            target: strike_target,
+        } = crate::headless_scenario::retail_harrier_dock_scene_on_map(
+            &std::path::PathBuf::from(std::env::var_os("RA2_DIR").unwrap()),
+            "XMP08T2.MAP",
+        )
+        .unwrap();
+        runtime.resources_mut().rules.general.fix_original_bugs = fix;
+        let rules = &runtime.resources.rules;
+        let sim = &mut runtime.simulation;
+        let pos = sim
+            .test_parts()
+            .substrate
+            .entities
+            .get(airfield)
+            .unwrap()
+            .position;
+        let (x, y) = (pos.rx(), pos.ry());
+        let mut planes = harriers.to_vec();
+        for i in 0..3 {
+            planes.push(
+                sim.spawn_object("ORCA", "Player", x + 6, y + i * 2, 0, rules)
+                    .unwrap(),
+            );
+        }
+        let tank = (0..14)
+            .find_map(|i| sim.spawn_object("MTNK", "Player", x + 4, y + 6 + i, 0, rules))
+            .unwrap();
+        let first = (0..14)
+            .find_map(|i| sim.spawn_object("HTNK", "Enemy", x + 14, y + 5 + i, 0, rules))
+            .unwrap();
+        let second = (0..14)
+            .find_map(|i| sim.spawn_object("HTNK", "Enemy", x + 15, y + 8 + i, 0, rules))
+            .unwrap();
+        sim.resolve_type_handles(rules);
+        let node = sim
+            .test_parts()
+            .substrate
+            .entities
+            .get(first)
+            .unwrap()
+            .position;
+        let mut landed = [None; 4];
+        let mut reload = [None; 4];
+        let mut stacked = false;
+        let mut lost_pad = false;
+        // Strike with four Harriers, then send a fifth back to the full airfield.
+
+        for frame in 0..1100 {
+            let sim = &runtime.simulation;
+            let tick = sim.test_parts().session.tick() + 1;
+            let mut cmds = Vec::new();
+            if frame == 5 || frame == 400 {
+                for &id in if frame == 5 {
+                    &planes[..4]
+                } else {
+                    &planes[4..]
+                } {
+                    let target_id = if frame == 5 { strike_target } else { second };
+                    cmds.push(CommandEnvelope::new(
+                        owner,
+                        tick,
+                        Command::Attack {
+                            attacker_id: id,
+                            target_id,
+                        },
+                    ));
+                }
+            }
+            // Close the tank’s attack loop, connect the airfield and commit.
+            if [160, 165, 170, 175, 180].contains(&frame) {
+                let record = match frame {
+                    160 | 165 => sim.encode_planning_order_record(
+                        owner,
+                        &Command::Attack {
+                            attacker_id: tank,
+                            target_id: if frame == 160 { first } else { second },
+                        },
+                        None,
+                    ),
+                    170 | 175 => sim.encode_plan_connect_record(
+                        owner,
+                        if frame == 170 { tank } else { airfield },
+                        (node.rx(), node.ry()),
+                    ),
+                    _ => sim.encode_plan_commit_record(owner),
+                }
+                .unwrap();
+                cmds.push(sim.decode_native_command_record(&record, tick).unwrap());
+            }
+            runtime
+                .advance_frame_for_tooling(&cmds, crate::headless_scenario::SIM_TICK_MS)
+                .unwrap();
+            let sim = runtime.simulation.test_parts();
+            let field = sim.substrate.entities.get(airfield).unwrap();
+            let mut positions = Vec::new();
+            for (index, &id) in planes.iter().enumerate() {
+                let Some(plane) = sim.substrate.entities.get(id) else {
+                    // A fifth aircraft without a free pad can crash.
+                    assert_eq!(index, 4);
+                    continue;
+                };
+                let slot = field.seldom.radio_contacts.find_slot(id);
+                let height = air_movement::current_fly_height(
+                    plane,
+                    sim.substrate.entities.on_bridge(id),
+                    sim.map.resolved_terrain.as_ref(),
+                );
+                if height != 0 {
+                    continue;
+                }
+                let xy = crate::sim::movement::ground_pose::position_world_xy(&plane.position);
+                stacked |= positions.contains(&xy);
+                positions.push(xy);
+                if index == 4 {
+                    continue;
+                }
+                let linked = slot.is_some() && plane.seldom.radio_contacts.contains(airfield);
+                if linked && plane.ammo().unwrap().current() == 0 {
+                    landed[index].get_or_insert(frame);
+                }
+                if let Some(start) = landed[index] {
+                    lost_pad |= !linked;
+                    if plane.ammo().unwrap().current() == 1 {
+                        reload[index].get_or_insert(frame - start);
+                    }
+                }
+            }
+        }
+        eprintln!(
+            "fix={fix} landed={landed:?} reload={reload:?} stacked={stacked} lost_pad={lost_pad}"
+        );
+        assert!(landed.iter().all(Option::is_some));
+        if fix {
+            assert!(
+                reload
+                    .iter()
+                    .all(|delay| delay.is_some_and(|frames| frames >= 270)),
+                "premature or missing reload: {reload:?}"
+            );
+        } else {
+            assert!(
+                reload[1..]
+                    .iter()
+                    .all(|delay| delay.is_some_and(|frames| frames < 270))
+            );
+        }
+        assert_eq!(lost_pad, !fix);
+        assert_eq!(stacked, !fix);
+    }
+}

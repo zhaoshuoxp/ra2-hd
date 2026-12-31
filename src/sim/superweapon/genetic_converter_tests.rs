@@ -478,6 +478,12 @@ fn the_mutation_arm_matches_native() {
             MovementLayer::Ground,
         );
 
+        let victim_is_head = sim
+            .substrate
+            .occupancy
+            .get(cell.0, cell.1)
+            .is_some_and(|list| list.snapshot_layer(MovementLayer::Ground)[0] == victim);
+
         let event = EntityDamageEvent::direct_receiver(
             victim,
             10_000,
@@ -527,10 +533,15 @@ fn the_mutation_arm_matches_native() {
             assert!(!status.is_dying(), "{row}");
             assert_eq!(core.health().current(), 0, "{row}");
             assert!(mutants.is_empty(), "{row}");
-            assert!(
+            // Still marked, but an object ahead of him links past him
+            // (`0x005F5230`).
+            assert!(status.cell_marked(), "{row}");
+            assert_eq!(
                 sim.substrate
                     .occupancy
-                    .contains_entity(cell.0, cell.1, victim)
+                    .contains_entity(cell.0, cell.1, victim),
+                victim_is_head,
+                "{row}"
             );
             let bits = sim.substrate.raw_cell_occupation.bits_at(
                 crate::sim::occupancy::RawCellKey::Real(cell.0, cell.1),
@@ -658,7 +669,6 @@ fn the_make_infantry_end_matches_native() {
             &mut sim.lifecycle_test_events,
             &mut sim.sound_events,
             &mut sim.projectiles,
-            &mut sim.waves,
             &mut sim.map.resolved_terrain,
             &sim.map.shared_cell_dummy,
             &mut sim.map.overlay_grid,
@@ -783,7 +793,6 @@ fn a_refused_make_infantry_creation_is_freed() {
         &mut sim.lifecycle_test_events,
         &mut sim.sound_events,
         &mut sim.projectiles,
-        &mut sim.waves,
         &mut sim.map.resolved_terrain,
         &sim.map.shared_cell_dummy,
         &mut sim.map.overlay_grid,
@@ -867,7 +876,6 @@ fn a_blocked_mutation_leaks_nothing_frame_by_frame() {
         &mut sim.lifecycle_test_events,
         &mut sim.sound_events,
         &mut sim.projectiles,
-        &mut sim.waves,
         &mut sim.map.resolved_terrain,
         &sim.map.shared_cell_dummy,
         &mut sim.map.overlay_grid,

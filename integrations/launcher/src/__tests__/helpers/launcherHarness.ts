@@ -49,8 +49,8 @@ export const mocks = {
   onEngineStarted: vi.fn(async () => () => {}),
   onEngineHandoff: vi.fn(async () => () => {}),
   onEngineExited: vi.fn(async () => () => {}),
-  pickVeraBinaryDialog: vi.fn(async () => null),
-  pickRa2FolderDialog: vi.fn(async () => null),
+  pickVeraBinaryDialog: vi.fn(async () => null as string | null),
+  pickRa2FolderDialog: vi.fn(async () => null as string | null),
   pickCustomMapsFolderDialog: vi.fn(async () => null),
   pickMapFileDialog: vi.fn(async () => null),
   pickMapFilesMultiDialog: vi.fn(async () => [] as string[]),
@@ -110,6 +110,9 @@ export const mocks = {
   },
   // Protocol v4 online backend mocks
   fetchLobbyStats: vi.fn(async () => null as unknown),
+  fetchRejoinOffer: vi.fn(async () => null as unknown),
+  rejoinSavedMatch: vi.fn(async () => ({ pid: 8888, backToRoom: false }) as unknown),
+  forgetRejoin: vi.fn(async () => {}),
   fetchLobbyStatus: vi.fn(async () => null as unknown),
   fetchRememberedAccount: vi.fn(async () => null as unknown),
   forgetRememberedAccount: vi.fn(async () => {}),
@@ -123,7 +126,7 @@ export const mocks = {
   deleteLobbyAccount: vi.fn(async () => ({ ok: true }) as unknown),
   renameLobbyAccount: vi.fn(async () => ({ name: 'NewCommander' }) as unknown),
   sendLobbyChat: vi.fn(async () => null as unknown),
-  sendLobbyCommand: vi.fn(async () => ({ events: [] })),
+  sendLobbyCommand: vi.fn(async (_operation: string, _payload?: unknown) => ({ events: [] })),
   translateLobbyText: vi.fn(async () => null as unknown),
   refreshLobbySnapshot: vi.fn(async () => null as unknown),
   fetchLobbyLeaderboard: vi.fn(async () => null as unknown),
@@ -141,7 +144,7 @@ export const mocks = {
   probeRoomMap: vi.fn(async () => null as unknown),
   uploadRoomMap: vi.fn(async () => null as unknown),
   downloadRoomMap: vi.fn(async (_bin: string | null, _sha: string, _name: string, _onTransfer: () => void) => null as unknown),
-  launchOnlineMatch: vi.fn(async () => null as unknown),
+  launchOnlineMatch: vi.fn(async () => ({ pid: 7778, runDir: '/tmp/run' }) as unknown),
   resumeOnlineMatch: vi.fn(async () => ({
     pid: 8888,
     runDir: '/tmp/resume',
@@ -253,16 +256,24 @@ export function resetLauncherState(app: LauncherTestApp): void {
   app.state.online.room.qmAutoStarted = false;
   app.state.online.room.stagingDigest = '';
   app.state.online.room.randomMapMeta = null;
+  app.state.online.room.seed = 4242;
+  app.state.online.room.seedFromHostOptions = false;
+  app.state.online.room.autoReady = true;
+  app.state.online.room.startSuppressedAutoReady = false;
   app.state.online.room.activeMatchId = null;
   app.state.online.lastPageSender = null;
   app.state.online.maintenanceMessage = null;
   app.state.online.upgradeRequiredMessage = null;
   app.state.online.resumableMatch = null;
+  app.state.online.rejoinOffer = null;
+  app.state.online.rejoining = false;
   app.state.activeRoom.modeId = 1;
   app.state.activeRoom.mode = 'Battle';
   app.state.activeRoom.options.superweaponLimit = 0;
   app.state.activeRoom.spectatorQueue = [];
   app.state.engine.veraBin = null;
+  app.state.engine.rejectedVeraBin = null;
+  app.state.engine.restoringVeraBin = null;
   app.state.engine.matchDefaults = null;
   app.state.campaign.selectedCampaignId = 'ALL1';
   app.state.campaign.selectedScenario = 'ALL01UMD.MAP';
@@ -383,6 +394,7 @@ export function resetLauncherState(app: LauncherTestApp): void {
   mocks.runVeraProbe.mockResolvedValue(sampleProbe());
   mocks.fetchLobbyStats.mockResolvedValue(null);
   mocks.fetchLobbyStatus.mockResolvedValue(null);
+  mocks.fetchRejoinOffer.mockResolvedValue(null);
   mocks.fetchLobbyLeaderboard.mockResolvedValue(null);
   mocks.sendLobbyCommand.mockResolvedValue({ events: [] });
 }

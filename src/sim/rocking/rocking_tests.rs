@@ -1,8 +1,7 @@
 //! Consumers of unmodified original70B280/70B570 execution. Expected
 //! state words are native output, not calculations from the Rust formula.
 
-use super::rocking_system::{RockingUpdateInputs, advance_state};
-use super::{RockerImpulse, RockingState, apply_rocker_impulse};
+use super::{RockerImpulse, RockingState, RockingUpdateInputs, advance_state, apply_rocker_impulse};
 use crate::sim::world::begin_ship_sinking;
 use crate::sim::world::intern_rule_type_ids;
 use crate::util::fixed_math::SimFixed;
@@ -14,12 +13,12 @@ fn word(value: &Value) -> NativeF32Bits {
 }
 
 fn state(bits: [u32; 4]) -> RockingState {
-    RockingState {
-        angle_sideways: NativeF32Bits::from_bits(bits[0]),
-        angle_forwards: NativeF32Bits::from_bits(bits[1]),
-        vel_sideways: NativeF32Bits::from_bits(bits[2]),
-        vel_forwards: NativeF32Bits::from_bits(bits[3]),
-    }
+    RockingState::from_native_for_test(
+        NativeF32Bits::from_bits(bits[0]),
+        NativeF32Bits::from_bits(bits[1]),
+        NativeF32Bits::from_bits(bits[2]),
+        NativeF32Bits::from_bits(bits[3]),
+    )
 }
 
 fn bits(value: &Value) -> [u32; 4] {
@@ -232,16 +231,15 @@ fn production_update_materializes_zero_state_for_a_newly_sinking_ship_only() {
         .entities
         .body_facing_current(ship, frame)
         .unwrap();
-    let entity = sim.substrate.entities.get_mut(ship).unwrap();
-    assert!(entity.rocking.is_none());
-    assert!(!super::update(
-        entity,
+    assert!(sim.substrate.entities.rocking(ship).is_none());
+    assert!(!sim.substrate.entities.update_rocking(
+        ship,
         object,
         rules.general.fallback_coefficient,
         facing,
     ));
     assert!(
-        entity.rocking.is_none(),
+        sim.substrate.entities.rocking(ship).is_none(),
         "ordinary zero state remains sparse"
     );
 
@@ -258,18 +256,18 @@ fn production_update_materializes_zero_state_for_a_newly_sinking_ship_only() {
         .body_facing_current(ship, frame)
         .unwrap();
     assert_eq!(facing, 0);
-    let entity = sim.substrate.entities.get_mut(ship).unwrap();
-    assert!(entity.sinking.is_active());
-    assert!(entity.rocking.is_none());
-    assert!(!super::update(
-        entity,
+    assert!(sim.substrate.entities.get(ship).unwrap().sinking().is_active());
+    assert!(sim.substrate.entities.rocking(ship).is_none());
+    assert!(!sim.substrate.entities.update_rocking(
+        ship,
         object,
         rules.general.fallback_coefficient,
         facing,
     ));
-    let actual = entity
-        .rocking
-        .as_ref()
+    let actual = sim
+        .substrate
+        .entities
+        .rocking(ship)
         .expect("sinking is a native angle producer")
         .native_bits();
     let corpus: Value = serde_json::from_str(crate::test_fixture::text(

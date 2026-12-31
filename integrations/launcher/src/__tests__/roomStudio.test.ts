@@ -3,7 +3,18 @@ import type { HdMapPreview, LocalMapEntry, ProbeResult } from '../backend/tauriB
 import { installCustomSelects } from '../features/customSelect';
 import { STOCK_ROOM_MODES } from '../state/catalog';
 import { roomStartOwners } from '../features/teamTools';
-import { detectRoomEdition, getAvailableOnlineModesForEdition, isSafeBareLogicalMapName, normalizeUpgradeCrateLimit, resolveOnlineGameModeForEdition } from '../features/onlineCompat';
+import { setActiveRoomGameMode } from '../ui/rosterAndLobbyFormat';
+import {
+  buildLaunchAiControllerFields,
+  detectRoomEdition,
+  extractAiSeatMetadataBySlot,
+  extractPreservedHostRules,
+  getAvailableOnlineModesForEdition,
+  isSafeBareLogicalMapName,
+  normalizeUpgradeCrateLimit,
+  resolveOnlineGameModeForEdition,
+  seatCreditsFor,
+} from '../features/onlineCompat';
 import {
   assertNoDuplicateIds, flushAsync, mocks, mountFreshDom, resetLauncherState, sampleProbe,
   type LauncherTestApp,
@@ -30,6 +41,714 @@ beforeEach(() => {
 
 afterEach(() => {
   app.stopTelemetryPoll();
+});
+
+describe('Rejoining after a restart', () => {
+  const matchId = '44444444-5555-6666-7777-888888888888';
+  const button = () => document.querySelector<HTMLButtonElement>('#lobby-resume-match-btn');
+
+  beforeEach(() => {
+    mocks.isTauriRuntime.mockReturnValue(true);
+    mocks.detectInstall.mockResolvedValue({
+      veraBin: '/game/vera20k', ra2Dir: '/game/ra2', ra2Valid: true, platform: 'macos',
+      isAppBundle: false, veraDataDir: '/game',
+    });
+    mocks.fetchRejoinOffer.mockResolvedValue({ matchId, mapName: 'Ice Lake', expiresEpochMs: Date.now() + 300000 });
+  });
+
+  it('opens Online before signing in and retries a temporary failure without creating another player', async () => {
+    mocks.rejoinSavedMatch.mockRejectedValueOnce(new Error('Network unavailable'));
+    await app.boot();
+    expect(app.state.subTab).toBe('lobbies');
+    expect(document.getElementById('vera-online-login-screen')).not.toBeNull();
+    expect(button()?.textContent).toContain('Reconnect to Match');
+    button()!.click();
+    expect(button()?.disabled).toBe(true);
+    await flushAsync();
+    expect(button()?.disabled).toBe(false);
+    button()!.click();
+    await flushAsync();
+    expect(mocks.rejoinSavedMatch).toHaveBeenCalledTimes(2);
+    expect(mocks.rejoinSavedMatch).toHaveBeenCalledWith('/game/vera20k', '/game/ra2', matchId);
+    expect(mocks.signInLobby).not.toHaveBeenCalled();
+    expect(mocks.resumeOnlineMatch).not.toHaveBeenCalled();
+    expect(app.state.online.room.activeMatchId).toBe(matchId);
+    expect(button()).toBeNull();
+  });
+
+  it('finds a crash after the launcher was restarted with the game still running', async () => {
+    mocks.fetchRejoinOffer.mockResolvedValueOnce(null);
+    await app.boot();
+    expect(button()).toBeNull();
+    app.setTopSection('multiplayer', 'lobbies');
+    await flushAsync();
+    expect(button()).not.toBeNull();
+  });
+
+  it('returns a recovered Quick Match to the public lobby', async () => {
+    await app.boot();
+    button()!.click();
+    await flushAsync();
+    app.state.online.connected = true;
+    app.handleEngineExit({
+      mode: 'online', result: 'won', exitCode: 10, pid: 8888, label: 'Ice Lake',
+      durationSeconds: 90, frames: 700, reason: null, failure: null, rulesParts: null,
+      watch: false, logTail: null, runDir: '/tmp/run',
+    });
+    await flushAsync();
+    expect(mocks.sendLobbyCommand).toHaveBeenCalledWith('join', { channel: 'Lob_41_2', key: '' });
+  });
+
+  it('uses the saved custom game settings when the returning host has lost a player', async () => {
+    mocks.rejoinSavedMatch.mockResolvedValueOnce({
+      pid: 8888, backToRoom: true, mapPath: '/maps/ice.map', officialRuleset: null,
+      hostOptions: {
+        map_metadata: { display_name: 'Ice Lake' },
+        launch: {
+          mode: { id: 1 }, selected_map_file: 'ice.map', options: { starting_credits: 25000 },
+          humans: [{ name: 'Red' }, { name: 'Blue' }],
+          opponents: [{ difficulty: 'Easy', country: 1, color_index: 3 }],
+        },
+      },
+    });
+    await app.boot();
+    button()!.click();
+    await flushAsync();
+    app.state.online.connected = true;
+    app.state.online.nickname = 'Red';
+    app.applyLobbyEvents({ cursor: 7, events: [{
+      sequence: 7, kind: 'room_reopened',
+      payload: { channel: { name: 'Ice', kind: 41, max_users: 4 }, members: [{ name: 'Red', flags: 1 }] },
+    }] });
+    expect(app.state.activeRoom.options.credits).toBe(25000);
+    expect(app.state.online.room.localMapPath).toBe('/maps/ice.map');
+    expect(app.state.activeRoom.seats.filter((s) => s.isAi)).toHaveLength(1);
+    expect(app.state.activeRoom.seats.some((s) => s.name === 'Blue')).toBe(false);
+    await flushAsync();
+  });
+
+  it('hides the offer if the server no longer holds the place', async () => {
+    await app.boot();
+    mocks.rejoinSavedMatch.mockRejectedValueOnce(new Error('unknown_match'));
+    mocks.fetchRejoinOffer.mockResolvedValue(null);
+    button()!.click();
+    await flushAsync();
+    expect(button()).toBeNull();
+    expect(mocks.signInLobby).not.toHaveBeenCalled();
+  });
+
+  it('dismisses only the displayed match', async () => {
+    await app.boot();
+    document.getElementById('lobby-dismiss-resume-btn')!.click();
+    expect(mocks.forgetRejoin).toHaveBeenCalledWith(matchId);
+    expect(button()).toBeNull();
+  });
+
+  it('does not offer a stale game', async () => {
+    mocks.fetchRejoinOffer.mockResolvedValue({ matchId, mapName: 'Ice Lake', expiresEpochMs: Date.now() - 1 });
+    await app.boot();
+    app.setTopSection('multiplayer', 'lobbies');
+    expect(button()).toBeNull();
+  });
+});
+
+describe('Host room settings', () => {
+  const accepted = { launch: { selected_map_file: 'old.map' } };
+  const probe = {
+    mapFileName: 'duel.map', displayName: 'Duel', maxStartWaypoints: 2, byteLength: 1024,
+    sourceSha256: 'a'.repeat(64), effectiveDigest: 'b'.repeat(64), mapDigest: 'test',
+    version: '0.5.2', rulesDigest: 'c'.repeat(64), officialRulesVersion: '', officialRulesDigest: '',
+  };
+
+  beforeEach(() => {
+    mocks.isTauriRuntime.mockReturnValue(true);
+    app.state.online.connected = true;
+    Object.assign(app.state.engine, { veraBin: '/bin/vera20k', ra2Dir: '/game' });
+    Object.assign(app.state.online.room, {
+      inRoom: true, isHost: true, channelId: 'room-a', hostOptions: accepted, localMapPath: '/maps/duel.map',
+      officialMapFileName: null, officialRuleset: null, localMapProbe: probe, localMapProbeModeId: 1,
+      startPending: false,
+    });
+    const r = app.state.activeRoom;
+    r.seats = r.seats.slice(0, 3);
+    r.seats.forEach((s) => { s.start = 0; });
+    r.teamsCount = 0;
+  });
+
+  it('holds settings and uploads until the map has been probed', async () => {
+    const rm = app.state.online.room;
+    app.state.activeRoom.seats.pop();
+    rm.localMapProbe = null;
+    rm.localMapPath = null;
+    await app.publishHostOptions(true);
+    expect(mocks.probeRoomMap).not.toHaveBeenCalled();
+    rm.localMapPath = '/maps/duel.map';
+    mocks.probeRoomMap.mockResolvedValueOnce({ ...probe, byteLength: 0 });
+    await app.publishHostOptions(true);
+    expect(rm.localMapProbe).toBeNull();
+    app.state.engine.veraBin = null;
+    await app.publishHostOptions(true);
+    expect(mocks.sendLobbyCommand).not.toHaveBeenCalled();
+    expect(mocks.uploadRoomMap).not.toHaveBeenCalled();
+    expect(rm.hostOptions).toBe(accepted);
+    expect(document.getElementById('toast-root')?.textContent).toContain('Choose a valid map');
+    app.state.engine.veraBin = '/bin/vera20k';
+    mocks.probeRoomMap.mockResolvedValueOnce(probe);
+    await app.publishHostOptions();
+    expect(mocks.sendLobbyCommand).toHaveBeenCalledWith('options', expect.anything());
+  });
+
+  it('counts AI separately and blocks starting stale settings until the roster fits', async () => {
+    const r = app.state.activeRoom;
+    r.modeId = 2;
+    app.state.online.room.localMapProbeModeId = 2;
+    r.seats[2].isAi = true;
+    r.seats[0].start = r.seats[2].start = 1;
+    await app.publishHostOptions(true);
+    await app.startOnlineRoomMatch();
+    expect(mocks.sendLobbyCommand).not.toHaveBeenCalled();
+    expect(app.state.online.room.hostOptions).toBe(accepted);
+    expect(document.getElementById('toast-root')?.textContent).toContain('Need 3 starts (map has 2)');
+    expect(mocks.uploadRoomMap).not.toHaveBeenCalled();
+    r.seats[1].start = 1;
+    await app.publishHostOptions(false);
+    expect(mocks.sendLobbyCommand).toHaveBeenCalledWith('options', expect.anything());
+    expect(mocks.uploadRoomMap).toHaveBeenCalledWith('/maps/duel.map');
+    await app.publishHostOptions(false);
+    expect(mocks.uploadRoomMap).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['room', 'map'])('does not carry a deferred upload into a different %s', async (change) => {
+    const rm = app.state.online.room;
+    await app.publishHostOptions(true);
+    expect(mocks.sendLobbyCommand).not.toHaveBeenCalled();
+    app.state.activeRoom.seats.pop();
+    if (change === 'room') rm.channelId = 'room-b';
+    else {
+      rm.localMapPath = '/maps/ice.map';
+      rm.localMapProbe = null;
+      mocks.probeRoomMap.mockResolvedValueOnce({ ...probe, mapFileName: 'ice.map' });
+    }
+    await app.publishHostOptions(false);
+    expect(mocks.sendLobbyCommand).toHaveBeenCalledWith('options', expect.anything());
+    expect(mocks.uploadRoomMap).not.toHaveBeenCalled();
+  });
+
+  it('shows a failed map upload and sends it again on Retry or with the next settings', async () => {
+    const rm = app.state.online.room;
+    app.state.activeRoom.seats.pop();
+    app.openActiveRoom();
+    const retry = () => document.getElementById('room-retry-upload-btn');
+    mocks.sendLobbyCommand.mockClear();
+    mocks.uploadRoomMap.mockClear();
+    mocks.uploadRoomMap.mockRejectedValueOnce(new Error('Lobby offline'));
+    await app.publishHostOptions(true);
+    expect(document.getElementById('toast-root')?.textContent).toContain('Map upload failed: Error: Lobby offline');
+    expect(rm.mapUploading).toBe(false);
+    expect(retry()).not.toBeNull();
+
+    mocks.uploadRoomMap.mockRejectedValueOnce(new Error('Still offline'));
+    retry()!.click();
+    await flushAsync();
+    expect(mocks.uploadRoomMap).toHaveBeenCalledTimes(2);
+    expect(retry()).not.toBeNull();
+
+    // Settings the lobby accepts carry the missing map along, without being asked to.
+    await app.publishHostOptions(false);
+    expect(mocks.uploadRoomMap).toHaveBeenCalledTimes(3);
+    expect(retry()).toBeNull();
+    await app.publishHostOptions(false);
+    expect(mocks.uploadRoomMap).toHaveBeenCalledTimes(3);
+  });
+
+  it('says nothing about an upload that another map replaced', async () => {
+    const rm = app.state.online.room;
+    app.state.activeRoom.seats.pop();
+    document.getElementById('toast-root')?.replaceChildren();
+    mocks.uploadRoomMap.mockImplementationOnce(async () => {
+      rm.localMapPath = '/maps/ice.map';
+      throw new Error('The selected map changed. (map_changed)');
+    });
+    await app.publishHostOptions(true);
+    expect(document.getElementById('toast-root')?.textContent ?? '').not.toContain('Map upload failed');
+    expect(rm.mapUploadFailed).toBeNull();
+  });
+
+  describe('starting', () => {
+    const matchId = '99999999-2222-3333-4444-555555555555';
+    let sequence = 70_000;
+    const event = (kind: string, payload: Record<string, unknown>) =>
+      app.applyLobbyEvents({ cursor: ++sequence, events: [{ sequence, kind, payload }] });
+    const toasts = () => document.getElementById('toast-root')?.textContent ?? '';
+
+    beforeEach(() => {
+      const r = app.state.activeRoom;
+      r.seats = r.seats.slice(0, 2);
+      Object.assign(r.seats[0], { name: 'Halvor', isHost: true, isMe: true, country: 'America', colorRandom: false });
+      Object.assign(r.seats[1], { name: 'Tanya', isHost: false, isMe: false, isAi: false, country: 'Russia', colorRandom: false });
+      r.spectators = [];
+      app.state.online.nickname = 'Halvor';
+      app.state.online.resumableMatch = null;
+      app.state.engine.running = null;
+      Object.assign(app.state.online.room, {
+        hostName: 'Halvor', channelName: 'Test room', activeMatchId: null, isQuickMatch: false, tournament: null,
+        members: [
+          { name: 'Halvor', flags: 1, player_id: 'Halvor' },
+          { name: 'Tanya', flags: 0, player_id: 'Tanya' },
+        ],
+        autoReady: true, localSync: null, mapStatusMap: { Halvor: 1, Tanya: 1 }, readyMap: { Halvor: true },
+      });
+      app.state.online.room.compatibility.clear();
+      document.getElementById('toast-root')?.replaceChildren();
+      mocks.sendLobbyCommand.mockClear();
+      mocks.launchOnlineMatch.mockClear();
+    });
+
+    afterEach(() => {
+      app.state.online.room.activeMatchId = null;
+      app.state.online.room.isQuickMatch = false;
+      app.state.online.resumableMatch = null;
+      app.state.engine.running = null;
+      app.closeModal();
+    });
+
+    it('waits for every launcher to report ready, also where that is automatic', async () => {
+      const rm = app.state.online.room;
+      await app.startOnlineRoomMatch();
+      expect(mocks.sendLobbyCommand).not.toHaveBeenCalled();
+      expect(toasts()).toContain('Wait for all players to ready up');
+      rm.readyMap.Tanya = true;
+      await app.startOnlineRoomMatch();
+      expect(mocks.sendLobbyCommand).toHaveBeenCalledWith('start', expect.anything());
+    });
+
+    it('leaves an announced mismatch to the lobby, which never says when it is fixed', async () => {
+      const rm = app.state.online.room;
+      rm.readyMap.Tanya = true;
+      rm.compatibility.set('Tanya', 'rulesMismatch');
+      await app.startOnlineRoomMatch();
+      expect(mocks.sendLobbyCommand).toHaveBeenCalledWith('start', expect.anything());
+    });
+
+    it('lets a host start alone against the computer, but waits for a spectator', async () => {
+      const rm = app.state.online.room;
+      const r = app.state.activeRoom;
+      Object.assign(r.seats[1], { name: 'Brutal AI', isAi: true });
+      rm.members = rm.members.slice(0, 1);
+      rm.mapStatusMap = { Halvor: 1 };
+      await app.startOnlineRoomMatch();
+      expect(mocks.sendLobbyCommand).toHaveBeenCalledWith('start', expect.anything());
+
+      rm.startPending = false;
+      mocks.sendLobbyCommand.mockClear();
+      rm.members = [...rm.members, { name: 'Kai', flags: 0, player_id: 'Kai' }];
+      await app.startOnlineRoomMatch();
+      expect(mocks.sendLobbyCommand).not.toHaveBeenCalled();
+      r.spectators = [{ ...r.seats[0], id: 'kai', name: 'Kai', isHost: false, isMe: false } as never];
+      rm.mapStatusMap.Kai = 1;
+      await app.startOnlineRoomMatch();
+      expect(mocks.sendLobbyCommand).not.toHaveBeenCalled();
+      rm.readyMap.Kai = true;
+      await app.startOnlineRoomMatch();
+      expect(mocks.sendLobbyCommand).toHaveBeenCalledWith('start', expect.anything());
+    });
+
+    describe('when the game closes early', () => {
+      const exit = (over: Record<string, unknown> = {}) =>
+        app.handleEngineExit({
+          pid: 7778, mode: 'online', label: 'Online', exitCode: 1, result: 'failed', reason: null, failure: null,
+          rulesParts: null, durationSeconds: 3, frames: 0, watch: false, logTail: null, runDir: '/tmp/run', ...over,
+        });
+      const running = (secondsAgo: number) => {
+        app.state.engine.running = {
+          pid: 7778, mode: 'online', label: 'Online', runDir: '/tmp/run', startedEpochMs: Date.now() - secondsAgo * 1000,
+        } as never;
+      };
+      const start = async () => {
+        event('game_started', { match_id: matchId, users: [{ name: 'Halvor' }, { name: 'Tanya' }] });
+        await flushAsync();
+        running(3);
+      };
+
+      it('gives the start back if the match had not begun', async () => {
+        await start();
+        exit();
+        await flushAsync();
+        expect(mocks.sendLobbyCommand).toHaveBeenCalledWith('finish', { match_id: matchId, back_to_room: true });
+        expect(app.state.online.resumableMatch).toBeNull();
+        expect(toasts()).not.toContain('Reconnect to Match');
+      });
+
+      it.each([
+        ['the lobby confirmed play', async () => {
+          event('timing_confirmed', { match_id: matchId, pings: [20, 30] });
+        }, {}],
+        ['the game kept a record of play', async () => {
+          mocks.fetchRejoinOffer.mockResolvedValueOnce({ matchId, mapName: 'Ice', expiresEpochMs: Date.now() + 60_000 });
+        }, {}],
+        ['that record could not be read', async () => {
+          mocks.fetchRejoinOffer.mockRejectedValueOnce(new Error('locked'));
+        }, {}],
+        ['frames were played', async () => {}, { frames: 900 }],
+        // A crash leaves no report, so its frames and play time read as zero.
+        ['it crashed long after the start', async () => running(1200), { durationSeconds: 0 }],
+        ['its start time is unknown', async () => { app.state.engine.running = null; }, {}],
+        ['the lobby confirms play while the record is read', async () => {
+          mocks.fetchRejoinOffer.mockImplementationOnce(async () => {
+            event('timing_confirmed', { match_id: matchId, pings: [20, 30] });
+            return null;
+          });
+        }, {}],
+        ['the player had already come back once', async () => {
+          app.state.engine.running = null;
+          await app.triggerResumeOnlineMatch();
+          running(3);
+        }, {}],
+      ])('keeps the place in the match if %s', async (_why, arrange, over) => {
+        await start();
+        await arrange();
+        exit(over);
+        await flushAsync();
+        expect(mocks.sendLobbyCommand).not.toHaveBeenCalledWith('finish', expect.anything());
+        expect(app.state.online.resumableMatch?.matchId).toBe(matchId);
+        expect(toasts()).toContain('Reconnect to Match');
+      });
+    });
+
+    it.each([
+      ['another player cancelled first', 'No matching active game. (unknown_match)', false],
+      ['the lobby could not be reached', 'Lobby command failed: offline', true],
+    ])('does not strand a Quick Match player when %s', async (_why, error, waits) => {
+      const rm = app.state.online.room;
+      rm.isQuickMatch = true;
+      mocks.launchOnlineMatch.mockRejectedValueOnce(new Error('Game file is missing'));
+      mocks.sendLobbyCommand.mockRejectedValueOnce(new Error(error));
+      event('game_started', { match_id: matchId, users: [{ name: 'Halvor' }, { name: 'Tanya' }] });
+      await flushAsync();
+      expect(rm.inRoom).toBe(waits);
+      if (waits) event('start_rejected', { message: 'A player did not connect.' });
+      await flushAsync();
+      expect(rm.inRoom).toBe(false);
+      expect(rm.activeMatchId).toBeNull();
+      expect(app.state.online.resumableMatch).toBeNull();
+      expect(mocks.sendLobbyCommand).toHaveBeenCalledWith('join', { channel: 'Lob_41_2', key: '' });
+    });
+
+    it.each([
+      ['the other player cancelled while this game was loading', async () => {
+        event('start_rejected', { message: 'A player cancelled the game start.' });
+      }, 'failed'],
+      ['this game lost a match it had a record of', async () => {
+        mocks.fetchRejoinOffer.mockResolvedValueOnce({ matchId, mapName: 'Ice', expiresEpochMs: Date.now() + 60_000 });
+      }, 'disconnected'],
+    ])('leaves the Quick Match room when %s', async (_why, arrange, result) => {
+      const rm = app.state.online.room;
+      rm.isQuickMatch = true;
+      event('game_started', { match_id: matchId, users: [{ name: 'Halvor' }, { name: 'Tanya' }] });
+      await flushAsync();
+      app.state.engine.running = { pid: 7778, mode: 'online', label: 'Online', startedEpochMs: Date.now() - 5000 } as never;
+      await arrange();
+      expect(rm.inRoom).toBe(true);
+      app.handleEngineExit({
+        pid: 7778, mode: 'online', label: 'Online', exitCode: 1, result, reason: null, failure: null,
+        rulesParts: null, durationSeconds: 0, frames: 0, watch: false, logTail: null, runDir: '/tmp/run',
+      });
+      await flushAsync();
+      expect(rm.inRoom).toBe(false);
+      expect(mocks.sendLobbyCommand).toHaveBeenCalledWith('join', { channel: 'Lob_41_2', key: '' });
+      expect(mocks.sendLobbyCommand).not.toHaveBeenCalledWith('finish', expect.anything());
+    });
+
+    describe('when a Quick Match is cancelled just after this game closed', () => {
+      const joins = () => mocks.sendLobbyCommand.mock.calls.filter(([op]) => op === 'join');
+      const cancel = () => event('start_rejected', { message: 'A player cancelled the game start.' });
+      const close = async (result: string, secondsAgo: number) => {
+        app.state.online.room.isQuickMatch = true;
+        event('game_started', { match_id: matchId, users: [{ name: 'Halvor' }, { name: 'Tanya' }] });
+        await flushAsync();
+        mocks.sendLobbyCommand.mockClear();
+        app.state.engine.running = {
+          pid: 7778, mode: 'online', label: 'Online', startedEpochMs: Date.now() - secondsAgo * 1000,
+        } as never;
+        app.handleEngineExit({
+          pid: 7778, mode: 'online', label: 'Online', exitCode: result === 'quit' ? 0 : 1, result, reason: null, failure: null,
+          rulesParts: null, durationSeconds: 0, frames: 0, watch: false, logTail: null, runDir: '/tmp/run',
+        });
+      };
+      const expectLobby = () => {
+        expect(app.state.online.room.inRoom).toBe(false);
+        expect(app.state.online.room.activeMatchId).toBeNull();
+        expect(app.state.online.resumableMatch).toBeNull();
+      };
+
+      it('returns to the lobby after a long wait', async () => {
+        await close('failed', 75);
+        await flushAsync();
+        expect(app.state.online.room.inRoom).toBe(true);
+        cancel();
+        await flushAsync();
+        expectLobby();
+        expect(joins()).toEqual([['join', { channel: 'Lob_41_2', key: '' }]]);
+      });
+
+      it('returns once while the game record is still being read', async () => {
+        mocks.fetchRejoinOffer.mockImplementationOnce(async () => {
+          cancel();
+          return null;
+        });
+        await close('failed', 5);
+        await flushAsync();
+        expectLobby();
+        expect(joins()).toHaveLength(1);
+        expect(mocks.sendLobbyCommand).not.toHaveBeenCalledWith('finish', expect.anything());
+      });
+
+      it('returns once while the start is being given back', async () => {
+        mocks.sendLobbyCommand.mockImplementation(async (op: string) => {
+          if (op === 'finish') cancel();
+          return { events: [] };
+        });
+        await close('failed', 5);
+        await flushAsync();
+        expectLobby();
+        expect(joins()).toHaveLength(1);
+      });
+
+      it('tries again when the lobby refused to let the player leave during the start', async () => {
+        refuseFirstLeave();
+        await close('disconnected', 75);
+        await flushAsync();
+        expect(app.state.online.resumableMatch?.matchId).toBe(matchId);
+        cancel();
+        await flushAsync();
+        expectLobby();
+        expect(joins()).toHaveLength(2);
+      });
+
+      const refuseFirstLeave = (meanwhile = () => {}, reason = 'HTTP 409 match_active') =>
+        mocks.sendLobbyCommand.mockImplementation(async (op: string) => {
+          if (op === 'join' && joins().length === 1) {
+            meanwhile();
+            throw new Error(reason);
+          }
+          return { events: [] };
+        });
+
+      it.each([
+        ['this game dropped out', 'disconnected', undefined],
+        ['this player quit', 'quit', undefined],
+        ['the connection failed', 'disconnected', 'Lobby command failed: timed out'],
+      ])('asks again when the start ends before the lobby answers and %s', async (_why, result, reason) => {
+        refuseFirstLeave(cancel, reason);
+        await close(result, 75);
+        await flushAsync();
+        expectLobby();
+        expect(joins()).toHaveLength(2);
+      });
+
+      it.each([
+        ['has joined another room', () => app.applyLobbyEvents({
+          events: [
+            { kind: 'start_rejected', payload: { message: 'A player cancelled the game start.' } },
+            { kind: 'joined', payload: {
+              channel: { id: 'next', name: 'Next room', kind: 41, game_flags: 0 },
+              members: [{ player_id: 'p1', name: 'Tanya', flags: 1 }, { player_id: 'p2', name: 'Halvor', flags: 0 }],
+            } },
+          ],
+        } as never)],
+        ['is searching again', () => {
+          app.state.qm.searching = true;
+          cancel();
+        }],
+      ])('leaves the player alone who %s', async (_why, moveOn) => {
+        refuseFirstLeave();
+        await close('disconnected', 75);
+        await flushAsync();
+        expect(joins()).toHaveLength(1);
+        moveOn();
+        await flushAsync();
+        expect(joins()).toHaveLength(1);
+        expect(app.state.online.resumableMatch).toBeNull();
+        app.state.qm.searching = false;
+      });
+
+      it('keeps the players of an ordinary room together', async () => {
+        await close('failed', 75);
+        app.state.online.room.isQuickMatch = false;
+        app.state.online.resumableMatch!.backToRoom = true;
+        cancel();
+        await flushAsync();
+        expect(app.state.online.room.inRoom).toBe(true);
+        expect(joins()).toHaveLength(0);
+      });
+    });
+
+    it('leaves a Quick Match whose cancellation arrived although the reply was lost', async () => {
+      const rm = app.state.online.room;
+      rm.isQuickMatch = true;
+      mocks.launchOnlineMatch.mockRejectedValueOnce(new Error('Game file is missing'));
+      mocks.sendLobbyCommand.mockImplementationOnce(async () => {
+        event('start_rejected', { message: 'A player cancelled the game start.' });
+        throw new Error('Lobby command failed: reply lost');
+      });
+      event('game_started', { match_id: matchId, users: [{ name: 'Halvor' }, { name: 'Tanya' }] });
+      await flushAsync();
+      expect(rm.inRoom).toBe(false);
+      expect(rm.activeMatchId).toBeNull();
+    });
+
+    it('does not let a late failure end the next match', async () => {
+      const rm = app.state.online.room;
+      const next = '88888888-2222-3333-4444-555555555555';
+      const users = [{ name: 'Halvor' }, { name: 'Tanya' }];
+      rm.isQuickMatch = true;
+      mocks.launchOnlineMatch.mockRejectedValueOnce(new Error('Game file is missing'));
+      mocks.sendLobbyCommand.mockImplementationOnce(async () => {
+        event('game_started', { match_id: next, users });
+        throw new Error('Lobby command failed: offline');
+      });
+      event('game_started', { match_id: matchId, users });
+      await flushAsync();
+      expect(rm.inRoom).toBe(true);
+      expect(rm.activeMatchId).toBe(next);
+      expect(app.state.online.resumableMatch?.matchId).toBe(next);
+      event('start_rejected', { message: 'A player did not connect.' });
+      expect(rm.inRoom).toBe(true);
+      expect(rm.activeMatchId).toBe(next);
+    });
+
+    it('lets a guest press Ready after a mismatch, whose end the lobby never announces', async () => {
+      const rm = app.state.online.room;
+      Object.assign(rm, {
+        isHost: false, hostName: 'Tanya', autoReady: false, readyMap: {}, readyTogglePending: false,
+        pendingReadyPayload: { revision: rm.revision },
+      });
+      app.state.activeRoom.seats[0].isHost = false;
+      app.state.activeRoom.seats[1].isHost = true;
+      rm.compatibility.set('Halvor', 'rulesMismatch');
+      app.openActiveRoom();
+      const ready = document.getElementById('room-guest-ready-btn') as HTMLButtonElement;
+      expect(ready.disabled).toBe(false);
+      ready.click();
+      await flushAsync();
+      expect(mocks.sendLobbyCommand).toHaveBeenCalledWith('ready', expect.objectContaining({ ready: true }));
+      expect(document.getElementById('room-guest-ready-btn')!.textContent).toContain('CANCEL');
+    });
+
+    it('gives the start back when this player\'s game cannot open', async () => {
+      const rm = app.state.online.room;
+      mocks.launchOnlineMatch.mockRejectedValueOnce(new Error('Game file is missing'));
+      event('game_started', { match_id: matchId, users: [{ name: 'Halvor' }, { name: 'Tanya' }] });
+      await flushAsync();
+      expect(mocks.sendLobbyCommand).toHaveBeenCalledWith('finish', { match_id: matchId, back_to_room: true });
+      expect(toasts()).toContain('Game file is missing');
+      expect(rm.activeMatchId).toBeNull();
+      expect(app.state.online.resumableMatch).toBeNull();
+      expect(rm.inRoom).toBe(true);
+    });
+
+    it('gives the start back when no game is set up', async () => {
+      app.state.engine.veraBin = null;
+      event('game_started', { match_id: matchId, users: [{ name: 'Halvor' }, { name: 'Tanya' }] });
+      await flushAsync();
+      expect(mocks.launchOnlineMatch).not.toHaveBeenCalled();
+      expect(mocks.sendLobbyCommand).toHaveBeenCalledWith('finish', { match_id: matchId, back_to_room: true });
+      expect(app.state.online.room.activeMatchId).toBeNull();
+    });
+
+    it('never ends a match whose own game is already open', async () => {
+      const users = [{ name: 'Halvor' }, { name: 'Tanya' }];
+      event('game_started', { match_id: matchId, users });
+      await flushAsync();
+      app.state.engine.running = { pid: 7778, mode: 'online', label: 'Online' } as never;
+      mocks.launchOnlineMatch.mockRejectedValueOnce(new Error('VERA20k is already running'));
+      event('game_started', { match_id: matchId, users });
+      await flushAsync();
+      expect(mocks.launchOnlineMatch).toHaveBeenCalledTimes(2);
+      expect(mocks.sendLobbyCommand).not.toHaveBeenCalledWith('finish', expect.anything());
+      expect(app.state.online.room.activeMatchId).toBe(matchId);
+    });
+
+    it('leaves a Quick Match pairing whose game cannot open', async () => {
+      const rm = app.state.online.room;
+      rm.isQuickMatch = true;
+      mocks.launchOnlineMatch.mockRejectedValueOnce(new Error('Game file is missing'));
+      event('game_started', { match_id: matchId, users: [{ name: 'Halvor' }, { name: 'Tanya' }] });
+      await flushAsync();
+      expect(mocks.sendLobbyCommand).toHaveBeenCalledWith('finish', { match_id: matchId, back_to_room: false });
+      expect(mocks.sendLobbyCommand).toHaveBeenCalledWith('join', { channel: 'Lob_41_2', key: '' });
+      expect(rm.inRoom).toBe(false);
+    });
+
+    it('forgets a match the lobby took back and lets the host start again', async () => {
+      const rm = app.state.online.room;
+      app.openActiveRoom();
+      event('game_started', { match_id: matchId, users: [{ name: 'Halvor' }, { name: 'Tanya' }] });
+      await flushAsync();
+      expect(app.state.online.resumableMatch).not.toBeNull();
+      event('start_rejected', { message: 'A player cancelled the game start.' });
+      await flushAsync();
+      expect(toasts()).toContain('A player cancelled the game start.');
+      expect(rm.activeMatchId).toBeNull();
+      expect(app.state.online.resumableMatch).toBeNull();
+      expect(document.getElementById('room-resume-match-btn')).toBeNull();
+      rm.mapStatusMap = { Halvor: 1, Tanya: 1 };
+      rm.readyMap = { Halvor: true, Tanya: true };
+      mocks.sendLobbyCommand.mockClear();
+      await app.startOnlineRoomMatch();
+      expect(mocks.sendLobbyCommand).toHaveBeenCalledWith('start', expect.anything());
+    });
+  });
+
+  it('ignores an older map probe that finishes after the newer selection was uploaded', async () => {
+    const rm = app.state.online.room;
+    app.state.activeRoom.seats.pop();
+    rm.localMapProbe = null;
+    let finish!: (value: unknown) => void;
+    mocks.probeRoomMap.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    const older = app.publishHostOptions(true);
+    rm.localMapPath = '/maps/ice.map';
+    const ice = { ...probe, mapFileName: 'ice.map', sourceSha256: 'd'.repeat(64) };
+    mocks.probeRoomMap.mockResolvedValueOnce(ice);
+    await app.publishHostOptions(true);
+    finish(probe);
+    await older;
+    expect(rm.localMapPath).toBe('/maps/ice.map');
+    expect(rm.localMapProbe).toBe(ice);
+    expect(mocks.sendLobbyCommand).toHaveBeenCalledTimes(1);
+    expect(mocks.uploadRoomMap).toHaveBeenCalledTimes(1);
+    expect(mocks.uploadRoomMap).toHaveBeenCalledWith('/maps/ice.map');
+  });
+
+  it('does not publish a map that finished probing after host handover', async () => {
+    const rm = app.state.online.room;
+    app.state.activeRoom.seats.pop();
+    rm.localMapProbe = null;
+    mocks.probeRoomMap.mockResolvedValueOnce(probe);
+    const publish = app.publishHostOptions(true);
+    rm.isHost = false;
+    await publish;
+    expect(rm.localMapProbe).toBeNull();
+    expect(mocks.sendLobbyCommand).not.toHaveBeenCalled();
+    expect(mocks.uploadRoomMap).not.toHaveBeenCalled();
+  });
+
+  it('counts teams and unteamed armies, reserving rows but no starts for spectators', async () => {
+    const r = app.state.activeRoom;
+    r.maxUsers = 30;
+    r.teamsCount = 2;
+    r.seats[1].team = 1;
+    r.seats[2].team = -1;
+    await app.publishHostOptions();
+    expect(mocks.sendLobbyCommand).not.toHaveBeenCalled();
+    r.seats[2].team = 0;
+    r.spectators = Array.from({ length: 28 }, (_, i) => ({ id: 's' + i, name: 'Spec' + i, os: 0, isMe: false }));
+    await app.publishHostOptions();
+    expect(mocks.sendLobbyCommand).not.toHaveBeenCalled();
+    r.spectators.pop();
+    await app.publishHostOptions();
+    expect(mocks.sendLobbyCommand).toHaveBeenCalledWith('options', expect.anything());
+  });
 });
 
 describe('Room readiness', () => {
@@ -231,7 +950,7 @@ describe('Room readiness', () => {
     for (const seat of roster.seats) seat.isMe = seat.isHost;
     rm.members = rm.members.slice(0, 2);
     mocks.downloadRoomMap.mockResolvedValueOnce({ path: '/maps/test.map' });
-    mocks.probeRoomMap.mockResolvedValueOnce(probe);
+    mocks.probeRoomMap.mockResolvedValueOnce({ ...probe, byteLength: 1024, maxStartWaypoints: 2 });
     event('map_status', { from: 'Kironix', status: 1, revision: 3 });
     event('ready', { from: 'Kironix', ready: true, revision: 3 });
     event('chat', notice('BuildMismatch', 'Kironix'));
@@ -602,6 +1321,7 @@ describe('Online Room Studio & protocol parity', () => {
 
     // Quick Team Preset: Players vs AI
     const roomTeamMenu = document.querySelector<HTMLSelectElement>('#room-team-menu')!;
+    expect(roomTeamMenu.querySelector('option[value="west-east"], option[value="north-south"]')).toBeNull();
     roomTeamMenu.value = 'players-vs-ai';
     roomTeamMenu.dispatchEvent(new Event('change'));
     expect(app.state.activeRoom.seats.filter((s) => !s.isAi).every((s) => s.team === 0)).toBe(true);
@@ -888,13 +1608,13 @@ describe('Online Room Studio & protocol parity', () => {
   });
 
   it('provides full VERA Online room parity: Create Room defaults, 15 teams, shared #1+ starts, Bans/HostRules wire round-trip, Host actions, Queue, and Skirmish persistence', async () => {
-    // 1. Create Room modal defaults match VERA Online (Max 30, Live 0s, Allow Spectators, 8 hostable modes excl. Cooperative)
+    // 1. Create Room modal defaults match VERA Online (Max 30, spectators always on with no Watching/Allow Spectators toggles, 8 hostable modes excl. Cooperative)
     app.openCreateRoomModal();
     assertNoDuplicateIds('create-room-modal-parity');
     expect((document.getElementById('cr-max') as HTMLSelectElement).value).toBe('30');
     expect((document.getElementById('cr-max') as HTMLSelectElement).options.length).toBe(29); // 2..30
-    expect((document.getElementById('cr-watch') as HTMLSelectElement).value).toBe('live');
-    expect((document.getElementById('cr-allow-spec') as HTMLInputElement).checked).toBe(true);
+    expect(document.getElementById('cr-watch')).toBeNull();
+    expect(document.getElementById('cr-allow-spec')).toBeNull();
     expect((document.getElementById('cr-mode') as HTMLSelectElement).options.length).toBe(8);
     expect(Array.from((document.getElementById('cr-mode') as HTMLSelectElement).options).some((o) => o.value === '3')).toBe(false);
     app.closeModal();
@@ -989,14 +1709,13 @@ describe('Online Room Studio & protocol parity', () => {
     restoreModeSel.value = '1';
     restoreModeSel.dispatchEvent(new Event('change'));
 
-    // Set Superweapon Limit = 4, No Spy, Watching = off, Fog of War = true inside full-panel More Options
+    // Set Superweapon Limit = 4, No Spy, Fog of War = true inside full-panel More Options (no Watching or Allow Spectators toggles)
     document.querySelector<HTMLElement>('.recessed-panel [data-ban-toggle="spy"]')!.click();
     const swSel = document.querySelector<HTMLSelectElement>('.recessed-panel #room-sw-limit-sel')!;
     swSel.value = '4';
     swSel.dispatchEvent(new Event('change'));
-    const watchSel = document.querySelector<HTMLSelectElement>('.recessed-panel #room-watching-sel')!;
-    watchSel.value = 'off';
-    watchSel.dispatchEvent(new Event('change'));
+    expect(document.querySelector('.recessed-panel #room-watching-sel')).toBeNull();
+    expect(document.querySelector('.recessed-panel [data-room-allow-spec]')).toBeNull();
     document.querySelector<HTMLElement>('.recessed-panel [data-opt-toggle="fogOfWar"]')!.click();
     document.getElementById('room-more-options-back')!.click();
     expect(document.getElementById('room-mode-sel')).toBeNull();
@@ -1040,7 +1759,7 @@ describe('Online Room Studio & protocol parity', () => {
     expect(launchOpts.fog_of_war).toBe(true);
     expect(launchOpts.bans).toEqual({ yuri: false, france: true, spy: true, stolen_tech: false });
     expect((launchOpts.host_rules as Record<string, unknown>).superweapon_limit).toBe(4);
-    expect(payload.watching).toBeUndefined(); // omitted when 'off' per VERA wire spec
+    expect(payload.watching).toBe('live'); // spectators are always enabled on non-passworded rooms
 
     // Reset and hydrate back
     app.state.activeRoom.options.bans = { yuri: false, france: false, spy: false, stolenTech: false };
@@ -1055,7 +1774,8 @@ describe('Online Room Studio & protocol parity', () => {
     expect(app.state.activeRoom.options.fogOfWar).toBe(true);
     expect(app.state.activeRoom.options.unitCount).toBe(5);
     expect(app.state.activeRoom.options.techLevel).toBe(7);
-    expect(app.state.activeRoom.watching).toBe('off');
+    expect(app.state.activeRoom.allowSpectators).toBe(true);
+    expect(app.state.activeRoom.watching).toBe('live');
 
     // 4. Host seat actions (Move to Spectators, Kick & Ban 5m keep_out: true) & FIFO Join Queue auto-promotion
     app.state.activeRoom.maxUsers = app.state.activeRoom.seats.length;
@@ -2082,6 +2802,12 @@ describe('Online Room Studio & protocol parity', () => {
       { id: 'g', name: 'Tanya', isHost: false, isMe: false, isAi: false, os: 20, badge: '', team: -1, country: 'Russia', colorIdx: 1, start: 2, ready: true },
     ];
     app.state.activeRoom.spectators = [];
+    rm.members = [
+      { name: 'Halvor', flags: 1, player_id: 'Halvor' },
+      { name: 'Tanya', flags: 0, player_id: 'Tanya' },
+    ];
+    rm.mapStatusMap = { Halvor: 1, Tanya: 1 };
+    rm.readyMap = { Halvor: true, Tanya: true };
     // A failed probe stops the start, and Start tries the probe again.
     mocks.probeRoomMap.mockRejectedValueOnce(new Error('Official ruleset download failed.'));
     mocks.sendLobbyCommand.mockClear();
@@ -2649,8 +3375,10 @@ describe('Online Room Studio & protocol parity', () => {
       expect(app.state.online.room.roomEdition).toBe('yr');
       expect(app.state.online.room.officialMapFileName).toBeNull();
       const qmPayload = app.buildHostOptionsPayload() as {
+        watching?: string;
         launch: { humans: { slot: { country: number; country_random: boolean } }[] };
       };
+      expect(qmPayload.watching).toBe('live');
       expect(qmPayload.launch.humans[0].slot.country).toBe(9);
       expect(qmPayload.launch.humans[0].slot.country_random).toBe(false);
       expect(qmPayload.launch.humans[1].slot.country).toBe(2);
@@ -2664,5 +3392,1084 @@ describe('Online Room Studio & protocol parity', () => {
       app.state.activeRoom.teamsCount = prevTeamsCount;
       app.state.online.qm.paired = prevPaired;
     }
+  });
+
+  it('lists all active games with version and non-watchable guards, skips other-version auto-join, and handles watch_kicked events', async () => {
+    mocks.isTauriRuntime.mockReturnValue(true);
+    app.state.online.connected = true;
+    app.state.online.initialSnapshotPending = false;
+    app.state.online.room.inRoom = false;
+    app.state.topSection = 'multiplayer';
+    app.state.subTab = 'lobbies';
+    app.state.queuedRunningIds.clear();
+
+    const joinSpy = mocks.joinLobbyRoom;
+    joinSpy.mockClear();
+
+    // Queue a room id that collides with an other_version open channel: snapshot must NOT auto-join it.
+    app.state.queuedRunningIds.add('chan-other-ver');
+    app.applyLobbySnapshot({
+      channels: [
+        {
+          id: 'chan-other-ver',
+          name: 'OtherBuild Room',
+          kind: 41,
+          users: 2,
+          max_users: 4,
+          tournament: 0,
+          flags: 0,
+          game_flags: 0,
+          ping: 25,
+          ex_info: '',
+          other_version: true,
+          version: '0.9.9',
+        },
+        {
+          id: 'chan-other-ver-nov',
+          name: 'UnknownBuild Room',
+          kind: 41,
+          users: 1,
+          max_users: 2,
+          tournament: 0,
+          flags: 0,
+          game_flags: 0,
+          ping: 30,
+          ex_info: '',
+          other_version: true,
+        },
+      ],
+      matches: [
+        {
+          match_id: 'watch-live-1',
+          name: 'Live Watchable Game',
+          room_id: 'room-live-1',
+          map: 'Heck Freezes Over',
+          mode: 'Battle',
+          players: 2,
+          names: ['HostA', 'GuestB'],
+          watchers: 1,
+          max_watchers: 10,
+          delay_seconds: 0,
+        },
+      ],
+      running: [
+        {
+          match_id: 'run-qm-null',
+          name: 'Quick Match Game',
+          room_id: null,
+          map: 'Tour of Egypt',
+          mode: 'Battle',
+          players: 2,
+          names: ['P1', 'P2'],
+        },
+        {
+          match_id: 'run-qm-empty',
+          name: 'Empty RoomId Game',
+          room_id: '',
+          map: 'Tour of Egypt',
+          mode: 'Battle',
+          players: 2,
+          names: ['P3', 'P4'],
+        },
+        {
+          match_id: 'run-passworded',
+          name: 'Locked Private Match',
+          room_id: 'room-locked-1',
+          map: 'Country Swing',
+          mode: 'Battle',
+          players: 4,
+          names: ['L1', 'L2', 'L3', 'L4'],
+          keyed: true,
+        },
+      ],
+      stats: null,
+    });
+    expect(joinSpy).not.toHaveBeenCalled();
+    expect(app.state.queuedRunningIds.has('chan-other-ver')).toBe(true);
+    app.state.queuedRunningIds.clear();
+
+    // 1. Other-version open room: dimmed, version badge shown, Spectate hidden, CTA warns instead of joining.
+    app.state.selectedRoomId = 'chan-other-ver';
+    app.renderAll();
+    const otherRow = document.querySelector<HTMLElement>('[data-lobby-row="chan-other-ver"]')!;
+    expect(otherRow.classList.contains('opacity-75')).toBe(true);
+    expect(otherRow.textContent).toContain('v0.9.9');
+    expect(document.getElementById('cta-spectate-lobby')).toBeNull();
+    expect(document.getElementById('cta-primary-lobby')?.textContent?.trim()).toBe('Other Version');
+    document.getElementById('cta-primary-lobby')!.click();
+    expect(joinSpy).not.toHaveBeenCalled();
+
+    // Fallback badge when version string is omitted.
+    const noVerRow = document.querySelector<HTMLElement>('[data-lobby-row="chan-other-ver-nov"]')!;
+    expect(noVerRow.textContent).toContain('Other version');
+
+    // 2. Non-reopenable running matches (room_id: null and room_id: "") show In Progress and do not queue.
+    for (const id of ['run-qm-null', 'run-qm-empty']) {
+      app.state.selectedRoomId = id;
+      app.renderAll();
+      expect(document.getElementById('cta-primary-lobby')?.textContent?.trim()).toBe('In Progress');
+      document.getElementById('cta-primary-lobby')!.click();
+      expect(app.state.queuedRunningIds.size).toBe(0);
+    }
+
+    // 3. Passworded running match stays non-watchable (`running`), dimmed, with lock icon and non-watch CTA.
+    app.state.selectedRoomId = 'run-passworded';
+    app.renderAll();
+    const lockedRow = document.querySelector<HTMLElement>('[data-lobby-row="run-passworded"]')!;
+    expect(lockedRow.classList.contains('opacity-75')).toBe(true);
+    expect(lockedRow.querySelector('svg rect[x="3"][y="11"]')).not.toBeNull();
+    expect(document.getElementById('cta-primary-lobby')?.textContent?.trim()).not.toBe('Watch Stream');
+
+    // 4. watch_kicked event removes the match from liveMatches immediately and displays a warning toast.
+    expect(app.state.online.liveMatches.some((m) => m.match_id === 'watch-live-1')).toBe(true);
+    app.applyLobbyEvents({
+      cursor: 10,
+      events: [{ kind: 'watch_kicked', payload: { match_id: 'watch-live-1', by: 'HostA', banned: true } }],
+    });
+    expect(app.state.online.liveMatches.some((m) => m.match_id === 'watch-live-1')).toBe(false);
+    expect(document.getElementById('toast-root')?.textContent).toContain("Banned from watching HostA's games");
+
+    app.applyLobbyEvents({
+      cursor: 11,
+      events: [{ kind: 'watch_kicked', payload: { match_id: 'watch-live-2', by: 'HostA', banned: false } }],
+    });
+    expect(document.getElementById('toast-root')?.textContent).toContain('Removed from watching by HostA');
+  });
+
+  it('restores allowSpectators and spectator toggle when switching away from Cooperative mode', () => {
+    app.openActiveRoom();
+    app.state.online.room.isHost = true;
+    setActiveRoomGameMode(3);
+    expect(app.state.activeRoom.allowSpectators).toBe(false);
+    app.renderAll();
+    expect((document.getElementById('room-spec-toggle') as HTMLButtonElement | null)?.disabled).toBe(true);
+
+    setActiveRoomGameMode(1);
+    expect(app.state.activeRoom.allowSpectators).toBe(true);
+    app.renderAll();
+    const specToggle = document.getElementById('room-spec-toggle') as HTMLButtonElement | null;
+    expect(specToggle).not.toBeNull();
+    expect(specToggle?.disabled).toBe(false);
+  });
+
+  it('prompts for room password when watching a passworded live match and forwards it to watchLiveMatch', async () => {
+    mocks.isTauriRuntime.mockReturnValue(true);
+    mocks.watchLiveMatch.mockResolvedValueOnce({ pid: 4242, logPath: '/tmp/watch.log', mode: 'watch' });
+    app.state.online.connected = true;
+    app.state.engine.veraBin = '/bin/vera20k';
+    app.state.engine.ra2Dir = '/games/ra2';
+    app.state.online.liveMatches = [
+      {
+        match_id: 'watch-locked-1',
+        name: 'Private Showmatch',
+        room_id: 'room-priv-1',
+        map: 'Heck Freezes Over',
+        mode: 'Battle',
+        players: 2,
+        names: [],
+        watchers: 1,
+        max_watchers: 10,
+        delay_seconds: 0,
+        keyed: true,
+      },
+    ];
+    app.state.online.liveRunning = [];
+    app.state.selectedRoomId = 'watch-locked-1';
+    app.renderAll();
+
+    const row = document.querySelector<HTMLElement>('[data-lobby-row="watch-locked-1"]')!;
+    expect(row).not.toBeNull();
+    expect(row.querySelector('svg rect[x="3"][y="11"]')).not.toBeNull();
+    document.getElementById('cta-primary-lobby')!.click();
+
+    const passInput = document.getElementById('wm-pass') as HTMLInputElement | null;
+    expect(passInput).not.toBeNull();
+    passInput!.value = 'topsecret';
+    document.getElementById('wm-form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+    await flushAsync();
+
+    expect(mocks.watchLiveMatch).toHaveBeenCalledWith(
+      '/bin/vera20k',
+      '/games/ra2',
+      'watch-locked-1',
+      null,
+      'topsecret'
+    );
+  });
+
+  it('shows a notice instead of falling back to another match or crashing when a watch target disappears', async () => {
+    mocks.isTauriRuntime.mockReturnValue(true);
+    mocks.watchLiveMatch.mockClear();
+    app.state.online.connected = true;
+    app.state.online.liveChannels = [];
+    app.state.online.liveRunning = [];
+    app.state.online.liveMatches = [
+      {
+        match_id: 'watch-stale',
+        name: 'Stale Showmatch',
+        room_id: 'room-stale',
+        map: 'Heck Freezes Over',
+        mode: 'Battle',
+        players: 2,
+        names: ['P1', 'P2'],
+        watchers: 0,
+        max_watchers: 10,
+        delay_seconds: 0,
+      },
+      {
+        match_id: 'watch-other',
+        name: 'Different Live Match',
+        room_id: 'room-other',
+        map: 'Country Swing',
+        mode: 'Battle',
+        players: 2,
+        names: ['P3', 'P4'],
+        watchers: 1,
+        max_watchers: 10,
+        delay_seconds: 0,
+        keyed: true,
+      },
+    ];
+    app.state.topSection = 'multiplayer';
+    app.state.subTab = 'watch';
+    app.renderAll();
+
+    // Remove the clicked match while another watchable match remains: must NOT fall back to watch-other.
+    const staleBtn = document.querySelector<HTMLButtonElement>('[data-watch-id="watch-stale"]')!;
+    expect(staleBtn).not.toBeNull();
+    app.state.online.liveMatches = app.state.online.liveMatches.filter((m) => m.match_id !== 'watch-stale');
+    staleBtn.click();
+    await flushAsync();
+
+    expect(document.getElementById('wm-form')).toBeNull();
+    expect(document.getElementById('toast-root')?.textContent).toContain(
+      'This match is no longer available to watch.'
+    );
+    expect(mocks.watchLiveMatch).not.toHaveBeenCalled();
+
+    // Remove ALL watchable matches (and clear demo rooms): must NOT throw reading `w.locked`.
+    const prevRooms = app.state.rooms;
+    app.state.online.liveMatches = [];
+    app.state.rooms = [];
+    try {
+      expect(() => staleBtn.click()).not.toThrow();
+      await flushAsync();
+      expect(document.getElementById('wm-form')).toBeNull();
+      expect(mocks.watchLiveMatch).not.toHaveBeenCalled();
+    } finally {
+      app.state.rooms = prevRooms;
+    }
+  });
+
+  it('respects auto_ready: false for guests and toggles ready manually via #room-guest-ready-btn', async () => {
+    mocks.isTauriRuntime.mockReturnValue(true);
+    const sha = 'a'.repeat(64);
+    const probe = { version: '0.5.0', sourceSha256: sha, effectiveDigest: 'b'.repeat(64), rulesDigest: 'd'.repeat(64) };
+    app.state.online.connected = true;
+    app.state.online.nickname = 'Kironix';
+    app.state.online.features = ['auto_ready_option'];
+    const r = app.state.activeRoom;
+    r.seats = r.seats.slice(0, 2);
+    for (const seat of r.seats) seat.isMe = seat.name === 'Kironix';
+    r.spectators = [];
+    const members = r.seats.map(({ name }) => ({ name, flags: 0, player_id: name }));
+    Object.assign(app.state.online.room, {
+      inRoom: true, isHost: false, hostName: 'Halvor', revision: 4, members,
+      localMapProbe: null, officialRuleset: null, autoReady: true,
+    });
+    Object.assign(app.state.engine, { veraBin: '/bin/vera20k', ra2Dir: '/game', liveProbeJson: sampleProbe() });
+    app.openActiveRoom();
+
+    const manualOpts = {
+      auto_ready: false,
+      launch: {
+        selected_map_file: 'test.map',
+        mode: { id: 1 },
+        humans: [
+          { name: 'Halvor', role: { Player: { group: 0 } }, slot: { country: 0, color_index: 0, start_position: 'Auto', team: 'None' } },
+          { name: 'Kironix', role: { Player: { group: 0 } }, slot: { country: 1, color_index: 1, start_position: 'Auto', team: 'None' } },
+        ],
+        opponents: [],
+        options: {},
+      },
+      map_metadata: { source_sha256: sha, effective_digest: probe.effectiveDigest },
+    };
+
+    mocks.downloadRoomMap.mockResolvedValueOnce({ path: '/maps/test.map' });
+    mocks.probeRoomMap.mockResolvedValueOnce(probe);
+    app.applyLobbyEvents({ cursor: 0, events: [{ kind: 'options', payload: { revision: 5, options: manualOpts } }] });
+    await vi.waitFor(() => expect(app.state.online.room.mapStatusMap.Kironix).toBe(1));
+
+    // Must NOT auto-send ready: true when host disabled Auto-Ready.
+    expect(mocks.sendLobbyCommand).toHaveBeenCalledWith('map_status', expect.objectContaining({ status: 1, revision: 5 }));
+    expect(mocks.sendLobbyCommand).not.toHaveBeenCalledWith('ready', expect.anything());
+    expect(app.state.online.room.readyMap.Kironix).toBe(false);
+    expect(document.querySelector<HTMLElement>('[data-room-status-for="Kironix"]')?.textContent).toBe('Not ready');
+
+    const readyBtn = document.getElementById('room-guest-ready-btn') as HTMLButtonElement | null;
+    expect(readyBtn).not.toBeNull();
+    expect(readyBtn!.disabled).toBe(false);
+    expect(readyBtn!.textContent).toBe('READY');
+
+    // Manual click sends ready: true.
+    readyBtn!.click();
+    await vi.waitFor(() => expect(app.state.online.room.readyMap.Kironix).toBe(true));
+    expect(mocks.sendLobbyCommand).toHaveBeenCalledWith('ready', expect.objectContaining({
+      ready: true,
+      revision: 5,
+      map_digest: sha,
+      effective_map_digest: probe.effectiveDigest,
+    }));
+    expect(document.querySelector<HTMLElement>('[data-room-status-for="Kironix"]')?.textContent).toBe('');
+    expect(readyBtn!.textContent).toContain('READY');
+
+    // Second click cancels ready (sends ready: false).
+    readyBtn!.click();
+    await vi.waitFor(() => expect(app.state.online.room.readyMap.Kironix).toBe(false));
+    expect(mocks.sendLobbyCommand).toHaveBeenCalledWith('ready', expect.objectContaining({ ready: false, revision: 5 }));
+    expect(document.querySelector<HTMLElement>('[data-room-status-for="Kironix"]')?.textContent).toBe('Not ready');
+
+    // Final start options without auto_ready resume automatic ready.
+    const startOpts = { ...manualOpts };
+    delete (startOpts as Record<string, unknown>).auto_ready;
+    app.applyLobbyEvents({ cursor: 0, events: [{ kind: 'options', payload: { revision: 6, options: startOpts } }] });
+    await vi.waitFor(() => expect(app.state.online.room.readyMap.Kironix).toBe(true));
+    expect(mocks.sendLobbyCommand).toHaveBeenCalledWith('ready', expect.objectContaining({ ready: true, revision: 6 }));
+    expect(document.getElementById('room-guest-ready-btn')).toBeNull();
+  });
+
+  it('blocks premature start in auto_ready: false rooms, keeps autoReady across start resolve echo, and restores auto_ready: false on start_rejected', async () => {
+    mocks.isTauriRuntime.mockReturnValue(true);
+    const sha = 'b'.repeat(64);
+    const probe = {
+      version: '0.5.0',
+      rulesDigest: 'a'.repeat(64),
+      sourceSha256: sha,
+      effectiveDigest: 'c'.repeat(64),
+      mapDigest: 'd'.repeat(32),
+      byteLength: 1024,
+      displayName: 'Manual Ready Start Map',
+      maxStartWaypoints: 2,
+    };
+    app.state.online.connected = true;
+    app.state.online.nickname = 'Halvor';
+    app.state.online.features = ['auto_ready_option'];
+    const r = app.state.activeRoom;
+    r.seats = r.seats.slice(0, 2);
+    r.seats[0].name = 'Halvor';
+    r.seats[0].isHost = true;
+    r.seats[0].isMe = true;
+    r.seats[0].country = 'Random';
+    r.seats[0].colorRandom = true;
+    r.seats[1].name = 'Kironix';
+    r.seats[1].isHost = false;
+    r.seats[1].isMe = false;
+    r.seats[1].country = 'Random';
+    r.seats[1].colorRandom = true;
+    r.spectators = [];
+    const members = [
+      { name: 'Halvor', flags: 1, player_id: 'Halvor' },
+      { name: 'Kironix', flags: 0, player_id: 'Kironix' },
+    ];
+    Object.assign(app.state.online.room, {
+      inRoom: true,
+      isHost: true,
+      hostName: 'Halvor',
+      revision: 3,
+      members,
+      localMapPath: '/maps/manual.map',
+      localMapProbe: probe,
+      localMapProbeModeId: 1,
+      officialRuleset: null,
+      autoReady: false,
+      startSuppressedAutoReady: false,
+      mapStatusMap: { Halvor: 1, Kironix: 1 },
+      readyMap: { Halvor: true, Kironix: false },
+    });
+    Object.assign(app.state.engine, { veraBin: '/bin/vera20k', ra2Dir: '/game', liveProbeJson: sampleProbe() });
+    app.openActiveRoom();
+    mocks.sendLobbyCommand.mockClear();
+
+    // Guest has NOT clicked Ready yet: Start must block BEFORE resolving random picks
+    // so it never sends an auto-ready options revision.
+    await app.startOnlineRoomMatch();
+    expect(mocks.sendLobbyCommand).not.toHaveBeenCalled();
+    expect(r.seats[0].country).toBe('Random');
+    expect(r.seats[1].country).toBe('Random');
+
+    // Guest clicks Ready: Start resolves random picks and sends options omitting auto_ready.
+    app.state.online.room.readyMap.Kironix = true;
+    await app.startOnlineRoomMatch();
+    const calls1 = mocks.sendLobbyCommand.mock.calls as unknown as [string, Record<string, unknown>][];
+    const resolvedCall = calls1.find(([cmd]) => cmd === 'options');
+    expect(resolvedCall).toBeDefined();
+    const resolvedOptions = resolvedCall![1].options as Record<string, unknown>;
+    expect('auto_ready' in resolvedOptions).toBe(false);
+    expect(app.state.online.room.startSuppressedAutoReady).toBe(true);
+
+    // When the lobby echoes the host's start-resolve options (without auto_ready),
+    // the host must keep rm.autoReady = false instead of clobbering it to true.
+    app.applyLobbyEvents({
+      cursor: 0,
+      events: [{ kind: 'options', payload: { revision: 4, options: resolvedOptions } }],
+    });
+    await vi.waitFor(() => expect(app.state.online.room.mapStatusMap.Halvor).toBe(1));
+    expect(app.state.online.room.autoReady).toBe(false);
+    expect(app.state.online.room.startSuppressedAutoReady).toBe(true);
+
+    // Guest auto-readies on the resolved revision, then start gets start_rejected:
+    // host must automatically re-publish options with auto_ready: false.
+    app.state.online.room.mapStatusMap.Kironix = 1;
+    app.state.online.room.readyMap.Kironix = true;
+    mocks.sendLobbyCommand.mockClear();
+    mocks.sendLobbyCommand.mockResolvedValueOnce({
+      events: [{ kind: 'start_rejected', payload: { message: 'Players changed.' } }] as never[],
+    });
+
+    await app.startOnlineRoomMatch();
+    await vi.waitFor(() => {
+      const calls2 = mocks.sendLobbyCommand.mock.calls as unknown as [string, Record<string, unknown>][];
+      expect(calls2.some(([cmd]) => cmd === 'options')).toBe(true);
+    });
+    const calls2 = mocks.sendLobbyCommand.mock.calls as unknown as [string, Record<string, unknown>][];
+    const restoreCall = calls2.find(([cmd]) => cmd === 'options');
+    expect((restoreCall![1].options as Record<string, unknown>).auto_ready).toBe(false);
+    expect(app.state.online.room.startSuppressedAutoReady).toBe(false);
+    expect(app.state.online.room.autoReady).toBe(false);
+  });
+
+  it('disables #room-guest-ready-btn after a guest changes choices until the host publishes a new revision', async () => {
+    mocks.isTauriRuntime.mockReturnValue(true);
+    const sha = '1'.repeat(64);
+    const probe = {
+      version: '0.5.0',
+      rulesDigest: '2'.repeat(64),
+      sourceSha256: sha,
+      effectiveDigest: '3'.repeat(64),
+      mapDigest: '4'.repeat(32),
+      byteLength: 2048,
+      displayName: 'Choice Invalidation Map',
+    };
+    mocks.downloadRoomMap.mockResolvedValueOnce({ path: '/maps/choice.map' });
+    mocks.probeRoomMap.mockResolvedValueOnce(probe);
+    app.state.online.connected = true;
+    app.state.online.nickname = 'Kironix';
+    const r = app.state.activeRoom;
+    r.seats = r.seats.slice(0, 2);
+    for (const seat of r.seats) seat.isMe = seat.name === 'Kironix';
+    r.spectators = [];
+    const members = r.seats.map(({ name }) => ({ name, flags: 0, player_id: name }));
+    Object.assign(app.state.online.room, {
+      inRoom: true,
+      isHost: false,
+      hostName: 'Halvor',
+      revision: 1,
+      members,
+      officialRuleset: null,
+      autoReady: true,
+    });
+    Object.assign(app.state.engine, { veraBin: '/bin/vera20k', ra2Dir: '/game', liveProbeJson: sampleProbe() });
+    app.openActiveRoom();
+
+    const incomingOptions = {
+      auto_ready: false,
+      launch: {
+        selected_map_file: 'choice.map',
+        mode: { id: 1 },
+        humans: [
+          { name: 'Halvor', role: { Player: { group: 0 } }, slot: { country: 0, color_index: 0, start_position: 'Auto', team: 'None' } },
+          { name: 'Kironix', role: { Player: { group: 0 } }, slot: { country: 1, color_index: 1, start_position: 'Auto', team: 'None' } },
+        ],
+        opponents: [],
+        options: {},
+      },
+      map_metadata: { source_sha256: sha, effective_digest: probe.effectiveDigest },
+    };
+    app.applyLobbyEvents({ cursor: 0, events: [{ kind: 'options', payload: { revision: 2, options: incomingOptions } }] });
+    await vi.waitFor(() => {
+      const btn = document.querySelector<HTMLButtonElement>('#room-guest-ready-btn');
+      expect(btn && !btn.disabled).toBe(true);
+    });
+    mocks.sendLobbyCommand.mockClear();
+
+    // Guest changes their country choice: pendingReadyPayload must be cleared and
+    // #room-guest-ready-btn must disable so no stale-revision ready can be sent.
+    const mySeatId = r.seats.find((s) => s.isMe)!.id;
+    const countrySelect = document.querySelector<HTMLSelectElement>(`[data-seat-country="${mySeatId}"]`)!;
+    expect(countrySelect).not.toBeNull();
+    countrySelect.value = 'Iraq';
+    countrySelect.dispatchEvent(new Event('change', { bubbles: true }));
+    await vi.waitFor(() =>
+      expect(mocks.sendLobbyCommand).toHaveBeenCalledWith('choices', expect.anything())
+    );
+    expect(app.state.online.room.pendingReadyPayload).toBeNull();
+    const readyBtn = document.querySelector<HTMLButtonElement>('#room-guest-ready-btn')!;
+    expect(readyBtn.disabled).toBe(true);
+    mocks.sendLobbyCommand.mockClear();
+    readyBtn.click();
+    await Promise.resolve();
+    expect(mocks.sendLobbyCommand).not.toHaveBeenCalledWith('ready', expect.anything());
+  });
+
+  it('styles notReady in amber and scopes readiness colors away from #room-guest-ready-btn', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const css = fs.readFileSync(
+      path.resolve(__dirname, '../features/socialDock.css'),
+      'utf8'
+    );
+    expect(css).not.toMatch(/^\s*\[data-readiness\]\s*\{/m);
+    expect(css).toMatch(/\[data-readiness=notReady\][^{]*\{\s*color:#ffd483;/);
+    expect(css).toMatch(/:is\(\[data-room-status-for\],\[data-room-seat-ready\],\[data-room-guest-status\]\)\[data-readiness\]:not\(\[data-readiness=ready\]\)\s*\{\s*color:#ffaba6;/);
+  });
+
+  it('rejects ambiguous or invalid native seat credits', () => {
+    const human = { row: 4, player: 'Player', credits: 100 };
+    expect(seatCreditsFor([human], 4, 'player')).toBeUndefined();
+    expect(seatCreditsFor([human], 4)).toBeUndefined();
+    expect(seatCreditsFor([human, human], 4, 'Player')).toBeUndefined();
+    expect(seatCreditsFor([{ ...human, row: 120 }], 120, 'Player')).toBeUndefined();
+    const name = '界'.repeat(22);
+    expect(seatCreditsFor([{ ...human, player: name }], 4, name)).toBeUndefined();
+    for (const credits of [-1, 1_000_001, 1.5, '12', NaN]) {
+      expect(seatCreditsFor([null, { ...human, credits }], 4, 'Player')).toBeUndefined();
+    }
+  });
+
+  it('only republishes /hc for the same House owners in ordinary rooms', () => {
+    const room = app.state.activeRoom;
+    const human = (name: string, raw_slot_index: number) => ({
+      name, raw_slot_index, role: { Player: { group: 0 } }, slot: { start_position: { Position: 1 } },
+    });
+    const launch = {
+      mode: { id: 1 },
+      humans: [human('First', 3), human('Shared', 4), { ...human('Watcher', 5), role: 'Observer' }],
+      opponents: [{ raw_slot_index: 7 }],
+      options: { seat_credits: [
+        { row: 3, player: 'First', credits: 8000 },
+        { row: 4, player: 'Shared', credits: 7000 },
+        { row: 5, player: 'Watcher', credits: 6000 },
+        { row: 7, player: 'Gone', credits: 5000 },
+      ] },
+    };
+    app.hydrateActiveRoomFromHostOptions(1, { launch });
+    const credits = () => (app.buildHostOptionsPayload().launch as { options: Record<string, unknown> }).options.seat_credits;
+    expect(credits()).toEqual([{ row: 0, player: 'First', credits: 8000 }]);
+    room.options.credits = 25000;
+    expect(credits()).toEqual([{ row: 0, player: 'First', credits: 8000 }]);
+    app.state.online.room.isQuickMatch = true;
+    expect(credits()).toBeUndefined();
+    app.state.online.room.isQuickMatch = false;
+    room.seats[0].name = 'Replacement';
+    expect(credits()).toBeUndefined();
+    app.hydrateActiveRoomFromHostOptions(2, { launch: { ...launch, mode: { id: 3 } } });
+    expect(credits()).toBeUndefined();
+    app.hydrateActiveRoomFromHostOptions(3, { launch });
+    expect(credits()).toBeDefined();
+    app.hydrateActiveRoomFromHostOptions(4, { launch: { ...launch, options: {} } });
+    expect(credits()).toBeUndefined();
+    app.hydrateActiveRoomFromHostOptions(5, { launch });
+    app.hydrateActiveRoomFromHostOptions(6, { launch: { ...launch, humans: [], opponents: [] } });
+    expect(credits()).toBeUndefined();
+  });
+
+  it('keeps the lowest native row as the shared-start owner when host handover compacts rows', () => {
+    const human = (name: string, raw_slot_index: number) => ({
+      name, raw_slot_index, role: { Player: { group: 0 } },
+      slot: { start_position: raw_slot_index === 0 ? 'Auto' : { Position: 1 }, color_index: raw_slot_index },
+    });
+    app.state.online.nickname = 'EarlierGuest';
+    Object.assign(app.state.online.room, { isHost: false, hostName: 'OldHost', inRoom: true });
+    app.hydrateActiveRoomFromHostOptions(1, {
+      launch: {
+        mode: { id: 1 },
+        humans: [human('OldHost', 0), human('EarlierGuest', 4), human('LaterGuest', 1)],
+        opponents: [{ raw_slot_index: 2 }],
+        options: { seat_credits: [{ row: 1, player: 'LaterGuest', credits: 8000 }, { row: 2, credits: 6000 }] },
+      },
+    });
+    app.applyLobbyEvents({
+      cursor: 1, events: [{ kind: 'host_changed', payload: { member: { name: 'EarlierGuest' } } }],
+    });
+    const launch = app.buildHostOptionsPayload().launch as {
+      humans: { name: string; raw_slot_index: number }[];
+      options: { seat_credits: unknown };
+      pre_fill_house_roster: { human_nodes: unknown };
+    };
+    expect(launch.options.seat_credits).toEqual([
+      { row: 0, player: 'LaterGuest', credits: 8000 }, { row: 2, credits: 6000 },
+    ]);
+    expect(launch.humans.map((s) => [s.name, s.raw_slot_index])).toEqual([['EarlierGuest', 1], ['LaterGuest', 0]]);
+    expect(launch.pre_fill_house_roster.human_nodes).toEqual([{ source_order: 0, priority: 1, observer: false }]);
+    expect(roomStartOwners(app.state.activeRoom.seats, STOCK_ROOM_MODES[0])[0].name).toBe('LaterGuest');
+  });
+
+  it('preserves seat credits, host rules and AI/bot seats across handover, start, rematch and reset', async () => {
+    mocks.isTauriRuntime.mockReturnValue(true);
+    app.state.online.connected = true;
+    app.state.online.features = ['auto_ready_option'];
+    app.state.online.nickname = 'LauncherGuest';
+    app.state.user.name = 'LauncherGuest';
+    const mapSha = 'c'.repeat(64);
+    const botSha = 'a'.repeat(64);
+    Object.assign(app.state.engine, {
+      veraBin: '/bin/vera20k',
+      ra2Dir: '/games/ra2',
+      liveProbeJson: sampleProbe(),
+    });
+    const cachedProbe = {
+      mapFileName: 'HECK.MAP',
+      displayName: 'Heck Freezes Over',
+      maxStartWaypoints: 8,
+      byteLength: 4096,
+      mapDigest: 'digest-heck',
+      sourceSha256: mapSha,
+      effectiveDigest: mapSha,
+      version: '0.5.0:abc',
+      rulesDigest: 'r'.repeat(64),
+      officialRulesVersion: '0.5.0',
+      officialRulesDigest: 'o'.repeat(64),
+    };
+    mocks.probeRoomMap.mockResolvedValue(cachedProbe);
+
+    // 1. Join an in-game host's room and receive its full host_options (including observer_row: null).
+    app.applyLobbyEvents({
+      cursor: 7001,
+      events: [
+        {
+          sequence: 7001,
+          kind: 'joined',
+          payload: {
+            channel: { id: 'c-handover', name: "OldHost's_game", kind: 41, max_users: 8, tournament: 0, game_flags: 0 },
+            members: [
+              { player_id: 'p-old', name: 'OldHost', flags: 1 },
+              { player_id: 'p-me', name: 'LauncherGuest', flags: 0 },
+            ],
+          },
+        },
+      ],
+    });
+    const inGameHostOptions: Record<string, unknown> = {
+      auto_ready: false,
+      cooperative_difficulty: 2,
+      seed: 778899,
+      observer_row: null,
+      watching: 'live',
+      vacancies: [
+        'closed', 'closed', 'closed', 'closed', 'closed',
+        'open', 'open', 'open',
+        ...Array(22).fill('closed'),
+      ],
+      map_metadata: {
+        official: true,
+        display_name: 'Heck Freezes Over',
+        digest: 'digest-heck',
+        source_sha256: mapSha,
+        effective_digest: mapSha,
+        byte_length: 4096,
+        player_capacity: 8,
+      },
+      launch: {
+        mode: { id: 1, class: 'Battle', override_file: 'MPBattleMD.ini' },
+        selected_map_file: 'HECK.MAP',
+        local_player_index: 0,
+        ai_player_count: 3,
+        humans: [
+          {
+            name: 'OldHost',
+            raw_slot_index: 0,
+            role: { Player: { group: 0 } },
+            slot: { color_index: 0, color_random: false, country: 0, country_random: false, start_position: 'Auto', team: { Team: 0 } },
+          },
+          {
+            name: 'LauncherGuest',
+            raw_slot_index: 1,
+            role: { Player: { group: 0 } },
+            slot: { color_index: 1, color_random: false, country: 1, country_random: false, start_position: 'Auto', team: { Team: 0 } },
+          },
+        ],
+        opponents: [
+          { raw_slot_index: 2, difficulty: 'Vera', country: 2, country_random: false, color_index: 2, color_random: false, start_position: 'Auto', team: { Team: 1 } },
+          { raw_slot_index: 3, difficulty: 'Hard', country: 3, country_random: false, color_index: 3, color_random: false, start_position: 'Auto', team: { Team: 1 } },
+          { raw_slot_index: 5, difficulty: 'Normal', country: 4, country_random: false, color_index: 4, color_random: false, start_position: 'Auto', team: { Team: 1 } },
+        ],
+        bot_seats: [
+          { raw_slot_index: 2, file: 'alpha.wasm', sha256: botSha },
+          // Conflicting bot on a mod_ai seat must be ignored to keep SkirmishLaunchSession valid.
+          { raw_slot_index: 5, file: 'conflict.wasm', sha256: 'b'.repeat(64) },
+        ],
+        original_ai_slots: [3],
+        previous_vera_slots: [3],
+        mod_ai_slots: [5],
+        options: {
+          starting_credits: 10000,
+          seat_credits: [
+            { row: 0, player: 'OldHost', credits: 11000 },
+            { row: 1, player: 'LauncherGuest', credits: 9000 },
+            { row: 2, credits: 0 },
+            { row: 5, credits: 1_000_000 },
+          ],
+          unit_count: 10,
+          tech_level: 10,
+          game_speed: 6,
+          default_ai_difficulty: 0,
+          short_game: true,
+          bases: true,
+          bridges_destroyable: true,
+          super_weapons: false,
+          build_off_ally: true,
+          crates: false,
+          mcv_redeploy: true,
+          fog_of_war: false,
+          shroud: false,
+          tiberium_grows: false,
+          multi_engineer: false,
+          harvester_truce: false,
+          ally_change_allowed: true,
+          teams: 2,
+          host_rules: {
+            terrain_deformation: true,
+            superweapon_limit: 5,
+            building_production_queue: true,
+            unit_rebalance: true,
+            fix_original_bugs: true,
+            retail_pathfinding: true,
+            automation_allowed: true,
+            wasm_budget: 250000,
+            personal_rules: 'cmV0aXJlZA==',
+          },
+        },
+      },
+    };
+    app.applyLobbyEvents({
+      cursor: 7002,
+      events: [{ sequence: 7002, kind: 'options', payload: { revision: 4, options: inGameHostOptions } }],
+    });
+    await flushAsync();
+    mocks.sendLobbyCommand.mockClear();
+
+    // 2. Split-batch handover: `host_changed` arrives alone first, then `member_left` arrives in
+    // the next poll. OldHost must be removed immediately so the first publish never hits 409,
+    // and the trailing `member_left` must not trigger a redundant second publish.
+    app.applyLobbyEvents({
+      cursor: 7003,
+      events: [
+        {
+          sequence: 7003,
+          kind: 'host_changed',
+          payload: { member: { name: 'LauncherGuest' }, channel: { name: "LauncherGuest's_game" } },
+        },
+      ],
+    });
+    await flushAsync();
+
+    const optionPayloads = (): Record<string, unknown>[] =>
+      (mocks.sendLobbyCommand.mock.calls as unknown[][])
+        .filter((call) => call[0] === 'options')
+        .map((call) => (call[1] as { options: Record<string, unknown> }).options);
+
+    const optionCallsAfterHandover = optionPayloads();
+    expect(optionCallsAfterHandover).toHaveLength(1);
+    const published1 = optionCallsAfterHandover[0];
+    expect(published1.auto_ready).toBe(false);
+    expect(published1.cooperative_difficulty).toBe(2);
+    expect(published1.seed).toBe(778899);
+    expect(published1.observer_row).toBeNull();
+    expect((published1.vacancies as string[])[29]).toBe('closed');
+    const launch1 = published1.launch as Record<string, unknown>;
+    expect((launch1.humans as { name: string }[]).map((h) => h.name)).toEqual(['LauncherGuest']);
+    expect((launch1.opponents as { raw_slot_index: number }[]).map((o) => o.raw_slot_index)).toEqual([1, 2, 3]);
+    expect(launch1.bot_seats).toEqual([{ raw_slot_index: 1, file: 'alpha.wasm', sha256: botSha }]);
+    expect(launch1.original_ai_slots).toEqual([2]);
+    expect(launch1.previous_vera_slots).toEqual([2]);
+    expect(launch1.mod_ai_slots).toEqual([3]);
+    const opts1 = launch1.options as Record<string, unknown>;
+    expect(opts1.shroud).toBe(false);
+    expect(opts1.seat_credits).toEqual([
+      { row: 0, player: 'LauncherGuest', credits: 9000 },
+      { row: 1, credits: 0 },
+      { row: 3, credits: 1_000_000 },
+    ]);
+    expect(opts1.tiberium_grows).toBe(false);
+    expect(opts1.default_ai_difficulty).toBe(0);
+    expect(opts1.host_rules).toEqual({
+      terrain_deformation: true,
+      superweapon_limit: 5,
+      building_production_queue: true,
+      unit_rebalance: true,
+      fix_original_bugs: true,
+      retail_pathfinding: true,
+      automation_allowed: true,
+      wasm_budget: 250000,
+    });
+
+    // Trailing `member_left` for OldHost in a separate poll must be a no-op publish-wise.
+    mocks.sendLobbyCommand.mockClear();
+    app.applyLobbyEvents({
+      cursor: 7004,
+      events: [{ sequence: 7004, kind: 'member_left', payload: { name: 'OldHost' } }],
+    });
+    await flushAsync();
+    expect(optionPayloads()).toHaveLength(0);
+
+    // 3. Another human joins -> AI seats shift to 2..4 and bot/controller metadata shifts in lockstep.
+    mocks.sendLobbyCommand.mockClear();
+    app.applyLobbyEvents({
+      cursor: 7005,
+      events: [
+        {
+          sequence: 7005,
+          kind: 'member_joined',
+          payload: { member: { player_id: 'p-new', name: 'NewGuest', flags: 0 } },
+        },
+      ],
+    });
+    await flushAsync();
+    const published2 = optionPayloads()[0];
+    const launch2 = published2.launch as Record<string, unknown>;
+    expect((launch2.opponents as { raw_slot_index: number }[]).map((o) => o.raw_slot_index)).toEqual([2, 3, 4]);
+    expect(launch2.bot_seats).toEqual([{ raw_slot_index: 2, file: 'alpha.wasm', sha256: botSha }]);
+    expect(launch2.original_ai_slots).toEqual([3]);
+    expect(launch2.previous_vera_slots).toEqual([3]);
+    expect(launch2.mod_ai_slots).toEqual([4]);
+    expect(published2.auto_ready).toBe(false);
+    expect((launch2.options as Record<string, unknown>).seat_credits).toEqual([
+      { row: 0, player: 'LauncherGuest', credits: 9000 },
+      { row: 2, credits: 0 },
+      { row: 4, credits: 1_000_000 },
+    ]);
+
+    // 3b. Once all players are ready, Start with Random picks omits `auto_ready` so guests
+    // auto-accept the resolved revision (#6372); server echo keeps `rm.autoReady === false`;
+    // `start_rejected` restores it.
+    const guestSeat = app.state.activeRoom.seats.find((s) => s.name === 'NewGuest')!;
+    guestSeat.country = 'Random';
+    app.state.online.room.mapStatusMap.LauncherGuest = 1;
+    app.state.online.room.readyMap.LauncherGuest = true;
+    app.state.online.room.mapStatusMap.NewGuest = 1;
+    app.state.online.room.readyMap.NewGuest = true;
+    app.renderAll();
+    mocks.sendLobbyCommand.mockClear();
+    await app.startOnlineRoomMatch();
+    await flushAsync();
+    const publishedStartResolve = optionPayloads()[0];
+    expect(publishedStartResolve.auto_ready).toBeUndefined();
+    expect(app.state.online.room.autoReady).toBe(false);
+    expect(app.state.online.room.startSuppressedAutoReady).toBe(true);
+    // Server echoes the resolved revision without `auto_ready`: must not clear `rm.autoReady`.
+    app.applyLobbyEvents({
+      cursor: 70051,
+      events: [{ sequence: 70051, kind: 'options', payload: { revision: 8, options: publishedStartResolve } }],
+    });
+    await flushAsync();
+    expect(app.state.online.room.autoReady).toBe(false);
+    // If start is rejected, the host re-publishes `auto_ready: false`.
+    mocks.sendLobbyCommand.mockClear();
+    app.applyLobbyEvents({
+      cursor: 70052,
+      events: [{ sequence: 70052, kind: 'start_rejected', payload: { message: 'Not ready' } }],
+    });
+    await flushAsync();
+    expect(optionPayloads()[0].auto_ready).toBe(false);
+    expect(app.state.online.room.startSuppressedAutoReady).toBe(false);
+
+    // 4. Explicitly changing AI #0's difficulty clears its preserved bot assignment while keeping others.
+    app.renderAll();
+    const firstAiSeat = app.state.activeRoom.seats.find((s) => s.isAi)!;
+    const diffSel = document.querySelector<HTMLSelectElement>(`select[data-room-ai-diff="${firstAiSeat.id}"]`)!;
+    expect(diffSel).not.toBeNull();
+    mocks.sendLobbyCommand.mockClear();
+    diffSel.value = '0';
+    diffSel.dispatchEvent(new Event('change', { bubbles: true }));
+    await flushAsync();
+    const published3 = optionPayloads()[0];
+    const launch3 = published3.launch as Record<string, unknown>;
+    expect(launch3.bot_seats).toBeUndefined();
+    expect(launch3.original_ai_slots).toEqual([3]);
+    expect(launch3.mod_ai_slots).toEqual([4]);
+
+    // 5. Turning off a launcher-managed rule keeps unmodeled host_rules intact; without
+    // `auto_ready_option` lobby feature, `auto_ready` is omitted.
+    app.state.activeRoom.options.terrainDeformation = false;
+    app.state.online.features = [];
+    const builtWithoutFeature = app.buildHostOptionsPayload() as {
+      auto_ready?: boolean;
+      launch: { options: { host_rules: Record<string, unknown> } };
+    };
+    expect(builtWithoutFeature.auto_ready).toBeUndefined();
+    expect(builtWithoutFeature.launch.options.host_rules).toEqual({
+      superweapon_limit: 5,
+      building_production_queue: true,
+      unit_rebalance: true,
+      fix_original_bugs: true,
+      retail_pathfinding: true,
+      automation_allowed: true,
+      wasm_budget: 250000,
+    });
+    app.state.online.features = ['auto_ready_option'];
+
+    // 6. Combined `[room_reopened, options]` batch where NewGuest did NOT return must NOT
+    // resurrect NewGuest from the trailing pre-match `options` event, and must re-index AI slots.
+    mocks.sendLobbyCommand.mockClear();
+    app.applyLobbyEvents({
+      cursor: 7006,
+      events: [
+        {
+          sequence: 7006,
+          kind: 'room_reopened',
+          payload: {
+            channel: { id: 'c-handover', name: "LauncherGuest's_game", kind: 41, max_users: 8, tournament: 0, game_flags: 0 },
+            members: [{ player_id: 'p-me', name: 'LauncherGuest', flags: 1 }],
+          },
+        },
+        {
+          sequence: 70061,
+          kind: 'options',
+          payload: { revision: 9, options: published3 },
+        },
+      ],
+    });
+    await flushAsync();
+    expect(optionPayloads()).toHaveLength(1);
+    const publishedReopen = optionPayloads()[0];
+    expect(publishedReopen.auto_ready).toBe(false);
+    const reopenLaunch = publishedReopen.launch as Record<string, unknown>;
+    expect((reopenLaunch.humans as { name: string }[]).map((h) => h.name)).toEqual(['LauncherGuest']);
+    expect(reopenLaunch.original_ai_slots).toEqual([2]);
+    expect(reopenLaunch.mod_ai_slots).toEqual([3]);
+    expect((reopenLaunch.options as Record<string, unknown>).seat_credits).toEqual(opts1.seat_credits);
+    expect((reopenLaunch.options as Record<string, unknown>).host_rules).toMatchObject({
+      unit_rebalance: true,
+      automation_allowed: true,
+      wasm_budget: 250000,
+    });
+
+    // 6b. Clicking Reset Rules clears preserved unmodeled rules and auto_ready so a host can escape.
+    app.renderAll();
+    mocks.sendLobbyCommand.mockClear();
+    document.getElementById('room-more-options-btn')!.click();
+    document.getElementById('room-reset-rules')!.click();
+    await flushAsync();
+    const publishedReset = optionPayloads()[0];
+    expect(publishedReset.auto_ready).toBeUndefined();
+    expect(publishedReset.observer_row).toBe(29);
+    expect(((publishedReset.launch as Record<string, unknown>).options as Record<string, unknown>).seat_credits).toBeUndefined();
+    expect(((publishedReset.launch as Record<string, unknown>).options as Record<string, unknown>).host_rules).toEqual({
+      terrain_deformation: true,
+    });
+    expect(((publishedReset.launch as Record<string, unknown>).options as Record<string, unknown>).shroud).toBe(true);
+
+    // 7. Quick Match and brand-new rooms never inherit prior room's host_rules, auto_ready, seed, or AI metadata.
+    app.state.online.room.isQuickMatch = true;
+    const qmBuilt = app.buildHostOptionsPayload() as {
+      auto_ready?: boolean;
+      launch: {
+        opponents: unknown[];
+        original_ai_slots?: number[];
+        mod_ai_slots?: number[];
+        options: { host_rules?: Record<string, unknown> };
+      };
+    };
+    expect(qmBuilt.auto_ready).toBeUndefined();
+    expect(qmBuilt.launch.opponents).toEqual([]);
+    expect(qmBuilt.launch.original_ai_slots).toBeUndefined();
+    expect(qmBuilt.launch.mod_ai_slots).toBeUndefined();
+    expect(qmBuilt.launch.options.host_rules).toBeUndefined();
+
+    app.state.online.room.isQuickMatch = false;
+    app.state.online.room.localMapPath = '/maps/heck.map';
+    mocks.sendLobbyCommand.mockClear();
+    app.applyLobbyEvents({
+      cursor: 7007,
+      events: [
+        {
+          sequence: 7007,
+          kind: 'created',
+          payload: {
+            channel: { id: 'c-fresh', name: 'Fresh Room', kind: 41, max_users: 4, tournament: 0, game_flags: 0 },
+            members: [{ player_id: 'p-me', name: 'LauncherGuest', flags: 1 }],
+          },
+        },
+      ],
+    });
+    await flushAsync();
+    const publishedFresh = optionPayloads()[0];
+    expect(publishedFresh.auto_ready).toBeUndefined();
+    expect(publishedFresh.seed).toBe(4242);
+    const freshLaunch = publishedFresh.launch as Record<string, unknown>;
+    expect(freshLaunch.bot_seats).toBeUndefined();
+    expect(freshLaunch.original_ai_slots).toBeUndefined();
+    expect(freshLaunch.mod_ai_slots).toBeUndefined();
+    const freshHostRules = (
+      (freshLaunch.options as Record<string, unknown>).host_rules || {}
+    ) as Record<string, unknown>;
+    expect(freshHostRules.unit_rebalance).toBeUndefined();
+    expect(freshHostRules.fix_original_bugs).toBeUndefined();
+    expect(freshHostRules.retail_pathfinding).toBeUndefined();
+    expect(freshHostRules.automation_allowed).toBeUndefined();
+    expect(freshHostRules.wasm_budget).toBeUndefined();
+
+    // 8. `seed: 0` is valid on the wire and preserved verbatim.
+    app.hydrateActiveRoomFromHostOptions(1, {
+      ...inGameHostOptions,
+      seed: 0,
+    });
+    expect((app.buildHostOptionsPayload() as { seed: number }).seed).toBe(0);
+  });
+
+  it('validates preserved host_rules and AI/bot seat metadata helpers strictly', () => {
+    expect(
+      extractPreservedHostRules({
+        terrain_deformation: true,
+        superweapon_limit: 4,
+        building_production_queue: true,
+        unit_rebalance: true,
+        fix_original_bugs: false,
+        retail_pathfinding: true,
+        automation_allowed: true,
+        wasm_budget: 123456,
+        personal_rules: 'c2hvdWxkLW5vdC1jb3B5',
+        unknown_field: true,
+      })
+    ).toEqual({
+      unit_rebalance: true,
+      retail_pathfinding: true,
+      automation_allowed: true,
+      wasm_budget: 123456,
+    });
+    expect(extractPreservedHostRules({ wasm_budget: 0, unit_rebalance: false })).toEqual({});
+    expect(extractPreservedHostRules({ dropship_loadout: true })).toEqual({ dropship_loadout: true });
+    expect(extractPreservedHostRules({ wasm_budget: -1 })).toEqual({});
+
+    const validSha = 'f'.repeat(64);
+    const extracted = extractAiSeatMetadataBySlot({
+      mod_ai_slots: [2],
+      legacy_commander_slots: [4],
+      bot_seats: [
+        { raw_slot_index: 2, file: 'blocked-by-mod-ai.wasm', sha256: validSha },
+        { raw_slot_index: 3, file: '../escape.wasm', sha256: validSha },
+        { raw_slot_index: 3, file: 'bad-digest.wasm', sha256: 'F'.repeat(64) },
+        { raw_slot_index: 3, file: 'good_bot-1.wasm', sha256: validSha },
+      ],
+    });
+    expect(extracted.get(2)).toEqual({ modAi: true });
+    expect(extracted.get(3)).toEqual({ botSeat: { file: 'good_bot-1.wasm', sha256: validSha } });
+    expect(extracted.get(4)).toEqual({ legacyCommander: true });
+
+    expect(
+      buildLaunchAiControllerFields(
+        [
+          { aiMetadata: extracted.get(3) },
+          { aiMetadata: undefined },
+          { aiMetadata: extracted.get(2) },
+          { aiMetadata: extracted.get(4) },
+        ],
+        1
+      )
+    ).toEqual({
+      mod_ai_slots: [3],
+      legacy_commander_slots: [4],
+      bot_seats: [{ raw_slot_index: 1, file: 'good_bot-1.wasm', sha256: validSha }],
+    });
   });
 });

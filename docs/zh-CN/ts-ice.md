@@ -18,6 +18,12 @@ Firestorm 的雪地地图上有会塌陷的冰。重型单位驶上冰面会发�
 
 遭遇战里还有**北极圈 16 - 冰雪通道**。它的 30 个起始位置与公路桥取自 *Arctic Circle 16*，由 LingGuGu 上传到 VERA 地图库。冰面变体给三座中央宝石岛各加了一条南北通道，并在西北、东南两翼加了过口。两张地图都能用原版 YR 游戏数据离线运行。Windows 安装程序把[北极圈地图](../../data/Maps/Arctic_Circle_16_Ice_Passages.map)放进 `VERA20k/Maps`；macOS 与 Linux 上，游戏首次启动时会把它从应用内复制到配置档的 `Maps` 文件夹。你可以编辑或删除该文件。在遭遇战中选中该地图即可走冰面过口——地图会自动启用它们。
 
+要玩八人版，在遭遇战的选图界面打开 **Commander’s Choice**，选择 **Ice Crossings**。**Arctic Circle - Ice Crossings** 保留原版北极圈的八个起点、桥梁和资源分布。中央湖面结冰，另有四条冰上通道。大型舰船能破冰开道，冰面重新冻结时坦克有可能压穿薄冰。
+
+安装了《尤里的复仇》原版北极圈地图后，VERA 会在个人配置目录的 `Maps` 文件夹中生成一次 `8_Arctic_Circle_Ice_Crossings.yrm`。原版地图仍可选用。你可以编辑或删除这个冰面版本。
+
+在使用 VERA 冰面的地图上，选中**疯狂伊文**，按住 **Ctrl** 对空冰格下达攻击命令。红色炸药出现后，趁引信燃尽前让伊文撤离。炸药按平时的引信时间引爆，能炸开半径三格内最多 29 格相连的冰面。冰上的单位可能落水。如果炸药下方的冰提前破裂，炸药就会沉入水中并失效。
+
 <a id="use-the-bundled-ice-in-a-map"></a>
 ## 在地图里使用自带的冰
 
@@ -46,6 +52,41 @@ IceBreakingWeight=4.0
 
 例如沿湖面涂图块 4096、宽度至少两格，并为重型载具留一条干燥路线。在 World-Altering Editor 里选 **Edit → Toggle IceGrowth**，刷出允许重新结冰的格子；永久水域用 **Clear IceGrowth**。每条 `IsoMapPack5` 格子记录的最后一个字节保存该标志（1 或 0）。新生成的裂纹还有自己的凝固计时器。地图规则可以设置 `IceGrowthRate=`、`IceSolidifyFrameTime=` 以及每辆载具的 `Weight=`。原版 YR 把两个重量阈值都设为 50.0；冰湖把阈值设为 2 与 4，并给 `MTNK`、`HTNK`、`APOC` 分别设权重 2、4、5。[冰湖地图](../../src/map/bundled/vera-ice-lake.map)
 
+### 冰层强度和分阶段结冰
+
+要在雪地地图中加入薄弱区和舰船破冰，保留上面的冰面开关，将下列设置合并到地图中对应的小节。省略 `VeraIceRisk` 时，仍使用原有的重量阈值和全图结冰机制。
+
+```ini
+[General]
+VeraIceRisk=yes
+IceCrackingWeight=2
+IceBreakingWeight=6
+
+[AudioVisual]
+IceGrowthRate=2.0825
+IceSolidifyFrameTime=832
+VeraThinIceFrames=625
+
+[MTNK]
+Weight=2
+[HTNK]
+Weight=4
+[APOC]
+Weight=5
+```
+
+达到开裂重量的车辆每驶入一格冰面，都会判定一次是否压穿冰层。每两点重量增加一个百分点的概率。读档后薄弱区的位置保持不变。薄弱区或已有裂纹的冰面概率翻倍，刚刚冻上的蓝色薄冰为正常冰面的四倍。这些倍率不叠加。达到 `IceBreakingWeight` 时直接压穿。在岸边，如果破冰范围会延伸到陆地上，则只压穿车辆所在的一格。车辆停在原地不会反复判定。
+
+| 车辆 | 正常冰面 | 薄弱区或裂冰 | 新结薄冰 |
+| --- | ---: | ---: | ---: |
+| 灰熊 | 1% | 2% | 4% |
+| 犀牛 | 2% | 4% | 8% |
+| 天启 | 2.5% | 5% | 10% |
+
+离线游戏使用 `GameSpeed=3` 时，按此设置，每格新破开的水面约 60 秒后结成薄冰，再过 30 秒冻实。普通裂纹约 40 秒后愈合。计时以模拟帧为单位，实际时长随游戏速度变化。`VeraThinIceFrames` 占用 `IceGrowthRate` 的最后一段时间。省略时，水面直接恢复成坚冰。启用薄冰阶段后，请将图块 4225 留给游戏使用，绘制坚冰可用 4224。
+
+使用舰船运动方式、`SpeedType=Float`、`MovementZone=Water` 且重量至少为 3 的海军单位能以 40% 的速度破冰，开出一格宽的连续航道。小型舰艇可以沿水面跟进。被占用的格子要等船离开才能结冰，冰层再次破裂则重新计时。只有标记为可结冰的格子在游戏中破裂时才会启动计时。若已有单位类型使用 `SpeedType=FloatBeach`，VERA 会保留其移动规则，并关闭舰船破冰功能。
+
 ### 在编辑器里绘制图块
 
 安装程序会同时提供 `vera_ice.mix` 与 `vera_ice_tiles.ini`。Windows 上打开 `vera20k.exe` 旁边的 `Terrain` 文件夹；macOS 与 Linux 上先启动一次游戏，再打开 VERA20k 设置文件夹里 `VERA.INI` 旁边的 `Terrain`。默认路径在 macOS 是 `~/Library/Application Support/VERA20k/Terrain`，Linux 是 `~/.local/share/VERA20k/Terrain`。这些随发布提供的文件由 VERA 维护，请在你自己的编辑器或 mod 文件夹里做改动。
@@ -57,9 +98,7 @@ IceBreakingWeight=4.0
 3. 重开编辑器并加载一张雪地地图。在图块浏览器里选 **VERA Ice 1**、**VERA Ice 2**、**VERA Ice 3** 或 **VERA Ice Shore**，用上面的键保存地图。想检查配置是否正确，可以打开冰湖样例：它中央的过口应当在两岸都显示冰，而远离中间的池面应当是开阔水面。
 4. 把完成的地图放进 VERA 的 `Maps` 文件夹，只把地图文件分享给其他玩家——加载地图时由 VERA 提供图块美术。[游戏文件声明](../../LEGAL.md#game-files)涵盖这些自带图块美术。
 
-编辑器按图块在地形中出现的顺序编号，并在其文件管理器配置里支持具名 MIX 档案。
-[World-Altering Editor 地形加载器](https://github.com/CnCNet/WorldAlteringEditor/blob/83596ba0b1bdbb5ab6ac229b781c330aac0e4333/src/TSMapEditor/Rendering/TheaterGraphics.cs#L290-L363)
-· [编辑器文件配置](https://github.com/CnCNet/WorldAlteringEditor/blob/83596ba0b1bdbb5ab6ac229b781c330aac0e4333/src/TSMapEditor/Config/Default/FileManagerConfig.ini)
+编辑器按图块在地形中出现的顺序编号，并在其文件管理器配置里支持具名 MIX 档案（遵循 World-Altering Editor 的地形图块排序与 `FileManagerConfig.ini` 档案配置）。
 
 ## 使用 mod 自带的冰地形
 

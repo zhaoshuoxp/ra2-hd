@@ -96,6 +96,7 @@ fn nonharvester_free_unit_commits_harvest_through_paid_refinery_completion() {
         auto_balance: false,
         queue: Vec::new(),
         host_rules: Default::default(),
+        seat_credits: Vec::new(),
     };
     let mut scene = load_session(&root, map_name, 0x1234_5678, launch).unwrap();
     // Observation cadence only; every gameplay frame still uses the real runtime.
@@ -279,6 +280,7 @@ fn nonharvester_free_unit_commits_harvest_through_paid_refinery_completion() {
                 &sim.test_parts().substrate.occupancy,
                 &sim.test_parts().substrate.raw_cell_occupation,
                 &sim.test_parts().substrate.entities,
+                &sim.test_parts().substrate.spawn_managers,
                 &sim.test_parts().substrate.slave_managers,
                 &sim.test_parts().interner,
                 &sim.test_parts().terrain_objects,
@@ -311,6 +313,7 @@ fn nonharvester_free_unit_commits_harvest_through_paid_refinery_completion() {
         &sim.test_parts().substrate.occupancy,
         &sim.test_parts().substrate.raw_cell_occupation,
         &sim.test_parts().substrate.entities,
+        &sim.test_parts().substrate.spawn_managers,
         &sim.test_parts().substrate.slave_managers,
         &sim.test_parts().interner,
         &sim.test_parts().terrain_objects,

@@ -1191,11 +1191,16 @@ impl GuardZoneState {
                             .entities()
                             .mission(id)
                             .and_then(|mission| mission.current().known()),
-                        height: air_movement::current_fly_height(
-                            entity,
-                            sim.entities().on_bridge(id),
-                            sim.resolved_terrain(),
-                        ),
+                        height: {
+                            let cells = sim
+                                .resolved_terrain()
+                                .map(crate::map::resolved_terrain::NativeCellQuery::isolated);
+                            air_movement::queried_flight_height(
+                                entity,
+                                sim.entities().on_bridge(id),
+                                cells.as_ref(),
+                            )
+                        },
                         is_moving: motion_query::is_moving(entity) == Some(true),
                         finite_ammo,
                         ammo_current,
@@ -1325,6 +1330,18 @@ fn selected_guard_candidates(
     )
 }
 
+/// Whether this field unit can take a guard assignment at the moment.
+pub fn can_assign_unit(
+    sim: &Simulation,
+    control: &ControlProjection<'_>,
+    rules: &RuleSet,
+    id: u64,
+    owner: InternedId,
+) -> bool {
+    guard_unit_alive(sim, control, rules, id, owner)
+        .is_some_and(|(entity, _)| guard_unit_orderable_now(sim, control, rules, id, entity))
+}
+
 fn find_selected_guard_candidates(
     input: &MatchInputState,
     sim_runtime: &SimHost,
@@ -1349,8 +1366,8 @@ fn find_selected_guard_candidates(
     )
     .into_iter()
     .filter_map(|id| {
-        if let Some((entity, _)) = guard_unit_alive(sim, &control, rules, id, owner)
-            && guard_unit_orderable_now(sim, &control, rules, id, entity)
+        if can_assign_unit(sim, &control, rules, id, owner)
+            && let Some(entity) = sim.entities().get(id)
         {
             return Some(GuardCandidate {
                 entity_id: id,

@@ -18,7 +18,6 @@ use crate::app::audio_runtime::AppAudioRuntime;
 use crate::app::cheat_panel::CheatPanelState;
 use crate::app::config::Config;
 use crate::app::diagnostics::state::DiagnosticsState;
-use crate::app::frontend::cncnet_spawn::SpawnRequest;
 use crate::app::frontend::credits_roll::CreditsReturn;
 use crate::app::frontend::frontend_owners::{
     CampaignShellOwner, MainMenuOwner, ScorePagesOwner, SkirmishAuxOwner,
@@ -33,6 +32,7 @@ use crate::app::frontend::shell_chrome::ShellChromeOwner;
 use crate::app::frontend::shell_layout::ShellLayout;
 use crate::app::frontend::shell_transition::{ShellFrameWave, ShellSlideContext, ShellSlideKind};
 use crate::app::frontend::skirmish_session::MultiplayerShellRuntime;
+use crate::app::frontend::spawn_ini::SpawnRequest;
 use crate::app::input::camera::CameraWorld;
 use crate::app::input::chrome_input::ChromeRoute;
 use crate::app::input::commands::CommandBus;
@@ -287,8 +287,8 @@ fn live_presentation_flags(
         surrender_menu_open: menus.in_game_menu() == InGameMenuState::Surrender,
         has_scenario_exit: scenario_exit.is_some(),
         scenario_exit_verdict: scenario_exit.and_then(|exit| exit.verdict()),
-        pointer_over_cheat_panel: false,
-        cheat_panel_dragging: cheat_panel.is_dragging(),
+        pointer_over_panel: false,
+        panel_dragged: cheat_panel.is_dragging(),
     }
 }
 
@@ -349,6 +349,7 @@ impl<'a> ShellFrontendView<'a> {
             scroll_text: self.multiplayer_shell_runtime.scroll_text(mode),
             replays_playing: self.replays.playing(),
             keyboard_dialog_open: self.main_menu.keyboard_dialog().is_some(),
+            online_buddies: false,
         }
     }
 
@@ -455,6 +456,7 @@ impl ShellFrontendMut<'_> {
             scroll_text: self.multiplayer_shell_runtime.scroll_text(mode),
             replays_playing: self.replays.playing(),
             keyboard_dialog_open: self.main_menu.keyboard_dialog().is_some(),
+            online_buddies: false,
         }
     }
 
@@ -549,7 +551,7 @@ impl ShellMatchView<'_> {
             terrain_rect: self.match_presentation.map_view().terrain_rect(),
             scroll_rate: self.match_presentation.in_game_options().scroll_rate,
             is_replay: self.match_diagnostics.is_replay_playback(),
-            cheat_panel_dragging: self.cheat_panel.is_dragging(),
+            panel_dragged: self.cheat_panel.is_dragging(),
         }
     }
 
@@ -711,7 +713,7 @@ impl ShellMatchMut<'_> {
             terrain_rect: self.match_presentation.map_view().terrain_rect(),
             scroll_rate: self.match_presentation.in_game_options().scroll_rate,
             is_replay: self.match_diagnostics.is_replay_playback(),
-            cheat_panel_dragging: self.cheat_panel.is_dragging(),
+            panel_dragged: self.cheat_panel.is_dragging(),
         }
     }
 
@@ -722,7 +724,7 @@ impl ShellMatchMut<'_> {
             terrain_rect: self.match_presentation.map_view().terrain_rect(),
             scroll_rate: self.match_presentation.in_game_options().scroll_rate,
             is_replay: self.match_diagnostics.is_replay_playback(),
-            cheat_panel_dragging: self.cheat_panel.is_dragging(),
+            panel_dragged: self.cheat_panel.is_dragging(),
         };
         (self.input, world)
     }
@@ -1114,6 +1116,10 @@ pub trait ShellCaptureHost {
     fn owners(&self) -> ShellCaptureOwners<'_>;
     fn owners_mut(&mut self) -> ShellCaptureOwnersMut<'_>;
     fn dispatch(&mut self, command: ShellCaptureCommand) -> Result<ShellCaptureReply>;
+
+    /// Whether the root shell's match state still holds an open dropship
+    /// loadout screen (capture waits out the loadout phase).
+    fn dropship_screen_open(&self) -> bool;
 }
 
 /// Internal typed dispatch wrappers used across `shell_capture` modules.
@@ -1131,9 +1137,9 @@ pub(super) mod entry {
     use super::{
         LeaveShellThen, ShellCaptureCommand as Cmd, ShellCaptureHost, ShellCaptureReply as Reply,
     };
-    use crate::app::frontend::cncnet_spawn::SpawnRequest;
     use crate::app::frontend::credits_roll::CreditsReturn;
     use crate::app::frontend::shell_transition::ShellSlideKind;
+    use crate::app::frontend::spawn_ini::SpawnRequest;
     use crate::app::input::chrome_input::ChromeRoute;
     use crate::app::match_protocol::network_setup::NetworkSetupEvent;
     use crate::app::match_runtime::session::CooperativeRoundEvent;

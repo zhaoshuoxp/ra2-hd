@@ -4,6 +4,7 @@ mod config;
 mod deep_link;
 mod diagnostics;
 mod discord_rpc;
+mod launcher_counts;
 mod lobby_v4;
 mod map_preview;
 mod relay_probes;
@@ -87,7 +88,7 @@ fn dispatch_deep_link(app: &AppHandle, action: DeepLinkAction) {
     vera_cli::restore_main_window(app);
 }
 
-/// Apply the bundled 20K launcher icon to the macOS Dock and Cmd+Tab switcher
+/// Apply the bundled launcher icon to the macOS Dock and Cmd+Tab switcher
 /// at startup so unbundled `tauri dev` runs also display the launcher logo.
 #[cfg(target_os = "macos")]
 fn set_macos_dock_icon() {
@@ -129,6 +130,7 @@ pub fn run() {
         .manage(RunningEngine::default())
         .manage(LobbyManager::default())
         .manage(DownloadState::default())
+        .manage(launcher_counts::Counts::new(initial_cfg.share_launcher_counts))
         .manage(DiscordRpcManager::new(
             initial_cfg.discord_rpc_enabled,
             initial_cfg.discord_app_id.clone(),
@@ -148,6 +150,7 @@ pub fn run() {
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(move |app| {
+            app.state::<launcher_counts::Counts>().opened();
             #[cfg(target_os = "macos")]
             set_macos_dock_icon();
             for action in deep_link::extract_deep_links_from_args(std::env::args().skip(1)) {
@@ -192,15 +195,15 @@ pub fn run() {
                         if let (Ok(size), Ok(pos)) = (window.inner_size(), window.outer_position()) {
                             if size.width >= 400 && size.height >= 300 {
                                 let maximized = window.is_maximized().unwrap_or(false);
-                                let mut cfg = config::load_config();
-                                cfg.window_bounds = Some(WindowBounds {
-                                    width: size.width,
-                                    height: size.height,
-                                    x: pos.x,
-                                    y: pos.y,
-                                    maximized,
+                                let _ = config::update_config(|cfg| {
+                                    cfg.window_bounds = Some(WindowBounds {
+                                        width: size.width,
+                                        height: size.height,
+                                        x: pos.x,
+                                        y: pos.y,
+                                        maximized,
+                                    });
                                 });
-                                let _ = config::save_config(&cfg);
                             }
                         }
                     }
@@ -281,9 +284,12 @@ pub fn run() {
             commands::lobby::lobby_resume_match,
             commands::lobby::lobby_launch_online_match,
             commands::lobby::lobby_resume_online_match,
+            commands::lobby::lobby_rejoin_offer,
+            commands::lobby::lobby_forget_rejoin,
+            commands::lobby::lobby_rejoin_saved,
         ])
         .build(tauri::generate_context!())
-        .expect("error while building VERA 20000 LAUNCHER")
+        .expect("error while building VERA20K Launcher")
         .run(|app_handle, event| {
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Reopen { .. } = event {

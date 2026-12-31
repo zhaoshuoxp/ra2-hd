@@ -5,7 +5,6 @@
 //! AircraftClass keeps `4D4CB0` in its own slot (the retail table at
 //! `0x007E22A4` holds it at `vt+0x218`).
 
-use crate::map::entities::EntityCategory;
 use crate::rules::overlay_types::OverlayTypeRegistry;
 use crate::rules::ruleset::RuleSet;
 use crate::sim::combat::{TargetKind, veterancy};
@@ -25,20 +24,52 @@ pub(crate) fn mission_eaten(
     let Some(entity) = sim.substrate.entities.get(id) else {
         return 1;
     };
+    // Phobos 0x4D4CD3: a Grinding destination that no longer admits this
+    // Foot loses that destination before the mission continues.
+    let mut denied_destination = false;
+    let destination = entity
+        .navigation
+        .nav_com()
+        .and_then(crate::sim::components::NavTargetRef::object_id);
+    if let Some(building_id) = destination
+        && rules.phobos()
+        && sim
+            .substrate
+            .entities
+            .get(building_id)
+            .and_then(|building| sim.object_type(building.type_ref(), rules))
+            .is_some_and(|object| object.grinding)
+        && !sim.can_grind_techno(building_id, id, rules)
+    {
+        let _ = sim.assign_destination_represented(id, None, rules, effects);
+        denied_destination = true;
+        let Some(entity) = sim.substrate.entities.get(id) else {
+            return 1;
+        };
+        if entity.navigation.nav_com().is_some() {
+            return 1;
+        }
+    }
+    let Some(entity) = sim.substrate.entities.get(id) else {
+        return 1;
+    };
     let building_target = match sim.substrate.entities.attack_target_of(id) {
         Some(TargetKind::Entity(target)) => sim
             .substrate
             .entities
             .get(target)
-            .filter(|object| object.category() == EntityCategory::Structure)
+            .filter(|object| object.category().is_structure())
             .map(|_| target),
         _ => None,
     };
     //4D4CE7..4D4D33: only C4-capable or Engineer Infantry restore a
     //missing destination from TarCom. Ordinary civilians keep their NavCom.
-    if let Some(building) = building_target
+    // Phobos' LoseDestination (0x4D4D43) skips this restore and goes straight
+    // to the idle/scatter tail, so a cleared denied destination stays cleared.
+    if !denied_destination
+        && let Some(building) = building_target
         && entity.navigation.nav_com().is_none()
-        && entity.category() == EntityCategory::Infantry
+        && entity.category().is_infantry()
         && sim
             .object_type(entity.type_ref(), rules)
             .is_some_and(|object| {

@@ -2,6 +2,25 @@ use super::*;
 use crate::app::presentation::frame::ObjectRecord;
 use crate::sim::command::{Command, CommandEnvelope};
 
+#[test]
+fn banked_flight_keeps_small_heading_steps_and_pitches_the_nose_down() {
+    use crate::render::vxl_raster::{BodyTilt, flight_body_tilt, voxel_camera_view};
+
+    let body = |facing, pitch, roll| {
+        let BodyTilt::Matrix(matrix) = flight_body_tilt(facing, [pitch, roll, 0.0]) else {
+            panic!("flight pose must retain the full heading");
+        };
+        voxel_camera_view().inverse() * matrix
+    };
+    let east = body(16384, 0.0, 0.0);
+    let turned = body(16384 + 320, 0.0, 0.0);
+    assert!(east.x_axis.y.abs() < 0.001);
+    assert!((-0.04..-0.02).contains(&turned.x_axis.y));
+    assert!(body(16384, 0.45, 0.0).x_axis.z < -0.4);
+    assert!(body(16384, -0.45, 0.0).x_axis.z > 0.4);
+    assert!(body(16384, 0.0, 0.5).y_axis.z > 0.45);
+}
+
 /// Original Fly4CF830, composed by Aircraft414613 and Foot4DAF6D.
 #[test]
 #[ignore = "slow; CI runs it"]
@@ -151,17 +170,13 @@ fn climbing_black_hawk_and_harrier_share_height_and_facing_with_their_ground_sha
         let record_at = |sim: &mut Simulation, coord: DriveCoord, turning: bool| {
             use crate::sim::movement::FacingClass;
             let facing = if turning { 0xf000 } else { 0x1000 };
-            let body_facing = {
-                let bf = sim
-                    .entities_mut_for_test()
-                    .body_facing_mut_for_test(id)
-                    .unwrap();
-                bf.snap(facing, 0);
-                *bf
-            };
+            sim.entities_mut_for_test()
+                .body_facing_mut_for_test(id)
+                .unwrap()
+                .snap(facing, 0);
             let object = sim.entity_mut_for_test(id).unwrap();
             object.position.put_location(coord);
-            if object.category() == EntityCategory::Aircraft {
+            if object.category().is_aircraft() {
                 object
                     .locomotor
                     .as_mut()
@@ -173,14 +188,16 @@ fn climbing_black_hawk_and_harrier_share_height_and_facing_with_their_ground_sha
                 }
                 object.barrel_facing = Some(secondary);
             }
-            ObjectRecord::of_test_in_with_body_facing(object, body_facing, Some(&terrain), &rules)
+            // `spawn_object` left the object on the map: capture the live row
+            // so its Unlimbo (not a fixture's default limbo) reaches the draw.
+            ObjectRecord::of_test_sim(sim, &rules, id)
         };
-        let shadow = |record: &ObjectRecord, draw: &VehicleGeometry, frame| {
-            if record.category() == EntityCategory::Aircraft {
+        let shadow = |record: &ObjectRecord, draw: &VehicleGeometry| {
+            if record.category().is_aircraft() {
                 let s = aircraft_draw_shadow(record, object, Some(&terrain), draw).unwrap();
                 (s.anchor, s.facing)
             } else {
-                let s = lifted_unit_shadow_pose(record, &terrain, draw, frame).unwrap();
+                let s = lifted_unit_shadow_pose(record, &terrain, draw).unwrap();
                 (s.anchor, s.facing)
             }
         };
@@ -226,16 +243,16 @@ fn climbing_black_hawk_and_harrier_share_height_and_facing_with_their_ground_sha
             "{name} body"
         );
         assert_eq!(
-            shadow(&current, &mid, 3).0,
-            midpoint(shadow(&previous, &from, 2).0, shadow(&current, &to, 3).0),
+            shadow(&current, &mid).0,
+            midpoint(shadow(&previous, &from).0, shadow(&current, &to).0),
             "{name} grounded stencil"
         );
         assert_eq!(
-            (mid.pose.body, shadow(&current, &mid, 3).1),
+            (mid.pose.body, shadow(&current, &mid).1),
             (0, 0),
             "{name} body and shadow turn through north"
         );
-        if current.category() == EntityCategory::Aircraft {
+        if current.category().is_aircraft() {
             let Some(PoseTilt::FlyNormal { roll: banked, .. }) = from.tilt else {
                 panic!("the banking Harrier must use its native Fly pose");
             };

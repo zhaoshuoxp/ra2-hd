@@ -30,6 +30,7 @@ import {
   type MapCardPreview,
   type OnlineMapCatalogResponse,
   type ProbeResult,
+  type RejoinOffer,
   type RememberedInfo,
   type RetailArchiveStatus,
   type RoomMapProbeResult,
@@ -66,9 +67,10 @@ import {
 } from './catalog';
 
 export interface LauncherEngineState {
-  matchDefaults: (MatchDefaults & { target: string; revision: string }) | null;
-  savingSkirmishRules: boolean;
+  matchDefaults: (MatchDefaults & { target: string }) | null;
   veraBin: string | null;
+  rejectedVeraBin: string | null;
+  restoringVeraBin: string | null;
   ra2Dir: string | null;
   ra2Valid: boolean;
   isAppBundle: boolean;
@@ -82,6 +84,7 @@ export interface LauncherEngineState {
   showRawProbe: boolean;
   hideOnLaunch: boolean;
   autoCheckUpdates: boolean;
+  shareLauncherCounts: boolean;
   skippedEngineVersion: string | null;
   skippedLauncherVersion: string | null;
   discordRpcEnabled: boolean;
@@ -127,6 +130,17 @@ export interface LauncherReplayFilterState {
   onlyFavorites: boolean;
 }
 
+export interface PendingGuestReadyPayload {
+  revision: number;
+  version: string;
+  rules_digest: string;
+  official_rules_version?: string;
+  official_rules_digest?: string;
+  map_digest: string;
+  effective_map_digest: string;
+  staging_digest: string;
+}
+
 export interface LauncherOnlineRoomState {
   inRoom: boolean;
   channelName: string;
@@ -142,6 +156,8 @@ export interface LauncherOnlineRoomState {
   rankedByLobby: boolean | null;
   mapStatusMap: Record<string, number>;
   hostOptions: Record<string, unknown> | null;
+  pendingReadyPayload: PendingGuestReadyPayload | null;
+  readyTogglePending: boolean;
   localMapPath: string | null;
   officialMapFileName: string | null;
   localMapProbe: RoomMapProbeResult | null;
@@ -152,7 +168,11 @@ export interface LauncherOnlineRoomState {
   localSync: 'syncing' | 'downloading' | 'mapNeeded' | 'checkFailed' | 'syncFailed' | 'mapMismatch' | null;
   compatibility: Map<string, 'versionMismatch' | 'rulesMismatch'>;
   mapUploading: boolean;
+  /** The host's map file whose upload failed and can be retried. */
+  mapUploadFailed: string | null;
   activeMatchId: string | null;
+  /** A Quick Match start the lobby took back while its game may still be open. */
+  rejectedMatchId: string | null;
   startPending: boolean;
   isQuickMatch: boolean;
   tournament: number | null;
@@ -161,6 +181,9 @@ export interface LauncherOnlineRoomState {
   randomMapMeta: Record<string, unknown> | null;
   roomChatLines: ChatMessage[];
   seed: number;
+  seedFromHostOptions: boolean;
+  autoReady: boolean;
+  startSuppressedAutoReady: boolean;
 }
 
 export interface LauncherOnlineQmState {
@@ -210,6 +233,8 @@ export interface LauncherOnlineState {
   maintenanceMessage: string | null;
   upgradeRequiredMessage: string | null;
   resumableMatch: ResumableMatchInfo | null;
+  rejoinOffer: RejoinOffer | null;
+  rejoining: boolean;
   room: LauncherOnlineRoomState;
   qm: LauncherOnlineQmState;
 }
@@ -459,9 +484,21 @@ export function socialPanelGroup(s: LauncherState): keyof LauncherState['socialP
   return lobby && (!isLiveOnline() || s.online.connected) ? 'multiplayer' : 'other';
 }
 
+// A country index belongs to the installation and mod that produced it.
+// Changing the UI language alone can keep the last successful probe.
+export function captureProbeTarget(s: LauncherState) {
+  const { veraBin, ra2Dir } = s.engine;
+  const { activeMod } = s.user;
+  return {
+    veraBin, ra2Dir, activeMod,
+    isCurrent: () => veraBin === s.engine.veraBin && ra2Dir === s.engine.ra2Dir && activeMod === s.user.activeMod,
+  };
+}
+
 export function createInitialLauncherState(): LauncherState {
   const previousCategory = readView('online');
-  return {
+  let probe: { target: ReturnType<typeof captureProbeTarget>; result: ProbeResult } | null = null;
+  const initial: LauncherState = {
     lang: detectSystemUiLang(),
     savedUiLang: null,
     topSection: 'multiplayer',
@@ -482,8 +519,9 @@ export function createInitialLauncherState(): LauncherState {
     lastMapId: 'heck',
     engine: {
       matchDefaults: null,
-      savingSkirmishRules: false,
       veraBin: null,
+      rejectedVeraBin: null,
+      restoringVeraBin: null,
       ra2Dir: null,
       ra2Valid: false,
       isAppBundle: false,
@@ -492,11 +530,17 @@ export function createInitialLauncherState(): LauncherState {
       retailArchives: [],
       preflightBannerDismissed: false,
       versionStr: null,
-      liveProbeJson: null,
+      get liveProbeJson() {
+        return probe?.target.isCurrent() ? probe.result : null;
+      },
+      set liveProbeJson(result: ProbeResult | null) {
+        probe = result ? { target: captureProbeTarget(initial), result } : null;
+      },
       probing: false,
       showRawProbe: false,
       hideOnLaunch: false,
       autoCheckUpdates: true,
+      shareLauncherCounts: false,
       skippedEngineVersion: null,
       skippedLauncherVersion: null,
       discordRpcEnabled: false,
@@ -621,6 +665,8 @@ export function createInitialLauncherState(): LauncherState {
       maintenanceMessage: null,
       upgradeRequiredMessage: null,
       resumableMatch: null,
+      rejoinOffer: null,
+      rejoining: false,
       room: {
         inRoom: false,
         channelName: '',
@@ -636,6 +682,8 @@ export function createInitialLauncherState(): LauncherState {
         rankedByLobby: null,
         mapStatusMap: {},
         hostOptions: null,
+        pendingReadyPayload: null,
+        readyTogglePending: false,
         localMapPath: null,
         officialMapFileName: null,
         localMapProbe: null,
@@ -646,7 +694,9 @@ export function createInitialLauncherState(): LauncherState {
         localSync: null,
         compatibility: new Map(),
         mapUploading: false,
+        mapUploadFailed: null,
         activeMatchId: null,
+        rejectedMatchId: null,
         startPending: false,
         isQuickMatch: false,
         tournament: null,
@@ -655,6 +705,9 @@ export function createInitialLauncherState(): LauncherState {
         randomMapMeta: null,
         roomChatLines: [],
         seed: Math.floor(Math.random() * 0x7fffffff),
+        seedFromHostOptions: false,
+        autoReady: true,
+        startSuppressedAutoReady: false,
       },
       qm: {
         inQueue: false,
@@ -731,14 +784,14 @@ export function createInitialLauncherState(): LauncherState {
         region: 'EU',
         locked: false,
         ranked: true,
-        watching: 'delayed',
+        watching: 'live',
         mod: null,
         odds: 'Team 1 49% · Team 2 51% · Ranked',
         oddsZh: '队伍 1 49% · 队伍 2 51% · 排位赛',
         oddsDe: 'Team 1 49 % · Team 2 51 % · Rangliste',
-        rules: ['Official YR 1.001 Pin', 'No Harv Auto-Attack', 'Terrain Deform', 'Watch: 2m Delay'],
-        rulesZh: ['官方 YR 1.001 规则验证', '矿车不被自动攻击', '地形变形', '观战：2 分钟延迟'],
-        rulesDe: ['Offizieller YR-1.001-Pin', 'Kein Sammler-Autoangriff', 'Geländeverformung', 'Zuschauen: 2 Min. Verzögerung'],
+        rules: ['Official YR 1.001 Pin', 'No Harv Auto-Attack', 'Terrain Deform', 'Watch: Live'],
+        rulesZh: ['官方 YR 1.001 规则验证', '矿车不被自动攻击', '地形变形', '观战：实时直播'],
+        rulesDe: ['Offizieller YR-1.001-Pin', 'Kein Sammler-Autoangriff', 'Geländeverformung', 'Zuschauen: Live'],
         previewTeams: [
           {
             title: 'Team 1',
@@ -836,7 +889,7 @@ export function createInitialLauncherState(): LauncherState {
         region: 'EU',
         locked: false,
         ranked: true,
-        watching: 'delayed',
+        watching: 'live',
         mod: null,
         odds: 'Waiting for challenger · Ranked',
         oddsZh: '等待挑战者 · 排位赛',
@@ -924,7 +977,7 @@ export function createInitialLauncherState(): LauncherState {
         region: 'EU',
         locked: false,
         ranked: true,
-        watching: 'delayed',
+        watching: 'live',
         mod: null,
         odds: '4 Teams forming · Ranked',
         oddsZh: '4 支队伍组队中 · 排位赛',
@@ -1018,7 +1071,7 @@ export function createInitialLauncherState(): LauncherState {
         region: 'NA',
         locked: false,
         ranked: false,
-        watching: 'delayed',
+        watching: 'live',
         mod: 'Mental Omega 3.3.6',
         odds: 'Requires Mental Omega 3.3.6',
         oddsZh: '需要安装 心灵终结 3.3.6',
@@ -1046,20 +1099,20 @@ export function createInitialLauncherState(): LauncherState {
         maxUsers: 2,
         watchers: 6,
         maxWatchers: 10,
-        delaySeconds: 120,
+        delaySeconds: 0,
         elapsed: '18:42',
         ping: 21,
         region: 'EU',
         locked: false,
         ranked: true,
-        watching: 'delayed',
+        watching: 'live',
         mod: null,
         odds: 'In Progress (18:42) · 6/10 watching',
         oddsZh: '对局进行中 (18:42) · 6/10 人观战',
         oddsDe: 'Läuft (18:42) · 6/10 schauen zu',
-        rules: ['Relay Watch Stream', '120s Competitive Delay', 'Full Map Fog Reveal'],
-        rulesZh: ['中继观战数据流', '120 秒竞技延迟', '全图视野开启'],
-        rulesDe: ['Relay-Zuschauerstream', '120 s Turnierverzögerung', 'Komplette Kartenaufdeckung'],
+        rules: ['Relay Watch Stream', '0s Live Delay', 'Full Map Fog Reveal'],
+        rulesZh: ['中继观战数据流', '0 秒实时直播', '全图视野开启'],
+        rulesDe: ['Relay-Zuschauerstream', '0 s Live-Verzögerung', 'Komplette Kartenaufdeckung'],
         previewTeams: [
           { title: 'Team 1', titleZh: '队伍 1', titleDe: 'Team 1', slots: [{ name: 'Kironix', os: 38.2, color: '#3B82F6' }] },
           { title: 'Team 2', titleZh: '队伍 2', titleDe: 'Team 2', slots: [{ name: 'HaoJun0823', os: 37.9, color: '#EF4444' }] },
@@ -1168,7 +1221,7 @@ export function createInitialLauncherState(): LauncherState {
       allowSpectators: true,
       optionsTab: 'options',
       ranked: true,
-      watching: 'delayed',
+      watching: 'live',
       revision: 14,
       options: freshRoomOptions(),
       seats: [
@@ -1271,6 +1324,7 @@ export function createInitialLauncherState(): LauncherState {
       { id: 'r5', date: 'Dec 3', mapId: 'countryswing', format: '2v2', mode: 'Battle', duration: '19:35', victory: true, osDelta: '+1.15', players: '4 humans' },
     ],
   };
+  return initial;
 }
 
 export const state: LauncherState = createInitialLauncherState();

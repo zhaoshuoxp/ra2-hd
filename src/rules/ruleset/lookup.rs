@@ -10,6 +10,7 @@ use crate::rules::particle_system_type::{ParticleSystemType, ParticleSystemTypeI
 use crate::rules::particle_type::{ParticleType, ParticleTypeId};
 use crate::rules::prerequisite::{Prerequisite, PrerequisiteGroup};
 use crate::rules::projectile_type::ProjectileType;
+use crate::rules::ruleset::HouseCostFactorSource;
 use crate::rules::superweapon_type::SuperWeaponType;
 use crate::rules::terrain_object_type::TerrainObjectType;
 use crate::rules::voxel_anim_type::{VoxelAnimType, VoxelAnimTypeId};
@@ -437,7 +438,7 @@ impl RuleSet {
     /// type is later rejected as `Unsellable=`.
     pub fn first_building_type_for_overlay(
         &self,
-        overlay_id: u8,
+        overlay_id: crate::rules::overlay_types::OverlayId,
         overlays: &crate::rules::overlay_types::OverlayTypeRegistry,
     ) -> Option<&ObjectType> {
         self.object_list.iter().find(|object| {
@@ -463,6 +464,21 @@ impl RuleSet {
     /// cost, clamping only that arm at zero (`0x0045EE47..0x0045EE50`).
     /// Native comparison: `tools/spatial_oracle/cost_of`.
     pub fn cost_of(&self, object: &ObjectType, house: Option<&HouseCostFactors>) -> i32 {
+        self.cost_of_with(
+            object,
+            house.map(|factors| factors as &dyn HouseCostFactorSource),
+        )
+    }
+
+    /// [`Self::cost_of`] with an object-aware factor source: a BuildingType
+    /// override prices its bundled PadAircraft and FreeUnit through the
+    /// source again, so each nested type gets its own restricted-plant
+    /// factor (`0x0045EDD0` calls the nested type's `Cost_Of`).
+    pub fn cost_of_with(
+        &self,
+        object: &ObjectType,
+        house: Option<&dyn HouseCostFactorSource>,
+    ) -> i32 {
         let cost = self.adjusted_cost(object, house);
         if object.category != ObjectCategory::Building {
             return cost;
@@ -485,27 +501,26 @@ impl RuleSet {
     }
 
     /// `0x00711F00` over the type's virtual `+0xAC` cost ([`Self::type_cost`]).
-    fn adjusted_cost(&self, object: &ObjectType, house: Option<&HouseCostFactors>) -> i32 {
+    fn adjusted_cost(&self, object: &ObjectType, house: Option<&dyn HouseCostFactorSource>) -> i32 {
         let cost = self.type_cost(object);
+        let Some(factors) = house.map(|house| house.factors_for(object)) else {
+            return cost;
+        };
         // NPATCH (#2960): dolphins and squids are Organic VehicleTypes, and
         // an industrial plant no longer discounts them. Keep the country's
         // own Cost*Mult.
         let organic_vehicle =
             self.npatch_fixes() && object.category == ObjectCategory::Vehicle && object.organic;
         if organic_vehicle {
-            house.map_or(cost, |house| {
-                house.country_adjust(cost, object.factor_slot())
-            })
+            factors.country_adjust(cost, object.factor_slot())
         } else if self.ares {
-            house.map_or(cost, |house| {
-                house.ares_adjust(
-                    cost,
-                    object.factor_slot(),
-                    object.ares_production().factory_plant_multiplier(),
-                )
-            })
+            factors.ares_adjust(
+                cost,
+                object.factor_slot(),
+                object.ares_production().factory_plant_multiplier(),
+            )
         } else {
-            house.map_or(cost, |house| house.adjust(cost, object.factor_slot()))
+            factors.adjust(cost, object.factor_slot())
         }
     }
 
@@ -586,6 +601,14 @@ impl RuleSet {
     /// see (RFC 0001 appendix 8.1; provisional numbering).
     pub fn weapon_index(&self, id: &str) -> Option<u32> {
         self.weapon_handle(id).map(|handle| handle.0)
+    }
+
+    /// Weapon `id` as this set resolves it, for [`Self::resolved_weapon`].
+    pub fn resolve_weapon(&self, id: &str) -> ResolvedWeapon {
+        ResolvedWeapon {
+            rules_serial: self.serial,
+            handle: self.weapon_handle(id),
+        }
     }
 
     /// The weapon at [`Self::weapon_index`] `index`.
@@ -815,6 +838,21 @@ impl RuleSet {
         Some(&mut self.warhead_types[handle.0 as usize])
     }
 
+    /// Handle of `weapon`'s `Warhead=`, using the pre-resolved handle when
+    /// `weapon` belongs to this `RuleSet`.
+    #[inline]
+    pub fn weapon_warhead_handle(&self, weapon: &WeaponType) -> Option<WarheadHandle> {
+        let parts = weapon.parts();
+        if parts.rules_serial == self.serial {
+            parts.warhead
+        } else {
+            weapon
+                .warhead
+                .as_deref()
+                .and_then(|id| self.warhead_handle(id))
+        }
+    }
+
     /// [`Self::warhead`] of `weapon`'s `Warhead=`, through the handle this
     /// set resolved when it holds `weapon`; debug builds compare the handle
     /// with the name's.
@@ -939,6 +977,25 @@ impl RuleSet {
         self.phobos
     }
 
+    /// Phobos `TurretShadow=`: this type's turret and barrel also draw a
+    /// stencil shadow. The art key overrides `[AudioVisual] DrawTurretShadow=`,
+    /// and neither applies without the Phobos switch. The atlas layer list and
+    /// both draw paths read this one answer.
+    pub fn phobos_turret_shadow(&self, type_id: &str) -> bool {
+        if !self.phobos() {
+            return false;
+        }
+        let art_id = self
+            .object(type_id)
+            .map(|object| object.image.as_str())
+            .filter(|image| !image.is_empty())
+            .unwrap_or(type_id);
+        self.art()
+            .get(art_id)
+            .and_then(|entry| entry.phobos_turret_shadow)
+            .unwrap_or(self.phobos_visuals.draw_turret_shadow)
+    }
+
     /// Phobos' `[AITargetTypes]` lists, in key order. Empty unless the rules
     /// carry the section; the Phobos attack actions are their only readers.
     pub fn ai_target_types(&self) -> &[Vec<String>] {
@@ -959,6 +1016,62 @@ impl RuleSet {
     #[inline]
     pub fn kratos(&self) -> bool {
         self.kratos
+    }
+
+    /// Kratos DamageText `Awake`: `[AudioVisual] DamageText.Hidden=yes`
+    /// (or its `DamageText.0.` layer) disables the whole display component.
+    #[inline]
+    pub fn kratos_damage_text_disabled(&self) -> bool {
+        self.kratos_damage_text_disabled
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn kratos_damage_text_default(&self) -> &crate::rules::kratos_damage_text::DamageTextData {
+        &self.kratos_damage_text_default
+    }
+
+    /// Kratos `[CombatDamage] AllowAIAttackFriendlies=`: whether a computer
+    /// house's `TechnoClass::AI_Update` allied-target drop is skipped. False
+    /// without the per-game Kratos switch, including under the Off setting.
+    #[inline]
+    pub fn allows_ai_attack_friendlies(&self) -> bool {
+        self.kratos_ai_attack_friendlies
+            .allows_ai_attack_friendlies(self.kratos())
+    }
+
+    /// Kratos `[CombatDamage] AllowUnitAsBaseNormal=`: whether ordinary
+    /// non-building units may lend base space. False without Kratos.
+    #[inline]
+    pub fn allows_unit_as_base_normal(&self) -> bool {
+        self.kratos_base_normal.allows_unit(self.kratos())
+    }
+
+    /// Kratos `[CombatDamage] AllowJumpjetAsBaseNormal=`: whether jumpjet
+    /// units may lend base space even while moving. False without Kratos.
+    #[inline]
+    pub fn allows_jumpjet_as_base_normal(&self) -> bool {
+        self.kratos_base_normal.allows_jumpjet(self.kratos())
+    }
+
+    /// Kratos `[CombatDamage] AllowStandAsBaseNormal=`: whether Kratos Stand
+    /// objects may lend base space. False without Kratos; VERA has no Stand
+    /// owner yet, so this key is parsed/hashed but admits no providers.
+    #[inline]
+    pub fn allows_stand_as_base_normal(&self) -> bool {
+        self.kratos_base_normal.allows_stand(self.kratos())
+    }
+
+    /// Whether the Kratos mobile-base scans can produce providers at all:
+    /// a global unit/jumpjet switch is on and some non-building type actually
+    /// enables `BaseNormal`.
+    #[inline]
+    pub fn has_mobile_base_normal(&self) -> bool {
+        self.kratos_base_normal
+            .allows_mobile_build_area(self.kratos())
+            && self
+                .object_list
+                .iter()
+                .any(|object| object.category != ObjectCategory::Building && object.base_normal)
     }
 
     /// Whether NPatch plays in this game: its Rules layers or map hold a key
@@ -1051,6 +1164,96 @@ impl RuleSet {
         self.fixes_original_bugs()
     }
 
+    /// Whether a refinery rechecks a vehicle's eligibility on DOCKING
+    /// (0x0043C7F6), including orders copied from a miner's planning path.
+    #[inline]
+    pub fn checks_refinery_docking(&self) -> bool {
+        self.fixes_original_bugs()
+    }
+
+    /// With [`Self::fixes_original_bugs`], an unsuccessful pass lets the
+    /// plane look for open ground nearby. The original keeps trying the same
+    /// target even when soldiers or vehicles fill every landing cell within
+    /// `ParadropRadius=`.
+    #[inline]
+    pub fn paradrops_beside_crowd(&self) -> bool {
+        self.fixes_original_bugs()
+    }
+
+    /// Whether a computer house on Original AI also takes VERA AI's two
+    /// no-ore fixes (`sim::miner::no_ore_rescan::takes_no_ore_fixes`):
+    /// under [`Self::fixes_original_bugs`] alone. Natively a new harvester's
+    /// scan while its war factory still holds it (radio contact 0, whose
+    /// `WeaponsFactory=` arm `0x00742D46` only queues the ore it found)
+    /// latches the house's no-ore flag at `0x0073E911` (`House+0x242`; RA2
+    /// `+0x189`), and nothing clears that flag, which `AI_Choose_Unit`'s
+    /// harvester branch and `Mission_Guard`'s AI arm (`0x00740922`) read as
+    /// "no ore in reach" for the rest of the match.
+    #[inline]
+    pub fn fixes_original_ai_no_ore_latch(&self) -> bool {
+        self.fixes_original_bugs()
+    }
+
+    /// Whether gamemd's enemy search (`HouseClass::AI_Building_Strategy`,
+    /// `0x004FD538..0x004FD71E`) reads each candidate's centre at
+    /// `0x004FD63A`, `0x004FD649` and `0x004FD651`, as its distance compare
+    /// (`0x004FD6A5..0x004FD6FC`) and game.exe's same search (`0x004E8990`)
+    /// mean, and the search in both games passes the house's allies, for
+    /// every computer house: under [`Self::fixes_original_bugs`] alone.
+    /// Natively the three reads take the searching house's own centre (`EBX`
+    /// for the candidate's `ESI`), so every distance is zero and the first
+    /// house in HouseClass::Array that is not the house, not passive and not
+    /// defeated takes the anger point. The search runs only while the house
+    /// has no enemy (`+0x5600 == -1`), and UpdateAngerNodes (`0x00504790`,
+    /// game.exe `0x004EEBA0`) never makes an ally the enemy, so an ally's
+    /// point leaves the house without one.
+    #[inline]
+    pub fn fixes_original_ai_enemy_search(&self) -> bool {
+        self.fixes_original_bugs()
+    }
+
+    /// Whether a building hit by its own house or by a house its owner counts
+    /// an ally leaves out the base-attack record (`House+0x54D8` and
+    /// `+0x54DC`) and RespondToBaseAttack, for every house: under
+    /// [`Self::fixes_original_bugs`] alone. Natively
+    /// `BuildingClass::ReceiveDamage @ 0x00442230` writes the record for any
+    /// attacker (`0x0044229C`, `0x004422B4`) before RespondToBaseAttack
+    /// (`0x00708080`) refuses an allied one at its first gate
+    /// (`0x007080DF..0x007080ED`), so a house's own splash on its own base
+    /// puts its AI in the base-attacked state, holds back rebuilds for
+    /// `AIRestrictReplaceTime=` and meets an Ares AI superweapon's
+    /// `attacked` constraint. Only the computer AI reads the record.
+    #[inline]
+    pub fn fixes_original_ai_friendly_base_attack(&self) -> bool {
+        self.fixes_original_bugs()
+    }
+
+    /// Whether a computer house short of power asks the prerequisite helper
+    /// about its advanced plant (`NodAdvancedPower=`) with the types of its
+    /// buildings, for every computer house: under
+    /// [`Self::fixes_original_bugs`] alone. Natively `AI_Choose_Building`
+    /// hands `0x00505360` the house's BuildingClass objects
+    /// (`0x004FE7A7..0x004FE83F`, `House+0x6C`; RA2 `0x004E99E4..0x004E9A79`
+    /// into `0x004EF740`) where the helper compares BuildingTypes, so a
+    /// prerequisite never matches and every house in a game whose Rules are
+    /// not read the Ares way splices `NodRegularPower=` while the advanced
+    /// plant has one: a Soviet computer never plans a Nuclear Reactor.
+    #[inline]
+    pub fn fixes_original_ai_advanced_power(&self) -> bool {
+        self.fixes_original_bugs()
+    }
+
+    /// Whether a computer house's unit already attacking an object refuses
+    /// to retaliate against an attacker whose threat score equals the
+    /// target's: when Phobos plays, or under [`Self::fixes_original_bugs`].
+    /// Natively retaliation refuses only a lower score, so a unit fired on by
+    /// several equal attackers turns on each one that hits it, while the
+    /// threat scan keeps its pick on a strictly greater score only.
+    #[inline]
+    pub fn retaliation_keeps_equal_threat_target(&self) -> bool {
+        self.phobos || self.fixes_original_bugs()
+    }
+
     /// Whether a Prism Tower under construction or being sold (body state 0,
     /// `Building+534`) supplies no support beam, as NPatch's fix (issue
     /// #2978): under NPatch's fixes or [`Self::fixes_original_bugs`].
@@ -1071,6 +1274,14 @@ impl RuleSet {
     #[inline]
     pub fn bounds_magnetic_wave_tracking(&self) -> bool {
         self.npatch_fixes() || (self.fixes_original_bugs() && !self.ares)
+    }
+
+    /// Recheck a factory's production queue on temporal freeze and release.
+    /// Ares already does this. The optional gameplay fixes reuse that same
+    /// queue update without enabling any other Ares rules.
+    #[inline]
+    pub fn refreshes_temporal_factories(&self) -> bool {
+        self.ares_form() || self.fixes_original_bugs()
     }
 
     /// Whether a temporal erase pays the attacker only Record_The_Kill's
@@ -1198,6 +1409,32 @@ impl RuleSet {
         self.npatch_fixes() || self.fixes_original_bugs()
     }
 
+    /// Whether a unit that deploys into a building (`DeploysInto=`) or a
+    /// building that undeploys into a unit (`UndeploysInto=`) keeps its
+    /// share of Strength rounded to the nearest point
+    /// ([`crate::sim::conversion_health::rounded_health`]): when Phobos plays,
+    /// or under [`Self::fixes_original_bugs`]. Natively deploy and undeploy
+    /// scale health by the ratio of Strengths and truncate, so a damaged MCV,
+    /// Slave Miner or Construction Yard loses a point at nearly every
+    /// conversion.
+    #[inline]
+    pub fn rounds_deploy_health(&self) -> bool {
+        self.phobos || self.fixes_original_bugs()
+    }
+
+    /// Whether a shot-down Fly wreck whose cell lies outside the map's
+    /// `Size=` diamond meets its impact at once: when Phobos plays, or under
+    /// [`Self::fixes_original_bugs`]. Natively a crashing aircraft drops only
+    /// over in-bounds cells, so a wreck past the map's edge never reaches the
+    /// ground and stays counted toward its house's aircraft build limit. With
+    /// this fix, a wreck outside the map meets its impact at once, also one
+    /// that would have drifted back over the map or been quietly removed at
+    /// the map edge. A map with no `Size=` (a headless fixture) is left alone.
+    #[inline]
+    pub fn lands_off_map_fly_wreck(&self) -> bool {
+        self.phobos || self.fixes_original_bugs()
+    }
+
     /// Whether a naval factory's rally point accepts only a water cell, as
     /// NPatch's fix (issue #2953): under NPatch's fixes or
     /// [`Self::fixes_original_bugs`]. Natively `SetRallyPoint @
@@ -1228,6 +1465,19 @@ impl RuleSet {
         self.npatch_fixes() || self.fixes_original_bugs()
     }
 
+    /// Whether an `IsLocomotor=` detonation (the Magnetron's beam) refuses a
+    /// unit installed in a Tank Bunker as it refuses one still in its war
+    /// factory: when Phobos plays, or under [`Self::fixes_original_bugs`].
+    /// Natively target assignment redirects to the bunker, but the beam's
+    /// detonation refuses only a vehicle still in its war factory, so a
+    /// Magnetron already aiming at a tank before it drove in lifts it out
+    /// while keeping its bunker link. With this fix, a Magnetron still aiming
+    /// at the bunkered tank keeps firing to no effect.
+    #[inline]
+    pub fn refuses_lift_from_bunker(&self) -> bool {
+        self.phobos || self.fixes_original_bugs()
+    }
+
     /// Whether an ordinary capture of a mind-controlled building ends the
     /// controller's link, as NPatch's fix (issue #2969): under NPatch's fixes or
     /// [`Self::fixes_original_bugs`]. Natively
@@ -1247,6 +1497,43 @@ impl RuleSet {
     #[inline]
     pub fn capture_clears_stale_targets(&self) -> bool {
         self.npatch_fixes() || self.fixes_original_bugs()
+    }
+
+    /// Whether every wall cell that a blast, a crusher or a sonic wave
+    /// destroys runs the cell-target detach sweep
+    /// (`Simulation::stop_all_targeting_target`): when Phobos plays, or under
+    /// [`Self::fixes_original_bugs`]. Natively only area damage sweeps its own
+    /// spread cells, so a wall cleared by a neighbour's collapse, a crusher or
+    /// a sonic wave leaves units force-firing at the empty ground. Area
+    /// damage's own sweep stays so vanishing non-wall overlays are covered too.
+    #[inline]
+    pub fn detaches_destroyed_wall_targets(&self) -> bool {
+        self.phobos || self.fixes_original_bugs()
+    }
+
+    /// `[CombatDamage] AdjacentWallDamage=` — the damage a destroyed wall
+    /// passes to its four linked neighbours. Phobos hooks the native
+    /// `push 200` at `0x00480EA8` (`CellClass::DestroyOverlay`), so a stock
+    /// game keeps 200 whatever the key says.
+    #[inline]
+    pub fn adjacent_wall_damage(&self) -> i32 {
+        if self.phobos() {
+            self.combat_damage.adjacent_wall_damage
+        } else {
+            200
+        }
+    }
+
+    /// Whether Stop leaves an aircraft its pad: an aircraft on Sleep, Guard
+    /// or Enter whose dock is its first radio contact keeps that contact. One
+    /// still coming down onto the pad on Enter loses it anyway, as the stop
+    /// move sends the pad `OVER_OUT`, and asks again and lands as natively.
+    /// Active when Phobos plays, or under [`Self::fixes_original_bugs`].
+    /// Natively Stop breaks every radio contact, so a landed aircraft loses
+    /// its pad while staying on it and another aircraft can land on top of it.
+    #[inline]
+    pub fn stop_keeps_aircraft_pad(&self) -> bool {
+        self.phobos || self.fixes_original_bugs()
     }
 
     /// Whether a built Psychic Sensor stamps its detection circles and its
@@ -1371,6 +1658,27 @@ impl RuleSet {
         self.ares || self.fixes_original_bugs()
     }
 
+    /// Whether a teleporting unit's position-update tail skips re-marking its
+    /// departed cell when the owner is dead, in Limbo or sinking: when Phobos
+    /// plays, or under [`Self::fixes_original_bugs`]. Natively the tail stamps
+    /// the departed cell even after the warp killed the owner on an
+    /// Iron-Curtained object, leaving an invisible blocked cell behind.
+    #[inline]
+    pub fn chrono_walk_skips_dead_owner_mark(&self) -> bool {
+        self.phobos || self.fixes_original_bugs()
+    }
+
+    /// Whether an infantryman leaving a cell also resets that cell's infantry
+    /// owner once the last infantryman has left (tracked via a per-cell
+    /// count): when Phobos plays, or under [`Self::fixes_original_bugs`].
+    /// Natively the owner resets only once sub-cells 2..4 are clear, which a
+    /// tree's own occupation bits never are, so after one soldier crosses a
+    /// tree's cell no other house's infantry can enter it.
+    #[inline]
+    pub fn counts_cell_infantry_for_owner_reset(&self) -> bool {
+        self.phobos || self.fixes_original_bugs()
+    }
+
     /// Whether an Amphibious, AmphibiousCrusher, AmphibiousDestroyer or
     /// WaterBeach MovementZone floats after a chrono warp onto water, as
     /// Ares's `TeleportLocomotionClass_UnfreezeObject_SinkOrSwim` (`1005D420`,
@@ -1475,6 +1783,21 @@ impl RuleSet {
     /// leaves the bay.
     #[inline]
     pub fn lets_captured_factory_product_out(&self) -> bool {
+        self.fixes_original_bugs()
+    }
+
+    /// Whether a Jumpjet in flight that moves into a playfield cell sets its
+    /// `TechnoClass+0x3D5` playfield membership, as Fly's latch does for an
+    /// aircraft (`0x004CD5F0`): under [`Self::fixes_original_bugs`] only;
+    /// neither extension fixes it. Natively a Jumpjet that is not
+    /// BalloonHover (FootAI admits those, `0x004DA670`) runs
+    /// `TechnoClass::Per_Cell_Process` (`0x006F5139`) only at touchdown, so
+    /// one that unlimboed outside the playfield (`0x006F6CFE`), such as a
+    /// Night Hawk reinforcement at the map's edge, keeps 0 until it first
+    /// lands, and Evaluate_Candidate refuses it (`0x006F7DF1`): no defense
+    /// targets it.
+    #[inline]
+    pub fn jumpjet_flight_enters_playfield(&self) -> bool {
         self.fixes_original_bugs()
     }
 
@@ -1717,6 +2040,13 @@ impl RuleSet {
         })
     }
 
+    /// The dropship loadout settings under VERA's and Phobos's names
+    /// ([`crate::rules::phobos_dropship_loadout`]); the Phobos names count only
+    /// while Phobos plays.
+    pub fn dropship_loadout(&self) -> &crate::rules::phobos_dropship_loadout::DropshipLoadoutRules {
+        &self.dropship_loadout
+    }
+
     /// The `[GlobalControls]` parallel AI queue switches (Phobos extension).
     pub fn parallel_ai_queues(
         &self,
@@ -1764,6 +2094,35 @@ impl RuleSet {
     /// Look up a particle system type by ID. Panics if `id` is out of range.
     pub fn particle_system_type(&self, id: ParticleSystemTypeId) -> &ParticleSystemType {
         &self.particle_system_types[id.0 as usize]
+    }
+
+    /// Phobos `[ParticleSystemType] AdjustTargetCoordsOnRotation=` — whether
+    /// `AI_Fire`'s rotating-owner block (`0x0062FA41..0x0062FBAF`) runs. The
+    /// hook at `0x0062FA41` skips it only when the key says `no`; a stock game
+    /// keeps the native block.
+    #[inline]
+    pub fn particle_system_adjust_target_coords_on_rotation(
+        &self,
+        id: ParticleSystemTypeId,
+    ) -> bool {
+        if self.phobos() {
+            self.particle_system_type(id)
+                .adjust_target_coords_on_rotation
+        } else {
+            true
+        }
+    }
+
+    /// Phobos `[ParticleType] Gas.MaxDriftSpeed=` — the absolute limit the gas
+    /// AI (`0x0062BE30`) clamps each horizontal drift word to. Stock gamemd
+    /// clamps to `-2..=2`; the hook reads the particle type's value instead.
+    #[inline]
+    pub fn particle_gas_max_drift_speed(&self, id: ParticleTypeId) -> i32 {
+        if self.phobos() {
+            self.particle_type(id).gas_max_drift_speed
+        } else {
+            2
+        }
     }
 
     /// Whether a particle system of type `id` changes nothing but its own

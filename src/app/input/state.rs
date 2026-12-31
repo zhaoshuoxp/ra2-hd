@@ -130,101 +130,104 @@ impl PreparedSavedLocalView {
         input: &mut MatchInputState,
         sidebar: &mut crate::ui::sidebar::gadget_flash::SidebarGadgetState,
     ) {
+        input.reset_transient_world_state();
         input
             .view_bookmarks
             .restore_saved_cells(self.saved.view_bookmarks());
         let modes = self.saved.modes();
-        // ClearScene6370B0 clears active YR Q at AC4CF4. Mouse raw load can
-        // restore legacy Display+11B3, a different byte. Do not use the saved
-        // VERA bit to reactivate the producer or emit a new PLANCOMMIT.
-        input.planning.reset();
-        sidebar.repair_mode_on = modes.repair;
-        sidebar.sell_mode_on = modes.sell;
-        // The raw Display load restores Power (+0x11B2) too; VERA's save has
-        // no power byte (the residual in sim::snapshot::saved_local_view), so
-        // the outgoing world's mode ends here.
-        sidebar.power_mode_on = false;
+        sidebar.restore_saved_cursor_modes(modes.repair, modes.sell);
         sidebar.command_bar_closed = modes.command_bar_closed;
         input.targeting_mode = self.targeting;
-        input.armed_super_weapon_building.clear();
-        input.skirmish_spawn = None;
-        // RA2 HD fork: the trainer's cursor mode belongs to the outgoing world.
-        input.ra2hd_trainer.reset();
-        // The preview is derived from the cursor; the next tactical frame
-        // recomputes it. RESIDUAL: the BandBoxLeftUp retry copy (+1190..+1198)
-        // loads raw and MouseLoad 0x005BDF70 never swizzles it, so natively it
-        // keeps stale pointers after a load; VERA drops it, so no retry survives.
-        input.building_placement_preview = None;
-        input.saved_building_placement = None;
-        // The foundation latch (+0x1174/+0x1181) is in the same Display body.
         input.foundation_latch = FoundationLatch::from_saved(modes.foundation);
         let (order, pending, follow) = self.saved.into_local_input();
-        input.selection_order = order;
-        input.selection_order_pending = pending;
+        input.replace_selection_order(order, pending);
         input.follow_target = follow;
-        // ClearScene685640 and PostLoad6851D2 call734210, which resets the
-        // last team slot to -1 and rewinds both click clocks. None has the
-        // same next-press behavior without persisting a wall-clock Instant.
-        // Original reset witnesses: saved_game_layout.json/postload_clock_reset.
-        input.last_control_group_press = None;
-        // VERA right-click orders: the double-click chain must not pair a
-        // click from before the load with one after it.
-        input.last_selection_click = None;
-        input.build_repeat = Default::default();
-        input.reset_cheer_clock();
     }
 }
 
-/// Closed client owner for the battlefield band-box drag state, keeping
-/// `crate::sim::selection::SelectionState` behind private fields on
-/// `MatchInputState`.
-#[derive(Debug, Default)]
-pub struct BandBoxState {
-    inner: crate::sim::selection::SelectionState,
+#[path = "band_box.rs"]
+mod band_box;
+pub use band_box::{BandBoxState, SelectAction};
+
+/// Only a reconciliation can certify an order for a specific world.
+/// A pending click takes priority over membership from the last tick.
+#[derive(PartialEq, Eq)]
+enum SelectionStatus {
+    Unchecked,
+    /// An empty list makes no prediction. Saves restore the authoritative
+    /// command and group, so the prediction is never needed for correctness.
+    Pending(Vec<u64>),
+    Current {
+        revision: u64,
+        rules: Option<u64>,
+    },
 }
 
-impl BandBoxState {
-    pub fn new() -> Self {
-        Self {
-            inner: crate::sim::selection::SelectionState::new(),
+/// One battlefield click requested by the selection drawer. This belongs to
+/// the selection, independently of held modifiers and the attack-move toggle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnitTarget {
+    ForceFire,
+    Advance,
+}
+
+/// A panel click can name more aircraft than fit in one mod message.
+/// Keep the original recipients until the command stream accepts the click.
+#[derive(Default)]
+pub struct FlightOrders {
+    owner: String,
+    pending: std::collections::VecDeque<(u32, u8)>,
+    last_issue: Option<u32>,
+}
+
+impl FlightOrders {
+    pub fn enqueue(&mut self, owner: &str, jets: &[u64], order: u8) {
+        if self.owner != owner {
+            self.pending.clear();
+            self.owner = owner.to_owned();
         }
+        // A later choice replaces pending choices for the same aircraft.
+        // Recall and loadout are independent.
+        let selected: HashSet<_> = jets.iter().copied().collect();
+        self.pending.retain(|&(id, prior)| {
+            (prior == 3) != (order == 3) || !selected.contains(&u64::from(id))
+        });
+        self.pending.extend(
+            jets.iter()
+                .filter_map(|&id| u32::try_from(id).ok().map(|id| (id, order))),
+        );
     }
 
-    pub fn begin_drag(&mut self, x: f32, y: f32) {
-        self.inner.begin_drag(x, y);
+    pub fn pending(&self) -> bool {
+        !self.pending.is_empty()
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn update_drag(&mut self, x: f32, y: f32) {
-        self.inner.update_drag(x, y);
-    }
-
-    pub fn update_drag_clamped(&mut self, live_x: f32, live_y: f32, clamped: (f32, f32)) {
-        self.inner.update_drag(live_x, live_y);
-        if self.inner.is_band_box_active() {
-            self.inner.drag_current = Some(clamped);
+    pub fn issue(&mut self, owner: &str, frame: u32, submit: impl FnOnce(Vec<u8>) -> bool) {
+        if self.owner != owner {
+            self.pending.clear();
+            return;
         }
-    }
-
-    pub fn end_drag(&mut self, x: f32, y: f32) -> crate::sim::selection::SelectAction {
-        self.inner.end_drag(x, y)
-    }
-
-    pub fn cancel_drag(&mut self) {
-        self.inner.cancel_drag();
-    }
-
-    pub fn is_band_box_active(&self) -> bool {
-        self.inner.is_band_box_active()
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn is_dragging(&self) -> bool {
-        self.inner.is_dragging()
-    }
-
-    pub fn drag_rect(&self) -> Option<(f32, f32, f32, f32)> {
-        self.inner.drag_rect()
+        let Some(&(_, order)) = self.pending.front() else {
+            return;
+        };
+        // One per transfer leaves room for another mod action and stays under
+        // the rolling limit of 16 messages per 15 simulation frames.
+        if self.last_issue == Some(frame) {
+            return;
+        }
+        let mut data = vec![b'F', order];
+        let mut count = 0;
+        for &(id, next) in self.pending.iter().take(23) {
+            if next != order {
+                break;
+            }
+            data.extend(id.to_le_bytes());
+            count += 1;
+        }
+        if submit(data) {
+            self.pending.drain(..count);
+            self.last_issue = Some(frame);
+        }
     }
 }
 
@@ -251,14 +254,9 @@ pub struct MatchInputState {
     camera_y: f32,
     /// Camera-owned requests awaiting Tactical__AI's next single commit.
     pending_camera_scroll: crate::app::input::camera::PendingCameraScroll,
-    /// Current zoom level for the game viewport. 1.0 = native pixel scale,
-    /// above 1.0 = zoomed in (world appears larger), below 1.0 = zoomed out
-    /// (see more map). Animated each frame toward `zoom_target`.
-    zoom_level: f32,
-    /// Target zoom level — mouse wheel sets this; `zoom_level` eases toward it.
-    zoom_target: f32,
-    /// Lower zoom floor for a whole-map video. Only `--features video` sets
-    /// it; the game's wheel range keeps its native 0.5 floor.
+    /// Local camera only. A saved view restores its distance at rest.
+    zoom: crate::app::input::camera::ZoomMotion,
+    /// Lower zoom floor for a whole-map video.
     #[cfg(feature = "video")]
     zoom_floor_override: Option<f32>,
     /// World-space anchor point for zoom animation. The camera adjusts each frame
@@ -328,6 +326,11 @@ pub struct MatchInputState {
     /// The browser touch HUD's force-fire button: the next order is given as
     /// with Ctrl held (`dispatch::is_ctrl_held`). Never set elsewhere.
     touch_force_fire: bool,
+    unit_target: Option<UnitTarget>,
+    /// The command bar's attack-move toggle (VERA): while on, every order
+    /// that would move attack-moves, as if the attack-move chord were held;
+    /// the chord itself still works.
+    attack_move_mode: bool,
     /// The cursor position came from a touch, not a hardware pointer. VERA
     /// internal: edge auto-scroll needs a pointer that can leave the band, and
     /// a lifted finger leaves the synthetic cursor parked. The next real
@@ -338,11 +341,7 @@ pub struct MatchInputState {
     /// Player-side `g_CurrentObjects` order. Selection commands update this
     /// immediately; the post-sim reconciliation removes lifecycle departures.
     selection_order: Vec<u64>,
-    /// A queued selection command has not yet reached the simulation tick.
-    selection_order_pending: bool,
-    /// The ledger as the last frame's reconciliation committed it; the
-    /// per-draw read trusts it while it holds.
-    selection_committed: Option<crate::app::input::dispatch::CommittedSelection>,
+    selection_status: SelectionStatus,
     /// Existing selection paths speak by default; held TypeSelect batches
     /// temporarily suppress and restore this latch.
     selection_voice_enabled: bool,
@@ -360,6 +359,7 @@ pub struct MatchInputState {
     last_selection_click: Option<(vera20k_gui::UiMs, i32, i32)>,
     /// Types the local player builds endlessly (Ctrl + left click on a cameo).
     build_repeat: crate::app::input::build_repeat::BuildRepeat,
+    flight_orders: FlightOrders,
     /// The object the camera is following, i.e. `DisplayClass +0x11A0` behind
     /// its valid byte `+0x119C`. `None` is the cleared pair.
     follow_target: Option<u64>,
@@ -407,6 +407,12 @@ impl ArmedSuperWeaponBuilding {
 
     pub fn clear(&mut self) {
         self.armed = None;
+    }
+
+    pub fn clear_if(&mut self, building_id: u64) {
+        if self.armed.as_ref().is_some_and(|(_, bid)| *bid == building_id) {
+            self.armed = None;
+        }
     }
 }
 
@@ -658,24 +664,16 @@ impl MatchInputState {
         (&mut self.planning, &mut self.selection_state)
     }
 
-    pub fn selection_committed(
-        &self,
-    ) -> Option<&crate::app::input::dispatch::CommittedSelection> {
-        self.selection_committed.as_ref()
-    }
-
-    pub fn selection_committed_slot_mut(
-        &mut self,
-    ) -> &mut Option<crate::app::input::dispatch::CommittedSelection> {
-        &mut self.selection_committed
-    }
-
     pub fn build_repeat(&self) -> &crate::app::input::build_repeat::BuildRepeat {
         &self.build_repeat
     }
 
     pub fn build_repeat_mut(&mut self) -> &mut crate::app::input::build_repeat::BuildRepeat {
         &mut self.build_repeat
+    }
+
+    pub fn flight_orders_mut(&mut self) -> &mut FlightOrders {
+        &mut self.flight_orders
     }
 
     pub fn armed_super_weapon_building(&self) -> &ArmedSuperWeaponBuilding {
@@ -783,7 +781,9 @@ impl MatchInputState {
             self.building_placement_preview = None;
             return true;
         }
-        false
+        // A right click on the map or minimap cancels a one-shot panel
+        // order before it can clear the selection or issue a terrain order.
+        self.cancel_unit_target()
     }
 
     /// Record physical window input in the current screen's coordinate space.
@@ -844,6 +844,11 @@ impl MatchInputState {
     /// window's elsewhere.
     pub fn cursor_position(&self) -> (f32, f32) {
         (self.cursor_x, self.cursor_y)
+    }
+
+    /// Composition pixels per source pixel in the cursor's current frame.
+    pub(super) fn cursor_frame_scale(&self) -> f32 {
+        self.cursor_zoom.map_or(1.0, ZoomGeometry::scale)
     }
 
     /// The pointer in window pixels, where the status cards paint even over
@@ -1006,6 +1011,12 @@ impl MatchInputState {
         })
     }
 
+    /// What the pointer was over when [`Self::answer_cursor_targets`] was last
+    /// asked, for a picture that is drawn before it is asked again.
+    pub fn last_hover(&self) -> Option<crate::app::input::entity_pick::HoverObject> {
+        self.cursor_targets_seen.borrow().hover
+    }
+
     pub fn answer_cursor_targets(
         &self,
         sim_runtime: &crate::app::match_runtime::sim_host::SimHost,
@@ -1090,25 +1101,67 @@ impl MatchInputState {
         self.touch_force_fire
     }
 
+    pub fn arm_unit_target(&mut self, target: UnitTarget) {
+        self.reset_order_latches();
+        self.unit_target = Some(target);
+    }
+
+    pub fn cancel_unit_target(&mut self) -> bool {
+        self.unit_target.take().is_some()
+    }
+
+    pub fn force_fire_armed(&self) -> bool {
+        self.unit_target == Some(UnitTarget::ForceFire) || self.touch_force_fire()
+    }
+
     #[cfg(any(
         target_os = "android",
         all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")
     ))]
     pub fn set_touch_force_fire(&mut self, armed: bool) {
+        if armed {
+            self.cancel_unit_target();
+        }
         self.touch_force_fire = armed;
     }
 
     pub fn queued_order_mode(&self) -> crate::app::types::OrderMode {
+        if self.unit_target == Some(UnitTarget::ForceFire) {
+            return crate::app::types::OrderMode::Move;
+        }
+        if self.attack_move_mode || self.unit_target == Some(UnitTarget::Advance) {
+            return crate::app::types::OrderMode::AttackMove;
+        }
         self.queued_order_mode
     }
 
+    /// Whether the attack-move chord is armed for
+    /// the next click, apart from the mode.
+    pub fn attack_move_chord(&self) -> bool {
+        self.unit_target == Some(UnitTarget::Advance)
+            || self.queued_order_mode == crate::app::types::OrderMode::AttackMove
+    }
+
+    /// The attack-move mode of the command bar's
+    /// toggle.
+    pub fn attack_move_mode(&self) -> bool {
+        self.attack_move_mode
+    }
+
+    pub fn toggle_attack_move_mode(&mut self) {
+        self.cancel_unit_target();
+        self.attack_move_mode = !self.attack_move_mode;
+    }
+
     pub fn set_queued_order_mode(&mut self, mode: crate::app::types::OrderMode) {
+        self.cancel_unit_target();
         self.queued_order_mode = mode;
     }
 
-    /// Clear transient order latches (`OrderMode::AttackMove`, touch force-fire)
+    /// Clear transient order latches (drawer, keyboard and touch)
     /// at the end of a battlefield click or order dispatch.
     pub fn reset_order_latches(&mut self) {
+        self.cancel_unit_target();
         self.queued_order_mode = crate::app::types::OrderMode::Move;
         self.touch_force_fire = false;
     }
@@ -1218,24 +1271,27 @@ impl MatchInputState {
     }
 
     pub fn zoom_level(&self) -> f32 {
-        self.zoom_level
+        self.zoom.level()
     }
 
     pub fn zoom_target(&self) -> f32 {
-        self.zoom_target
+        self.zoom.target()
+    }
+
+    pub(super) fn zoom_mut(&mut self) -> &mut crate::app::input::camera::ZoomMotion {
+        &mut self.zoom
     }
 
     pub fn set_zoom_level(&mut self, level: f32) {
-        self.zoom_level = level;
+        self.zoom.set_level(level);
     }
 
     pub fn set_zoom_target(&mut self, target: f32) {
-        self.zoom_target = target;
+        self.zoom.set_target(target);
     }
 
     pub fn set_zoom_immediate(&mut self, level: f32) {
-        self.zoom_level = level;
-        self.zoom_target = level;
+        self.zoom = crate::app::input::camera::ZoomMotion::new(level);
     }
 
     pub fn zoom_anchor_world(&self) -> [f32; 2] {
@@ -1289,13 +1345,25 @@ impl MatchInputState {
     }
 
     pub fn arm_super_weapon(&mut self, section: impl Into<String>) {
-        self.targeting_mode = Some(crate::app::types::TargetingMode::SuperWeapon(section.into()));
+        self.cancel_unit_target();
+        self.targeting_mode = Some(crate::app::types::TargetingMode::SuperWeapon(
+            section.into(),
+        ));
         self.building_placement_preview = None;
     }
 
     pub fn clear_targeting_mode(&mut self) {
         self.targeting_mode = None;
         self.building_placement_preview = None;
+    }
+
+    /// Arm the foundation placement cursor for an offline Cheat Panel
+    /// building order (no factory product behind it).
+    pub fn arm_cheat_building_placement(&mut self, type_id: String, owner: InternedId) {
+        self.building_placement_preview = None;
+        self.targeting_mode = Some(crate::app::types::TargetingMode::cheat_building_placement(
+            type_id, owner,
+        ));
     }
 
     pub fn follow_super_selection_writes(
@@ -1336,21 +1404,68 @@ impl MatchInputState {
     }
 
     pub fn selection_order_pending(&self) -> bool {
-        self.selection_order_pending
+        matches!(self.selection_status, SelectionStatus::Pending(_))
+    }
+
+    /// Input can predict a selection before the matching simulation tick.
+    /// Confirming the same IDs must leave a freshly armed click intact.
+    fn install_selection_order(&mut self, order: Vec<u64>) {
+        if self.unit_target.is_some() && self.selection_order != order {
+            self.cancel_unit_target();
+        }
+        self.selection_order = order;
+    }
+
+    /// Keep the encounter order input already computed for a single gesture.
+    /// A batch of pending gestures is reconciled from the live stream.
+    pub(super) fn predict_selection_order(&mut self, order: Vec<u64>, contacts: Vec<u64>) {
+        self.install_selection_order(order);
+        self.selection_status = SelectionStatus::Pending(if self.selection_order_pending() {
+            Vec::new()
+        } else {
+            contacts
+        });
+    }
+
+    pub(super) fn predicted_selection_contacts(&self) -> &[u64] {
+        match &self.selection_status {
+            SelectionStatus::Pending(contacts) => contacts,
+            _ => &[],
+        }
+    }
+
+    pub(super) fn selection_order_is_current(&self, revision: u64, rules: Option<u64>) -> bool {
+        self.selection_status == SelectionStatus::Current { revision, rules }
+    }
+
+    pub(super) fn commit_selection_order(
+        &mut self,
+        order: Vec<u64>,
+        revision: u64,
+        rules: Option<u64>,
+    ) {
+        self.install_selection_order(order);
+        self.selection_status = SelectionStatus::Current { revision, rules };
     }
 
     pub fn replace_selection_order(&mut self, order: Vec<u64>, pending: bool) {
-        self.selection_order = order;
-        self.selection_order_pending = pending;
+        self.install_selection_order(order);
+        self.selection_status = if pending {
+            SelectionStatus::Pending(Vec::new())
+        } else {
+            SelectionStatus::Unchecked
+        };
     }
 
     pub fn clear_selection_order(&mut self) {
+        self.cancel_unit_target();
         self.selection_order.clear();
-        self.selection_order_pending = false;
+        self.selection_status = SelectionStatus::Unchecked;
     }
 
     #[cfg(test)]
     pub fn take_selection_order_for_test(&mut self) -> Vec<u64> {
+        self.selection_status = SelectionStatus::Unchecked;
         std::mem::take(&mut self.selection_order)
     }
 
@@ -1366,16 +1481,18 @@ impl MatchInputState {
             minimap_drag: false,
             touch_mapper: crate::app::input::touch::TouchMouseMapper::new(),
             touch_force_fire: false,
+            unit_target: None,
+            attack_move_mode: false,
             cursor_from_touch: false,
             selection_state: BandBoxState::new(),
             selection_order: Vec::new(),
-            selection_order_pending: false,
-            selection_committed: None,
+            selection_status: SelectionStatus::Unchecked,
             selection_voice_enabled: true,
             queued_order_mode: crate::app::types::OrderMode::Move,
             last_control_group_press: None,
             last_selection_click: None,
             build_repeat: Default::default(),
+            flight_orders: Default::default(),
             follow_target: None,
             targeting_mode: None,
             armed_super_weapon_building: ArmedSuperWeaponBuilding::default(),
@@ -1388,8 +1505,7 @@ impl MatchInputState {
             camera_x: 0.0,
             camera_y: 0.0,
             pending_camera_scroll: Default::default(),
-            zoom_level: 1.0,
-            zoom_target: 1.0,
+            zoom: crate::app::input::camera::ZoomMotion::new(1.0),
             #[cfg(feature = "video")]
             zoom_floor_override: None,
             zoom_anchor_world: [0.0, 0.0],
@@ -1477,6 +1593,7 @@ impl MatchInputState {
         if armed {
             false
         } else {
+            self.cancel_unit_target();
             self.targeting_mode = Some(crate::app::types::TargetingMode::BuildingPlacement(
                 BuildingPlacementTarget::new(type_id.to_string(), Some(product_id), owner),
             ));
@@ -1522,6 +1639,16 @@ impl MatchInputState {
             return None;
         };
         target.product_id().map(|_| target.owner())
+    }
+
+    /// Cheat cursors have a recipient but cannot issue factory placement orders.
+    pub fn cheat_building_owner(&self) -> Option<InternedId> {
+        let target = self.building_placement_view().current?;
+        target.is_cheat().then(|| target.owner())
+    }
+
+    pub fn cheat_building_placement(&self) -> bool {
+        self.cheat_building_owner().is_some()
     }
 
     /// DispatchPointerExpired7258D0 clears a matching current product
@@ -1663,36 +1790,51 @@ impl MatchInputState {
             }
             LifecycleOutput::ObjectPointerExpired { stable_id } => {
                 self.building_placement_pointer_expired(stable_id);
+                self.armed_super_weapon_building.clear_if(stable_id);
+                if self.follow_target == Some(stable_id) {
+                    self.follow_target = None;
+                }
             }
             _ => {}
         }
         false
     }
 
-    /// New-scenario installation discards references into the outgoing world.
-    pub fn reset_targeting_for_new_world(&mut self) {
+    /// Discards all outgoing-world transient orders, latches, and entity-id
+    /// caches. Shared by both new-world installation and saved-game restore so
+    /// neither path can leak state from the previous world.
+    fn reset_transient_world_state(&mut self) {
         self.reset_cheer_clock();
+        self.attack_move_mode = false;
+        self.reset_order_latches();
         self.planning.reset();
         self.formation_line = Default::default();
         self.move_together_key = None;
         self.formation_locks.clear();
-        // Its building ids and frames belong to the world that ended.
         self.auto_repair = Default::default();
-        // Its factory ids and counts belong to the world that ended.
         self.primary_rotation = Default::default();
-        // These VERA orders belong to this match, even when the next world
-        // reuses the same object ids or has the same buildable types.
         self.ferry = Default::default();
         self.guard_zone = Default::default();
         self.build_repeat = Default::default();
+        self.flight_orders = Default::default();
         self.skirmish_spawn = None;
-        // RA2 HD fork: the trainer's cursor mode belongs to this match.
+        self.armed_super_weapon_building.clear();
+        self.last_control_group_press = None;
+        // RA2 HD fork: the trainer's cursor mode belongs to the outgoing world.
         self.ra2hd_trainer.reset();
-        // The double-click chain belongs to the outgoing tactical view.
         self.last_selection_click = None;
-        self.targeting_mode = None;
         self.building_placement_preview = None;
         self.saved_building_placement = None;
+        self.building_placement_submits = (0, None);
+        self.category_navigation.clear_candidates();
+    }
+
+    /// New-scenario installation discards all references into the outgoing world.
+    pub fn reset_targeting_for_new_world(&mut self) {
+        self.reset_transient_world_state();
+        self.follow_target = None;
+        self.foundation_latch = Default::default();
+        self.targeting_mode = None;
     }
 
     pub fn building_placement_view(&self) -> BuildingPlacementInputView<'_> {
@@ -1838,8 +1980,7 @@ impl MatchInputState {
         self.guard_zone.disarm();
         // A command-latch clear does not end the local planning mode. Keep
         // its physical release owner so an input lock cannot strand paths.
-        self.queued_order_mode = crate::app::types::OrderMode::Move;
-        self.touch_force_fire = false;
+        self.reset_order_latches();
     }
 
     /// Capture the app-owned portion of a save at the same boundary as its
@@ -1855,22 +1996,24 @@ impl MatchInputState {
             simulation,
             Some(rules),
             &self.selection_order,
-            self.selection_order_pending,
+            self.selection_order_pending(),
             &[],
         );
         let alive = |id: &u64| simulation.entities().get(*id).is_some();
-        let targeting = self.targeting_mode.as_ref().map(|mode| match mode {
-            crate::app::types::TargetingMode::BuildingPlacement(target) => {
-                SavedTargeting::BuildingPlacement {
+        // A pending cheat order is transient. Its cursor must disappear with it.
+        let targeting = match self.targeting_mode.as_ref() {
+            Some(crate::app::types::TargetingMode::BuildingPlacement(target)) if !target.is_cheat() => {
+                Some(SavedTargeting::BuildingPlacement {
                     type_id: target.type_id().to_owned(),
                     product_id: target.product_id().filter(alive),
                     owner: simulation.interner().resolve(target.owner()).to_owned(),
-                }
+                })
             }
-            crate::app::types::TargetingMode::SuperWeapon(name) => {
-                SavedTargeting::SuperWeapon(name.clone())
+            Some(crate::app::types::TargetingMode::SuperWeapon(name)) => {
+                Some(SavedTargeting::SuperWeapon(name.clone()))
             }
-        });
+            _ => None,
+        };
         SavedLocalView::new(
             self.view_bookmarks.saved_cells(),
             order,
@@ -1926,6 +2069,100 @@ mod double_click_tests {
         // A Shift-click between two plain clicks ends the chain.
         assert!(!input.note_tactical_selection_click(false, shortly(15), point));
         assert!(!input.note_tactical_selection_click(true, shortly(20), point));
+    }
+
+    /// The command bar's attack-move toggle holds
+    /// through the latch reset that ends each order; the chord does not.
+    #[test]
+    fn attack_move_mode_outlasts_the_order_latches_and_the_chord_does_not() {
+        use crate::app::types::OrderMode;
+        let mut input = MatchInputState::new(Default::default());
+        assert_eq!(input.queued_order_mode(), OrderMode::Move);
+        input.toggle_attack_move_mode();
+        assert!(input.attack_move_mode());
+        assert_eq!(input.queued_order_mode(), OrderMode::AttackMove);
+        assert!(!input.attack_move_chord());
+        input.reset_order_latches();
+        assert_eq!(input.queued_order_mode(), OrderMode::AttackMove);
+        input.set_queued_order_mode(OrderMode::AttackMove);
+        assert!(input.attack_move_chord());
+        input.reset_order_latches();
+        assert!(!input.attack_move_chord());
+        input.toggle_attack_move_mode();
+        assert_eq!(input.queued_order_mode(), OrderMode::Move);
+        // A new match starts without it.
+        input.toggle_attack_move_mode();
+        input.reset_targeting_for_new_world();
+        assert!(!input.attack_move_mode());
+    }
+}
+
+#[cfg(all(test, tests_app_input_d_z))]
+mod unit_target_tests {
+    use super::*;
+    use crate::app::types::OrderMode;
+
+    #[test]
+    fn right_click_consumes_only_the_pending_panel_order() {
+        let mut input = MatchInputState::new(Default::default());
+        let mut sidebar = crate::ui::sidebar::gadget_flash::SidebarGadgetState::default();
+        input.replace_selection_order(vec![2, 4], false);
+        for target in [UnitTarget::ForceFire, UnitTarget::Advance] {
+            input.arm_unit_target(target);
+            assert!(input.cancel_pointer_mode(&mut sidebar));
+            assert_eq!(input.selection_order(), &[2, 4]);
+            assert!(!input.force_fire_armed() && !input.attack_move_chord());
+            assert!(!input.cancel_pointer_mode(&mut sidebar));
+        }
+    }
+
+    #[test]
+    fn confirming_the_same_selection_keeps_a_target_but_changing_it_cancels() {
+        for target in [UnitTarget::ForceFire, UnitTarget::Advance] {
+            let mut input = MatchInputState::new(Default::default());
+            input.predict_selection_order(vec![2, 4], vec![]);
+            input.arm_unit_target(target);
+            input.commit_selection_order(vec![2, 4], 1, None);
+            assert_eq!(input.unit_target, Some(target));
+            input.predict_selection_order(vec![3], vec![]);
+            assert_eq!(input.unit_target, None);
+            input.arm_unit_target(target);
+            input.commit_selection_order(vec![4], 2, None);
+            assert_eq!(input.unit_target, None);
+            input.arm_unit_target(target);
+            input.replace_selection_order(vec![2, 4], true);
+            assert_eq!(input.unit_target, None);
+            input.arm_unit_target(target);
+            input.clear_selection_order();
+            input.replace_selection_order(vec![2, 4], false);
+            assert!(!input.force_fire_armed() && !input.attack_move_chord());
+            assert_eq!(input.queued_order_mode(), OrderMode::Move);
+        }
+    }
+
+    #[test]
+    fn a_one_click_order_does_not_replace_a_held_modifier_or_the_bar_toggle() {
+        let mut input = MatchInputState::new(Default::default());
+        input.hotkey_modifiers = ModifiersState::CONTROL;
+        input.toggle_attack_move_mode();
+        input.arm_unit_target(UnitTarget::ForceFire);
+        assert!(input.force_fire_armed() && !input.touch_force_fire());
+        assert_eq!(input.queued_order_mode(), OrderMode::Move);
+        assert!(input.cancel_unit_target());
+        assert!(!input.cancel_unit_target());
+        assert!(input.hotkey_modifiers().control_key());
+        assert!(input.attack_move_mode() && !input.attack_move_chord());
+        assert_eq!(input.queued_order_mode(), OrderMode::AttackMove);
+        input.arm_unit_target(UnitTarget::Advance);
+        assert!(input.attack_move_chord());
+        input.reset_order_latches();
+        assert!(input.attack_move_mode() && !input.attack_move_chord());
+        input.arm_unit_target(UnitTarget::ForceFire);
+        input.set_queued_order_mode(OrderMode::AttackMove);
+        assert!(!input.force_fire_armed() && input.attack_move_chord());
+        input.arm_unit_target(UnitTarget::ForceFire);
+        input.reset_targeting_for_new_world();
+        assert!(!input.force_fire_armed() && !input.attack_move_mode());
     }
 }
 
@@ -1997,5 +2234,78 @@ mod pause_resync_tests {
         input.note_minimap_drag();
         assert!(input.begin_minimap_press(MouseButton::Left));
         assert!(!input.take_minimap_drag(), "cleared on fresh press");
+    }
+
+    #[test]
+    fn new_world_reset_and_pointer_expiry_clear_all_outgoing_world_references() {
+        let mut input = MatchInputState::new(Default::default());
+        input.set_follow_target(Some(42));
+        input.foundation_latch = FoundationLatch::from_saved(Some(((8, 9), true)));
+        input.armed_super_weapon_building.arm("NukeSpecial", Some(77));
+        input.record_control_group_press(Some((2, crate::util::time::Instant::now())));
+        input.toggle_attack_move_mode();
+        input.touch_force_fire = true;
+        input.move_together_key = Some(KeyCode::KeyG);
+        input.formation_locks.lock(&[(10, (5, 5)), (11, (6, 5))]);
+        input.ferry.add(crate::app::input::ferry::FerryRoute::new(
+            10,
+            (5, 5),
+            (12, 12),
+            1,
+            0,
+        ));
+        input.auto_repair.orders(&[77], 1, 20);
+
+        // Pointer expiry drops matching armed SW provider and follow target.
+        input.apply_lifecycle_output(
+            &crate::sim::world::LifecycleOutput::ObjectPointerExpired { stable_id: 77 },
+            None,
+        );
+        assert_eq!(input.armed_super_weapon_building.take_for("NukeSpecial"), None);
+        assert_eq!(input.follow_target(), Some(42));
+        input.apply_lifecycle_output(
+            &crate::sim::world::LifecycleOutput::ObjectPointerExpired { stable_id: 42 },
+            None,
+        );
+        assert_eq!(input.follow_target(), None);
+
+        // Re-arm and confirm new-world reset wipes outgoing world fields while
+        // preserving process-lifetime category-navigation latches.
+        input.set_follow_target(Some(42));
+        input.armed_super_weapon_building.arm("NukeSpecial", Some(77));
+        input.building_placement_submits = (3, Some("GAPOWR".to_owned()));
+        input
+            .category_navigation_mut()
+            .seed_for_test(vec![99], Some(2), Some(1));
+        input.reset_targeting_for_new_world();
+
+        assert_eq!(input.follow_target(), None);
+        assert_eq!(input.foundation_latch.saved(), None);
+        assert_eq!(input.armed_super_weapon_building.take_for("NukeSpecial"), None);
+        assert_eq!(input.building_placement_submits(), (0, None));
+        assert_eq!(input.last_control_group_press(), None);
+        assert!(!input.attack_move_mode());
+        assert_eq!(input.queued_order_mode(), crate::app::types::OrderMode::Move);
+        assert!(!input.touch_force_fire());
+        assert_eq!(input.move_together_key, None);
+        assert!(!input.formation_locks.is_one_formation(&[10, 11]));
+        assert!(!input.ferry.armed());
+        assert!(!input.ferry.has_routes());
+        assert_eq!(input.auto_repair.orders(&[77], 2, 20), vec![77]);
+        let (candidates, health_cat, vet_cat) = input.category_navigation().navigation_view();
+        assert!(
+            candidates.is_empty(),
+            "outgoing-world category candidates must clear on reset"
+        );
+        assert_eq!(
+            health_cat,
+            Some(2),
+            "process-lifetime health category latch must survive world reset"
+        );
+        assert_eq!(
+            vet_cat,
+            Some(1),
+            "process-lifetime veterancy category latch must survive world reset"
+        );
     }
 }

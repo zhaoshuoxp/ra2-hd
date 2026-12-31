@@ -225,12 +225,8 @@ impl App {
         }
         // What outlives the old device: the radar's alerts and its housing.
         let radar = state.match_state.match_presentation.radar();
-        let radar_events = radar
-            .minimap()
-            .map(|minimap| minimap.saved_radar_events());
-        let radar_housing = radar
-            .radar_anim()
-            .map(|radar| radar.saved_housing());
+        let radar_events = radar.minimap().map(|minimap| minimap.saved_radar_events());
+        let radar_housing = radar.radar_anim().map(|radar| radar.saved_housing());
         Self::drop_device_art(state);
 
         let parts = crate::app::renderer_state::RendererParts::new(&gpu)?;
@@ -274,12 +270,16 @@ impl App {
                 assets,
             )
         });
-        state.renderer = crate::app::renderer_state::RendererState::assemble(
+        let mut renderer = crate::app::renderer_state::RendererState::assemble(
             gpu,
             parts,
             bit_font,
             outcome_banner_art,
         );
+        renderer
+            .unit_frame
+            .recover_images(&mut state.renderer.unit_frame);
+        state.renderer = renderer;
         Self::sync_present_mode(&state.platform, &mut state.renderer.gpu, &state.settings);
         Self::sync_zoom_pass(&state.platform, &mut state.renderer, &state.settings);
 
@@ -492,6 +492,7 @@ impl App {
         )
         .start_loading(gpu, batch)?;
         let overlays = crate::app::frontend::skirmish::build_overlay_presentation(
+            terrain.has_high_bridge_tiles(),
             presentation.map_view().overlays().as_slice(),
             presentation.map_view().terrain_objects(),
             assets,
@@ -500,6 +501,7 @@ impl App {
             theater.extension,
             &theater_name,
             rules,
+            presentation.house_color_map(),
             Some(&theater.iso_palette),
             Some(&theater.unit_palette),
             Some(&theater.tiberium_palette),
@@ -508,6 +510,7 @@ impl App {
             )),
         );
         let assets = init_helpers::finish_presentation_assets(
+            false,
             gpu,
             batch,
             assets,

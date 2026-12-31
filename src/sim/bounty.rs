@@ -17,8 +17,9 @@ use crate::{
         house_diplomacy::HouseAlliances, houses::Houses, intern::StringInterner,
         projectile::ProjectileCoord, world::FrameEffects,
     },
-    util::native_x87::{MaskedX87Chop53 as X87, NativeF64Bits},
 };
+#[cfg(test)]
+pub(crate) use vera20k_sim_world::sim::bounty_state::BountyDisplayState;
 
 /// A consumed signed credit label, before the client's shroud/visual-character
 /// checks. Display rejection cannot undo the wallet or requeue the amount.
@@ -39,45 +40,6 @@ pub struct BountyText {
     /// Screen-pixel offset added after the centred anchor (Phobos
     /// `DisplaySoylentOffset`); zero for the bounty path.
     pub pixel_offset: [i32; 2],
-}
-
-/// TechnoExt+A8/AC, cleared by constructor10042DFE/10042E04. This queued
-/// presentation survives saves and in-place conversion, but is not gameplay CRC.
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct BountyDisplayState {
-    pending: i32,
-    deadline: i32,
-}
-
-impl BountyDisplayState {
-    /// Whether any queued bounty amount waits to be flushed in AI.
-    #[inline]
-    pub(crate) fn has_pending(&self) -> bool {
-        self.pending != 0
-    }
-
-    /// Add `amount` to BountyDisplayAmount: a bounty payout, or Ares'
-    /// produced cash (AddProduceCashDisplay 100117C0, `sim::credit_income`).
-    pub(crate) fn queue(&mut self, amount: i32) {
-        self.pending = self.pending.wrapping_add(amount);
-    }
-
-    ///10044497..100444E7 consumes the sum before checking presentation
-    /// visibility. The absolute signed deadline is not a CdTimer.
-    fn take_ready(&mut self, frame: i32, force: bool, delay: NativeF64Bits) -> Option<i32> {
-        if self.pending == 0 || (!force && frame < self.deadline) {
-            return None;
-        }
-        let amount = std::mem::take(&mut self.pending);
-        //100444C2..100444E7: FTOL(delay * binary64(-900)), then SUB32
-        // from the current Scenario frame. Reuse the shared numeric kernel.
-        let offset = X87::ftol_i32_low_masked(X87::mul(
-            X87::load_f64(delay),
-            X87::load_f64(NativeF64Bits::from_bits(0xc08c_2000_0000_0000)),
-        ));
-        self.deadline = frame.wrapping_sub(offset);
-        Some(amount)
-    }
 }
 
 /// Ares TechnoExt::DisplayCredits10044490. ChangeOwner7014D5 and
@@ -113,7 +75,7 @@ pub(crate) fn flush_bounty_display(
     // building; its lift is the shared native Height*104 dimension.
     let coord =
         crate::sim::movement::ground_pose::object_get_coords(actor, status.on_bridge(), terrain);
-    let lift = if actor.category() == EntityCategory::Structure {
+    let lift = if actor.category().is_structure() {
         let Some(object) = interner.object_type(actor.type_ref(), rules) else {
             return;
         };

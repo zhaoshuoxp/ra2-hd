@@ -10,8 +10,6 @@ use crate::sim::movement::locomotor::LocomotorState;
 use crate::sim::snapshot::GameSnapshot;
 use crate::sim::world::Simulation;
 #[cfg(any(test, feature = "test-support"))]
-use crate::sim::world::set_logic_order_for_test;
-#[cfg(any(test, feature = "test-support"))]
 use crate::sim::world::set_next_stable_object_id_for_test;
 use crate::util::fixed_math::SimFixed;
 use serde_json::Value;
@@ -126,14 +124,7 @@ fn fixture(row: &Value) -> (Simulation, RuleSet) {
         }));
     sim.interner = test_interner();
     set_next_stable_object_id_for_test(&mut sim.substrate.next_stable_object_id, 3);
-    set_logic_order_for_test(
-        &mut sim.substrate,
-        &mut sim.terrain_objects,
-        &mut sim.projectiles,
-        &mut sim.waves,
-        sim.map.smudge_grid.as_ref(),
-        vec![1],
-    );
+    sim.set_logic_order_for_test(vec![1]);
     (sim, rules)
 }
 
@@ -194,7 +185,12 @@ fn selected_strafe_range_branch_matches_native_and_dispatches_when_in_range() {
         // This older native corpus stops before the out-of-range setter.
         // Complete state3 effects are compared in aircraft_approach_tests.
         if row["in_range"].as_bool().unwrap() {
-            crate::sim::aircraft::tick_aircraft_missions(&mut sim, &rules);
+            crate::sim::aircraft::dispatch_mission(
+                &mut sim,
+                1,
+                &rules,
+                &mut crate::sim::world::ObjectAiCtx::default(),
+            );
             assert_native_in_range_result(&sim, &row);
         }
     }
@@ -214,8 +210,18 @@ fn pending_approach_range_decision_survives_save_restore() {
         let mut restored = GameSnapshot::load(&saved).unwrap().sim;
         restored.restore_after_snapshot_load().unwrap();
         assert_eq!(sim.state_hash(), restored.state_hash());
-        crate::sim::aircraft::tick_aircraft_missions(&mut sim, &rules);
-        crate::sim::aircraft::tick_aircraft_missions(&mut restored, &rules);
+        crate::sim::aircraft::dispatch_mission(
+            &mut sim,
+            1,
+            &rules,
+            &mut crate::sim::world::ObjectAiCtx::default(),
+        );
+        crate::sim::aircraft::dispatch_mission(
+            &mut restored,
+            1,
+            &rules,
+            &mut crate::sim::world::ObjectAiCtx::default(),
+        );
         assert_native_in_range_result(&restored, &row);
         assert_eq!(sim.state_hash(), restored.state_hash());
     }

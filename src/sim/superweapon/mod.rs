@@ -140,7 +140,6 @@ use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::timer::CdTimer;
 use crate::sim::trigger_runtime::raise_ares_super_event;
 use crate::sim::vehicle_theft::ares_is_operated;
-use crate::sim::wave::WaveStore;
 use crate::sim::world::AlphaShapes;
 use crate::sim::world::CallFollowUp;
 use crate::sim::world::CallFollowUps;
@@ -242,7 +241,6 @@ pub(super) fn spawn_cell_anim(
     lifecycle_test_events: &mut LifecycleTestEvents,
     sounds: &mut FrameChannel<SimSoundEvent>,
     projectiles: &mut ProjectileStore,
-    waves: &mut WaveStore,
     resolved_terrain: &mut Option<ResolvedTerrainGrid>,
     shared_cell_dummy: &SharedCellDummy,
     overlay_grid: &mut Option<OverlayGrid>,
@@ -268,7 +266,6 @@ pub(super) fn spawn_cell_anim(
         lifecycle_test_events,
         sounds,
         projectiles,
-        waves,
         resolved_terrain,
         shared_cell_dummy,
         overlay_grid,
@@ -320,7 +317,6 @@ pub(super) fn spawn_super_anim<'k>(
     lifecycle_test_events: &mut LifecycleTestEvents,
     sounds: &mut FrameChannel<SimSoundEvent>,
     projectiles: &mut ProjectileStore,
-    waves: &mut WaveStore,
     resolved_terrain: &mut Option<ResolvedTerrainGrid>,
     shared_cell_dummy: &SharedCellDummy,
     overlay_grid: &mut Option<OverlayGrid>,
@@ -368,7 +364,6 @@ pub(super) fn spawn_super_anim<'k>(
         lifecycle_test_events,
         sounds,
         projectiles,
-        waves,
         resolved_terrain,
         shared_cell_dummy,
         overlay_grid,
@@ -378,6 +373,7 @@ pub(super) fn spawn_super_anim<'k>(
         rules,
         descriptor,
         world,
+        None,
     ) {
         Ok(anim) => Some(anim),
         Err(error) => {
@@ -473,6 +469,20 @@ impl SuperWeapons {
             .get_mut(house)
             .into_iter()
             .flat_map(|supers| supers.iter_mut())
+    }
+
+    /// Every running charge counts `frames` later (the dropship loadout
+    /// phase). A stopped one keeps its remainder.
+    pub(crate) fn delay_charges(&mut self, frames: i32) {
+        for instance in self
+            .by_house
+            .values_mut()
+            .flat_map(|supers| supers.values_mut())
+        {
+            let mut timer = instance.charge_timer();
+            timer.delay(frames);
+            instance.store_charge_timer(timer);
+        }
     }
 
     pub(crate) fn iter(
@@ -1446,6 +1456,25 @@ impl SuperWeaponInstance {
         }
     }
 
+    fn draining_paid_battery(&self, sw: &SuperWeaponType) -> bool {
+        self.charge_drain_state == 2
+            && sw.kind == crate::rules::superweapon_type::SuperWeaponKind::Battery
+            && sw.use_charge_drain
+            && sw.money_amount != 0
+    }
+
+    // Stopping reverses the power effect without a second transaction.
+    fn can_stop_paid_battery(&self, rules: &RuleSet, sw: &SuperWeaponType) -> bool {
+        self.draining_paid_battery(sw)
+            && !sw.pre_click
+            && !sw.post_click
+            && self.is_active
+            && !self.is_suspended
+            && rules
+                .super_weapon_metadata(&sw.id)
+                .is_some_and(|metadata| !metadata.charge().unstoppable())
+    }
+
     /// SuperClass::CanFire6CC360, used by Select6AAEEA before selecting a
     /// target. This is distinct from ClickFire: no granted/timer test, and
     /// charge-drain types read their signed state rather than IsReady.
@@ -2028,8 +2057,9 @@ pub fn superweapon_views_for_owner(
         // belong to the extension that reads them: Ares, or Phobos's own
         // copies when Ares is absent. Without either a cameo is never
         // darkened or refused for them.
-        let can_afford =
-            !extension || money::can_afford(&sim.houses, *owner, financial_type(rules, sw_type));
+        let can_afford = !extension
+            || (ares && inst.can_stop_paid_battery(rules, sw_type))
+            || money::can_afford(&sim.houses, *owner, financial_type(rules, sw_type));
         let constraints_blocked = extension
             && rules
                 .super_weapon_metadata(type_id_str)
@@ -2588,7 +2618,7 @@ fn owned_live_buildings<'w>(
         .flat_map(|house| house.base_projection().buildings())
         .filter_map(|&id| entities.get_with_status(id))
         .filter(move |&(building, status)| {
-            building.category() == crate::map::entities::EntityCategory::Structure
+            building.category().is_structure()
                 && !status.is_dying()
                 && !status.in_limbo()
                 && building.owner() == owner
@@ -2601,16 +2631,8 @@ fn owned_live_buildings<'w>(
 /// none, or the house has a building of that type on the map
 /// (`HouseClass+0x5550`). The provider test (`0x00457630`) and the
 /// detection EVA (`0x004468FA..0x00446935`) read it. Retail names none.
-fn aux_building_present(
-    interner: &StringInterner,
-    houses: &Houses,
-    rules: &RuleSet,
-    owner: InternedId,
-    sw: &SuperWeaponType,
-) -> bool {
-    sw.aux_building
-        .as_deref()
-        .is_none_or(|aux| owned_building_present(interner, houses, rules, owner, aux))
+fn aux_building_present(sw: &SuperWeaponType, present: impl Fn(&str) -> bool) -> bool {
+    sw.aux_building.as_deref().is_none_or(present)
 }
 
 fn owned_building_present(
@@ -2651,6 +2673,58 @@ pub fn super_weapon_available(
     owner: InternedId,
     name: &str,
 ) -> bool {
+    available_with_capture(
+        entities,
+        interner,
+        session,
+        houses,
+        super_weapons,
+        rules,
+        owner,
+        name,
+        None,
+    )
+}
+
+/// Predict a tech site's benefit using the same eligibility rules as a grant.
+/// Include the site itself when evaluating required and forbidden buildings.
+pub fn capture_grants_power(
+    sim: &Simulation,
+    rules: &RuleSet,
+    owner: InternedId,
+    site: &crate::rules::object_type::ObjectType,
+    accepts: impl Fn(&str) -> bool,
+) -> bool {
+    type_super_weapons(site).any(|name| {
+        accepts(name)
+            && rules.super_weapon(name).is_some_and(|power| {
+                sim.session.game_options().super_weapons || !power.disableable_from_shell
+            })
+            && available_with_capture(
+                &sim.substrate.entities,
+                &sim.interner,
+                &sim.session,
+                &sim.houses,
+                &sim.super_weapons,
+                rules,
+                owner,
+                name,
+                Some(&site.id),
+            )
+    })
+}
+
+fn available_with_capture(
+    entities: &EntityStore,
+    interner: &StringInterner,
+    session: &ScenarioSession,
+    houses: &Houses,
+    super_weapons: &crate::sim::superweapon::SuperWeapons,
+    rules: &RuleSet,
+    owner: InternedId,
+    name: &str,
+    incoming: Option<&str>,
+) -> bool {
     #[cfg(not(feature = "phobos"))]
     let _ = entities;
     #[cfg(feature = "phobos")]
@@ -2658,6 +2732,10 @@ pub fn super_weapon_available(
         return false;
     }
 
+    let present = |id: &str| {
+        incoming.is_some_and(|site| site.eq_ignore_ascii_case(id))
+            || owned_building_present(interner, houses, rules, owner, id)
+    };
     let allowed = if rules.ares_form() {
         let Some(metadata) = rules.super_weapon_metadata(name) else {
             return false;
@@ -2676,10 +2754,7 @@ pub fn super_weapon_available(
         if !policy.allows_controller(house.is_controlled_by_human(session.rule_policy())) {
             return false;
         }
-        if metadata
-            .native_auxiliary()
-            .is_some_and(|aux| !owned_building_present(interner, houses, rules, owner, aux))
-        {
+        if metadata.native_auxiliary().is_some_and(|aux| !present(aux)) {
             return false;
         }
         let country = house
@@ -2688,13 +2763,13 @@ pub fn super_weapon_available(
             .and_then(|id| rules.country_index(id))
             .map_or(0, |index| i32::from(index.0));
         policy.allows_country(country)
-            && metadata.building_requirements().is_none_or(|requirements| {
-                requirements.allows(|id| owned_building_present(interner, houses, rules, owner, id))
-            })
+            && metadata
+                .building_requirements()
+                .is_none_or(|requirements| requirements.allows(present))
     } else {
         rules
             .super_weapon(name)
-            .is_some_and(|sw| aux_building_present(interner, houses, rules, owner, sw))
+            .is_some_and(|sw| aux_building_present(sw, present))
     };
 
     #[cfg(feature = "phobos")]
@@ -3413,6 +3488,23 @@ pub(crate) fn step_owned_supers_walk(
             SuperHold::Unchanged => continue,
             SuperHold::Deactivate => {
                 instance.deactivate();
+                if rules.fixes_original_bugs()
+                    && sw.kind == crate::rules::superweapon_type::SuperWeaponKind::ChronoSphere
+                    && sw.pre_click
+                {
+                    instance.one_time = false;
+                    // The cursor has moved to the destination. Paid selections
+                    // already release their animation and notify it below.
+                    if walk.paid_before.is_none_or(|ticket| ticket.source != type_id) {
+                        Simulation::release_super_anim(substrate, super_weapons, walk.owner, type_id);
+                        for sw_type in paired_post_click_destinations(interner, rules, type_id, sw) {
+                            sounds.emit(SimSoundEvent::SuperWeaponStatusChanged {
+                                owner: walk.owner,
+                                sw_type,
+                            });
+                        }
+                    }
+                }
                 true
             }
             SuperHold::Suspend(on) => {
@@ -3959,8 +4051,8 @@ pub(crate) fn grant_super_for_trainer(
             false,
         );
     }
-    let upgrade_permanent = (!prev_active && !one_time)
-        || (prev_active && (!one_time || prev_suspended));
+    let upgrade_permanent =
+        (!prev_active && !one_time) || (prev_active && (!one_time || prev_suspended));
     if let Some(instance) = super_weapons.instance_mut(&owner, &type_id) {
         if upgrade_permanent {
             instance.set_trainer_permanent();

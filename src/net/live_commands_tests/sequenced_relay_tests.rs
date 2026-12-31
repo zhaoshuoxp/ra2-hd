@@ -4,6 +4,15 @@
 
 use super::*;
 
+/// The relay protocol server in these tests speaks IPv4; the transport around
+/// it is address-family neutral.
+fn relay_v4(address: std::net::SocketAddr) -> std::net::SocketAddrV4 {
+    match address {
+        std::net::SocketAddr::V4(address) => address,
+        std::net::SocketAddr::V6(_) => panic!("test relay route must be IPv4"),
+    }
+}
+
 #[test]
 fn sequenced_unsent_batch_retries_when_the_relay_route_recovers() {
     use vera20k_relay_protocol::OrderEvent;
@@ -149,12 +158,11 @@ struct LoopbackRelay {
 
 impl LoopbackRelay {
     /// What the games have sent the relay since it last read, with each sender.
-    fn received(&self) -> Vec<(SocketAddrV4, Vec<u8>)> {
+    fn received(&self) -> Vec<(SocketAddr, Vec<u8>)> {
         settle_loopback();
         let mut bytes = [0; crate::net::udp::test_support::MAX_DATAGRAM + 1];
         std::iter::from_fn(|| match self.socket.recv_from(&mut bytes) {
-            Ok((length, std::net::SocketAddr::V4(from))) => Some((from, bytes[..length].to_vec())),
-            Ok(_) => unreachable!(),
+            Ok((length, from)) => Some((from, bytes[..length].to_vec())),
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => None,
             Err(error) => panic!("{error}"),
         })
@@ -166,7 +174,7 @@ impl LoopbackRelay {
     fn answer(
         &mut self,
         relay_ms: u64,
-        datagrams: Vec<(SocketAddrV4, Vec<u8>)>,
+        datagrams: Vec<(SocketAddr, Vec<u8>)>,
         mut keep: impl FnMut(&vera20k_relay_protocol::ForwardDatagram) -> bool,
     ) {
         let unix = 100 + (relay_ms - 16_000) / 1000;
@@ -175,7 +183,7 @@ impl LoopbackRelay {
         for (from, bytes) in datagrams {
             replies.extend(
                 self.server
-                    .process_at(from, &bytes, unix, relay_ms)
+                    .process_at(relay_v4(from), &bytes, unix, relay_ms)
                     .unwrap_or_default(),
             );
         }
@@ -234,9 +242,7 @@ fn sequenced_pair_paced(
     let key = SecretKey::new([21; 32]);
     let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
     socket.set_nonblocking(true).unwrap();
-    let std::net::SocketAddr::V4(address) = socket.local_addr().unwrap() else {
-        unreachable!()
-    };
+    let address = socket.local_addr().unwrap();
     let server = match journal {
         Some(directory) => RelayServer::with_journal(key.clone(), 2, directory).unwrap(),
         None => RelayServer::new(key.clone(), 2),
@@ -328,6 +334,161 @@ fn sequenced_pair_paced(
     )
 }
 
+/// Complete the same hop handshake the lobby needs before loading. No game
+/// has sent its ordering Ready yet.
+fn admitted_before_loading(boundaries: &[Boundary], relay: &mut LoopbackRelay) {
+    for now in (16_000..17_000u32).step_by(16) {
+        for boundary in boundaries {
+            boundary.live.borrow_mut().transport.service(now >> 4);
+        }
+        relay.pass(u64::from(now), |_| true);
+        if boundaries
+            .iter()
+            .all(|b| b.live.borrow().transport.relay_ready())
+        {
+            return;
+        }
+    }
+    panic!("relay did not admit both loading players");
+}
+
+#[test]
+fn peer_timing_recovers_after_the_first_reliable_request_expired() {
+    let (_, _, _, boundaries, mut relay) = sequenced_pair();
+    admitted_before_loading(&boundaries, &mut relay);
+    let mut first = boundaries[0].live.borrow_mut();
+    let mut second = boundaries[1].live.borrow_mut();
+    let sender = &mut first.transport;
+    let peer = &mut second.transport;
+    sender.set_retry_timing(
+        RetryTiming {
+            retry_delta: 15,
+            max_retries: u32::MAX,
+            timeout: 600,
+        },
+        true,
+    );
+    let initial = sender.global().next_send_sequence();
+    sender.begin_relay_peer_probes(&[1]).unwrap();
+    // Lose all replies for eleven seconds. This outlasts one reliable
+    // measurement but leaves time inside the lobby's 30-second deadline.
+    for now in (17_008..35_008u32).step_by(32) {
+        let report = sender.service(now >> 4);
+        peer.service(now >> 4);
+        relay.pass(u64::from(now), |_| now >= 28_008);
+        assert!(!report.delivery_failed(), "probe lost at {now}");
+        if sender.relay_peer_round_trips().is_some() {
+            assert!(now >= 28_008);
+            break;
+        }
+    }
+    let measurements = sender.relay_peer_round_trips().expect("missing timing");
+    assert_eq!(measurements.len(), 1);
+    assert_eq!(measurements[0].0, 1);
+    assert!(measurements[0].1 < 5000, "measure from the new request");
+    assert_eq!(sender.global().next_send_sequence(), initial + 2);
+}
+
+#[test]
+fn peer_timing_replaces_only_the_missing_request_and_has_a_retry_limit() {
+    use crate::net::udp::relay_peer_endpoint;
+
+    let (_, _, _, boundaries, mut relay) = sequenced_pair();
+    admitted_before_loading(&boundaries, &mut relay);
+    let mut first = boundaries[0].live.borrow_mut();
+    let mut second = boundaries[1].live.borrow_mut();
+    let sender = &mut first.transport;
+    sender.set_retry_timing(
+        RetryTiming {
+            retry_delta: 1,
+            max_retries: u32::MAX,
+            timeout: 20,
+        },
+        true,
+    );
+    let initial = sender.global().next_send_sequence();
+    // Only player 1 answers. An unrelated send to 2 must still fail.
+    sender.begin_relay_peer_probes(&[1, 2]).unwrap();
+    sender
+        .global_mut()
+        .send_reliable_batch(b"ordinary", &[relay_peer_endpoint(2).unwrap()])
+        .unwrap();
+    let mut discarded = 0;
+    for now in (17_008..19_008u32).step_by(16) {
+        discarded += sender.service(now >> 4).discarded_global_sends;
+        second.transport.service(now >> 4);
+        relay.pass(u64::from(now), |_| true);
+    }
+    assert_eq!(discarded, 2, "ordinary send and exhausted probe");
+    assert_eq!(sender.global().next_send_sequence(), initial + 3 + 2);
+    assert_eq!(sender.global().queued_send_count(), 0);
+    assert_eq!(sender.relay_peer_round_trips(), None);
+}
+
+#[test]
+fn a_short_break_during_loading_rechecks_the_hop_and_starts_both_players() {
+    let (_, _, _, boundaries, mut relay) = sequenced_pair();
+    admitted_before_loading(&boundaries, &mut relay);
+    // Lose the first game's requests between admission and ordering. The
+    // second game reaches Ready and keeps receiving a waiting status.
+    let mut retried = false;
+    for now in (17_008..25_008u32).step_by(32) {
+        {
+            let mut first = boundaries[0].live.borrow_mut();
+            first.service_transport(now >> 4);
+            if now < 20_508 {
+                retried |= !first.transport.relay_ready();
+                relay.received();
+            }
+        }
+        boundaries[1].live.borrow_mut().service_transport(now >> 4);
+        relay.pass(u64::from(now), |_| true);
+        if boundaries
+            .iter()
+            .all(|b| b.live.borrow().delivery_counters().unwrap().started)
+        {
+            break;
+        }
+    }
+    assert!(
+        retried,
+        "recheck the hop before its usual ten-second timeout"
+    );
+    for boundary in &boundaries {
+        let counts = boundary.live.borrow().delivery_counters().unwrap();
+        assert!(counts.started);
+        assert_eq!(counts.failure, None);
+    }
+}
+
+#[test]
+fn an_unanswered_start_ends_and_names_which_step_failed() {
+    for (admitted, replied, expected) in [
+        (false, false, "start_send_failed"),
+        (true, false, "start_no_reply"),
+        (true, true, "start_reply_lost"),
+    ] {
+        let (_, _, _, boundaries, mut relay) = sequenced_pair();
+        if admitted {
+            admitted_before_loading(&boundaries, &mut relay);
+        }
+        let mut game = boundaries[0].live.borrow_mut();
+        for now in (17_008..82_000u32).step_by(160) {
+            game.service_transport(now >> 4);
+            if replied && now < 18_000 {
+                relay.pass(u64::from(now), |_| true);
+            }
+            if now < 77_008 {
+                assert!(!game.has_terminal_network_error());
+            }
+        }
+        assert!(game.has_terminal_network_error());
+        let counts = game.delivery_counters().unwrap();
+        assert!(!counts.started);
+        assert_eq!(counts.failure, Some(expected));
+    }
+}
+
 /// The relay answers a second game with a different start agreement by an
 /// error it counts nowhere, so that game's report has to name it.
 #[test]
@@ -409,7 +570,7 @@ fn ended_narrative_hold_stops_pause_retries_but_resumes_a_late_pause() {
 
     now += 16;
     service_pair(&mut worlds, &boundaries, now);
-    let is_host_pause = |(from, bytes): &(SocketAddrV4, Vec<u8>)| {
+    let is_host_pause = |(from, bytes): &(SocketAddr, Vec<u8>)| {
         *from == host_endpoint
             && peek(Direction::Up, bytes).is_ok_and(|header| header.kind == CONTROL)
             // PAUSE_REQUEST payload ends in the requested pause bit.
@@ -479,7 +640,7 @@ fn sequenced_pause_stops_at_one_boundary_and_recovers_a_lost_resume() {
             let pause_status = peek(Direction::Down, &reply.bytes)
                 .is_ok_and(|header| header.kind == CONTROL)
                 && reply.bytes.get(HEADER_LEN) == Some(&8);
-            reply.endpoint != second_address
+            std::net::SocketAddr::from(reply.endpoint) != second_address
                 || (!lose_second && !(lose_pause_status && pause_status))
         });
         for (side, (world, boundary)) in worlds.iter_mut().zip(&boundaries).enumerate() {
@@ -757,6 +918,123 @@ fn sequenced_pause_stops_at_one_boundary_and_recovers_a_lost_resume() {
     );
 }
 
+/// A browser page too busy to run a frame for 20 s right after its player
+/// confirmed Abort, then running a pass only every 2.4 s: its socket thread
+/// queues what the relay sends, and the game reads it at its next pass. The
+/// relay pushes nothing to a reader it stopped hearing, and the page's route
+/// lapsed, so it handshakes again first. None of that silence is an
+/// unreachable relay: no pass may leave without the queued EXIT (the app's
+/// `exit_awaits_unreachable_relay`, a `disconnected` result). The EXIT reaches
+/// both games, so the page leaves by it (`quit`).
+#[test]
+fn a_starved_game_still_delivers_its_queued_exit() {
+    use crate::sim::command::{EXIT_OPCODE, ExitRecord};
+
+    let (mut worlds, rules, _, boundaries, mut relay) = sequenced_pair();
+    let page = boundaries[1].live.borrow().primary_addr().unwrap();
+    let [other_world, page_world] = &mut worlds;
+    let (other, starved) = (&boundaries[0], &boundaries[1]);
+    // Frames as the app admits them (the pause test's `step`).
+    let play = |world: &mut Simulation, boundary: &Boundary, most: usize| {
+        for _ in 0..most {
+            let frame = world.session().binary_frame();
+            if world.quit_requested()
+                || (!world.pending_network_wait()
+                    && frame != 0
+                    && frame > boundary.live.borrow().committed_frontier())
+                || !production_frame(world, &rules, boundary)
+                    .tick
+                    .frame_committed
+            {
+                break;
+            }
+        }
+        assert!(world.pending_network_interruption().is_none());
+    };
+    // The frame-start service (`lan_service`'s poll).
+    let serve = |world: &mut Simulation, boundary: &Boundary, now_ms: u64| {
+        boundary.now.set((now_ms >> 4) as u32);
+        boundary
+            .live
+            .borrow_mut()
+            .service_pending_commands(&mut world.network_command_queues(), (now_ms >> 4) as u32);
+    };
+    let exits = |boundary: &Boundary| {
+        boundary
+            .applied
+            .borrow()
+            .iter()
+            .filter(|(_, record, ok)| record.opcode() == EXIT_OPCODE && *ok)
+            .count()
+    };
+    let reconnecting = |world: &Simulation, now_ms: u64| {
+        starved
+            .live
+            .borrow()
+            .recovery_status(now_ms as u32, world.session().binary_frame())
+            == Some(NetworkRecoveryStatus::Reconnecting)
+    };
+    let mut now_ms = 16_000;
+    while [&*other_world, &*page_world]
+        .iter()
+        .any(|world| world.session().binary_frame() < 30)
+    {
+        assert!(now_ms < 40_000, "both games play");
+        now_ms += 16;
+        serve(other_world, other, now_ms);
+        serve(page_world, starved, now_ms);
+        relay.pass(now_ms, |_| true);
+        play(other_world, other, 4);
+        play(page_world, starved, 4);
+    }
+
+    let exit = ExitRecord {
+        house_id: 1,
+        frame: 0,
+    }
+    .encode()
+    .unwrap();
+    let tick = page_world.session().tick();
+    assert!(page_world.issue_local_command(CommandEnvelope::synchronized(exit, tick)));
+    starved.live.borrow_mut().keep_running_for_exit();
+    let frozen_until = now_ms + 20_000;
+    let held = RefCell::new(Vec::<Vec<u8>>::new());
+    let mut next_pass = frozen_until;
+    let mut passes = 0;
+    while exits(starved) == 0 || exits(other) == 0 {
+        assert!(now_ms < frozen_until + 120_000, "the queued EXIT reaches both games");
+        now_ms += 16;
+        serve(other_world, other, now_ms);
+        if now_ms >= next_pass {
+            next_pass = now_ms + 2_400;
+            passes += 1;
+            for bytes in held.take() {
+                relay.socket.send_to(&bytes, page).unwrap();
+            }
+            settle_loopback();
+            serve(page_world, starved, now_ms);
+            assert!(starved.live.borrow().exit_requested());
+            assert!(
+                !reconnecting(page_world, now_ms),
+                "pass {passes} at {now_ms} ms: the page's own silence is no unreachable relay"
+            );
+            play(page_world, starved, 300);
+        }
+        // Frozen, the page reads nothing; after, it reads at its next pass.
+        let frozen = now_ms < frozen_until;
+        relay.pass(now_ms, |reply| {
+            if std::net::SocketAddr::from(reply.endpoint) == page && !frozen {
+                held.borrow_mut().push(reply.bytes.clone());
+            }
+            std::net::SocketAddr::from(reply.endpoint) != page
+        });
+        play(other_world, other, 4);
+    }
+    assert_eq!([exits(other), exits(starved)], [1, 1]);
+    assert!(passes > 3, "the page handshakes and catches up over several passes");
+    assert!(page_world.quit_requested(), "the page leaves by its EXIT");
+}
+
 #[test]
 fn sequenced_player_input_passes_an_unacknowledged_checksum_batch() {
     use crate::sim::command::{Command, MEGAMISSION_OPCODE};
@@ -795,7 +1073,7 @@ fn sequenced_player_input_passes_an_unacknowledged_checksum_batch() {
                 .service_transport((now_ms >> 4) as u32);
         }
         relay.pass(now_ms, |reply| {
-            !hold_receipts || reply.endpoint != first_address
+            !hold_receipts || std::net::SocketAddr::from(reply.endpoint) != first_address
         });
         for side in 0..2 {
             production_frame(&mut worlds[side], &rules, &boundaries[side]);
@@ -910,9 +1188,7 @@ fn dropped_renewal_ready_retries_confirm_fast_without_stalling_active_hop() {
     use vera20k_relay_protocol::envelope::{CONFIRM, Direction, HELLO, READY, peek};
 
     let (mut worlds, rules, _, boundaries, mut relay) = sequenced_pair();
-    let std::net::SocketAddr::V4(relay_address) = relay.socket.local_addr().unwrap() else {
-        unreachable!()
-    };
+    let relay_address = relay.socket.local_addr().unwrap();
     let client0 = boundaries[0].live.borrow().primary_addr().unwrap();
     let mut old_session = 0u32;
     let mut now_ms = 16_000u64;
@@ -992,7 +1268,7 @@ fn dropped_renewal_ready_retries_confirm_fast_without_stalling_active_hop() {
             }
             let out = relay
                 .server
-                .process_at(from, &bytes, unix, now_ms)
+                .process_at(relay_v4(from), &bytes, unix, now_ms)
                 .unwrap_or_else(|err| {
                     panic!("relay rejected packet during make-before-break renewal: {err:?}")
                 });
@@ -1000,7 +1276,7 @@ fn dropped_renewal_ready_retries_confirm_fast_without_stalling_active_hop() {
         }
         replies.extend(relay.server.drain_ordering_push(now_ms, unix));
         for reply in replies {
-            let is_c0_ready = reply.endpoint == client0
+            let is_c0_ready = std::net::SocketAddr::from(reply.endpoint) == client0
                 && peek(Direction::Down, &reply.bytes).is_ok_and(|header| {
                     if header.kind == READY && header.session != old_session {
                         if let Some(prev) = renewed_session {
@@ -1059,5 +1335,268 @@ fn dropped_renewal_ready_retries_confirm_fast_without_stalling_active_hop() {
     assert!(
         promoted_on_wire,
         "client 0 must promote to the renewed session once retried READY arrives"
+    );
+}
+
+/// A watcher joining a multi-minute match whose early frames spilled to the
+/// relay's disk archive pulls reply-driven across >32 archive pages (exceeding
+/// one second of the relay's 32/s archive-pull limit) without triggering a
+/// single `RateLimited` error, and finishes markedly faster than fixed 100 ms
+/// polling while matching the players' world checksums.
+#[test]
+fn watcher_catches_up_archive_fast_without_rate_limit_or_desync() {
+    use crate::net::udp::{
+        RelayWatchTicket, relay_peer_endpoint,
+        test_support::{SecretKey, derive_packet_key},
+    };
+    use vera20k_relay_protocol::RelayError;
+    use std::num::NonZeroU8;
+
+    struct RemoveDir(std::path::PathBuf);
+    impl Drop for RemoveDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let journal_dir = std::env::temp_dir().join(format!(
+        "vera20k-watch-catchup-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&journal_dir);
+    let _cleanup = RemoveDir(journal_dir.clone());
+
+    let (mut worlds, rules, _actor, boundaries, mut relay) =
+        sequenced_pair_with(0, Some(&journal_dir));
+    let relay_address = relay.socket.local_addr().unwrap();
+
+    // Start the 2-player match and advance a few frames so start agreement,
+    // canonical frames, and real checksum samples are established on the relay.
+    let mut now_ms = 16_000u64;
+    for _ in 0..80 {
+        now_ms += 16;
+        service_pair(&mut worlds, &boundaries, now_ms);
+        relay.pass(now_ms, |_| true);
+        for (world, boundary) in worlds.iter_mut().zip(&boundaries) {
+            production_frame(world, &rules, boundary);
+        }
+        if worlds.iter().all(|w| w.session().binary_frame() >= 18) {
+            break;
+        }
+    }
+    assert!(
+        worlds.iter().all(|w| w.session().binary_frame() >= 18),
+        "players should establish active frames before advancing archive"
+    );
+    let players_frame = worlds[0].session().binary_frame();
+    let players_hash = worlds[0].state_hash();
+    assert_eq!(worlds[1].session().binary_frame(), players_frame);
+    assert_eq!(worlds[1].state_hash(), players_hash);
+
+    // Advance the match by 1,200 seconds at 30 Hz (~36,000 canonical frames ->
+    // ~36 full 4-PACK archive pages, exceeding both the 4,096-record hot ring
+    // and the relay's 32/s archive-pull limit). Step in 4-second increments so
+    // player 0 keeps the room alive and renews its ticket before expiry.
+    let key = SecretKey::new([21; 32]);
+    let mut renewal_count = 0u8;
+    let mut renew_at_unix = 250u64;
+    let target_end_ms = now_ms + 1_200_000;
+    while now_ms < target_end_ms {
+        now_ms += 4_000;
+        let unix = 100 + (now_ms - 16_000) / 1000;
+        if unix >= renew_at_unix {
+            renewal_count = renewal_count.wrapping_add(1);
+            let renewed = crate::net::udp::RelayTicket {
+                room: [17; 16],
+                player: [1; 16],
+                source: 0,
+                generation: 1,
+                expires: unix + 250,
+                nonce: [100u8.wrapping_add(renewal_count); 16],
+            }
+            .sign(&key)
+            .unwrap();
+            boundaries[0]
+                .live
+                .borrow_mut()
+                .renew_relay(
+                    relay_address,
+                    &renewed,
+                    *derive_packet_key(&key, &renewed).expose_for_https(),
+                    [19; 32],
+                )
+                .unwrap();
+            renew_at_unix = unix + 180;
+            for _ in 0..10 {
+                now_ms += 16;
+                service_pair(&mut worlds, &boundaries, now_ms);
+                relay.pass(now_ms, |_| true);
+            }
+        } else {
+            service_pair(&mut worlds, &boundaries, now_ms);
+            relay.pass(now_ms, |_| true);
+        }
+    }
+    let join_ms = now_ms;
+    let join_unix = 100 + (join_ms - 16_000) / 1000;
+
+    // Build a watcher client on the same match using a real signed WatchTicket.
+    let certificate = crate::net::udp::OrderingCertificate {
+        room: [17; 16],
+        sources_mask: 3,
+        tick_hz: 30,
+        expires: 86_500,
+        pacing: Default::default(),
+        ordered_alone: false,
+    }
+    .sign(&key)
+    .unwrap();
+    let watch_ticket = RelayWatchTicket {
+        room: [17; 16],
+        expires: join_unix + 250,
+        nonce: [77; 16],
+        watcher: [88; 16],
+        delay_seconds: 0,
+    }
+    .sign(&key)
+    .unwrap();
+    let mut watch_wire = transport();
+    watch_wire
+        .enable_relay(
+            relay_address,
+            &watch_ticket,
+            *derive_packet_key(&key, &watch_ticket).expose_for_https(),
+            [19; 32],
+        )
+        .unwrap();
+    watch_wire
+        .set_ordering_certificate(certificate.to_vec())
+        .unwrap();
+    watch_wire
+        .connections_mut()
+        .add_peer(1, relay_peer_endpoint(1).unwrap())
+        .unwrap();
+    let (mut watcher_world, _, _) = stop_scene();
+    watcher_world
+        .session_mut_for_test()
+        .set_game_mode(ScenarioGameMode::Wol);
+    watcher_world
+        .network_command_queues()
+        .install_timing(0, NonZeroU8::new(1).unwrap(), [0, 1]);
+    watcher_world
+        .network_command_queues()
+        .configure_sequenced_clock(30);
+    let world_hash = watcher_world.state_hash();
+    let watch_agreement = StartupAgreement::new(
+        [(0, 0), (1, 1)],
+        [0, 1],
+        73,
+        10,
+        30,
+        NonZeroU32::new(1).unwrap(),
+        world_hash,
+        0,
+        "",
+        "",
+    )
+    .unwrap();
+    let watch_clock = relay_clock(LiveCommandMode::Wol, &watch_wire, 2).unwrap();
+    let mut watcher_live = LiveCommandSession::new(
+        watch_agreement,
+        watch_wire,
+        0,
+        73,
+        NonZeroU32::new(1).unwrap(),
+        LiveCommandMode::Wol,
+        watch_clock,
+    )
+    .unwrap();
+    assert!(watcher_live.watching(), "watch ticket must open watch session");
+
+    // Step watcher handshake + archive catch-up in 16 ms ticks (same cadence
+    // as real 16 ms wall buckets) and verify zero RelayError::RateLimited.
+    let mut sim_ms = join_ms;
+    let mut started_at_ms = None;
+    let mut caught_up_at_ms = None;
+    let mut rate_limited = 0u32;
+    let mut target_seq = 0u64;
+
+    for _ in 0..250 {
+        sim_ms += 16;
+        let unix = 100 + (sim_ms - 16_000) / 1000;
+        watcher_live.service_transport((sim_ms >> 4) as u32);
+        let datagrams = relay.received();
+        relay.server.advance_clock(sim_ms, unix);
+        let mut replies = Vec::new();
+        for (from, bytes) in datagrams {
+            match relay.server.process_at(relay_v4(from), &bytes, unix, sim_ms) {
+                Ok(out) => replies.extend(out),
+                Err(RelayError::RateLimited) => rate_limited += 1,
+                Err(err) => panic!("unexpected relay error during watch catch-up: {err:?}"),
+            }
+        }
+        for reply in replies {
+            relay.socket.send_to(&reply.bytes, reply.endpoint).unwrap();
+        }
+        settle_loopback();
+        watcher_live.service_transport((sim_ms >> 4) as u32);
+
+        let session = watcher_live.sequenced.as_ref().unwrap();
+        if session.started() && started_at_ms.is_none() {
+            started_at_ms = Some(sim_ms);
+            target_seq = session.remote_next_sequence_for_test();
+        }
+        if let Some(start) = started_at_ms
+            && target_seq > 30_000
+            && session.next_sequence_for_test() >= target_seq
+        {
+            caught_up_at_ms = Some(sim_ms - start);
+            break;
+        }
+    }
+
+    assert_eq!(
+        rate_limited, 0,
+        "reply-driven watch catch-up must never trigger relay RateLimited"
+    );
+    let session = watcher_live.sequenced.as_ref().unwrap();
+    let elapsed_ms = caught_up_at_ms.unwrap_or_else(|| {
+        panic!(
+            "watcher did not pull full archive: started={started_at_ms:?} target_seq={target_seq} next_seq={} remote_seq={} ready={}",
+            session.next_sequence_for_test(),
+            session.remote_next_sequence_for_test(),
+            watcher_live.transport.relay_ready(),
+        )
+    });
+    assert!(
+        target_seq >= 35_000,
+        "archive should exceed 32 full 4-PACK pages (got {target_seq} records)"
+    );
+    // Fixed 100 ms (112 ms bucketed) polling across >= 35 pages needs >= 3,900 ms.
+    // Reply-driven pulling capped at 24 pulls / 1,050 ms finishes in ~1,400 ms.
+    assert!(
+        elapsed_ms <= 2_000,
+        "expected fast reply-driven archive pull <= 2,000 ms for {target_seq} records, took {elapsed_ms} ms"
+    );
+
+    // Actually simulate the watcher's world through the players' frames from
+    // the pulled archive and verify exact state-hash parity (no desync).
+    let watcher_boundary = Boundary::new(watcher_live);
+    watcher_boundary.advance_clock((sim_ms >> 4) as u32);
+    for _ in 0..=players_frame + 4 {
+        production_frame(&mut watcher_world, &rules, &watcher_boundary);
+        if watcher_world.session().binary_frame() >= players_frame {
+            break;
+        }
+    }
+    assert_eq!(
+        watcher_world.session().binary_frame(),
+        players_frame,
+        "watcher should simulate through the pulled archive frames"
+    );
+    assert_eq!(
+        watcher_world.state_hash(),
+        players_hash,
+        "watcher world state hash must match the players' world after archive catch-up"
     );
 }

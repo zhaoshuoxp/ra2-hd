@@ -63,15 +63,17 @@ fn new_wave(
     // A fitted shell paints the scaled 800x600 column, so its slide must use
     // the authored 9 tile rows even when the live window is too short for
     // `right_panel_rects(window)` to reach the same count. Retail 640/800
-    // keep the live window's own rows, but for Options where they are too
-    // few for its column: that page is fitted there too.
+    // keep the live window's own rows, but for Options and Mods where they are
+    // too few for the column: those pages are fitted there too.
     let config = gpu.config();
     let (width, height) = (config.width as i32, config.height as i32);
     let fitted = crate::app::frontend::shell_layout::fills_window(gpu)
         || (kind == ShellSlideKind::MainMenu
             && !crate::ui::main_menu_shell::retail_column_fits(width, height))
         || (kind == ShellSlideKind::Options
-            && !crate::ui::main_menu_dialogs::options::shell::retail_column_fits(width, height));
+            && !crate::ui::main_menu_dialogs::options::shell::retail_column_fits(width, height))
+        || (matches!(kind, ShellSlideKind::Mods | ShellSlideKind::GetMods)
+            && !crate::ui::mods_shell::retail_column_fits(width, height));
     let (width, height) = if fitted {
         (
             crate::ui::shell::geom::SHELL_BASE_W,
@@ -89,6 +91,8 @@ fn new_wave(
         ShellSlideKind::Campaign => (ctx.campaign_shell.state())
             .and_then(|campaign| campaign.menu().list())
             .map(|_| &crate::ui::campaign_shell::ares_list::PAGE),
+        // VERA's Direct Connect adds a third stacked button to BB's column.
+        ShellSlideKind::LanLobby => Some(&crate::ui::lan_shell::PAGE),
         _ => ctx.wol.and_then(|visit| match kind {
             ShellSlideKind::WolWelcome => Some(&crate::ui::wol_shell::WOL_WELCOME_PAGE),
             ShellSlideKind::WolLogin => Some(visit.login()?.policy.page_spec()),
@@ -100,14 +104,19 @@ fn new_wave(
     if kind == ShellSlideKind::Score && ctx.replays.result().is_some() {
         column.top_buttons += 1;
     }
-    // VERA's wide page has Switch Layout under Setups.
-    if kind == ShellSlideKind::Skirmish && ctx.skirmish_shell_state.is_wide() {
-        column.top_buttons += 1;
+    if kind == ShellSlideKind::Skirmish {
+        column.top_buttons = ctx
+            .skirmish_shell_state
+            .visible_top_button_count(ctx.skirmish_shell_state.is_wide());
     }
     if kind == ShellSlideKind::Options
         && let Some(dialog) = ctx.main_menu.options_dialog()
         && let Some((top_buttons, button_above_back)) =
-            crate::ui::main_menu_dialogs::options::shell::launcher_slide_column(dialog.category())
+            crate::ui::main_menu_dialogs::options::shell::launcher_slide_column_for(
+                dialog.category(),
+                dialog.menu_plan(),
+                dialog.has_installed_mods(),
+            )
     {
         column.top_buttons = top_buttons;
         column.button_above_back = button_above_back;
@@ -650,6 +659,8 @@ pub fn current_shell_slide_target(
         ShellRoute::MovieList => ShellSlideKind::MovieList,
         ShellRoute::Replays => ShellSlideKind::Replays,
         ShellRoute::Mods => ShellSlideKind::Mods,
+        ShellRoute::GetMods => ShellSlideKind::GetMods,
+        ShellRoute::PlayProfiles => ShellSlideKind::PlayProfiles,
         ShellRoute::Campaign => ShellSlideKind::Campaign,
         ShellRoute::LoadSavedGame => ShellSlideKind::LoadSavedGame,
         ShellRoute::Wol => match wol_page? {
@@ -869,6 +880,15 @@ mod tests {
                 false
             )
         );
+        assert_eq!(top_and_bottom(ShellSlideKind::GetMods), (1, true, false));
+        assert_eq!(
+            top_and_bottom(ShellSlideKind::PlayProfiles),
+            (
+                crate::ui::play_profiles_shell::PAGE.stacked.len() as u32,
+                true,
+                false
+            )
+        );
         assert_eq!(
             top_and_bottom(ShellSlideKind::SinglePlayer),
             (3, true, false)
@@ -908,5 +928,20 @@ mod tests {
         assert_eq!(ShellSlideKind::WolWelcome.column(9, None).top_buttons, 6);
         let retail = ShellSlideKind::WolLobby.column(9, None);
         assert_eq!((retail.top_buttons, retail.top_panel), (8, true));
+    }
+
+    #[test]
+    fn lan_lobby_slide_animates_three_stacked_buttons() {
+        use crate::ui::shell::slide::{WaveDirection, WAVE_RAMP_STEPS};
+        let column = ShellSlideKind::LanLobby.column(9, Some(&crate::ui::lan_shell::PAGE));
+        assert_eq!(
+            column.top_buttons,
+            crate::ui::lan_shell::PAGE.stacked.len() as u32
+        );
+        let draws = column.button_draws((WAVE_RAMP_STEPS + 3) as u32, WaveDirection::SlideIn);
+        assert_eq!(
+            draws.iter().take(3).map(|draw| draw.frame).collect::<Vec<_>>(),
+            vec![1, 1, 1]
+        );
     }
 }

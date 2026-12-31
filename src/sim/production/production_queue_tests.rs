@@ -781,6 +781,116 @@ fn ready_infantry_prefix_world(
     (sim, owner, future)
 }
 
+fn phobos_barracks_exit_cell_rules(exit_cell: &str) -> RuleSet {
+    let ini = format!(
+        "[Countries]\n0=Americans\n[InfantryTypes]\n0=E1\n\
+         [VehicleTypes]\n0=MTNK\n[AircraftTypes]\n[BuildingTypes]\n0=GAPILE\n\
+         [E1]\nCost=200\nStrength=100\nSpeed=4\nTechLevel=1\nOwner=Americans\n\
+         [MTNK]\nCost=700\nStrength=300\nSpeed=6\nTechLevel=1\nOwner=Americans\n\
+         [GAPILE]\nOwner=Americans\nFactory=InfantryType\nGDIBarracks=yes\n\
+         BarracksExitCell={exit_cell}\n"
+    );
+    RuleSet::from_ini_with_fixed_art_for_test(
+        &IniFile::from_str(&ini),
+        &IniFile::from_str("[GAPILE]\nFoundation=1x1\n"),
+    )
+    .expect("barracks exit cell rules")
+}
+
+fn dock_cell_for_infantry(
+    sim: &Simulation,
+    rules: &RuleSet,
+    product: u64,
+    offered: (i16, i16),
+) -> Option<(u16, u16)> {
+    crate::sim::docking::building_dock::building_dock_cell(
+        sim.playfield_bounds(),
+        sim.playfield_size_height(),
+        sim.object_placement_scope_depth(),
+        &sim.substrate.occupancy,
+        &sim.substrate.raw_cell_occupation,
+        &sim.substrate.entities,
+        &sim.substrate.slave_managers,
+        &sim.interner,
+        &sim.terrain_objects,
+        &sim.session,
+        &sim.debug_tools,
+        &sim.fog,
+        &sim.house_alliances,
+        &*sim.team_script_vm,
+        &sim.houses,
+        sim.map.resolved_terrain.as_ref(),
+        sim.map.overlay_grid.as_ref(),
+        &sim.ares_firestorm,
+        1,
+        product,
+        offered,
+        rules,
+    )
+}
+
+#[test]
+fn phobos_barracks_exit_cell_replaces_the_stock_preferred_cells() {
+    let rules = phobos_barracks_exit_cell_rules("1,0");
+    let (sim, _, _) = ready_infantry_prefix_world(&rules);
+    let owner = sim.interner.get("Americans").unwrap();
+    let product = super::factory_lifecycle::active_entity_id(
+        &sim.substrate.entities,
+        &sim.production,
+        owner,
+        ProductionCategory::Infantry,
+    )
+    .expect("the armed E1");
+    assert_eq!(
+        dock_cell_for_infantry(&sim, &rules, product, (0, 0)),
+        Some((15, 14)),
+        "BarracksExitCell=1,0 selects nw + (1,0), not the GDIBarracks (1,2) cell"
+    );
+}
+
+#[test]
+fn refused_phobos_barracks_exit_cell_skips_the_stock_flag_cells() {
+    // The building occupies its own cell, so the authored (0,0) offset is
+    // refused. The stock GDIBarracks cell (15,16) is clear, but Phobos'
+    // hook resumes after all three flag tests; the offered cell wins.
+    let rules = phobos_barracks_exit_cell_rules("0,0");
+    let (sim, _, _) = ready_infantry_prefix_world(&rules);
+    let owner = sim.interner.get("Americans").unwrap();
+    let product = super::factory_lifecycle::active_entity_id(
+        &sim.substrate.entities,
+        &sim.production,
+        owner,
+        ProductionCategory::Infantry,
+    )
+    .expect("the armed E1");
+    assert_eq!(
+        dock_cell_for_infantry(&sim, &rules, product, (14, 16)),
+        Some((14, 16)),
+        "a refused custom cell must not fall back to GDIBarracks"
+    );
+}
+
+#[test]
+fn phobos_off_keeps_the_stock_flag_cells() {
+    let mut rules = phobos_barracks_exit_cell_rules("1,0");
+    rules.set_phobos_for_test(false);
+    assert!(!rules.phobos());
+    let (sim, _, _) = ready_infantry_prefix_world(&rules);
+    let owner = sim.interner.get("Americans").unwrap();
+    let product = super::factory_lifecycle::active_entity_id(
+        &sim.substrate.entities,
+        &sim.production,
+        owner,
+        ProductionCategory::Infantry,
+    )
+    .expect("the armed E1");
+    assert_eq!(
+        dock_cell_for_infantry(&sim, &rules, product, (0, 0)),
+        Some((15, 16)),
+        "with Phobos off the GDIBarracks cell still wins over BarracksExitCell"
+    );
+}
+
 #[test]
 fn full_local_outlist_drops_strip_place_and_replay_keeps_it_dropped() {
     use crate::sim::command::{Command, CommandEnvelope};
@@ -980,7 +1090,7 @@ fn cancelled_constructor_building_runs_shared_destructor_without_uninit() {
                 .unwrap()
         );
         assert!(building_status.in_limbo() && !building_status.cell_marked());
-        assert!(!building.seldom.in_logic_vector.is_member());
+        assert!(!sim.in_logic_vector(building.stable_id()));
         if control["input"]["equal_sample_control"] == true {
             // Same isolated health-sampling rung as the native equality control;
             // a held product receives no normal AI turn.
@@ -1307,7 +1417,8 @@ fn a_producer_without_weapons_factory_takes_the_generic_exit_arm() {
             sim.object_placement_scope_depth(),
             &sim.substrate.occupancy,
             &sim.substrate.raw_cell_occupation,
-            &sim.substrate.entities, &sim.substrate.slave_managers,
+            &sim.substrate.entities,
+            &sim.substrate.slave_managers,
             &sim.interner,
             &sim.terrain_objects,
             &sim.session,
@@ -1473,4 +1584,211 @@ fn local_strip_raw_place_preserves_remote_change_and_shared_hash() {
     );
     assert_eq!(PlaceRecord::decode(&records[1]).unwrap().house_id, 1);
     assert_eq!(sim.state_hash(), hash);
+}
+
+/// CLEG moves as in the original RULESMD.INI: `Teleporter=` and the Teleport
+/// locomotor.
+const CHRONO_EXIT_RULES: &str = "\
+[Countries]
+0=Americans
+1=Russians
+[InfantryTypes]
+0=CLEG
+1=E1
+[VehicleTypes]
+0=MTNK
+[AircraftTypes]
+[BuildingTypes]
+0=GAPILE
+[CLEG]
+Strength=125
+Speed=5
+Owner=Americans
+Teleporter=yes
+SpeedType=Foot
+MovementZone=Infantry
+Locomotor={4A582747-9839-11d1-B709-00A024DDAFD1}
+[E1]
+Strength=125
+Speed=4
+Owner=Americans,Russians
+SpeedType=Foot
+MovementZone=Infantry
+Locomotor={4A582744-9839-11d1-B709-00A024DDAFD1}
+[MTNK]
+Strength=300
+Speed=6
+ROT=5
+Owner=Americans,Russians
+SpeedType=Track
+MovementZone=Normal
+Locomotor={4A582741-9839-11d1-B709-00A024DDAFD1}
+[GAPILE]
+Strength=500
+Owner=Americans
+Factory=InfantryType
+GDIBarracks=yes
+";
+
+const CHRONO_EXIT_RALLY: (u16, u16) = (18, 14);
+
+/// A human player's barracks (id 1) with its rally point set.
+fn chrono_exit_world() -> (Simulation, RuleSet) {
+    let rules = RuleSet::from_ini(&IniFile::from_str(CHRONO_EXIT_RULES)).expect("rules");
+    let mut sim = crate::sim::arena_fixture::rival_arena(&rules, 0x7181);
+    sim.set_input_delay_ticks(0);
+    intern_rule_type_ids(&mut sim.interner, &rules);
+    sim.resolve_type_handles(&rules);
+    *sim.overlay_grid_mut_for_test() = Some(crate::sim::overlay_grid::OverlayGrid::new(32, 32));
+    spawn_structure(&mut sim, &rules, 1, "Americans", "GAPILE", 12, 12);
+    let (x, y) = CHRONO_EXIT_RALLY;
+    sim.substrate
+        .entities
+        .get_mut(1)
+        .unwrap()
+        .set_archive_target(Some(crate::sim::combat::TargetKind::Cell(x, y)));
+    (sim, rules)
+}
+
+fn chrono_exit_occupant(sim: &mut Simulation, rules: &RuleSet, kind: &str, owner: &str) -> u64 {
+    let (x, y) = CHRONO_EXIT_RALLY;
+    sim.spawn_object(kind, owner, x, y, 0, rules)
+        .expect("occupant")
+}
+
+fn chrono_exit_product(sim: &mut Simulation, rules: &RuleSet, kind: &str) -> u64 {
+    let effects = &mut crate::sim::world::FrameEffects::default();
+    let id = sim
+        .construct_resolved_object_limbo_at_height(
+            rules.object(kind).unwrap(),
+            "Americans",
+            0,
+            0,
+            0,
+            0,
+            rules,
+            effects,
+        )
+        .expect("product");
+    assert_eq!(
+        super::production_queue::exit_produced_object(sim, rules, 1, id, (0, 0), None, effects),
+        crate::sim::ai_base_building::BuildingExit::Placed
+    );
+    id
+}
+
+fn chrono_exit_cell(sim: &Simulation, id: u64) -> (u16, u16) {
+    let position = &sim.substrate.entities.get(id).unwrap().position;
+    (position.rx(), position.ry())
+}
+
+fn chrono_exit_nav_com(sim: &Simulation, id: u64) -> Option<crate::sim::components::NavTargetRef> {
+    sim.substrate.entities.get(id).unwrap().navigation.nav_com()
+}
+
+/// A rally cell full of infantry, the player's or an enemy's, empties for a new
+/// Chrono Legionnaire, who warps there. He used to lose the order and stay at
+/// the barracks' door. Matches batch their path searches; both ways agree.
+#[test]
+fn chrono_exit_clears_a_rally_cell_full_of_infantry() {
+    for owner in ["Americans", "Russians"] {
+        for batched in [false, true] {
+            let (mut sim, rules) = chrono_exit_world();
+            if batched {
+                sim.batch_path_searches();
+            }
+            let men = [(); 3].map(|()| chrono_exit_occupant(&mut sim, &rules, "E1", owner));
+            let legionnaire = chrono_exit_product(&mut sim, &rules, "CLEG");
+            assert_eq!(sim.path_batch.is_some(), batched);
+            let grid = crate::sim::pathfinding::PathGrid::new(32, 32);
+            for _ in 0..200 {
+                let commands = sim.take_due_commands();
+                sim.advance_tick(&commands, Some(&rules), Some(&grid), None, 33);
+            }
+            assert_eq!(
+                chrono_exit_cell(&sim, legionnaire),
+                CHRONO_EXIT_RALLY,
+                "{owner} batched={batched}"
+            );
+            for man in men {
+                assert_ne!(
+                    chrono_exit_cell(&sim, man),
+                    CHRONO_EXIT_RALLY,
+                    "{owner} batched={batched}"
+                );
+            }
+        }
+    }
+}
+
+/// Teleport Move_To's Scatter (`0x0071816F..0x0071819F`) belongs to an
+/// infantryman in Unlimbo with an admitted request, and reaches the ground
+/// list only. A parked tank has only its order by the time the cell is read
+/// (`0x0048127D..0x00481296`), so the legionnaire's own request still fails.
+#[test]
+fn chrono_exit_scatter_scope() {
+    use crate::sim::components::NavTargetRef;
+    use crate::sim::movement::locomotor::MovementLayer;
+    use crate::sim::world::FrameEffects;
+    let (x, y) = CHRONO_EXIT_RALLY;
+    for case in ["exit", "walker", "order", "warped out", "deck"] {
+        let (mut sim, rules) = chrono_exit_world();
+        let tank = chrono_exit_occupant(&mut sim, &rules, "MTNK", "Russians");
+        if case == "deck" {
+            sim.substrate.occupancy.remove(x, y, tank);
+            sim.substrate.occupancy.add(
+                x,
+                y,
+                tank,
+                MovementLayer::Bridge,
+                None,
+                crate::sim::occupancy::CellListInsertion::PrependNonBuilding,
+            );
+        }
+        let id = match case {
+            "exit" | "deck" => chrono_exit_product(&mut sim, &rules, "CLEG"),
+            "walker" => chrono_exit_product(&mut sim, &rules, "E1"),
+            _ => sim
+                .spawn_object("CLEG", "Americans", 10, 16, 0, &rules)
+                .unwrap(),
+        };
+        let effects = &mut FrameEffects::default();
+        if case == "order" {
+            sim.assign_infantry_destination(id, NavTargetRef::cell(x, y), &rules, None, effects)
+                .unwrap();
+        } else if case == "warped out" {
+            let (man, status) = sim
+                .substrate
+                .entities
+                .get_mut_with_status_for_test(id)
+                .unwrap();
+            man.mission_leaf.set_foot_idle_entry_latch(0);
+            man.set_archive_target(Some(crate::sim::combat::TargetKind::Cell(x, y)));
+            status.set_warped_out_for_test(true);
+            crate::sim::world::techno_unlimbo_idle_mode(&mut sim, id, &rules, None, effects);
+            assert_eq!(
+                sim.substrate.entities.get(id).unwrap().archive_target(),
+                None,
+                "his idle entry made the request"
+            );
+        }
+        assert_eq!(
+            chrono_exit_nav_com(&sim, tank).is_some(),
+            case == "exit",
+            "{case}: the tank's order"
+        );
+        if case != "walker" && case != "deck" {
+            assert_eq!(chrono_exit_nav_com(&sim, id), None, "{case}: his own");
+        }
+        assert!(
+            !sim.substrate
+                .entities
+                .get(id)
+                .unwrap()
+                .seldom
+                .setter_force_reassign
+                .is_raised(),
+            "{case}"
+        );
+    }
 }

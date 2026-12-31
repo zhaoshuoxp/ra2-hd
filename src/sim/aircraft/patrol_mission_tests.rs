@@ -146,6 +146,7 @@ impl PatrolHost for Recorder<'_> {
             self.sim.playfield_bounds(),
             &self.sim.substrate.occupancy,
             &self.sim.substrate.entities,
+            &self.sim.substrate.spawn_managers,
             &self.sim.substrate.voxel_anims,
             &self.sim.interner,
             &self.sim.terrain_objects,
@@ -465,7 +466,7 @@ fn authored_retail_harrier_patrol_reaches_dispatch_without_a_destination() {
         .substrate
         .entities
         .values_sorted()
-        .find(|entity| entity.category() == crate::map::entities::EntityCategory::Aircraft)
+        .find(|entity| entity.category().is_aircraft())
         .unwrap()
         .stable_id();
     assert_eq!(

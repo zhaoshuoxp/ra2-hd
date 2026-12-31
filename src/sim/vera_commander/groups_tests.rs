@@ -3,7 +3,7 @@ use crate::map::entities::EntityCategory;
 use crate::rules::ini_parser::IniFile;
 use crate::rules::ruleset::RuleSet;
 use crate::sim::intern::StringInterner;
-use crate::sim::vera_commander::view::Remembered;
+use crate::sim::vera_commander::view::{Remembered, Seen};
 
 const RULES: &str = "\
 [VehicleTypes]
@@ -41,7 +41,7 @@ fn setup() -> (StringInterner, Profiles) {
 
 fn view(frame: u32, own: Vec<Own>, seen: Vec<Seen>) -> View {
     View {
-        sight: Default::default(),
+        formation: Default::default(),
         frame,
         owner: InternedId::default(),
         enemies: Vec::new(),
@@ -172,7 +172,7 @@ fn a_group_closing_on_a_refinery_is_met_on_its_way() {
         vec![tank(&interner, 1, (54, 30)), tank(&interner, 2, (54, 33))],
     );
     let groups = track(&now, &profiles, &before);
-    let coming = approaching(&now, &groups, &[]);
+    let coming = approaching(&now, &groups, &[], None);
     assert_eq!(coming.len(), 1);
     assert_eq!(coming[0].asset.1, (30, 30));
     // Halfway, but at most MEET_OUT cells out from the refinery.
@@ -181,7 +181,7 @@ fn a_group_closing_on_a_refinery_is_met_on_its_way() {
         toward((30, 30), groups[coming[0].group].cell, MEET_OUT)
     );
     // A group it skips (a raid) is no approach.
-    assert!(approaching(&now, &groups, &[coming[0].group]).is_empty());
+    assert!(approaching(&now, &groups, &[coming[0].group], None).is_empty());
     // A group going away is none either.
     let back = view(
         300,
@@ -189,7 +189,7 @@ fn a_group_closing_on_a_refinery_is_met_on_its_way() {
         vec![tank(&interner, 1, (62, 30)), tank(&interner, 2, (62, 33))],
     );
     let groups = track(&back, &profiles, &groups);
-    assert!(approaching(&back, &groups, &[]).is_empty());
+    assert!(approaching(&back, &groups, &[], None).is_empty());
 }
 
 #[test]
@@ -245,6 +245,64 @@ fn a_hunt_keeps_off_where_one_was_called_off_lately() {
 }
 
 #[test]
+fn grouping_matches_complete_pairwise_links_across_rows_and_stacks() {
+    let (interner, profiles) = setup();
+    let high = u16::MAX;
+    let mut sites = vec![
+        (0, 0),
+        (high, high),
+        (high - 6, high),
+        (32, 7),
+        (27, 6),
+        (0, 0),
+        (7, 0),
+        (12, 2),
+    ];
+    for n in 0..220u16 {
+        sites.push(((n * 27 + n % 7) % 97, (n * 19 + n % 11) % 95));
+    }
+    let units = sites
+        .iter()
+        .enumerate()
+        .map(|(i, &cell)| tank(&interner, (sites.len() - i) as u64, cell))
+        .collect();
+    let now = track(&view(5, Vec::new(), units), &profiles, &[]);
+    let mut expected = Vec::new();
+    let mut used = vec![false; sites.len()];
+    for start in 0..sites.len() {
+        if used[start] {
+            continue;
+        }
+        let mut members = vec![start];
+        used[start] = true;
+        let mut cursor = 0;
+        while cursor < members.len() {
+            let (x, y) = sites[members[cursor]];
+            for (j, &(u, v)) in sites.iter().enumerate() {
+                if !used[j]
+                    && (i64::from(x) - i64::from(u)).pow(2) + (i64::from(y) - i64::from(v)).pow(2)
+                        <= 36
+                {
+                    used[j] = true;
+                    members.push(j);
+                }
+            }
+            cursor += 1;
+        }
+        let mut ids: Vec<_> = members
+            .into_iter()
+            .map(|i| (sites.len() - i) as u64)
+            .collect();
+        ids.sort_unstable();
+        expected.push(ids);
+    }
+    assert_eq!(
+        now.into_iter().map(|g| g.members).collect::<Vec<_>>(),
+        expected
+    );
+}
+
+#[test]
 fn ten_thousand_contacts_form_their_two_separate_armies() {
     let (interner, profiles) = setup();
     let units = (0..10000u16)
@@ -260,4 +318,84 @@ fn ten_thousand_contacts_form_their_two_separate_armies() {
     assert_eq!(groups.len(), 2);
     assert_eq!(groups[0].members.len(), 5000);
     assert_eq!(groups[1].members.len(), 5000);
+}
+
+#[test]
+fn split_and_join_follow_the_largest_overlap_then_the_first_trail() {
+    let (interner, profiles) = setup();
+    let sight = |frame, orders: &[(u64, (u16, u16))]| {
+        view(
+            frame,
+            Vec::new(),
+            orders
+                .iter()
+                .map(|&(id, at)| tank(&interner, id, at))
+                .collect(),
+        )
+    };
+    let old = track(
+        &sight(
+            1,
+            &[
+                (9, (0, 0)),
+                (8, (6, 0)),
+                (3, (31, 0)),
+                (4, (32, 0)),
+                (5, (30, 0)),
+            ],
+        ),
+        &profiles,
+        &[],
+    );
+    // The pair of groups now share one stack. On the other side of a
+    // sector boundary, a member of each forms a second, tied group.
+    let new = track(
+        &sight(
+            128,
+            &[
+                (3, (20, 7)),
+                (9, (20, 7)),
+                (5, (26, 7)),
+                (8, (6, 6)),
+                (4, (7, 7)),
+            ],
+        ),
+        &profiles,
+        &old,
+    );
+    assert_eq!(new.len(), 2);
+    assert_eq!(new[0].members, [3, 5, 9]);
+    assert_eq!(new[0].trail[0], old[1].trail[0]);
+    assert_eq!(new[1].members, [4, 8]);
+    assert_eq!(new[1].trail[0], old[0].trail[0]);
+}
+
+#[test]
+fn siege_column_gets_an_earlier_intercept_only_while_closing() {
+    let (interner, _) = setup();
+    let rules =
+        RuleSet::from_ini(&IniFile::from_str(&RULES.replace("Range=5.75", "Range=12"))).unwrap();
+    let profiles = Profiles::new(&interner, &rules);
+    let own = vec![refinery(&interner, 100, (30, 30))];
+    let now = view(150, own, vec![tank(&interner, 1, (70, 30))]);
+    let mut group = EnemyGroup {
+        members: vec![1],
+        cell: (70, 30),
+        seen: 150,
+        trail: vec![((76, 30), 0)],
+        ..Default::default()
+    };
+    assert!(approaching(&now, std::slice::from_ref(&group), &[], None).is_empty());
+    assert!(siege_inbound(&now, &profiles, std::slice::from_ref(&group)));
+    assert_eq!(
+        approaching(&now, std::slice::from_ref(&group), &[], Some(&profiles))[0].meet,
+        (46, 30)
+    );
+    assert!(!crate::sim::ai_tower_caps::siege_threatens(
+        &group,
+        151,
+        (30, 30)
+    ));
+    group.trail[0].0 = (64, 30);
+    assert!(!siege_inbound(&now, &profiles, &[group]));
 }

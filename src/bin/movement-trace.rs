@@ -12,7 +12,6 @@ use std::{
 };
 use vera20k_core::{
     headless_scenario,
-    map::entities::EntityCategory,
     sim::{
         components::NavTargetRef,
         movement::{
@@ -32,17 +31,7 @@ fn main() -> Result<()> {
     let log = Arc::new(ReplayLog::load(Path::new(&args[1]))?);
     let start = log.standalone_startup()?;
     let map = &log.header.map_name;
-    let mut scene = headless_scenario::load_with_launch_and_ini(
-        Path::new(&args[2]),
-        map,
-        start.seed(),
-        start.launch_descriptor(map)?,
-        &Default::default(),
-        start.recorded_game_mode(),
-        Some(start.native_id_prefix()?),
-        None,
-    )
-    .map_err(anyhow::Error::msg)?;
+    let mut scene = headless_scenario::load_replay_start(Path::new(&args[2]), map, start)?;
     prepare_authored_replay_world(&mut scene.runtime.simulation);
     let mut playback = ReplayPlayback::prepare(
         &mut scene.runtime,
@@ -96,7 +85,7 @@ fn main() -> Result<()> {
         let waits: BTreeMap<_, _> = sim.movement_waits().collect();
         let mut units = BTreeMap::new();
         for (id, actor, core) in sim.entities().iter_with_core() {
-            if actor.category() != EntityCategory::Unit
+            if !actor.category().is_unit()
                 || !core.is_alive()
                 || core.status().in_limbo()
                 || !sim

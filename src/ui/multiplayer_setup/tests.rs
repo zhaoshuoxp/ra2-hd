@@ -3,6 +3,167 @@
 use super::*;
 
 #[test]
+fn online_campaign_layout_keeps_every_page_of_players_clear_of_controls() {
+    for host in [true, false] {
+        let dialog = SetupDialog {
+            host,
+            modern: true,
+            flavor: SetupFlavor::Wol,
+        };
+        for (w, h) in [
+            (640, 480),
+            (800, 600),
+            (1280, 720),
+            (1440, 900),
+            (1920, 1080),
+        ] {
+            let fitted = w > 800;
+            let mut layout = MultiplayerSetupLayout::new(dialog, w, h, fitted);
+            let sidebar = (layout.map_preview, layout.mode_label, layout.map_label);
+            layout.arrange_campaign(dialog);
+            let panels = layout.campaign.unwrap();
+            // Four multi-line tasks still need the full briefing on the small shell.
+            assert!(panels.briefing.h >= 214);
+            let scale = layout.page.scale;
+            let inside = |outer: RectPx, r: RectPx| {
+                assert!(
+                    r.w > 0
+                        && r.h > 0
+                        && r.x >= outer.x
+                        && r.y >= outer.y
+                        && r.x + r.w <= outer.x + outer.w
+                        && r.y + r.h <= outer.y + outer.h,
+                    "{w}x{h} {r:?} outside {outer:?}"
+                );
+            };
+            let items = vec![RosterItem::Row; 30];
+            let frame = layout.roster_frame();
+            let scroll = roster_scroll(&items, frame);
+            assert!(scroll.max_top > 0);
+            let places = roster_page(&items, scroll.stops[scroll.max_top], frame);
+            assert_eq!(places.last().unwrap().item, 29);
+            layout.arrange_roster(&places, &std::array::from_fn(|_| None));
+            layout.fit_team_bar(dialog, false, host);
+            for (i, _) in places.iter().enumerate() {
+                let panel = scale.scale_rect(panels.players);
+                inside(panel, layout.roster_rows[i]);
+                inside(panel, layout.status_rect(i).unwrap());
+                inside(panel, layout.combos[i][0]);
+                inside(panel, layout.combos[i][1]);
+                assert!(layout.combos[i][0].x + layout.combos[i][0].w <= layout.combos[i][1].x);
+            }
+            let settings = scale.scale_rect(panels.settings);
+            let screen = RectPx::new(0, 0, w, h);
+            for panel in [
+                panels.players,
+                panels.briefing,
+                panels.settings,
+                panels.chat,
+            ] {
+                inside(screen, scale.scale_rect(panel));
+                assert!(scale.scale_rect(panel).x + scale.scale_rect(panel).w <= sidebar.0.x);
+            }
+            inside(scale.scale_rect(panels.chat), layout.chat);
+            inside(settings, layout.control_rect(DIFFICULTY).unwrap());
+            if host {
+                for id in [ROOM_SIZE, AUTO_READY, SEAT_MENU] {
+                    inside(settings, layout.control_rect(id).unwrap());
+                }
+            } else {
+                assert!(layout.auto_ready.is_none() && layout.seat_menu.is_none());
+            }
+            let mut open = MultiplayerSetupLayout::new_with_chat_log(dialog, w, h, fitted, true);
+            open.arrange_campaign(dialog);
+            assert_eq!(layout.chat_log, open.chat_log);
+            assert!(!layout.chat_log_expanded());
+            assert!(
+                layout.chat_log.y
+                    >= scale.scale_rect(panels.briefing).y + scale.scale_rect(panels.briefing).h
+            );
+            assert!(layout.chat_log.x >= settings.x + settings.w);
+            assert_eq!(
+                sidebar,
+                (layout.map_preview, layout.mode_label, layout.map_label)
+            );
+        }
+    }
+}
+
+#[test]
+fn campaign_status_reuses_the_whole_side_cell_and_controls_hit_their_new_rects() {
+    let mut view = vera_room_view();
+    view.campaign = true;
+    let status = SetupColumn::Country.control(0);
+    view.combos.push(SetupCombo {
+        id: status,
+        row: 0,
+        enabled: false,
+        visible: true,
+        selected: Some(0),
+        choices: vec![SetupChoice {
+            value: -1,
+            text: "Ready".into(),
+            swatch: None,
+            greyed: false,
+        }],
+        list_w: 0,
+    });
+    for id in [DIFFICULTY, ROOM_SIZE] {
+        view.trackbars.push(SetupTrackbar {
+            id,
+            value: 1,
+            range: TrackbarRange::new(0, 2, 1),
+            enabled: true,
+            visible: true,
+        });
+    }
+    let ui = MultiplayerSetupState::default();
+    for (w, h) in [(640, 480), (800, 600), (1280, 720)] {
+        let mut layout = MultiplayerSetupLayout::new(view.dialog, w, h, w > 800);
+        layout.arrange_campaign(view.dialog);
+        view.places = roster_page(&[RosterItem::Row], 0, layout.roster_frame());
+        layout.arrange_roster(&view.places, &view.headers);
+        let controller = widgets(&ui, &view, &layout);
+        assert_eq!(
+            controller.prop(view.page().dialog, status, Prop::TextInset),
+            Some(&Value::Rect(RectPx::default())),
+        );
+        for id in [DIFFICULTY, ROOM_SIZE, CHAT] {
+            let r = layout.control_rect(id).unwrap();
+            let center = (r.x + r.w / 2, r.y + r.h / 2);
+            assert_eq!(hit(&controller, center, false), Some(id), "{w}x{h} {id}");
+        }
+    }
+}
+
+#[test]
+fn classic_and_lan_campaigns_keep_their_layout() {
+    for (flavor, modern) in [(SetupFlavor::Lan, true), (SetupFlavor::Wol, false)] {
+        let dialog = SetupDialog {
+            host: true,
+            modern,
+            flavor,
+        };
+        let mut layout = MultiplayerSetupLayout::new(dialog, 800, 600, true);
+        let original = (
+            layout.chat_log,
+            layout.control_rect(DIFFICULTY),
+            layout.roster_area,
+        );
+        layout.arrange_campaign(dialog);
+        assert!(layout.campaign.is_none());
+        assert_eq!(
+            original,
+            (
+                layout.chat_log,
+                layout.control_rect(DIFFICULTY),
+                layout.roster_area
+            )
+        );
+    }
+}
+
+#[test]
 fn chat_drawer_animates_upward_and_reverses_smoothly() {
     let rest = RectPx::new(120, 420, 520, 96);
     let expanded = RectPx::new(120, 40, 520, 476);
@@ -421,6 +582,63 @@ fn a_header_join_button_is_word_sized_and_inside_its_box() {
     );
 }
 
+/// In a room whose groups stand two abreast, a header without Add AI (the
+/// spectators') runs its caption on to its Watch button instead of keeping
+/// the half column's narrowed caption width; a team's keeps it.
+#[test]
+fn a_spectators_caption_runs_to_its_watch_button_in_a_half_column() {
+    // The reported room's client area, and a wide one with room to spare.
+    for (width, height) in [(1419, 793), (2560, 1080)] {
+        let mut layout =
+            MultiplayerSetupLayout::new(dialog(true, SetupFlavor::Wol, true), width, height, true);
+        let pairs = layout.roster_frame().pairs;
+        assert!(pairs, "{width}x{height} stands groups two abreast");
+        let mut headers: [Option<SetupHeader>; MODERN_SETUP_ROWS] = std::array::from_fn(|_| None);
+        let header = |group, caption: &str| SetupHeader {
+            group,
+            member_colors: Vec::new(),
+            caption: caption.into(),
+            join: Some("Watch".into()),
+            join_help: None,
+            join_enabled: true,
+        };
+        headers[0] = Some(header(SetupGroup::Team(0), "Team A (1)"));
+        let caption = "Spectators (0)";
+        headers[1] = Some(header(SetupGroup::Spectators, caption));
+        let place = |item, span| RosterPlace {
+            item,
+            y: ROSTER_TOP,
+            header: true,
+            blank: false,
+            first_in_group: false,
+            last_in_group: false,
+            span,
+        };
+        let places = [place(0, RosterSpan::Left), place(1, RosterSpan::Right)];
+        layout.arrange_roster(&places, &headers);
+
+        let scale = layout.page.scale;
+        let narrowed = |span| {
+            let half = layout.roster_columns.span(span);
+            let caption = RectPx::new(half.x, ROSTER_TOP, half.caption_w, ROSTER_HEADER_H);
+            scale.scale_rect(caption).w
+        };
+        let team = layout.combos[0][0];
+        let spectators = layout.combos[1][0];
+        let watch = layout.header_controls[1].0;
+        let kept = narrowed(RosterSpan::Left);
+        assert_eq!(team.w, kept, "a team keeps its caption before Add AI");
+        assert!(
+            spectators.w > narrowed(RosterSpan::Right),
+            "the spectators' caption {spectators:?} is wider than the half column caption"
+        );
+        assert!(
+            spectators.x + spectators.w < watch.x,
+            "the caption {spectators:?} ends before Watch {watch:?}"
+        );
+    }
+}
+
 /// The name inset stays the same with locale flags enabled because the
 /// room no longer draws player country flags.
 #[test]
@@ -571,11 +789,16 @@ fn the_status_slot_shows_ready_or_busy_before_the_name() {
     let player = layout.combos[0][SetupColumn::Player as usize];
     assert!(status.is_some_and(|slot| slot.x + slot.w <= player.x), "{status:?} {player:?}");
 }
-/// The host's team bar shows Auto-ready, checked and greyed, on its own
-/// row between the sliders and the lists; the lists stay inside the bar.
+/// The host's team bar shows Auto-ready on its own row between the sliders
+/// and the lists; the lists stay inside the bar. It is greyed unless the
+/// host may switch it.
 #[test]
-fn the_host_team_bar_shows_auto_ready_checked_and_greyed() {
-    let view = vera_room_view();
+fn the_host_team_bar_shows_auto_ready_as_the_room_has_it() {
+    let mut view = vera_room_view();
+    view.auto_ready = AutoReadyView {
+        checked: true,
+        switchable: false,
+    };
     let layout = MultiplayerSetupLayout::new(view.dialog, 800, 600, false);
     let bar = layout.team_bar.expect("host team bar");
     let check = layout.control_rect(AUTO_READY).expect("Auto-ready checkbox");
@@ -583,8 +806,109 @@ fn the_host_team_bar_shows_auto_ready_checked_and_greyed() {
     assert!(check.y >= bar.y && check.y + check.h <= menu.y, "{check:?} {menu:?}");
     assert!(menu.y + menu.h <= bar.y + bar.h, "{menu:?} {bar:?}");
     assert!(!view.enabled(AUTO_READY));
-    let props = props(&MultiplayerSetupState::default(), &view, &layout, AUTO_READY);
-    assert!(props.contains(&(Prop::Checked, Value::Bool(true))), "{props:?}");
+    let on = props(&MultiplayerSetupState::default(), &view, &layout, AUTO_READY);
+    assert!(on.contains(&(Prop::Checked, Value::Bool(true))), "{on:?}");
+    assert_eq!(room_help_key(&view, AUTO_READY).as_deref(), Some("VERA:AutoReadyHelp"));
+    view.auto_ready = AutoReadyView {
+        checked: false,
+        switchable: true,
+    };
+    assert!(view.enabled(AUTO_READY));
+    let off = props(&MultiplayerSetupState::default(), &view, &layout, AUTO_READY);
+    assert!(off.contains(&(Prop::Checked, Value::Bool(false))), "{off:?}");
+}
+
+/// A guest whose room waits for its own ready gets a star to click on its
+/// row, faint until it accepts; the click is the ready toggle.
+#[test]
+fn a_manual_room_gives_the_guest_its_ready_star() {
+    let mut view = vera_room_view();
+    let layout = MultiplayerSetupLayout::new(view.dialog, 800, 600, false);
+    assert_eq!(control_rect(&view, &layout, READY_STAR), None);
+    let row = 1;
+    view.row_icons[row] = Some(SetupRowIcon {
+        country: None,
+        host: false,
+        accepted: false,
+        badge: None,
+        busy: None,
+        ai: false,
+        ping_ms: None,
+        locale: None,
+        local: true,
+    });
+    assert_eq!(row_status(&view, row), Some((false, false, false)));
+    view.ready_star = Some(row);
+    view.accept_enabled = true;
+    assert_eq!(control_rect(&view, &layout, READY_STAR), layout.status_rect(row));
+    assert!(view.enabled(READY_STAR));
+    assert_eq!(row_status(&view, row), Some((false, false, true)));
+    assert_eq!(
+        action(&view, RoomBox::GameOptions, PageEvent::Activated(READY_STAR)),
+        Some(SetupAction::ToggleReady)
+    );
+}
+
+/// VERA's guest has an Accept where the host has Start, which reads Ready
+/// (pressed) once accepted and toggles like the row star in a room whose
+/// guests accept themselves; elsewhere it only shows the guest's state.
+#[test]
+fn the_guest_accept_button_follows_the_ready_star() {
+    for flavor in [SetupFlavor::Wol, SetupFlavor::Lan] {
+        let mut view = vera_room_view();
+        view.dialog = dialog(false, flavor, true);
+        view.ready_label = Some("Ready".into());
+        let host = MultiplayerSetupLayout::new(dialog(true, flavor, true), 800, 600, false);
+        let layout = MultiplayerSetupLayout::new(view.dialog, 800, 600, false);
+        let accept = layout.control_rect(ACCEPT).expect("guest Accept");
+        let start = host.control_rect(START).expect("host Start");
+        assert_eq!((accept.x, accept.y), (start.x, start.y), "{flavor:?}");
+        assert!(layout.control_rect(GAME_OPTIONS).is_some_and(|options| options.y > accept.y));
+        let ui = MultiplayerSetupState::default();
+        let label = |view: &SetupView| {
+            props(&ui, view, &layout, ACCEPT).into_iter().find_map(|(prop, value)| {
+                matches!(prop, Prop::Label).then_some(value)
+            })
+        };
+        // An auto room: the button only shows the state.
+        view.accept_enabled = true;
+        assert!(!view.enabled(ACCEPT));
+        assert_eq!(accept_button(&view), Some(("GUI:Accept".into(), false)));
+        view.local_ready = true;
+        view.accept_enabled = false;
+        assert!(!view.enabled(ACCEPT));
+        assert_eq!(label(&view), Some(Value::Text("Ready".into())));
+        // A manual or delayed room: Accept, then Ready to take back, also
+        // while the guest's own row is scrolled off the page.
+        view.ready_toggle = true;
+        assert!(view.enabled(ACCEPT));
+        view.ready_star = Some(1);
+        assert!(view.enabled(ACCEPT));
+        assert_eq!(accept_button(&view), Some(("Ready".into(), true)));
+        assert_eq!(room_help_key(&view, ACCEPT).as_deref(), Some("VERA:ReadyStarHelp"));
+        view.local_ready = false;
+        assert!(!view.enabled(ACCEPT), "nothing to accept yet");
+        view.accept_enabled = true;
+        assert!(view.enabled(ACCEPT));
+        assert_eq!(label(&view), Some(Value::Text("GUI:Accept".into())));
+        assert_eq!(
+            action(&view, RoomBox::GameOptions, PageEvent::Activated(ACCEPT)),
+            Some(SetupAction::ToggleReady)
+        );
+        view.ready_star = None;
+        view.ready_toggle = false;
+        assert_eq!(room_help_key(&view, ACCEPT).as_deref(), Some("VERA:AcceptAutoHelp"));
+    }
+    // gamemd's own guest dialogs keep their Accept.
+    let mut native = vera_room_view();
+    native.dialog = dialog(false, SetupFlavor::Wol, false);
+    native.accept_enabled = true;
+    assert!(native.enabled(ACCEPT));
+    assert_eq!(accept_button(&native), None);
+    assert_eq!(
+        action(&native, RoomBox::GameOptions, PageEvent::Activated(ACCEPT)),
+        Some(SetupAction::Accept)
+    );
 }
 
 /// VERA's room greys Start until every person is ready, and the host's
@@ -910,8 +1234,24 @@ fn lan_chat_row_matches_the_online_room_at_every_size() {
             let lan_dialog = dialog(host, SetupFlavor::Lan, true);
             let lan = MultiplayerSetupLayout::new(lan_dialog, w, h, true);
             let at = format!("{w}x{h} host={host}");
-            assert_eq!(lan.chat_log, online.chat_log, "{at}: log");
-            assert_eq!(lan.chat_text(lan_dialog), online.chat, "{at}: input");
+            let review = lan.lan_ai_rect(lan_dialog, LAN_AI_REVIEW);
+            let input = lan.chat_text(lan_dialog);
+            if let Some(review) = review.filter(|review| review.y != online.chat.y) {
+                // Their own row, off the foot of the log and over the edit.
+                assert_eq!(input, online.chat, "{at}: input");
+                let (log, whole) = (lan.chat_log, online.chat_log);
+                assert_eq!((log.x, log.y, log.w), (whole.x, whole.y, whole.w), "{at}: log");
+                assert!(log.y + log.h < review.y, "{at}: AI row clears the log");
+                assert!(review.y + review.h <= input.y, "{at}: AI row clears the input");
+                assert!(lan.chat_visible_rows() >= 3, "{at}: the log stays readable");
+            } else if let Some(review) = review {
+                assert_eq!(lan.chat_log, online.chat_log, "{at}: log");
+                assert_eq!(input.x,online.chat.x);
+                assert_eq!(input.y,online.chat.y);
+                assert!(input.x+input.w<=review.x,"{at}: AI controls clear input");
+            } else {
+                assert_eq!(lan.chat_text(lan_dialog),online.chat,"{at}: input");
+            }
             assert_eq!(lan.chat_send(lan_dialog), online.emote, "{at}: send key");
             let input = lan.chat_text(lan_dialog);
             let key = lan.chat_send(lan_dialog).expect("the LAN send key");
@@ -987,11 +1327,16 @@ fn vera_room_view() -> SetupView {
         players_ready: true,
         start_label: None,
         start_requested: false,
+        auto_ready: Default::default(),
+        ready_star: None,
+        ready_toggle: false,
+        local_ready: false,
+        ready_label: None,
         combos: Vec::new(),
         trackbars: Vec::new(),
         checks: [false; 5],
         session_checks: [false; 5],
-        room_checks: [false; 9],
+        room_checks: [false; ROOM_CHECKBOXES.len()],
         vera_pathfinding: true,
         row_icons: std::array::from_fn(|_| None),
         headers: std::array::from_fn(|_| None),
@@ -1014,6 +1359,20 @@ fn accept_prompt_flash_starts_off_stops_and_restarts_at_its_own_phase() {
     assert!(!ui.accept_highlight(false, now + std::time::Duration::from_millis(1500)));
     assert!(!ui.accept_highlight(true, now + std::time::Duration::from_millis(1600)));
     assert!(ui.accept_highlight(true, now + std::time::Duration::from_millis(2600)));
+}
+
+#[test]
+fn only_an_unlocked_online_host_can_reopen_the_map_picker_during_a_campaign() {
+    let mut view = vera_room_view();
+    view.campaign = true;
+    assert!(view.enabled(CHOOSE_MAP));
+    view.locked = true;
+    assert!(!view.enabled(CHOOSE_MAP));
+    view.locked = false;
+    view.dialog.host = false;
+    assert!(!view.enabled(CHOOSE_MAP));
+    view.dialog = dialog(true, SetupFlavor::Lan, true);
+    assert!(!view.enabled(CHOOSE_MAP));
 }
 
 #[test]
@@ -1085,6 +1444,90 @@ fn pathfinder_checkbox_shows_the_host_choice_and_only_the_host_can_toggle_it() {
             );
         }
     }
+}
+
+#[test]
+fn unit_rebalance_checkbox_shows_help_and_only_the_host_can_toggle_it() {
+    room_checkbox_shows_help_and_only_the_host_can_toggle_it(
+        UNIT_REBALANCE,
+        game_options::UNIT_REBALANCE_HELP,
+    );
+}
+
+#[test]
+fn dropships_checkbox_shows_help_and_only_the_host_can_toggle_it() {
+    room_checkbox_shows_help_and_only_the_host_can_toggle_it(
+        DROPSHIP_LOADOUT,
+        game_options::DROPSHIP_LOADOUT_HELP,
+    );
+}
+
+/// No two boxes of the room's Game Options share a control or a place.
+#[test]
+fn room_checkboxes_have_their_own_ids_and_places() {
+    let layout = MultiplayerSetupLayout::new(dialog(true, SetupFlavor::Lan, true), 800, 600, false);
+    for (index, a) in layout.room_checkboxes.iter().enumerate() {
+        for (other, b) in layout.room_checkboxes.iter().enumerate().skip(index + 1) {
+            assert_ne!(ROOM_CHECKBOXES[index], ROOM_CHECKBOXES[other]);
+            assert_ne!((a.x, a.y), (b.x, b.y), "{index} and {other}");
+        }
+    }
+}
+
+fn room_checkbox_shows_help_and_only_the_host_can_toggle_it(control: u16, help: &str) {
+    let index = ROOM_CHECKBOXES
+        .iter()
+        .position(|&id| id == control)
+        .unwrap();
+    for flavor in [SetupFlavor::Lan, SetupFlavor::Wol] {
+        let mut view = vera_room_view();
+        let page = RoomBox::MoreOptions;
+        let toggle = |view: &SetupView, on| action(view, page, PageEvent::Toggled(control, on));
+        let mut ui = MultiplayerSetupState::default();
+        ui.show_game_options(Some(RoomBox::MoreOptions));
+        for enabled in [false, true] {
+            view.room_checks[index] = enabled;
+            view.dialog = dialog(true, flavor, true);
+            assert!(view.enabled(control));
+            assert_eq!(tooltip_key(view.dialog, control).as_deref(), Some(help));
+            assert_eq!(
+                toggle(&view, !enabled),
+                Some(SetupAction::Toggle { control })
+            );
+            view.locked = true;
+            assert!(!view.enabled(control));
+            view.locked = false;
+            view.dialog = dialog(false, flavor, true);
+            assert!(!view.enabled(control));
+            assert_eq!(tooltip_key(view.dialog, control).as_deref(), Some(help));
+            let layout = MultiplayerSetupLayout::new(view.dialog, 800, 600, false);
+            let controller = widgets(&ui, &view, &layout);
+            let root = controller.root_in(GAME_OPTIONS_BOX).unwrap();
+            let gui = controller.gui();
+            let node = gui.find_id(root, i32::from(control)).unwrap();
+            assert_eq!(
+                gui.get(node, Prop::Visible).unwrap(),
+                Some(&Value::Bool(true))
+            );
+            assert_eq!(
+                gui.get(node, Prop::Enabled).unwrap(),
+                Some(&Value::Bool(false))
+            );
+            assert_eq!(
+                gui.get(node, Prop::Checked).unwrap(),
+                Some(&Value::Bool(enabled))
+            );
+        }
+    }
+}
+
+#[test]
+fn allow_automation_checkbox_is_hidden_from_room_game_options() {
+    assert!(
+        ROOM_CHECKBOX_LABELS
+            .iter()
+            .all(|&label| label != "VERA:AllowAutomation")
+    );
 }
 
 /// The open popup takes every press, over the room's rows too; closed,
@@ -1434,4 +1877,43 @@ fn setup_retains_native_row_identity_across_columns() {
         }
     }
     assert_eq!(SetupColumn::decode(0x6A9), None);
+}
+
+
+#[test]
+fn lobby_automation_ui_controls_are_separate_from_ready_and_nonoverlapping() {
+    if !cfg!(any(target_os="windows",target_os="linux",target_os="macos")) {return;}
+    for (host,(w,h)) in [true,false].into_iter()
+        .flat_map(|host|[(800,600),(1024,768),(1280,720),(1920,1080)].map(|size|(host,size))) {
+        let mut view=vera_room_view();
+        view.dialog=dialog(host,SetupFlavor::Lan,true);
+        let layout=MultiplayerSetupLayout::new(view.dialog,w,h,true);
+        let mut opening=layout.clone();
+        assert!(!opening.chat_log_expanded());
+        opening.chat_log.y-=1;
+        opening.chat_log.h+=1;
+        assert!(opening.chat_log_expanded(),"the drawer covers the roster from its first pixel");
+        let input=layout.chat_text(view.dialog);
+        let review=layout.lan_ai_rect(view.dialog,LAN_AI_REVIEW).expect("shown at every size");
+        let mut previous=if review.y==input.y {input.x+input.w} else {layout.chat_log.x};
+        for id in LAN_AI_CONTROLS {
+            if id==LAN_AI_FILE && !host {
+                assert!(layout.lan_ai_rect(view.dialog,id).is_none());
+                assert!(!view.enabled(id));
+                continue;
+            }
+            let rect=layout.lan_ai_rect(view.dialog,id).expect("desktop modern LAN AI control");
+            assert!(rect.x>=previous && rect.w>0);
+            previous=rect.x+rect.w;
+            assert!(view.enabled(id));
+            assert!(matches!(action(&view,RoomBox::GameOptions,PageEvent::Activated(id)),
+                Some(SetupAction::LanAutomation(found)) if found==id));
+        }
+        view.locked=true;
+        assert!(!view.enabled(LAN_AI_ACCEPT));
+        view.locked=false;
+        view.dialog=dialog(host,SetupFlavor::Wol,true);
+        assert!(!view.enabled(LAN_AI_ACCEPT));
+        assert!(layout.lan_ai_rect(view.dialog,LAN_AI_REVIEW).is_none());
+    }
 }

@@ -175,6 +175,66 @@ impl HouseAiUnitChoices {
     }
 }
 
+/// All production channels of a house see the same roster and members
+/// during one decision. Read their needs at most once, and only if a
+/// channel actually asks. Each channel still tallies and draws in order.
+pub(crate) struct TeamDemand<'a> {
+    roster: &'a dyn TeamRoster,
+    entities: &'a EntityStore,
+    owner: InternedId,
+    needed: std::cell::OnceCell<Vec<(i32, Vec<TeamMemberTypeIdentity>)>>,
+}
+
+impl<'a> TeamDemand<'a> {
+    pub(crate) fn new(
+        roster: &'a dyn TeamRoster,
+        entities: &'a EntityStore,
+        owner: InternedId,
+    ) -> Self {
+        Self {
+            roster,
+            entities,
+            owner,
+            needed: Default::default(),
+        }
+    }
+
+    fn needs(&self) -> &[(i32, Vec<TeamMemberTypeIdentity>)] {
+        self.needed
+            .get_or_init(|| self.roster.needs_of_house(self.owner, self.entities))
+    }
+}
+
+/// A commander can be saving for an expansion even with a yard of
+/// its own. Only a replacement takes priority over the second miner.
+fn yard_replacement<'a>(
+    interner: &StringInterner,
+    house: &'a crate::sim::house_state::HouseState,
+    rules: &RuleSet,
+) -> Option<&'a crate::sim::commander_state::Plan> {
+    let plan = house.vera_commander()?.plan();
+    if plan.reserve <= 0
+        || !house
+            .ai_rules(rules)
+            .vera_brain_tuning()
+            .is_some_and(|t| t.next_gen)
+    {
+        return None;
+    }
+    // A queued MCV no longer appears in the list of new purchases.
+    // A captured yard may be absent from the usual BuildConst list.
+    let has_yard = house
+        .tracking()
+        .active_type_counts(EntityCategory::Structure)
+        .any(|(id, count)| {
+            count > 0
+                && interner
+                    .object_type_in_category(id, ObjectCategory::Building, rules)
+                    .is_some_and(|building| building.construction_yard)
+        });
+    (!has_yard).then_some(plan)
+}
+
 /// The chooser of `kind` for house `owner`, when its choice is -1.
 ///
 /// The Unit chooser (`0x004FEA7D..0x004FEBD7`) first looks for the first
@@ -190,21 +250,21 @@ impl HouseAiUnitChoices {
 /// Otherwise it asks the teams. Original RA2 counts differently
 /// ([`ra2_harvester_decision`]).
 pub(crate) fn choose(
-    entities: &EntityStore,
+    demand: &TeamDemand<'_>,
     interner: &StringInterner,
     type_tech_levels: &TypeTechLevels,
     production: &ProductionState,
     session: &ScenarioSession,
     debug_tools: &DebugTools,
     rng: &mut SimRng,
-    teams: &dyn TeamRoster,
     houses: &mut Houses,
     triggers: &TriggerRuntime,
     ext_modules: &ExtModules,
     rules: &RuleSet,
-    owner: InternedId,
     kind: UnitChoiceKind,
 ) {
+    let entities = demand.entities;
+    let owner = demand.owner;
     let Some(house) = houses.get(&owner) else {
         return;
     };
@@ -228,12 +288,32 @@ pub(crate) fn choose(
         .is_some()
     };
     let last_stand = house.commander_last_stand();
+    // A waiting MCV can outlive the plan or the house's last miner.
+    // Recheck idle orders without cancelling anything already in production.
+    let reconsider = |ty: &crate::rules::object_type::ObjectType| {
+        if kind == UnitChoiceKind::Unit
+            && ty.deploys_into.as_deref()
+                .and_then(|name| rules.object_in_category(ObjectCategory::Building, name))
+                .is_some_and(|yard| yard.construction_yard)
+            && house.ai_rules(rules).vera_brain_tuning().is_some_and(|t| t.next_gen)
+        {
+            return true;
+        }
+        if (ty.harvester || ty.resource_gatherer) && house.tracking().resource_gatherers() <= 0 {
+            return false;
+        }
+        let Some(plan) = yard_replacement(interner, house, rules) else {
+            return false;
+        };
+        let money = crate::sim::credit_income::available_money(houses, owner);
+        cost_of(interner, houses, owner, ty, rules) > money.saturating_sub(plan.reserve)
+    };
     if current != -1
         && ((!player_rules && !last_stand)
             || rules.type_array_at(kind.category(), current).is_some_and(|ty| {
                 production.factories().view(owner, crate::sim::production::category_for_object(ty))
                     .is_some_and(|factory| factory.object.is_some())
-                    || (!last_stand && available(ty))
+                    || (!last_stand && available(ty) && !reconsider(ty))
             }))
     {
         return;
@@ -286,18 +366,16 @@ pub(crate) fn choose(
         ),
         None => {
             let candidates = candidates(
-                entities,
+                demand,
                 interner,
                 type_tech_levels,
                 production,
                 session,
                 debug_tools,
-                teams,
                 &*houses,
                 triggers,
                 ext_modules,
                 rules,
-                owner,
                 kind,
             );
             pick(
@@ -565,7 +643,8 @@ fn harvester_choice(
 /// - With `>= 2` gatherers: respects the commander's non-defense building
 ///   reserve (`Plan::reserve`), and prioritizes basic combat vehicle presence
 ///   (`combat_vehicles < gatherers`) before queuing extra harvesters unless
-///   credits exceed twice the harvester's cost.
+///   credits exceed twice the harvester's cost; with `ExpandEarly=` it does
+///   not wait for combat vehicles.
 fn smart_macro_defers_harvester(
     entities: &EntityStore,
     interner: &StringInterner,
@@ -578,13 +657,13 @@ fn smart_macro_defers_harvester(
     let Some(house) = houses.get(&owner) else {
         return false;
     };
-    if !house
+    let Some(brain) = house
         .ai_rules(rules)
         .vera_brain_tuning()
-        .is_some_and(|brain| brain.smart_macro)
-    {
+        .filter(|brain| brain.smart_macro || brain.next_gen)
+    else {
         return false;
-    }
+    };
     let gatherers = house.tracking().resource_gatherers();
     if gatherers <= 0 {
         return false;
@@ -597,6 +676,18 @@ fn smart_macro_defers_harvester(
     let reserve = house
         .vera_commander()
         .map_or(0, |commander| commander.plan().reserve.max(0));
+
+    // Yard recovery is independent of SmartMacro.
+    if money < reserve.saturating_add(harvester_cost)
+        && yard_replacement(interner, house, rules).is_some()
+    {
+        return true;
+    }
+    if !brain.smart_macro {
+        return false;
+    }
+    // ExpandEarly harvesters do not wait for fighting vehicles.
+    let waits_for_vehicles = !brain.early_expansion_enabled();
 
     // Check if a refinery is actively under construction (giving its remaining
     // balance owed) or chosen as the next building.
@@ -644,17 +735,19 @@ fn smart_macro_defers_harvester(
     }
 
     if gatherers >= 2 {
-        if reserve > 0 && money < reserve.saturating_add(harvester_cost) {
+        // The early economy can skip the vehicle quota, but an extra miner
+        // the house cannot pay for must not lock up the vehicle queue.
+        if (reserve > 0 || !waits_for_vehicles) && money < reserve.saturating_add(harvester_cost) {
             return true;
         }
-        if money < harvester_cost.saturating_mul(2) {
+        if waits_for_vehicles && money < harvester_cost.saturating_mul(2) {
             let combat_vehicles = entities
-                .iter_with_core()
-                .filter(|(_, entity, core)| {
+                .owned_ids(owner, EntityCategory::Unit)
+                .iter()
+                .filter_map(|&id| entities.get_with_core(id))
+                .filter(|&(entity, core)| {
                     core.is_alive()
                         && !core.status().in_limbo()
-                        && entity.owner() == owner
-                        && entity.category() == EntityCategory::Unit
                         && interner
                             .object_type(entity.type_ref(), rules)
                             .is_some_and(|obj| {
@@ -665,8 +758,9 @@ fn smart_macro_defers_harvester(
                                     && obj.weapon_list.iter().any(Option::is_some)
                             })
                 })
-                .count() as i32;
-            if combat_vehicles < gatherers {
+                .take(gatherers as usize)
+                .count();
+            if combat_vehicles < gatherers as usize {
                 return true;
             }
         }
@@ -804,20 +898,21 @@ struct Candidate {
 /// The house's candidates of `kind`'s class ([`tally`] over its teams and
 /// objects).
 fn candidates(
-    entity_store: &EntityStore,
+    demand: &TeamDemand<'_>,
     interner: &StringInterner,
     type_tech_levels: &TypeTechLevels,
     production: &ProductionState,
     session: &ScenarioSession,
     debug_tools: &DebugTools,
-    team_script_vm: &dyn TeamRoster,
     houses: &Houses,
     triggers: &TriggerRuntime,
     ext_modules: &ExtModules,
     rules: &RuleSet,
-    owner: InternedId,
     kind: UnitChoiceKind,
 ) -> Vec<Candidate> {
+    let entity_store = demand.entities;
+    let owner = demand.owner;
+    let team_script_vm = demand.roster;
     let category = kind.category();
     let type_count = rules.type_array_ids(category).len();
     let type_index = |id: InternedId| {
@@ -835,22 +930,22 @@ fn candidates(
             .and_then(|index| usize::try_from(index).ok())
             .filter(|&index| index < type_count)
     };
-    let teams: Vec<(i32, Vec<usize>)> = team_script_vm
-        .needs_of_house(owner, entity_store)
-        .into_iter()
-        .map(|(created_frame, needed)| {
-            let needed = needed
-                .into_iter()
+    let teams: Vec<(i32, Vec<usize>)> = demand
+        .needs()
+        .iter()
+        .filter_map(|(created_frame, needed)| {
+            let needed: Vec<_> = needed
+                .iter()
                 .filter(|member_type| member_type.category == category)
                 .filter_map(|member_type| type_index(member_type.id))
                 .collect();
-            (created_frame, needed)
+            (!needed.is_empty()).then_some((*created_frame, needed))
         })
         .collect();
     // With no need tallied, the tally asks IsRecruitable of no object and
     // CanBuild and Cost_Of of no type, and keeps no candidate whatever the
     // objects are, so VERA skips their walk. The pick still draws.
-    if teams.iter().all(|(_, needed)| needed.is_empty()) {
+    if teams.is_empty() {
         return Vec::new();
     }
     let class = EntityCategory::from(category);

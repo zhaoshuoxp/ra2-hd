@@ -36,7 +36,6 @@
 #[path = "force_shield_tests.rs"]
 mod tests;
 
-use crate::map::entities::EntityCategory;
 use crate::map::resolved_terrain::ResolvedTerrainGrid;
 use crate::map::resolved_terrain::SharedCellDummy;
 use crate::rules::ruleset::RuleSet;
@@ -58,7 +57,6 @@ use crate::sim::superweapon::SuperWeapons;
 use crate::sim::superweapon::invulnerability::{InvulnKind, techno_iron_curtain};
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::vision::FogState;
-use crate::sim::wave::WaveStore;
 use crate::sim::world::AlphaShapes;
 use crate::sim::world::FrameChannel;
 use crate::sim::world::ObjectSubstrate;
@@ -89,7 +87,6 @@ pub(crate) fn launch(
     lifecycle_test_events: &mut LifecycleTestEvents,
     sounds: &mut FrameChannel<SimSoundEvent>,
     projectiles: &mut ProjectileStore,
-    waves: &mut WaveStore,
     houses: &Houses,
     resolved_terrain: &mut Option<ResolvedTerrainGrid>,
     shared_cell_dummy: &SharedCellDummy,
@@ -124,7 +121,6 @@ pub(crate) fn launch(
         &mut *lifecycle_test_events,
         &mut *sounds,
         &mut *projectiles,
-        &mut *waves,
         &mut *resolved_terrain,
         shared_cell_dummy,
         &mut *overlay_grid,
@@ -191,7 +187,7 @@ pub(crate) fn launch(
     let (ids, buildings): (Vec<u64>, Vec<(bool, [i32; 3])>) = substrate
         .entities
         .values_with_status()
-        .filter(|(building, _)| building.category() == EntityCategory::Structure)
+        .filter(|(building, _)| building.category().is_structure())
         .map(|(building, status)| {
             let allied = alliances.is_allied(&*interner, building.owner(), owner);
             let coords = crate::sim::movement::ground_pose::object_get_coords(
@@ -233,7 +229,7 @@ pub(crate) fn launch(
         "ForceShield launched at ({}, {}) by '{}', {} buildings shielded",
         target_rx,
         target_ry,
-        interner.resolve(owner),
+        houses.display_name(owner, interner),
         shielded.len()
     );
 

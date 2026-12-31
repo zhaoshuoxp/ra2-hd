@@ -3,6 +3,7 @@
 //! difficulty and extra registered Houses.
 
 use super::*;
+use crate::sim::vision_fixtures::FogStateFixtures;
 use crate::sim::world::flag_house_to_die;
 
 #[test]
@@ -253,7 +254,7 @@ fn wave_active_inactive_dummy_links_roundtrip_with_identical_hash() {
     for ordinal in 1..=3 {
         let stable_id = sim.substrate.allocate_stable_id();
         owner_ids.push(stable_id);
-        let (mut entity, hot) = GameEntity::new_at_frame_zero_for_test(
+        let (entity, hot) = GameEntity::new_at_frame_zero_for_test(
             stable_id,
             ordinal,
             2,
@@ -267,11 +268,10 @@ fn wave_active_inactive_dummy_links_roundtrip_with_identical_hash() {
             5,
             false,
         );
-        entity.seldom.in_logic_vector.set_for_test(true);
         sim.substrate.entities.insert_pair((entity, hot));
         sim.substrate
             .logic
-            .try_push(stable_id, crate::sim::world::ObjectKind::Entity)
+            .try_push_for_test(stable_id, crate::sim::world::ObjectKind::Entity)
             .expect("owner Logic registration");
     }
 
@@ -711,11 +711,21 @@ fn gsi_04_18_spy_sat_latch_and_erased_map_knowledge_roundtrip_at_v65() {
     house.set_map_is_clear_for_test(true);
     sim.houses.register(house);
     sim.fog.reveal_all_for_owner(owner);
-    crate::sim::vision::apply_gap_generators(
+    crate::sim::vision::publish_gap_generator_event(
         &mut sim.fog,
         &sim.house_alliances,
-        &[(gapper, 6, 6, 2)],
+        owner,
+        crate::sim::vision::GapGeneratorSource {
+            stable_id: 0,
+            owner: gapper,
+            rx: 6,
+            ry: 6,
+            radius: 2,
+        },
+        true,
+        false,
         &sim.interner,
+        &Default::default(),
     );
     assert!(sim.fog.is_cell_revealed(owner, 0, 0));
     assert!(!sim.fog.is_cell_revealed(owner, 6, 6));

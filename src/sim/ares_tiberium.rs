@@ -58,7 +58,6 @@ use crate::sim::projectile::ProjectileStore;
 use crate::sim::rng::SimRng;
 use crate::sim::scenario_session::ScenarioSession;
 use crate::sim::terrain_object::TerrainObjectStore;
-use crate::sim::wave::WaveStore;
 use crate::sim::world::AlphaShapes;
 use crate::sim::world::CallFollowUps;
 use crate::sim::world::FrameChannel;
@@ -75,8 +74,8 @@ use crate::sim::world::publish_tiberium_cells;
 use crate::sim::world::{FrameEffects, PlacementEvidence, Simulation};
 use crate::util::native_x87::MaskedX87Chop53 as X87;
 
-/// The bales of a techno's Storage (`TechnoClass+0x33C`): a harvester's
-/// hold or a slave's load.
+/// A spill or explosion includes the whole load, even the extra ore
+/// retained for deposit from an old save with two nonempty holds.
 fn stored_bales<'a>(
     entity: &'a GameEntity,
     miner: Option<&'a crate::sim::miner::Miner>,
@@ -121,7 +120,7 @@ fn neighbour_cell(center: (i32, i32), direction: usize) -> (u16, u16) {
 /// answers `[General] IRepairStep`, every other type `0x00712120`
 /// `[General] RepairStep`.
 fn repair_step(category: EntityCategory, rules: &RuleSet) -> i32 {
-    if category == EntityCategory::Infantry {
+    if category.is_infantry() {
         rules.general.infantry_repair_step
     } else {
         rules.general.repair_step
@@ -203,7 +202,7 @@ impl Simulation {
         let Some(object) = self.object_type(entity.type_ref(), rules) else {
             return false;
         };
-        let proof_default = entity.category() != EntityCategory::Infantry;
+        let proof_default = !entity.category().is_infantry();
         if object
             .techno_combat()
             .tiberium()
@@ -465,7 +464,6 @@ pub(crate) fn ares_spill_tiberium(
     sounds: &mut FrameChannel<SimSoundEvent>,
     lighting_sources: &mut LightingSources,
     projectiles: &mut ProjectileStore,
-    waves: &mut WaveStore,
     houses: &Houses,
     map: &mut WorldMap,
     dirty_cells: &mut DirtyCells,
@@ -483,7 +481,7 @@ pub(crate) fn ares_spill_tiberium(
         return;
     }
     let stored = stored_bales(entity, substrate.miners.get(id)).count() as i32;
-    if entity.category() == EntityCategory::Structure || stored <= 0 || session.harvester_immune() {
+    if entity.category().is_structure() || stored <= 0 || session.harvester_immune() {
         return;
     }
     let storage = object.storage;
@@ -521,7 +519,6 @@ pub(crate) fn ares_spill_tiberium(
         sounds,
         lighting_sources,
         projectiles,
-        waves,
         houses,
         map,
         dirty_cells,
@@ -568,7 +565,6 @@ fn ares_spill_tiberium_cells(
     sounds: &mut FrameChannel<SimSoundEvent>,
     lighting_sources: &mut LightingSources,
     projectiles: &mut ProjectileStore,
-    waves: &mut WaveStore,
     houses: &Houses,
     map: &mut WorldMap,
     dirty_cells: &mut DirtyCells,
@@ -599,7 +595,6 @@ fn ares_spill_tiberium_cells(
                 sounds,
                 lighting_sources,
                 projectiles,
-                waves,
                 houses,
                 map,
                 dirty_cells,
@@ -665,7 +660,6 @@ pub(crate) fn ares_tiberium_remains(
     sounds: &mut FrameChannel<SimSoundEvent>,
     lighting_sources: &mut LightingSources,
     projectiles: &mut ProjectileStore,
-    waves: &mut WaveStore,
     houses: &Houses,
     map: &mut WorldMap,
     dirty_cells: &mut DirtyCells,
@@ -698,7 +692,6 @@ pub(crate) fn ares_tiberium_remains(
         sounds,
         lighting_sources,
         projectiles,
-        waves,
         houses,
         map,
         dirty_cells,
@@ -744,7 +737,6 @@ fn ares_tiberium_remains_cells(
     sounds: &mut FrameChannel<SimSoundEvent>,
     lighting_sources: &mut LightingSources,
     projectiles: &mut ProjectileStore,
-    waves: &mut WaveStore,
     houses: &Houses,
     map: &mut WorldMap,
     dirty_cells: &mut DirtyCells,
@@ -774,7 +766,6 @@ fn ares_tiberium_remains_cells(
                 sounds,
                 lighting_sources,
                 projectiles,
-                waves,
                 houses,
                 map,
                 dirty_cells,
@@ -932,7 +923,6 @@ pub(crate) fn ares_tiberium_explosive_anim(
     lifecycle_test_events: &mut LifecycleTestEvents,
     sounds: &mut FrameChannel<SimSoundEvent>,
     projectiles: &mut ProjectileStore,
-    waves: &mut WaveStore,
     map: &mut WorldMap,
     dirty_cells: &mut DirtyCells,
     alpha_shapes: &mut AlphaShapes,
@@ -953,7 +943,6 @@ pub(crate) fn ares_tiberium_explosive_anim(
             lifecycle_test_events,
             sounds,
             projectiles,
-            waves,
             &mut map.resolved_terrain,
             &map.shared_cell_dummy,
             &mut map.overlay_grid,
@@ -1142,7 +1131,6 @@ impl Simulation {
                     &mut self.lifecycle_test_events,
                     &mut self.sound_events,
                     &mut self.projectiles,
-                    &mut self.waves,
                     &mut self.map.resolved_terrain,
                     &self.map.shared_cell_dummy,
                     &mut self.map.overlay_grid,
@@ -1198,7 +1186,6 @@ impl Simulation {
                     &mut self.lifecycle_test_events,
                     &mut self.sound_events,
                     &mut self.projectiles,
-                    &mut self.waves,
                     &mut self.map.resolved_terrain,
                     &self.map.shared_cell_dummy,
                     &mut self.map.overlay_grid,

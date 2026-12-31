@@ -25,8 +25,8 @@ use crate::ui::wol_account::{AccountRequest, AccountSuccess};
 use crate::util::time::{Duration, Instant};
 use anyhow::Result;
 use serde_json::Value;
-use std::collections::BTreeMap;
-use std::net::SocketAddrV4;
+use std::collections::{BTreeMap, VecDeque};
+use std::net::SocketAddr;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{
     Arc,
@@ -45,6 +45,10 @@ pub use launcher_sign_in::{
     LauncherSignIn, Offer as LauncherOffer, VISIT_WAIT as LAUNCHER_VISIT_WAIT,
     failed_note as launcher_failed_note,
 };
+pub use operations::{
+    WATCH_CHAT_BURST_MAX, WATCH_CHAT_BURST_WINDOW, WATCH_CHAT_MAX_CHARS, WATCH_CHAT_MAX_NAME_CHARS,
+    WatchChatSend, sanitize_watch_chat_text,
+};
 pub use requests::{accepted_choices_match, canonical_options};
 pub use responses::{
     DecodedRelayGrant, decode, decode_external_relay_grant, relay_uuid, validate_online_identity,
@@ -54,6 +58,10 @@ pub use sign_in::{
 };
 
 pub const POLL_INTERVAL: Duration = Duration::from_millis(50);
+/// The lobby starts this window when it issues the match. A launched game
+/// may still need to open its map and initialize the engine before connecting.
+pub(crate) const RELAY_ADMISSION_TIMEOUT: Duration = Duration::from_secs(60);
+/// Peer measurements and ordinary command timeouts keep their shorter window.
 pub const RELAY_TIMEOUT: Duration = Duration::from_secs(30);
 pub const EXIT_CLEANUP_TIMEOUT: Duration = Duration::from_secs(90);
 /// The most `ended_ago` VERA20K Online's lobby accepts in a `finish`, a day.
@@ -185,7 +193,7 @@ impl OnlineCleanup {
         assert!(self.retired.is_none(), "one online exit owner at a time");
         self.logout_acknowledged = false;
         service.auth_attempt = service.auth_attempt.wrapping_add(1);
-        if service.spawned_watch.is_some() {
+        if service.spawned_watch.is_some() || service.was_spawned_watch {
             // A launcher's watcher has nothing to finish, leave or log out
             // (docs/en/spawn.md "Watching"): its worker just stops.
             service.stopping.store(true, Ordering::Release);
@@ -286,11 +294,14 @@ impl OnlineCleanup {
         }
         if retired.service.logging_out.is_none()
             && retired.service.match_id.is_none()
-            && retired.service.finishing.is_none()
-            && retired.service.leaving.is_none()
+            && retired.service.cleanup_settled()
         {
-            // A completed logout returns above; initial retirement still
-            // needs to issue it after any finish/leave acknowledgement.
+            // A launcher lent us its session for one match. Once finish or
+            // leave settles, stop the worker and keep the launcher signed in.
+            if retired.service.spawned() {
+                retired.service.stopping.store(true, Ordering::Release);
+                return Some(now + POLL_INTERVAL);
+            }
             retired.service.begin_logout(now);
         }
         retired.service.begin_finish(now);
@@ -347,9 +358,11 @@ pub struct LiveService {
     revision: u64,
     room: RoomAgreement,
     start_preparation: Option<StartPreparation>,
-    /// The local reason was already shown. The ordered lobby stream will echo
-    /// the cancellation before announcing another match.
-    locally_refused_start: bool,
+    /// The start this game refused or failed for itself and asked the lobby to
+    /// end. The local reason was already shown. Unless its match had begun by
+    /// then, the ordered lobby stream will echo the cancellation before
+    /// announcing another match.
+    given_up_start: Option<String>,
     player_id: String,
     member_ids: BTreeMap<String, String>,
     pending: Option<PendingStart>,
@@ -391,8 +404,8 @@ pub struct LiveService {
     /// The lobby match's network report (`network_quality`), kept as its
     /// transport returned, for its `finish`.
     network_quality: Option<Value>,
-    /// Each admission barrier's client deadline; `[Relay] AdmissionTimeout`
-    /// for a spawned match.
+    /// Time to connect to the relay. A spawned match can override it with
+    /// `[Relay] AdmissionTimeout`. Peer timing has its own deadline.
     relay_timeout: Duration,
     /// The sign-in (`auth_attempt`) that already showed its lobby-upgrade notice.
     outdated_notice: Option<u64>,
@@ -415,9 +428,19 @@ pub struct LiveService {
     /// leaves with `unwatch`.
     watching: Option<Watching>,
     /// The match a launcher's watcher follows (docs/en/spawn.md "Watching"):
-    /// its bearer only polls for `watch_renewed`, and this service sends no
-    /// command, report, finish or leave.
+    /// its bearer only polls for `watch_renewed` and `watch_kicked`, and this
+    /// service sends no command, report, finish or leave.
     spawned_watch: Option<String>,
+    /// True once this service was configured as a launcher-spawned watcher,
+    /// kept even after `clear_watching()` so exit cleanup never sends `leave`.
+    was_spawned_watch: bool,
+    /// Deferred `(notice_key, chat_line)` set when `watch_kicked` arrives while
+    /// watching in-game so `live_service::poll` exits back to the lobby after
+    /// restoring `LiveService` into `WolVisit`.
+    watch_kicked_notice: Option<(&'static str, String)>,
+    /// Timestamps of recent outgoing `watch_chat` commands within the local
+    /// sliding burst window (`WATCH_CHAT_BURST_MAX` per `WATCH_CHAT_BURST_WINDOW`).
+    watch_chat_times: VecDeque<Instant>,
 }
 
 /// VERA: a match this game watches (docs/en/lobby-protocol.md "Watching"). It
@@ -436,7 +459,7 @@ pub struct WatchStart {
     pub host_name: String,
     pub users: Vec<(String, u32)>,
     pub seed: u32,
-    pub address: SocketAddrV4,
+    pub address: SocketAddr,
     pub grant: DecodedRelayGrant,
     /// The timing every player's game agreed (`timing_confirmed`).
     pub pings: Vec<i32>,
@@ -683,6 +706,8 @@ pub struct PendingStart {
     pub(crate) relay_reported: bool,
     pub(crate) probes_started: bool,
     pub(crate) latencies_reported: bool,
+    /// The lobby confirmed the timing, so for it the match has begun.
+    pub(crate) began: bool,
     /// A returning player: the match started without this process, so its
     /// barriers are over and these are the timing it agreed.
     pub(crate) resume_pings: Option<Vec<i32>>,

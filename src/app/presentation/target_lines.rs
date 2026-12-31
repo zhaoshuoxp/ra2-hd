@@ -52,6 +52,12 @@ impl SelectedActionLine {
             self.start.x += dx;
             self.start.y += dy;
             if let Some(target) = self.target {
+                // Radar places an enemy out of sight no better than its contact.
+                if let Some(contact) = motion.painted_anchors().radar_contacts.get(&target) {
+                    let [x, y] = contact.world;
+                    self.end = ScreenPoint { x, y };
+                    return self;
+                }
                 let [dx, dy] = motion.offset(target);
                 self.end.x += dx;
                 self.end.y += dy;
@@ -128,7 +134,7 @@ pub(crate) fn build_target_line_strokes(
         {
             return;
         }
-        let Some(line) = entity.place.action_line else {
+        let Some(line) = entity.action_line() else {
             return;
         };
         let line = line.at_draw(entity.stable_id(), motion);
@@ -296,9 +302,9 @@ pub(crate) fn build_factory_rally_line_strokes(
         let Some(entity) = frame.object(id) else {
             continue;
         };
-        if !entity.selection.is_selected()
+        if !entity.selected
             || !entity.is_object_alive()
-            || entity.category() != EntityCategory::Structure
+            || !entity.category().is_structure()
         {
             continue;
         }
@@ -315,7 +321,7 @@ pub(crate) fn build_factory_rally_line_strokes(
         let Some(target) = entity.hud.rally_target() else {
             continue;
         };
-        let start = project(entity.hud.get_coords);
+        let start = project(entity.hud.center());
         let end = project(target);
         let word = rally_word_for_owner(owner, house_color_map, &rules.house_color_ramps);
         emit_rally_line(
@@ -334,13 +340,13 @@ fn selected_action_line_for_entity(
     entity: &ObjectRecord,
     sim: &Simulation,
 ) -> Option<SelectedActionLine> {
-    if !entity.selection.is_selected()
-        || entity.category() == EntityCategory::Structure
+    if !entity.selected
+        || entity.category().is_structure()
         || !sim.house_is_human_player(entity.owner())
     {
         return None;
     }
-    entity.place.action_line
+    entity.action_line()
 }
 
 /// The world coordinate of a building's `TechnoClass::ArchiveTarget`, at its
@@ -351,7 +357,7 @@ pub(crate) fn rally_target(
     cells: &NativeCellQuery<'_>,
 ) -> Option<crate::sim::components::DriveCoord> {
     use crate::sim::movement::ground_pose::{query_surface_z, target_get_coords};
-    if entity.category() != EntityCategory::Structure {
+    if !entity.category().is_structure() {
         return None;
     }
     let mut target = target_get_coords(
@@ -544,7 +550,7 @@ fn target_laser_draws_at<'a>(
     let mut draws = Vec::new();
     // Every test only reads, so the cheap ones go first: most units have
     // not fired in the last 15 frames.
-    if entity.category() != EntityCategory::Unit
+    if !entity.category().is_unit()
         || (frame as i32).wrapping_sub(entity.last_fire_frame.frame() as i32) >= 15
         || !sim
             .interner()
@@ -555,8 +561,7 @@ fn target_laser_draws_at<'a>(
         return draws;
     }
     let points = entity
-        .place
-        .action_line
+        .action_line()
         .filter(|line| line.kind == SelectedLineKind::Attack)
         .map(|line| line.at_draw(entity.stable_id(), motion))
         .map(|line| [line.start, line.end]);
@@ -726,7 +731,6 @@ mod tests {
         let mut unit = GameEntity::test_default(1, "MTNK", "Americans", 10, 10);
         unit.set_owner_for_test(sim.intern("Americans"));
         unit.set_type_ref_for_test(sim.intern("MTNK"));
-        unit.seldom.selection.set_selected_for_test(true);
         sim.session_mut_for_test().set_game_mode(
             crate::sim::scenario_session::ScenarioGameMode::from_legacy_nonzero(true),
         );
@@ -738,6 +742,7 @@ mod tests {
         target.set_owner_for_test(sim.intern("Soviet"));
         target.set_type_ref_for_test(sim.intern("HTNK"));
         sim.entities_mut_for_test().insert(unit);
+        sim.entities_mut_for_test().set_selected_for_test(1, true);
         sim.entities_mut_for_test()
             .attack_target_mut_for_test(1)
             .unwrap()
@@ -838,11 +843,11 @@ mod tests {
     fn boot_and_live_presentation_gates_follow_the_profile_projection() {
         let mut target_lines = TargetLineState::default();
         let mut tooltips = crate::ui::tooltips::TooltipService::new();
-        assert!(tooltips.register(crate::ui::tooltips::TipRegion {
-            id: 7,
-            rect: crate::ui::tooltips::TipRect::new(0, 0, 10, 10),
-            text: "profile tip".to_string(),
-        }));
+        assert!(tooltips.register(crate::ui::tooltips::TipRegion::new(
+            7,
+            crate::ui::tooltips::TipRect::new(0, 0, 10, 10),
+            "profile tip".to_string(),
+        )));
 
         let disabled = crate::ui::shell::in_game_options_state::InGameOptionsState {
             unit_action_lines: false,

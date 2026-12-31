@@ -142,7 +142,7 @@ pub const fn action_is_ported(action_id: i32, ares: bool) -> bool {
 }
 
 /// A member's NavCom as a team target, for `Distance`.
-fn nav_target(nav: NavTargetRef) -> TeamTarget {
+pub(super) fn nav_target(nav: NavTargetRef) -> TeamTarget {
     match nav {
         NavTargetRef::Cell { rx, ry } => TeamTarget::Cell {
             x: rx as i16,
@@ -236,6 +236,24 @@ pub(crate) trait SimTeamActions {
         effects: &mut FrameEffects<'_>,
     );
 
+    fn team_patrol_scan(
+        &mut self,
+        team_id: u64,
+        leader: u64,
+        waypoint_target: TeamTarget,
+        rules: &RuleSet,
+        registry: Option<&OverlayTypeRegistry>,
+        effects: &mut FrameEffects<'_>,
+    ) -> bool;
+
+    fn team_patrol_orders(
+        &mut self,
+        team_id: u64,
+        rules: &RuleSet,
+        registry: Option<&OverlayTypeRegistry>,
+        effects: &mut FrameEffects<'_>,
+    );
+
     fn team_action_do_mission(
         &mut self,
         team_id: u64,
@@ -293,9 +311,10 @@ impl SimTeamActions for Simulation {
     /// destroys the team; the mission target and move target are cleared.
     /// Otherwise the move target falls back to the mission target. Stock
     /// actions outside `0..=0x40` do nothing; a game Ares plays in also
-    /// admits 68, and a Phobos game admits its attack actions 10000..=10017,
+    /// admits 67 and 68, and a Phobos game admits its attack actions 10000..=10017,
     /// its move actions 10050..=10061, the move tuners 12001/12002,
     /// `WaitIfNoTarget` (12000) and `ForceGlobalOnlyTargetHouseEnemy` (14004).
+    /// Phobos also handles WaitUntilFullAmmo (73 and 10101).
     /// Returns `true` when the script step destroyed the team or ran an action
     /// outside the pure-order allowlist so [`super::parallel_team::TeamPassPrep`]
     /// invalidates its precomputed centers and recruit buckets.
@@ -337,8 +356,6 @@ impl SimTeamActions for Simulation {
             first = true;
             team.cursor = team.cursor.wrapping_add(1);
             let cursor = team.cursor;
-            let members: Vec<u64> = team.members().collect();
-            let was_empty = members.is_empty();
             let keep_archive = team
                 .team_type_id
                 .and_then(|id| vm.definitions.team_type_ini(id))
@@ -347,7 +364,9 @@ impl SimTeamActions for Simulation {
                 .definitions
                 .script(team.script_id)
                 .map_or(0, |script| script.actions.len() as u32);
-            for member in members {
+            let members = vm.copy_members(team_id);
+            let was_empty = members.is_empty();
+            for &member in &members {
                 let carries = keep_archive
                     && self
                         .entities()
@@ -358,6 +377,9 @@ impl SimTeamActions for Simulation {
                     self.team_member_set_archive_target(member, None);
                 }
             }
+            self.team_script_vm_mut()
+                .vm_mut()
+                .restore_member_ids(members);
             if (cursor as u32) >= count {
                 self.destroy_team(team_id, rules);
                 let had_follow_ups = self.has_call_follow_ups();
@@ -402,8 +424,12 @@ impl SimTeamActions for Simulation {
                 argument: 0,
             },
         );
-        if action.action_id as u32 > 0x40
-            && !(rules.ares() && action.action_id == 68)
+        // The vehicle seek flag is only consumed by the Ares form of
+        // Foot entry. Without it, action 67 would enter buildings like 64.
+        if action.action_id == 67 && !rules.ares_form() {
+            return false;
+        }
+        if !action_is_ported(action.action_id, rules.ares())
             && !(rules.phobos() && phobos_attack::is_phobos_script_action(action.action_id))
         {
             return false;
@@ -478,6 +504,9 @@ impl SimTeamActions for Simulation {
                 registry,
                 frame_effects,
             ),
+            73 | 10101 => {
+                phobos_wait_until_full_ammo(self, team_id, action.action_id, rules, frame_effects);
+            }
             12000 => self.team_action_phobos_wait_if_no_target(team_id, action.argument),
             12001 => {
                 self.team_action_phobos_modify_target_distance(team_id, action.argument, rules)
@@ -1310,7 +1339,7 @@ impl SimTeamActions for Simulation {
                     .unwrap_or_default();
                 for member in members {
                     let matches = self.entities().get(member).is_some_and(|entity| {
-                        entity.category() == EntityCategory::Unit
+                        entity.category().is_unit()
                             && self
                                 .interner()
                                 .resolve(entity.type_ref())
@@ -1539,12 +1568,12 @@ impl SimTeamActions for Simulation {
             ) {
                 use crate::sim::movement::infantry_entry::{EntryQueryMode, InfantryEntryArgs};
                 let entry = self
+                    .entry_reads(rules)
                     .mover_can_enter(
                         leader,
                         cell,
                         InfantryEntryArgs::REPAIR,
                         EntryQueryMode::SkipLocomotor,
-                        rules,
                     )
                     .expect("Team script3 uses its member's shared class entry receiver");
                 if entry != 0 {
@@ -1585,6 +1614,7 @@ impl SimTeamActions for Simulation {
             self.team_assign_mission_target(team_id, target.map(TeamTarget::target_kind), rules);
             self.apply_call_follow_ups(rules, effects);
         }
+        super::dropship_landing::keep_dropship_landing_open(self, team_id, waypoint, rules, effects);
         self.team_coordinate_move(team_id, rules, registry, effects);
     }
 
@@ -1717,45 +1747,80 @@ impl SimTeamActions for Simulation {
                     team_id,
                     rules,
                 ) {
-                    let threat =
-                        self.direct_greatest_threat(rules, registry, leader, ScanMission::Guard);
-                    let focus = self
-                        .team_script_vm()
-                        .vm()
-                        .teams
-                        .get(&team_id)
-                        .and_then(|team| team.focus);
-                    // Team6ECE1A compares Abstract pointers, including Dummy.
-                    if threat.is_some()
-                        || focus.is_none_or(|focus| {
-                            !NavTargetRef::from(focus.target_kind()).same_pointer(
-                                waypoint_target.target_kind().into(),
-                                self.resolved_terrain(),
-                            )
-                        })
-                    {
-                        self.team_assign_mission_target(
-                            team_id,
-                            threat.map(TeamTarget::from).map(TeamTarget::target_kind),
-                            rules,
-                        );
-                        self.apply_call_follow_ups(rules, effects);
-                    }
+                    self.team_patrol_scan(team_id, leader, waypoint_target, rules, registry, effects);
                 }
             }
             Some(false) => {}
             None => log::error!("Team {team_id} Script16 has an invalid PatrolScan divisor"),
         }
-        if self
+        self.team_patrol_orders(team_id, rules, registry, effects);
+    }
+
+    /// Script 16's due scan by `leader`, a target scan with the patrol mask
+    /// around the leader's own location: a threat it finds, or with none a
+    /// focus that is not the waypoint, becomes the team's mission target.
+    /// Returns whether it assigned one; without, the team and the members'
+    /// orders stand as they were. A steady patrol runs this step alone
+    /// (`team_ai::continue_steady`).
+    fn team_patrol_scan(
+        &mut self,
+        team_id: u64,
+        leader: u64,
+        waypoint_target: TeamTarget,
+        rules: &RuleSet,
+        registry: Option<&OverlayTypeRegistry>,
+        effects: &mut FrameEffects<'_>,
+    ) -> bool {
+        let threat = self.direct_greatest_threat(rules, registry, leader, ScanMission::Guard);
+        let focus = self
             .team_script_vm()
             .vm()
             .teams
             .get(&team_id)
-            .is_some_and(|team| matches!(team.focus, Some(TeamTarget::Object(_))))
-        {
-            self.team_coordinate_attack(team_id, rules, effects);
-        } else {
-            self.team_coordinate_move(team_id, rules, registry, effects);
+            .and_then(|team| team.focus);
+        // The focus and the waypoint are compared as retained pointers, the
+        // shared off-map cell included.
+        let assign = threat.is_some()
+            || focus.is_none_or(|focus| {
+                !NavTargetRef::from(focus.target_kind()).same_pointer(
+                    waypoint_target.target_kind().into(),
+                    self.resolved_terrain(),
+                )
+            });
+        if assign {
+            self.team_assign_mission_target(
+                team_id,
+                threat.map(TeamTarget::from).map(TeamTarget::target_kind),
+                rules,
+            );
+            self.apply_call_follow_ups(rules, effects);
+        }
+        assign
+    }
+
+    /// Script 16's orders after its scan: the members attack an object focus
+    /// and move to any other.
+    fn team_patrol_orders(
+        &mut self,
+        team_id: u64,
+        rules: &RuleSet,
+        registry: Option<&OverlayTypeRegistry>,
+        effects: &mut FrameEffects<'_>,
+    ) {
+        let Some(team) = self.team_script_vm().vm().teams.get(&team_id) else {
+            return;
+        };
+        match team.focus {
+            Some(TeamTarget::Object(_)) => {
+                self.team_coordinate_attack(team_id, rules, effects);
+            }
+            Some(TeamTarget::Cell { .. }) => {
+                self.team_coordinate_move(team_id, rules, registry, effects);
+            }
+            None if team.mission_target.is_some() => {
+                self.team_coordinate_move(team_id, rules, registry, effects);
+            }
+            None => {}
         }
     }
 
@@ -1779,30 +1844,47 @@ impl SimTeamActions for Simulation {
         // The walk reads a copy: a member's join or move can change the list.
         let members = self.team_script_vm_mut().vm_mut().copy_members(team_id);
         for (position, &member) in members.iter().enumerate() {
-            let Some(zone) = self
+            let Some((zone, mut initiated)) = self
                 .team_script_vm()
                 .vm()
                 .teams
                 .get(&team_id)
-                .map(|team| team.zone)
+                .map(|team| (team.zone, team.member_initiated(position, member)))
             else {
                 break;
             };
-            if !self.entities().is_object_alive(member) {
-                continue;
-            }
-            self.team_member_join_up(team_id, position, member, rules);
-            self.apply_call_follow_ups(rules, frame_effects);
-            let Some((entity, core)) = self.entities().get_with_core(member) else {
+            let Some((mut entity, mut core)) = self.entities().get_with_core(member) else {
                 continue;
             };
+            if !core.status().is_object_alive() {
+                continue;
+            }
+            if member_awaits_join_up(
+                core.status(),
+                core.health(),
+                initiated,
+                self.object_placement_scope_active(),
+            ) {
+                self.team_member_join_up(team_id, position, member, rules);
+                self.apply_call_follow_ups(rules, frame_effects);
+                let Some(joined) = self.entities().get_with_core(member) else {
+                    continue;
+                };
+                (entity, core) = joined;
+                initiated = team_member_initiated(
+                    self.team_script_vm().vm(),
+                    team_id,
+                    position,
+                    member,
+                );
+            }
             if !member_is_live_joined(
                 entity,
                 core.status(),
                 core.health(),
-                team_member_initiated(self.team_script_vm().vm(), team_id, position, member),
+                initiated,
                 self.object_placement_scope_active(),
-            ) || self.entities().attack_target_of(member).is_some()
+            ) || core.attack_target().target().is_some()
             {
                 continue;
             }
@@ -2560,7 +2642,7 @@ pub(super) fn team_find_target_building(
     let buildings: Vec<TargetBuilding> = entities
         .iter_sorted()
         .filter(|(_, building)| {
-            building.category() == EntityCategory::Structure
+            building.category().is_structure()
                 && building.seldom.type_facts.base_plan_type_index() == index
         })
         .map(|(id, building)| TargetBuilding {
@@ -2686,9 +2768,72 @@ pub(super) fn safe_distance_cell(from: [i32; 2], facing: u16, safe_distance: i32
     )
 }
 
+/// ScriptExt::WaitUntillFullAmmoAction (0.2) and WaitUntilFullAmmoAction.
+/// Only the first member still reloading can issue a return order this tick.
+fn phobos_wait_until_full_ammo(
+    sim: &mut Simulation,
+    team_id: u64,
+    action: i32,
+    rules: &RuleSet,
+    effects: &mut FrameEffects<'_>,
+) {
+    let Some(team) = sim.team_script_vm().vm().teams.get(&team_id) else {
+        return;
+    };
+    let waiting = team.members().find_map(|id| {
+        let (entity, core) = sim.entities().get_with_core(id)?;
+        if !core.is_alive()
+            || core.status().in_limbo()
+            || (action == 10101
+                && (!core.status().is_object_alive() || entity.sinking().is_active()))
+        {
+            return None;
+        }
+        let ty = sim.interner().object_type(entity.type_ref(), rules)?;
+        if ty.ammo <= 0 || member_ammo(entity, ty) >= ty.ammo {
+            return None;
+        }
+        let aircraft = entity.category().is_aircraft();
+        let reloads = if aircraft {
+            ty.airport_bound
+        } else {
+            ty.reload != 0
+        };
+        reloads.then_some((id, aircraft))
+    });
+    match waiting {
+        Some((id, true)) => {
+            let airborne = sim
+                .entities()
+                .get_with_core(id)
+                .is_some_and(|(entity, core)| {
+                    crate::sim::movement::air_movement::current_fly_height(
+                        entity,
+                        core.status().on_bridge(),
+                        sim.resolved_terrain(),
+                    ) > 0
+                });
+            sim.team_member_clear_target(id, rules);
+            if airborne && sim.entities().current_mission(id) != Some(MissionType::Enter) {
+                sim.team_member_queue_mission_starting(id, MissionType::Enter, rules);
+            }
+            sim.apply_call_follow_ups(rules, effects);
+        }
+        Some((_, false)) => {} // Self-reloading ground unit.
+        None => {
+            if let Some(team) = sim.team_script_vm_mut().vm_mut().teams.get_mut(&team_id) {
+                team.advance_pending = true;
+            }
+        }
+    }
+}
+
 /// A member's shared live ammunition (`+0x2FC`). A component-only fixture
 /// without a concrete constructor retains its explicitly declared type prior.
-fn member_ammo(entity: &GameEntity, object: &crate::rules::object_type::ObjectType) -> i32 {
+pub(super) fn member_ammo(
+    entity: &GameEntity,
+    object: &crate::rules::object_type::ObjectType,
+) -> i32 {
     entity.ammo().map_or(object.ammo, |ammo| ammo.current())
 }
 

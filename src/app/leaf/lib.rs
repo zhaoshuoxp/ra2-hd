@@ -42,7 +42,7 @@ use vera20k_net::net;
 use vera20k_render::render;
 use vera20k_rules::assets;
 use vera20k_sim::sim;
-use vera20k_skirmish_launch::skirmish_launch;
+use vera20k_skirmish_launch::{bot_files, skirmish_launch};
 use vera20k_ui::ui;
 use vera20k_util::util;
 
@@ -54,6 +54,7 @@ pub mod app {
     pub mod app_bundle;
     pub mod audio_runtime;
     pub mod cheat_panel;
+    pub mod cheat_rpc;
     pub mod config;
 
     pub mod diagnostics {
@@ -122,7 +123,9 @@ pub mod app {
         target_os = "android"
     ))]
     pub mod mod_import_picker;
+    pub mod mod_library;
     pub mod mods;
+    pub mod multi_mod;
     pub mod movie_playback;
     pub mod movie_subtitles;
     pub mod os_clipboard;
@@ -133,11 +136,14 @@ pub mod app {
         pub mod autosave;
         #[cfg(any(target_os = "android", test, feature = "test-support"))]
         pub mod chat_hint;
+        #[cfg(target_os = "horizon")]
+        pub mod controller;
         pub mod intro_play;
         pub mod keyboard;
         pub mod options;
         pub mod options_profile;
         pub mod phobos_settings;
+        pub mod play_profiles;
         pub mod profile_file;
         pub mod rules_profile;
         #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
@@ -146,7 +152,7 @@ pub mod app {
         pub mod wol_profile;
     }
 
-    pub mod phobos_version;
+    pub mod play_profiles;
 
     pub mod presentation {
         pub mod sidebar_surface;
@@ -177,7 +183,9 @@ pub mod app {
     pub mod shell_route;
     pub mod shell_rules;
     pub mod spawn_frame_cost;
+    pub mod spawn_screen;
     pub mod startup;
+    pub mod startup_timing;
 
     pub mod state {
         pub mod platform;

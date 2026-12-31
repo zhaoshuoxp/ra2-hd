@@ -13,18 +13,13 @@
 mod screen;
 use super::render;
 pub(crate) use super::progress_state::{
-    EarlyCountryLoading, FALLBACK_BACKING_RGB, FALLBACK_PROGRESS_RAMP, FTOL_EPSILON,
-    LoadingProgressState, NativeLoadingArt, NativeLoadingProgressCadence, NativeLoadingScreenState,
-    PERCENT_DISPLAY_SCALE, PROGRESS_PERCENT_SCALE, STANDARD_SKIRMISH_PROGRESS_MAX,
-    gamemd_ftol_positive_domain, loading_art_variant_from_launch_country, normalize_rgb,
+    EarlyCountryLoading, LoadingProgressState, NativeLoadingArt, NativeLoadingProgressCadence,
+    NativeLoadingScreenState, gamemd_ftol_positive_domain,
+    loading_art_variant_from_launch_country, normalize_rgb,
 };
-use crate::app::frontend::fullscreen_movie::MoviePlayer;
-use crate::app::frontend::movies_page::MoviesPage;
 use crate::app::frontend::shell_art::ShellArt;
-use crate::app::shell_driver::MovieReturn;
 use crate::app::ui_sound::{UiSounds, play_ui_sounds};
-pub(crate) use render::push_progress_meter;
-pub(crate) use screen::LoadingScreen;
+pub(crate) use screen::{CampaignButton, LoadingScreen};
 
 #[cfg(all(test, tests_app))]
 mod tests;
@@ -50,7 +45,6 @@ use crate::app::loading::progress_row::LoadingProgressRowSnapshot;
 use crate::app::match_bootstrap::{LoadingStartup, PreparedMatchStartup};
 use crate::app::match_runtime::sim_host::SimWrite;
 use crate::assets::asset_manager::AssetManager;
-use crate::assets::pal_file::Color;
 use crate::assets::pcx_file::PcxFile;
 use crate::map::preview::DecodedPreview;
 use crate::render::batch::BatchRenderer;
@@ -61,10 +55,12 @@ use crate::render::loading_screen_chrome::{
     MmpbMarkerRemap, PreparedLoadingPreviewRgba, build_loading_screen_atlas_with_composition,
 };
 use crate::render::shell_surface_present::ShellSurfacePresenter;
-use crate::rules::color_scheme::{
-    ColorSchemeEntry, hsv_to_rgb, scheme_entry_by_name, scheme_hsv_by_entry,
-};
-use crate::rules::house_colors::{HouseColorIndex, HouseColorRamps};
+#[cfg(all(test, tests_app))]
+use crate::rules::color_scheme::ColorSchemeEntry;
+use crate::rules::color_scheme::{hsv_to_rgb, scheme_entry_by_name, scheme_hsv_by_entry};
+use crate::rules::house_colors::HouseColorIndex;
+#[cfg(all(test, tests_app))]
+use crate::rules::house_colors::HouseColorRamps;
 use crate::rules::skirmish_colors::SkirmishColorMode;
 use crate::sim::scenario_bootstrap::StockOfflinePrefixProjection;
 use crate::skirmish_launch::{LaunchCountry, SkirmishLaunchSession};
@@ -206,11 +202,7 @@ impl ReplayLaunch {
     ) -> anyhow::Result<Self> {
         let (replay, digest) = crate::sim::replay::ReplayLog::load_bound(path)?;
         let startup = replay.standalone_startup()?;
-        let map = crate::app::frontend::launch::map_beside_replay(
-            path,
-            startup.map_name(),
-            startup.map_sha256(),
-        )?;
+        let map = crate::app::frontend::launch::replay_map_file(path, &replay)?;
         let loading = LoadingRequest::replay(startup, map.as_deref())?;
         Ok(Self {
             from,
@@ -222,7 +214,9 @@ impl ReplayLaunch {
 }
 
 pub(crate) struct LoadingRequest {
+    replay_map_hash: Option<u64>,
     recorded_room_rules: Option<crate::rules::room_inis::RecordedRoomRules>,
+    recorded_phobos_setting: Option<crate::util::phobos_launch::PhobosSetting>,
     startup: LoadingStartup,
     /// Accepted setup start staging is small, provenance-bearing gameplay
     /// input. It is never reconstructed from the presentation preview.
@@ -230,9 +224,9 @@ pub(crate) struct LoadingRequest {
     /// Setup-generated preview retained only as a loading-composition fallback.
     /// It never supplies gameplay map data, RNG continuation, or constructors.
     random_map_preview: Option<crate::map::rmg::GeneratedMap>,
-    /// Phobos `[General] SkirmishUnlimitedColors=` for this load. The match
-    /// owner stamps it from the rules it just loaded; the constructors leave it
-    /// unset, which resolves to the vanilla priority table.
+    /// Lobby player-colour conversion (`[SkirmishColors]`) for this load. The
+    /// match owner stamps it from the rules it just loaded; the constructors
+    /// leave it unset, which resolves to the vanilla priority table.
     skirmish_colors: Option<SkirmishColorMode>,
     /// Freeze the process flag before the early generated-map Full_Init; the
     /// later continuation consumes its result without selecting sources again.
@@ -264,13 +258,17 @@ impl LoadingRequest {
                 seed,
                 game_mode,
                 native_id_prefix,
+                smudge_placement: startup.smudge_placement(),
             }
         } else {
             LoadingStartup::Replay {
-                launch: Box::new(startup.launch_descriptor(map_file)?),
+                launch: Box::new(startup.launch_descriptor()?),
+                local_map: map_file.to_owned(),
                 game_mode,
                 native_id_prefix,
+                smudge_placement: startup.smudge_placement(),
                 seed,
+                saved_loads: startup.saved_loads(),
             }
         };
         Ok(Self {
@@ -281,6 +279,8 @@ impl LoadingRequest {
             the_team_enabled: false,
             supplied_tiberium: Some(startup.tiberium_flags()),
             recorded_room_rules: startup.room_inis.clone(),
+            recorded_phobos_setting: startup.phobos_setting(),
+            replay_map_hash: Some(startup.parsed_map_hash()),
         })
     }
 
@@ -293,6 +293,8 @@ impl LoadingRequest {
             the_team_enabled: false,
             supplied_tiberium: None,
             recorded_room_rules: None,
+            recorded_phobos_setting: None,
+            replay_map_hash: None,
         }
     }
 
@@ -309,6 +311,8 @@ impl LoadingRequest {
             the_team_enabled: false,
             supplied_tiberium: None,
             recorded_room_rules: None,
+            recorded_phobos_setting: None,
+            replay_map_hash: None,
         }
     }
 
@@ -321,6 +325,8 @@ impl LoadingRequest {
             the_team_enabled: false,
             supplied_tiberium: None,
             recorded_room_rules: None,
+            recorded_phobos_setting: None,
+            replay_map_hash: None,
         }
     }
 
@@ -339,6 +345,8 @@ impl LoadingRequest {
             the_team_enabled: false,
             supplied_tiberium: None,
             recorded_room_rules: None,
+            recorded_phobos_setting: None,
+            replay_map_hash: None,
         }
     }
 
@@ -354,6 +362,8 @@ impl LoadingRequest {
             the_team_enabled: false,
             supplied_tiberium: None,
             recorded_room_rules: None,
+            recorded_phobos_setting: None,
+            replay_map_hash: None,
         }
     }
 
@@ -366,9 +376,9 @@ impl LoadingRequest {
         self.skirmish_colors
     }
 
-    /// Stamp the loaded rules' Phobos `SkirmishUnlimitedColors` setting. Only
-    /// the match owner that just loaded rules calls this; the constructors
-    /// above leave the request on the vanilla conversion.
+    /// Stamp the loaded rules' lobby player-colour conversion. Only the match
+    /// owner that just loaded rules calls this; the constructors above leave
+    /// the request on the vanilla conversion.
     pub(crate) fn with_skirmish_colors(mut self, mode: Option<SkirmishColorMode>) -> Self {
         self.skirmish_colors = mode;
         self
@@ -456,14 +466,36 @@ impl LoadingRequest {
         if self.startup().session_mode()
             == crate::app::match_runtime::session::SessionMode::Skirmish
             && let Some(session) = self.skirmish_launch_session()
-            && let Some(additions) = crate::app::mod_additions::MapAdditions::client_mode(
-                asset_manager,
-                self.selected_map_file(),
-                &session.mode,
-            )
-            .map_err(anyhow::Error::msg)?
         {
-            loaded = loaded.with_mod_additions(&additions)?;
+            let additions = |map: &str| {
+                crate::app::mod_additions::MapAdditions::client_mode(
+                    asset_manager,
+                    map,
+                    &session.mode,
+                )
+                .map_err(anyhow::Error::msg)
+            };
+            let name = self.selected_map_file();
+            let additions = if let Some(expected) = self.replay_map_hash
+                && !name.contains(['/', '\\'])
+            {
+                crate::app::mod_additions::MapAdditions::replay_client_mode(
+                    asset_manager,
+                    name,
+                    &session.mode,
+                    &loaded.map_data().ini,
+                    map_additions,
+                    expected,
+                )
+            } else {
+                match additions(name)? {
+                    None => additions(self.startup().physical_map_file())?,
+                    found => found,
+                }
+            };
+            if let Some(additions) = additions {
+                loaded = loaded.with_mod_additions(&additions)?;
+            }
         }
         match map_additions {
             Some(additions) => loaded.with_mod_additions(additions),
@@ -545,7 +577,7 @@ impl LoadingRequest {
         mapgen_retention: &mut crate::app::shell_random_map::RandomMapGenerationRetention,
         mut resident: Option<&mut crate::sim::world::Simulation>,
         progress: &mut dyn LoadingProgressSink,
-    ) -> anyhow::Result<PreparedScenarioLoad> {
+    ) -> anyhow::Result<Box<PreparedScenarioLoad>> {
         let mut initial = self.load_initial_with_assets(
             ra2_dir,
             assets,
@@ -600,15 +632,15 @@ impl LoadingRequest {
     fn prepare_initial(
         mut self,
         mut initial: MapLoadInitial,
-    ) -> anyhow::Result<PreparedScenarioLoad> {
+    ) -> anyhow::Result<Box<PreparedScenarioLoad>> {
         let context = self.admit_context(&initial)?;
         initial.supplied_tiberium = self.supplied_tiberium;
-        Ok(PreparedScenarioLoad {
+        Ok(Box::new(PreparedScenarioLoad {
             request: self,
             initial,
             context,
             rules_prefix: None,
-        })
+        }))
     }
 }
 
@@ -650,20 +682,20 @@ impl PreparedScenarioLoad {
     }
 }
 
-#[expect(
-    clippy::large_enum_variant,
-    reason = "one stage per loading session; Prepared carries the Selected request onward"
-)]
 enum LoadingStage {
-    Selected(LoadingRequest),
-    Prepared(PreparedScenarioLoad),
-    ConstructingScenario(ConstructingScenarioLoad),
+    Selected(Box<LoadingRequest>),
+    Prepared(Box<PreparedScenarioLoad>),
+    ConstructingScenario(Box<ConstructingScenarioLoad>),
     PreparingPresentation {
         result: Box<MapLoadResult>,
     },
     AwaitingPeers {
         result: Box<MapLoadResult>,
         wait: NetworkLoadWait,
+    },
+    AwaitingCampaignInput {
+        result: Box<MapLoadResult>,
+        gate: CampaignGate,
     },
     /// Complete has been decided and terminal100 submitted to the same reliable
     /// owner; that is not an ACK. The loaded-screen hold keeps this result here.
@@ -680,6 +712,7 @@ impl LoadingStage {
             Self::ConstructingScenario(constructing) => constructing.load.startup(),
             Self::PreparingPresentation { result }
             | Self::AwaitingPeers { result, .. }
+            | Self::AwaitingCampaignInput { result, .. }
             | Self::ReadyToInstall { result } => &result.scenario.startup,
         }
     }
@@ -809,6 +842,7 @@ impl LoadingSession {
         }
         if let LoadingStage::PreparingPresentation { result }
         | LoadingStage::AwaitingPeers { result, .. }
+        | LoadingStage::AwaitingCampaignInput { result, .. }
         | LoadingStage::ReadyToInstall { result } = &mut self.stage
             && let Some(manager) = result.asset_manager.take()
         {
@@ -836,8 +870,8 @@ impl LoadingSession {
     }
 
     fn from_request(request: LoadingRequest) -> Self {
-        // Phobos SkirmishUnlimitedColors is a rules-owned conversion the caller
-        // stamps on the request; a test or a load without rules keeps vanilla.
+        // The lobby player-colour conversion is rules-owned and stamped on the
+        // request by the caller; a test or a load without rules keeps vanilla.
         let skirmish_colors = request.skirmish_colors().unwrap_or_default();
         // Network campaigns build the map's own Houses. Loading still
         // tracks every connected player, including those sharing a House.
@@ -881,7 +915,7 @@ impl LoadingSession {
                 .map(|startup| NativeLoadingScreenState::campaign(startup.campaign().cd())),
         };
         Self {
-            stage: LoadingStage::Selected(request),
+            stage: LoadingStage::Selected(Box::new(request)),
             next_frame: if native.is_some() {
                 NextLoadingFrame::Blank
             } else {
@@ -1190,17 +1224,26 @@ fn play_startup_personal_rules(
                 Default::default()
             }),
         LoadingStartup::AuthoredCampaignReplay { .. } => Default::default(),
-        LoadingStartup::Campaign(_) => {
-            let mut rules = process_assets.personal_rules().clone();
-            rules.set_retail_pathfinding(false);
-            rules
-        }
+        LoadingStartup::Campaign(_) => campaign_personal_rules(process_assets.personal_rules()),
         LoadingStartup::Replay { launch, .. } => {
             launch.personal_rules().cloned().unwrap_or_default()
         }
         _ => return process_assets.use_own_personal_rules(),
     };
     process_assets.use_personal_rules(rules);
+}
+
+/// The player's `own` switches less those a campaign plays without.
+fn campaign_personal_rules(
+    own: &crate::rules::personal_rules::PersonalRules,
+) -> crate::rules::personal_rules::PersonalRules {
+    let mut rules = own.clone();
+    rules.set_retail_pathfinding(false);
+    rules.set_unit_rebalance(false);
+    rules.set_dropship_loadout(false);
+    rules.set_production_queue_limit(0);
+    rules.set_automation_allowed(false);
+    rules
 }
 
 pub(crate) fn begin_loading(state: &mut AppState, request: LoadingRequest) {
@@ -1267,6 +1310,10 @@ pub(crate) fn begin_loading(state: &mut AppState, request: LoadingRequest) {
         &state.match_state.session,
         request.startup(),
     );
+    match request.recorded_phobos_setting {
+        Some(setting) => state.process_assets.use_phobos_setting(setting),
+        None => state.process_assets.use_own_phobos_setting(),
+    }
     let mut request = request.with_skirmish_colors(
         crate::app::shell_rules::active_rules(
             crate::app::shell_rules::RulesSource::of(
@@ -1331,6 +1378,7 @@ pub(crate) fn begin_loading(state: &mut AppState, request: LoadingRequest) {
     // once loading begins and the install replaces them, so free them before
     // this load builds its own.
     state.match_state.match_presentation.drop_outgoing_map_atlases();
+    state.renderer.unit_frame.zshape_skips().forget_frames();
     // Release any bind groups the kept terrain layer holds on those outgoing
     // atlases and their HD twins so GPU memory actually frees before the new
     // match allocates its own.
@@ -1340,6 +1388,20 @@ pub(crate) fn begin_loading(state: &mut AppState, request: LoadingRequest) {
     state
         .process_assets
         .set_hd_density(state.settings.hd_art_density());
+    #[cfg(target_os = "horizon")]
+    {
+        state
+            .match_state
+            .match_presentation
+            .drop_outgoing_match_gpu();
+        state.renderer.unit_frame.reset_world_art();
+        state.shell_art.release_chrome();
+        let submission = state.renderer.gpu.queue().submit(std::iter::empty());
+        let _ = state.renderer.gpu.device().poll(wgpu::PollType::Wait {
+            submission_index: submission,
+            timeout: Some(std::time::Duration::from_secs(10)),
+        });
+    }
     state.loading.begin(
         &mut state.match_state.startup,
         &mut state.process_assets,
@@ -1498,6 +1560,7 @@ pub(crate) fn loading_map_source(
         LoadingStage::Selected(_) => None,
         LoadingStage::PreparingPresentation { result }
         | LoadingStage::AwaitingPeers { result, .. }
+        | LoadingStage::AwaitingCampaignInput { result, .. }
         | LoadingStage::ReadyToInstall { result } => Some(&result.scenario.map_source),
     }
 }
@@ -1547,10 +1610,101 @@ fn loading_failure_policy(loading: &LoadingScreen) -> LoadingFailurePolicy {
     )
 }
 
+/// The finished world stays in the loader. No tick, installation, audio
+/// handoff or peer service runs while this local screen owns the result.
+#[derive(Debug)]
+struct CampaignGate {
+    since: u64,
+    presented: bool,
+    released: bool,
+}
+
+impl CampaignGate {
+    fn new(enabled: bool, startup: &LoadingStartup, wide: bool, now: u64) -> Option<Self> {
+        (enabled && matches!(startup, LoadingStartup::Campaign(_)) && wide).then_some(Self {
+            since: now,
+            presented: false,
+            released: false,
+        })
+    }
+}
+
+fn wide_active(
+    native: Option<&NativeLoadingScreenState>,
+    renderer: &crate::app::renderer_state::RendererState,
+) -> bool {
+    let config = renderer.gpu.config();
+    native.is_some_and(|n| {
+        render::active_campaign_layout(
+            n,
+            &renderer.bit_font,
+            loading_scale(&renderer.gpu),
+            [config.width, config.height],
+        )
+    })
+}
+
+fn finish_local_load(
+    loading: &mut LoadingScreen,
+    renderer: &crate::app::renderer_state::RendererState,
+    native: Option<NativeLoadingScreenState>,
+    job: LoadingJob,
+    result: Box<MapLoadResult>,
+) -> LoadingPump {
+    // Fresh offline starts alone have a Campaign ticket. Network/co-op,
+    // observers and both replay kinds use distinct tickets. Saves bypass this loader.
+    if let Some(gate) = CampaignGate::new(
+        native
+            .as_ref()
+            .and_then(|n| n.campaign_presentation.as_ref())
+            .is_some_and(|c| c.wait_for_input),
+        &result.scenario.startup,
+        wide_active(native.as_ref(), renderer),
+        crate::app::match_runtime::frame_pacer::wall_clock_ms(),
+    ) {
+        loading.park(LoadingSession {
+            stage: LoadingStage::AwaitingCampaignInput { result, gate },
+            native,
+            job,
+            next_frame: NextLoadingFrame::Later,
+            install_after_ms: None,
+        });
+        log::info!("Campaign loaded; waiting for input");
+        return LoadingPump::Pending;
+    }
+    LoadingPump::Finished {
+        result,
+        timed_out: Vec::new(),
+    }
+}
+
+fn poll_campaign_input(
+    loading: &mut LoadingScreen,
+    mut session: LoadingSession,
+    wide: bool,
+) -> LoadingPump {
+    match session.stage {
+        LoadingStage::AwaitingCampaignInput { ref mut gate, .. } if wide && !gate.released => {
+            gate.presented = true;
+            loading.park(session);
+            LoadingPump::Pending
+        }
+        LoadingStage::AwaitingCampaignInput { result, .. } => LoadingPump::Finished {
+            result,
+            timed_out: Vec::new(),
+        },
+        _ => unreachable!("campaign input stage"),
+    }
+}
+
 fn pump_loading(state: &mut AppState, show_progress: bool) -> anyhow::Result<LoadingPump> {
     let Some(session) = state.loading.take_attempt() else {
         return Ok(LoadingPump::Pending);
     };
+    if matches!(session.stage, LoadingStage::AwaitingCampaignInput { .. }) {
+        let wide = wide_active(session.native.as_ref(), &state.renderer);
+        return Ok(poll_campaign_input(&mut state.loading, session, wide));
+    }
     #[cfg(all(feature = "wasm-net", target_arch = "wasm32", target_os = "unknown"))]
     let session = if matches!(session.stage.startup(), LoadingStartup::Network(_)) {
         let Some(mut session) = service_network_loading_boundary(state, session) else {
@@ -1688,7 +1842,7 @@ fn pump_loading(state: &mut AppState, show_progress: bool) -> anyhow::Result<Loa
         initial,
         context: fresh_scenario_context,
         rules_prefix: mut prepared_rules_prefix,
-    } = prepared;
+    } = *prepared;
     if !state.frontend.replays.playing() {
         state
             .frontend
@@ -1807,6 +1961,7 @@ fn pump_loading(state: &mut AppState, show_progress: bool) -> anyhow::Result<Loa
                     )
                 },
             );
+            let _canonical = shared_cell_dummy.attach_canonical();
             if matches!(startup, LoadingStartup::Network(_))
                 && !cfg!(all(
                     feature = "wasm-net",
@@ -1843,6 +1998,8 @@ fn pump_loading(state: &mut AppState, show_progress: bool) -> anyhow::Result<Loa
                     progress.runtime_color_scheme_count,
                 );
                 let result = load.step(init::FreshMapLoadServices {
+                    world_only_preview: state.platform.capture.world_only_preview(),
+                    purpose: state.platform.capture.scenario_purpose(),
                     gpu: &state.renderer.gpu,
                     batch: &state.renderer.batch_renderer,
                     asset_manager,
@@ -1891,10 +2048,10 @@ fn pump_loading(state: &mut AppState, show_progress: bool) -> anyhow::Result<Loa
     Ok(match result {
         Ok(None) => {
             state.loading.park(LoadingSession {
-                stage: LoadingStage::ConstructingScenario(ConstructingScenarioLoad {
+                stage: LoadingStage::ConstructingScenario(Box::new(ConstructingScenarioLoad {
                     load: continuing.expect("pending native construction"),
                     rules_prefix: prepared_rules_prefix,
-                }),
+                })),
                 native,
                 job,
                 next_frame: NextLoadingFrame::Later,
@@ -1942,10 +2099,13 @@ fn pump_loading(state: &mut AppState, show_progress: bool) -> anyhow::Result<Loa
                     },
                 );
             } else {
-                LoadingPump::Finished {
-                    result: Box::new(result),
-                    timed_out: Vec::new(),
-                }
+                finish_local_load(
+                    &mut state.loading,
+                    &state.renderer,
+                    native,
+                    job,
+                    Box::new(result),
+                )
             }
         }
         Err(err) => {
@@ -2013,7 +2173,10 @@ fn pump_map_construction(
                 )
             },
         );
+        let _canonical = shared_cell_dummy.attach_canonical();
         constructing.load.step(init::FreshMapLoadServices {
+            world_only_preview: platform.capture.world_only_preview(),
+            purpose: platform.capture.scenario_purpose(),
             gpu: &renderer.gpu,
             batch: &renderer.batch_renderer,
             asset_manager,
@@ -2071,10 +2234,13 @@ fn pump_map_construction(
                     ));
                     return Ok(LoadingPump::Pending);
                 }
-                Ok(LoadingPump::Finished {
-                    result: Box::new(result),
-                    timed_out: Vec::new(),
-                })
+                Ok(finish_local_load(
+                    loading,
+                    renderer,
+                    session.native,
+                    session.job,
+                    Box::new(result),
+                ))
             }
         }
     }
@@ -2173,10 +2339,13 @@ fn pump_presentation(
         ));
         return Ok(LoadingPump::Pending);
     }
-    Ok(LoadingPump::Finished {
+    Ok(finish_local_load(
+        loading,
+        renderer,
+        session.native,
+        session.job,
         result,
-        timed_out: Vec::new(),
-    })
+    ))
 }
 
 fn ensure_job_asset_manager(
@@ -2200,6 +2369,7 @@ fn loading_asset_manager(session: &LoadingSession) -> Option<&AssetManager> {
     match &session.stage {
         LoadingStage::PreparingPresentation { result }
         | LoadingStage::AwaitingPeers { result, .. }
+        | LoadingStage::AwaitingCampaignInput { result, .. }
         | LoadingStage::ReadyToInstall { result } => result.asset_manager.as_ref(),
         _ => session.job.asset_manager.as_ref(),
     }
@@ -2256,21 +2426,25 @@ fn ensure_session_job_asset_manager(
                 .expect("asset setup stores manager"),
         )
         .map_err(anyhow::Error::msg)?;
-    if let LoadingStage::Selected(request) = &mut session.stage
-        && let Some(recorded) = &request.recorded_room_rules
-    {
-        let manager = session
-            .job
-            .asset_manager
-            .as_mut()
-            .expect("loading owns the manager");
-        process_assets.restore_replay_inis(manager, recorded)?;
-        if let LoadingStartup::Replay { launch, .. } = request.startup() {
-            process_assets.use_personal_rules(launch.personal_rules().cloned().unwrap_or_default());
-        } else {
-            process_assets.use_personal_rules(Default::default());
+    if let LoadingStage::Selected(request) = &mut session.stage {
+        if let Some(recorded) = &request.recorded_room_rules {
+            let manager = session
+                .job
+                .asset_manager
+                .as_mut()
+                .expect("loading owns the manager");
+            process_assets.restore_replay_inis(manager, recorded)?;
+            if let LoadingStartup::Replay { launch, .. } = request.startup() {
+                process_assets
+                    .use_personal_rules(launch.personal_rules().cloned().unwrap_or_default());
+            } else {
+                process_assets.use_personal_rules(Default::default());
+            }
+            request.recorded_room_rules = None;
         }
-        request.recorded_room_rules = None;
+        if let Some(setting) = request.recorded_phobos_setting {
+            process_assets.use_phobos_setting(setting);
+        }
     }
     Ok(())
 }
@@ -2401,6 +2575,7 @@ fn prepare_loading_session(
         stage @ (LoadingStage::ConstructingScenario(_)
         | LoadingStage::PreparingPresentation { .. }
         | LoadingStage::AwaitingPeers { .. }
+        | LoadingStage::AwaitingCampaignInput { .. }
         | LoadingStage::ReadyToInstall { .. }) => stage,
         LoadingStage::Prepared(prepared) => LoadingStage::Prepared(prepared),
         LoadingStage::Selected(request) => {
@@ -2761,6 +2936,7 @@ pub(crate) fn theater_ramp_changed_values(runtime_color_scheme_count: usize) -> 
 }
 
 pub(crate) fn ensure_native_loading_atlas(
+    settings: &crate::app::persistence::options_profile::RetailOptionsProfile,
     config: &crate::app::config::Config,
     renderer: &crate::app::renderer_state::RendererState,
     loading: &mut LoadingScreen,
@@ -2854,7 +3030,6 @@ pub(crate) fn ensure_native_loading_atlas(
         } else {
             None
         };
-        // RA2 HD fork, phase 3: `mut` for the HD briefing shape below.
         let mut presentation = super::campaign_presentation::CampaignLoadingPresentation::new(
             &metadata,
             csf,
@@ -2866,6 +3041,30 @@ pub(crate) fn ensure_native_loading_atlas(
         if !renderer.batch_renderer.hd_menus() {
             presentation.ra2hd_wrap = None;
         }
+        let size = [renderer.gpu.config().width, renderer.gpu.config().height];
+        let wide = settings.campaign_wide_layout()
+            && !settings.original_shape()
+            && render::campaign_wide(loading_scale(&renderer.gpu), size);
+        if wide {
+            presentation.wait_for_input =
+                settings.campaign_wait_for_input() && match_state.session.campaign_room().is_none();
+            if let Some(name) = csf.get(names.ui_name()) {
+                presentation.mission_name = name.to_owned();
+            }
+            if settings.campaign_faction_colors()
+                && let LoadingStage::Prepared(prepared) = &session.stage
+                && let Some(rules) = crate::app::shell_rules::active_rules(
+                    rules_source,
+                    shell_rules,
+                    match_state.sim_runtime.rules(),
+                )
+            {
+                presentation.theme = crate::render::campaign_ui::Theme::loading(
+                    rules,
+                    &prepared.initial.map_data().ini,
+                );
+            }
+        }
         let atlas = crate::render::loading_screen_chrome::build_campaign_loading_screen_atlas(
             &renderer.gpu,
             &renderer.batch_renderer,
@@ -2873,15 +3072,15 @@ pub(crate) fn ensure_native_loading_atlas(
             presentation.width,
             &presentation.background_name,
             &presentation.background_palette_name,
+            wide,
+            presentation.theme,
         );
-        if atlas.is_none() && !presentation.background_name.is_empty() {
-            anyhow::bail!(
-                "campaign loading assets unavailable for {}",
-                presentation.background_name
-            );
+        if atlas.is_some() {
+            log::info!("Native campaign loading atlas ready");
+        } else if !presentation.background_name.is_empty() {
+            log::warn!("Campaign loading screen unavailable; loading continues on a blank frame");
         }
         loading.show_campaign_art(presentation, ares_text_rgb, names, atlas);
-        log::info!("Native campaign loading atlas ready");
         return Ok(());
     }
     let variant = selected_loading_art_variant(frontend.chrome.screen(), loading);
@@ -3073,6 +3272,7 @@ pub(crate) fn ensure_native_loading_atlas(
 /// [`LoadingRenderResult::Failed`], with the disposition the attempt had
 /// before the frame, for the frame loop to apply.
 pub(crate) fn render_loading_screen(
+    settings: &crate::app::persistence::options_profile::RetailOptionsProfile,
     config: &crate::app::config::Config,
     renderer: &crate::app::renderer_state::RendererState,
     loading: &mut LoadingScreen,
@@ -3089,6 +3289,7 @@ pub(crate) fn render_loading_screen(
 ) -> LoadingRenderResult {
     let policy = loading_failure_policy(loading);
     match encode_loading_screen(
+        settings,
         config,
         renderer,
         loading,
@@ -3109,6 +3310,7 @@ pub(crate) fn render_loading_screen(
 }
 
 fn encode_loading_screen(
+    settings: &crate::app::persistence::options_profile::RetailOptionsProfile,
     config: &crate::app::config::Config,
     renderer: &crate::app::renderer_state::RendererState,
     loading: &mut LoadingScreen,
@@ -3134,6 +3336,7 @@ fn encode_loading_screen(
         return Ok(LoadingRenderResult::NativeRendered);
     }
     ensure_native_loading_atlas(
+        settings,
         config,
         renderer,
         loading,
@@ -3157,9 +3360,16 @@ fn encode_loading_screen(
         render::encode_blank_loading_frame(renderer, encoder, destination);
         return Ok(LoadingRenderResult::NativeRendered);
     }
+    let elapsed = loading.attempt().and_then(|s| match &s.stage {
+        LoadingStage::AwaitingCampaignInput { gate, .. } => {
+            Some(crate::app::match_runtime::frame_pacer::wall_clock_ms().saturating_sub(gate.since))
+        }
+        _ => None,
+    });
     render::encode_native_loading_frame(
         renderer,
         native,
+        elapsed,
         loading_scale(&renderer.gpu),
         encoder,
         destination,
@@ -3193,6 +3403,7 @@ pub(crate) fn advance_hidden_network_loading(state: &mut AppState) {
         state.frontend.chrome.screen(),
     );
     if let Err(error) = ensure_native_loading_atlas(
+        &state.settings,
         &state.config,
         &state.renderer,
         &mut state.loading,
@@ -3338,6 +3549,12 @@ fn fail_loading_with(
 ) {
     log::warn!("Could not load map: {err:#}");
     let campaign_room = state.match_state.session.campaign_room().is_some();
+    let is_replay_load = state.loading.attempt().is_some_and(|loading| {
+        matches!(
+            loading.stage.startup(),
+            LoadingStartup::Replay { .. } | LoadingStartup::AuthoredCampaignReplay { .. }
+        )
+    });
     let campaign_replay = state.loading.attempt().is_some_and(|loading| {
         matches!(
             loading.stage.startup(),
@@ -3358,7 +3575,7 @@ fn fail_loading_with(
     );
     reset_loading_presentation(&mut state.renderer, &mut state.loading);
     if state.frontend.replays.playing() {
-        crate::app::App::return_to_replays(state);
+        crate::app::App::replays(state, crate::app::shell_driver::ReplaysStep::Return);
         if notify {
             crate::app::shell_movies_credits::replay_error(
                 &state.platform,
@@ -3374,11 +3591,14 @@ fn fail_loading_with(
         }
         return;
     }
+    if is_replay_load {
+        state.process_assets.use_own_personal_rules();
+    }
     if state.external_launch.is_external() {
         state
             .external_launch
             .replace_failure(campaign_notice.map_or_else(
-                || format!("CnCNet map loading failed: {err:#}"),
+                || format!("Spawn map loading failed: {err:#}"),
                 crate::i18n::tr,
             ));
         crate::app::App::return_to_main_menu(state);

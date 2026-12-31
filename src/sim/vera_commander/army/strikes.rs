@@ -1,5 +1,61 @@
 use super::*;
 
+/// Prefer removing a unit or building this trip. Miners and refineries
+/// still compete on value when there is no such target.
+pub(super) fn priority(
+    profile: &Profile,
+    ty: Option<&crate::rules::object_type::ObjectType>,
+    damage: i64,
+    hp: i64,
+    score: i64,
+) -> (u8, i64) {
+    let economy =
+        profile.kind == Kind::Harvester || profile.refinery || profile.deploys_into_refinery;
+    // A follow-up sortie can finish a unit that cannot restore its
+    // health between flights. External repairers may still intervene.
+    let retains_damage =
+        !profile.kind.building() && !ty.is_some_and(|ty| ty.self_healing || ty.tiberium_heal);
+    let tier = if score <= 0 {
+        0
+    } else if damage >= hp && !economy {
+        3
+    } else if damage >= hp {
+        2
+    } else if !economy && retains_damage {
+        1
+    } else {
+        0
+    };
+    (tier, score)
+}
+
+// Direct flights can have independent targets. A detour still needs the
+// shared waypoint state. Never divide a flight relying on numbers to cross AA.
+fn flight_size(ready: &[&Own], target: &Seen, profiles: &Profiles, split: bool) -> usize {
+    if split && let Some(profile) = profiles.get(target.type_id) {
+        let mut remaining = i64::from(target.hp.max(1));
+        for (i, jet) in ready.iter().enumerate() {
+            remaining -= profiles
+                .get(jet.type_id)
+                .map_or(0, |p| p.sortie_vs(profile));
+            if remaining <= 0 {
+                return i + 1;
+            }
+        }
+    }
+    ready.len()
+}
+
+// Bound the number of complete target and route searches in a single think.
+const MAX_FLIGHTS: usize = 4;
+
+fn assignments(state: &ArmyState, strike: &[&Own], split: bool) -> BTreeSet<u64> {
+    strike.iter().filter(|jet| split && jet.airborne).filter_map(|jet| {
+        let order = state.orders.get(&jet.id)?;
+        matches!(order.kind, ATTACK | STRIKE_ATTACK).then_some(order.target)
+    }).collect()
+}
+
 #[allow(
     clippy::too_many_arguments,
     reason = "the think's inputs, kept explicit"
@@ -15,9 +71,354 @@ pub(super) fn strike_air(
     orders: &mut Orders<'_>,
     strike: &[&Own],
     intruders: &[&Seen],
+    dangers: Option<&Dangers>,
     log: &mut Vec<String>,
 ) {
     if strike.is_empty() {
+        return;
+    }
+    if tuning.air_routes
+        && let Some(dangers) = dangers
+    {
+        strike_by_ways(
+            sim, rules, view, memory, profiles, tuning, state, orders, strike, intruders, dangers,
+            log,
+        );
+        return;
+    }
+    if tuning.next_gen {
+        for &jet in strike.iter().filter(|u| u.airborne && u.ammo_full) {
+            if let Some(last) = state.orders.get(&jet.id)
+                && matches!(last.kind, ATTACK | STRIKE_ATTACK)
+                && view.contact(last.target).is_some()
+                && crate::sim::commander_bridge::strike_sheltered(sim, rules, last.target)
+            {
+                orders.move_to_exact(state, jet, sorties::airfield(sim, view, jet));
+            }
+        }
+    }
+    // Ready: armed and on the ground.
+    let ready: Vec<&Own> = strike
+        .iter()
+        .copied()
+        .filter(|unit| unit.ammo_full && !unit.airborne)
+        .collect();
+    let below_quota = |count: usize| {
+        if tuning.group_forces {
+            count * 3 < strike.len() * 2
+        } else {
+            count * 2 < strike.len()
+        }
+    };
+    // Where its fliers were lost lately (`AirLessons=`): its strikes keep
+    // away, go only all together, and need better odds by a step a mark.
+    let marks: Vec<(u16, u16)> = if tuning.air_lessons {
+        air_marks(state, view.frame).collect()
+    } else {
+        Vec::new()
+    };
+    if (below_quota(ready.len()) && !tuning.next_gen)
+        || ready.is_empty()
+        || (!marks.is_empty() && ready.len() < strike.len())
+    {
+        return;
+    }
+    // A new airstrike needs a current contact. Remembered anti-air cover
+    // still informs the risk of flying there: within 10 cells, or with
+    // `AirLessons=` within the reach of its weapons that hit aircraft, if
+    // farther.
+    const COVER_RADIUS: u16 = 10;
+    const COVER_RADIUS_MAX: i32 = 512;
+    let cover_reach = |profile: &Profile| {
+        if tuning.air_lessons {
+            u16::try_from(
+                profile
+                    .air_range
+                    .saturating_add(1)
+                    .clamp(0, COVER_RADIUS_MAX),
+            )
+            .unwrap_or(COVER_RADIUS_MAX as u16)
+            .max(COVER_RADIUS)
+        } else {
+            COVER_RADIUS
+        }
+    };
+    let mut anti_air_by_cell = BTreeMap::<(u16, u16), Vec<_>>::new();
+    let mut widest = COVER_RADIUS;
+    for other in memory.objects.values() {
+        if let Some(profile) = profiles.get(other.type_id)
+            && profile.hits_air()
+        {
+            widest = widest.max(cover_reach(profile));
+            anti_air_by_cell
+                .entry(other.cell)
+                .or_default()
+                .push((other, profile));
+        }
+    }
+    let mut claimed = assignments(state, strike, tuning.next_gen);
+    let mut ready = ready.as_slice();
+    for _ in 0..MAX_FLIGHTS {
+        if ready.is_empty() {
+            break;
+        }
+        let air = force_of(ready, profiles);
+        // How near its own buildings its strikes' splash may fall.
+        let splash = ready
+            .iter()
+            .filter_map(|unit| profiles.get(unit.type_id))
+            .map(|profile| profile.splash)
+            .max()
+            .unwrap_or(0)
+            + SPLASH_MARGIN;
+        let mut best: Option<((u8, i64), &Seen, bool)> = None;
+        for object in &view.seen {
+            let id = object.id;
+            if claimed.contains(&id)
+                || (tuning.next_gen && crate::sim::commander_bridge::strike_sheltered(sim, rules, id))
+            {
+                continue;
+            }
+            let Some(profile) = profiles.get(object.type_id) else {
+                continue;
+            };
+            if matches!(profile.kind, Kind::Other) || object.invulnerable {
+                continue;
+            }
+            if tuning.air_lessons && strike_spared(view, object.cell, splash, &marks) {
+                continue;
+            }
+            // Its anti-aircraft cover.
+            let mut cover = Force::default();
+            let (x, y) = object.cell;
+            let (top, bottom) = (y.saturating_sub(widest), y.saturating_add(widest));
+            for column in x.saturating_sub(widest)..=x.saturating_add(widest) {
+                for (&cell, defenders) in anti_air_by_cell.range((column, top)..=(column, bottom)) {
+                    for &(other, profile) in defenders {
+                        if distance_sq(cell, object.cell) <= i32::from(cover_reach(profile)).pow(2)
+                        {
+                            cover.add(other.type_id, profile, other.hp);
+                        }
+                    }
+                }
+            }
+            let anti_air = cover.anti_air_vs(&air, profiles);
+            // Strike when the cover's anti-air fire is small next to the strike.
+            let odds = ratio(&air, &cover, profiles);
+            let needed = 10000 * (1 + marks.len() as i64);
+            if anti_air > 0 && odds * i64::from(tuning.air_percent) < needed {
+                continue;
+            }
+            let raider = intruders.iter().any(|enemy| enemy.id == id);
+            let worth = match profile.kind {
+                Kind::Defense | Kind::Building => building_worth(profiles, object.type_id) / 2,
+                _ => i64::from(profile.cost),
+            } * if raider { 4 } else { 1 };
+            // What one load of the strike deals it: the share of its health it
+            // takes, and all of its worth, and half again, when it destroys it.
+            let sortie: i64 = ready
+                .iter()
+                .filter_map(|unit| Some(profiles.get(unit.type_id)?.sortie_vs(profile)))
+                .sum();
+            if sortie <= 0 {
+                continue;
+            }
+            let hp = i64::from(object.hp.max(1));
+            let taken = worth * (sortie * 100 / hp).min(100) / 100;
+            let taken = if sortie >= hp { taken * 3 / 2 } else { taken };
+            // What the anti-air around it would take of the strike.
+            let risk = (anti_air * STRIKE_EXPOSURE_FRAMES / 1000 * 100 / air.hp.max(1)).min(100);
+            let distance = i64::from(isqrt(distance_sq(object.cell, view.base_center)));
+            let mut score = taken * (100 - risk) / 100 * 100 / (60 + distance);
+            if tuning.multi_tactics
+                && state.mode == Mode::Advance
+                && (profile.kind == Kind::Defense || profile.power > 0)
+                && distance_sq(object.cell, state.target_cell) <= 16 * 16
+            {
+                score = score * 3 / 2;
+            }
+            let score = priority(
+                profile,
+                sim.interner().object_type(object.type_id, rules),
+                sortie,
+                hp,
+                score,
+            );
+            if best.is_none_or(|(s, other, _)| score > s || score == s && id < other.id) {
+                best = Some((score, object, anti_air == 0));
+            }
+        }
+        let Some(((tier, _), target, safe)) = best else {
+            break;
+        };
+        if below_quota(ready.len()) && (!safe || tier < 2) {
+            break;
+        }
+        if tuning.next_gen
+            && tier < 2
+            && (ready.len() < strike.len() && strike.iter().any(|j| !j.airborne && !j.ammo_full))
+        {
+            break;
+        }
+        let count = flight_size(ready, target, profiles, tuning.next_gen && safe);
+        let (flight, rest) = ready.split_at(count);
+        {
+            let id = target.id;
+            if state.strike_target != Some(id) {
+                log.push(format!(
+                    "air strike: {} aircraft on {} at {:?}",
+                    flight.len(),
+                    sim.interner().resolve(target.type_id),
+                    target.cell
+                ));
+            }
+            state.strike_target = Some(id);
+            if tuning.air_lessons {
+                orders.strike(state, flight, target);
+            } else {
+                orders.attack(state, flight, target);
+            }
+        }
+        claimed.insert(target.id);
+        ready = rest;
+    }
+}
+
+/// Cells past its strikes' splash (`CellSpread=`) that a target keeps from
+/// its own buildings (`AirLessons=`): a building's middle cell stands up to
+/// two cells from its edge.
+pub(super) const SPLASH_MARGIN: i32 = 2;
+/// Frames after its order to strike within which a strike aircraft lost
+/// counts as lost on that strike (`AirLessons=`).
+const STRIKE_LOSS_FRAMES: u32 = 1800;
+/// Marks of fliers lost lately from which its airfields build no new
+/// aircraft (`AirLessons=`).
+pub(crate) const AIR_LESSON_HOLD: usize = 2;
+
+/// The places its fliers were lost lately: where its drops failed
+/// (`DropLessons=`) and, with `AirLessons=`, its strikes lost aircraft.
+pub(crate) fn air_marks(state: &ArmyState, frame: u32) -> impl Iterator<Item = (u16, u16)> + '_ {
+    state
+        .drop_fails
+        .iter()
+        .filter(move |&&(_, at)| frame.saturating_sub(at) < DROP_FAIL_FRAMES)
+        .map(|&(cell, _)| cell)
+}
+
+/// Whether its strikes leave the target at `cell` be (`AirLessons=`): one
+/// of its own buildings stands within `splash` cells, or its fliers were
+/// lost within `DROP_FAIL_CELLS` of it lately.
+pub(super) fn strike_spared(
+    view: &View,
+    cell: (u16, u16),
+    splash: i32,
+    marks: &[(u16, u16)],
+) -> bool {
+    view.own
+        .iter()
+        .any(|own| own.kind.building() && distance_sq(own.cell, cell) <= splash * splash)
+        || marks
+            .iter()
+            .any(|&mark| distance_sq(mark, cell) <= DROP_FAIL_CELLS * DROP_FAIL_CELLS)
+}
+
+/// With `AirLessons=`, a strike aircraft lost since the last think, ordered
+/// to strike within `STRIKE_LOSS_FRAMES`, while its target still stands
+/// away from its base, marks the target's place as a failed drop does
+/// (`drop_fails`), one mark an aircraft. Runs before the orders of units
+/// that are gone are forgotten.
+pub(super) fn note_strike_losses(
+    view: &View,
+    memory: &Memory,
+    tuning: &BrainTuning,
+    state: &mut ArmyState,
+    log: &mut Vec<String>,
+) {
+    if !tuning.air_lessons {
+        return;
+    }
+    let frame = view.frame;
+    // Observe landings before a repair trip or another plan can omit the
+    // jet from the strike group. Keep a launch still waiting for takeoff.
+    state.orders.retain(|id, order| {
+        !matches!(order.kind, STRIKE_MOVE | STRIKE_ATTACK)
+            || !view.unit(*id).is_some_and(|jet| {
+                !jet.airborne && (!jet.ammo_full
+                    || (frame.saturating_sub(order.frame) >= 60
+                        && !matches!(jet.mission, Some(MissionType::Attack | MissionType::Move))))
+            })
+    });
+    state
+        .drop_fails
+        .retain(|&(_, at)| frame.saturating_sub(at) < DROP_FAIL_FRAMES);
+    let home = tuning.rally_distance + tuning.base_radius;
+    let mut losses = std::collections::BTreeMap::new();
+    for (id, order) in &state.orders {
+        let target = match order.kind {
+            STRIKE_ATTACK if tuning.next_gen => Some(order.target),
+            STRIKE_ATTACK if Some(order.target) == state.strike_target => state.strike_target,
+            STRIKE_MOVE => state.strike_target,
+            _ => None,
+        };
+        if let Some(target) = target
+            && frame.saturating_sub(order.frame) < STRIKE_LOSS_FRAMES
+            && view.unit(*id).is_none()
+        {
+            *losses.entry(target).or_insert(0usize) += 1;
+        }
+    }
+    for (target, lost) in losses {
+        let Some(object) = memory.objects.get(&target) else {
+            continue;
+        };
+        if distance_sq(object.cell, view.base_center) <= home * home {
+            continue;
+        }
+        for _ in 0..lost {
+            state.drop_fails.push((object.cell, frame));
+        }
+        log.push(format!(
+            "air strike lost {} aircraft over {:?}; its strikes keep away a while",
+            lost, object.cell
+        ));
+    }
+}
+
+/// [`strike_air`] with `AirRoutes=`: the aircraft in the air go on by their
+/// ways ([`sorties::fly`]); those ready strike where the gain pays for the
+/// loss ([`sorties::plan`]).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the think's inputs, kept explicit"
+)]
+fn strike_by_ways(
+    sim: &Simulation,
+    rules: &RuleSet,
+    view: &View,
+    memory: &Memory,
+    profiles: &Profiles,
+    tuning: &BrainTuning,
+    state: &mut ArmyState,
+    orders: &mut Orders<'_>,
+    strike: &[&Own],
+    intruders: &[&Seen],
+    dangers: &Dangers,
+    log: &mut Vec<String>,
+) {
+    sorties::fly(
+        sim, rules, dangers, profiles, view, memory, tuning, state, orders, strike,
+    );
+    // Only one detour destination fits the saved route state.
+    if tuning.next_gen
+        && strike.iter().any(|jet| {
+            jet.airborne
+                && jet.ammo_full
+                && state
+                    .orders
+                    .get(&jet.id)
+                    .is_some_and(|order| matches!(order.kind, MOVE | STRIKE_MOVE))
+        })
+    {
         return;
     }
     // Ready: armed and on the ground.
@@ -26,105 +427,70 @@ pub(super) fn strike_air(
         .copied()
         .filter(|unit| unit.ammo_full && !unit.airborne)
         .collect();
-    let min_ready = if tuning.group_forces {
-        ready.len() * 3 < strike.len() * 2
-    } else {
-        ready.len() * 2 < strike.len()
+    let below_quota = |count: usize| {
+        if tuning.group_forces {
+            count * 3 < strike.len() * 2
+        } else {
+            count * 2 < strike.len()
+        }
     };
-    if min_ready || ready.is_empty() {
+    // Where its fliers were lost lately (`AirLessons=`): its strikes keep
+    // away, go only all together, and need better odds by a step a mark.
+    let marks: Vec<(u16, u16)> = if tuning.air_lessons {
+        air_marks(state, view.frame).collect()
+    } else {
+        Vec::new()
+    };
+    if (below_quota(ready.len()) && !tuning.next_gen)
+        || ready.is_empty()
+        || (!marks.is_empty() && ready.len() < strike.len())
+    {
         return;
     }
-    let air = force_of(&ready, profiles);
-    // A new airstrike needs a current contact. Remembered anti-air cover
-    // still informs the risk of flying there.
-    const COVER_RADIUS: u16 = 10;
-    let mut anti_air_by_cell = BTreeMap::<(u16, u16), Vec<_>>::new();
-    for other in memory.objects.values() {
-        if let Some(profile) = profiles.get(other.type_id)
-            && profile.hits_air()
-        {
-            anti_air_by_cell
-                .entry(other.cell)
-                .or_default()
-                .push((other, profile));
+    let mut claimed = assignments(state, strike, tuning.next_gen);
+    let mut ready = ready.as_slice();
+    for _ in 0..MAX_FLIGHTS {
+        if ready.is_empty() {
+            break;
         }
-    }
-    let mut best: Option<(i64, &Seen)> = None;
-    for object in &view.seen {
-        let id = object.id;
-        let Some(profile) = profiles.get(object.type_id) else {
-            continue;
+        let Some(plan) = sorties::plan(
+            sim, rules, view, memory, profiles, tuning, state, dangers, ready, intruders, &marks,
+            &claimed,
+        ) else {
+            return;
         };
-        if matches!(profile.kind, Kind::Other) {
-            continue;
+        let direct = plan
+            .way
+            .turns
+            .first()
+            .is_none_or(|&turn| turn == plan.target.cell);
+        if below_quota(ready.len()) && (!direct || !plan.lethal || plan.loss > 0) {
+            break;
         }
-        // Its anti-aircraft cover.
-        let mut cover = Force::default();
-        let (x, y) = object.cell;
-        let (top, bottom) = (
-            y.saturating_sub(COVER_RADIUS),
-            y.saturating_add(COVER_RADIUS),
+        if tuning.next_gen && !plan.lethal && strike.iter().any(|j| !j.airborne && !j.ammo_full) {
+            break;
+        }
+        let count = flight_size(
+            ready,
+            plan.target,
+            profiles,
+            tuning.next_gen && direct && plan.loss == 0,
         );
-        for column in x.saturating_sub(COVER_RADIUS)..=x.saturating_add(COVER_RADIUS) {
-            for (&cell, defenders) in anti_air_by_cell.range((column, top)..=(column, bottom)) {
-                if distance_sq(cell, object.cell) <= i32::from(COVER_RADIUS).pow(2) {
-                    for &(other, profile) in defenders {
-                        cover.add(other.type_id, profile, other.hp);
-                    }
-                }
-            }
-        }
-        let anti_air = cover.anti_air_vs(&air, profiles);
-        // Strike when the cover's anti-air fire is small next to the strike.
-        let odds = ratio(&air, &cover, profiles);
-        if anti_air > 0 && odds * i64::from(tuning.air_percent) < 10000 {
-            continue;
-        }
-        let raider = intruders.iter().any(|enemy| enemy.id == id);
-        let worth = match profile.kind {
-            Kind::Harvester => i64::from(profile.cost) * 3,
-            Kind::Defense | Kind::Building => building_worth(sim, rules, object.type_id) / 2,
-            _ => i64::from(profile.cost),
-        } * if raider { 4 } else { 1 };
-        // What one load of the strike deals it: the share of its health it
-        // takes, and all of its worth, and half again, when it destroys it.
-        let sortie: i64 = ready
-            .iter()
-            .filter_map(|unit| Some(profiles.get(unit.type_id)?.sortie_vs(profile)))
-            .sum();
-        if sortie <= 0 {
-            continue;
-        }
-        let hp = i64::from(object.hp.max(1));
-        let taken = worth * (sortie * 100 / hp).min(100) / 100;
-        let taken = if sortie >= hp { taken * 3 / 2 } else { taken };
-        // What the anti-air around it would take of the strike.
-        let risk = (anti_air * STRIKE_EXPOSURE_FRAMES / 1000 * 100 / air.hp.max(1)).min(100);
-        let distance = i64::from(isqrt(distance_sq(object.cell, view.base_center)));
-        let mut score = taken * (100 - risk) / 100 * 100 / (60 + distance);
-        if tuning.multi_tactics
-            && state.mode == Mode::Advance
-            && (profile.kind == Kind::Defense || profile.power > 0)
-            && distance_sq(object.cell, state.target_cell) <= 16 * 16
-        {
-            score = score * 3 / 2;
-        }
-        if best.is_none_or(|(s, other)| score > s || score == s && id < other.id) {
-            best = Some((score, object));
-        }
-    }
-    if let Some((_, target)) = best {
-        let id = target.id;
-        if state.strike_target != Some(id) {
+        let (flight, rest) = ready.split_at(count);
+        if state.strike_target != Some(plan.target.id) {
             log.push(format!(
-                "air strike: {} aircraft on {} at {:?}",
-                ready.len(),
-                sim.interner().resolve(target.type_id),
-                target.cell
+                "air strike: {} aircraft on {} at {:?} by {} turns (gain {}, loss {})",
+                flight.len(),
+                sim.interner().resolve(plan.target.type_id),
+                plan.target.cell,
+                plan.way.turns.len(),
+                plan.gain,
+                plan.loss
             ));
         }
-        state.strike_target = Some(id);
-        orders.attack(state, &ready, target);
+        sorties::launch(tuning, state, orders, flight, &plan);
+        claimed.insert(plan.target.id);
+        ready = rest;
     }
 }
 
@@ -226,8 +592,8 @@ pub(super) fn hunt_with_drones(
         })
         .filter(|enemy| {
             sim.entities().get(enemy.id).is_some_and(|entity| {
-                entity.category() == crate::map::entities::EntityCategory::Unit
-                    && !entity.parasite.is_infested()
+                entity.category().is_unit()
+                    && !entity.parasite().is_infested()
             })
         })
         .filter(|enemy| profiles.get(enemy.type_id).is_some_and(|p| !p.naval))
@@ -406,10 +772,190 @@ pub(super) fn hunt_with_drones(
     sent.into_iter().map(|(drone, _)| drone).collect()
 }
 
+/// Check each cell on the intended course. A ship already under fire can
+/// leave a gun's arc, but cannot approach it or enter a different arc.
+fn safe_course(
+    from: (u16, u16),
+    to: (u16, u16),
+    threats: &[((u16, u16), i32)],
+    wet: impl Fn((u16, u16)) -> bool,
+) -> bool {
+    let n = u32::from(from.0.abs_diff(to.0).max(from.1.abs_diff(to.1)));
+    (1..=n).all(|i| {
+        let between = |a: u16, b: u16| {
+            ((u32::from(a) * (n - i) + u32::from(b) * i + n / 2) / n) as u16
+        };
+        let cell = (between(from.0, to.0), between(from.1, to.1));
+        wet(cell) && threats.iter().all(|&(gun, r)| {
+            distance_sq(cell, gun) >= distance_sq(from, gun).min(r * r)
+        })
+    })
+}
+
+#[cfg(all(test, tests_sim_commander))]
+#[test]
+fn a_safe_endpoint_across_a_gun_is_not_a_retreat() {
+    let guns = [((11, 10), 5)];
+    assert!(!safe_course((10, 10), (18, 10), &guns, |_| true));
+    assert!(safe_course((10, 10), (3, 10), &guns, |_| true));
+    assert!(!safe_course((10, 10), (3, 10), &guns, |c| c.0 != 6));
+}
+
+/// Give AA ships a reachable firing position independently of the fleet's
+/// shore target. Retreat has precedence even during an interception.
+pub(super) fn screen_air(
+    sim: &Simulation,
+    view: &View,
+    profiles: &Profiles,
+    state: &mut ArmyState,
+    orders: &mut Orders<'_>,
+    naval: &mut Vec<&Own>,
+) {
+    if naval.is_empty() || view.seen.is_empty() {
+        return;
+    }
+    let Some(map) = sim.zone_grid().and_then(|g| g.map_for(MovementZone::Water)) else {
+        return;
+    };
+    let cells = sim
+        .resolved_terrain()
+        .map(crate::map::resolved_terrain::NativeCellQuery::isolated);
+    let mut air = Vec::new();
+    let mut guns = Vec::new();
+    for enemy in view.contacts() {
+        let Some(p) = profiles.get(enemy.type_id) else {
+            continue;
+        };
+        if p.flies {
+            if !enemy.invulnerable
+                && sim
+                    .entities()
+                    .get_with_status(enemy.id)
+                    .is_none_or(|(unit, status)| {
+                        cells.as_ref().is_some_and(|cells| {
+                            crate::sim::movement::air_movement::is_high_flying_in_query(
+                                unit, status, cells, None,
+                            )
+                        })
+                    })
+            {
+                air.push((enemy, p));
+            }
+        } else if p.ground_range > 0 && p.hits_ships {
+            guns.push((enemy.cell, p));
+        }
+    }
+    naval.retain(|&ship| {
+        let Some(p) = profiles.get(ship.type_id) else {
+            return true;
+        };
+        if !p.hits_air() || p.air_range <= 0 || ship.docked || orders.held(ship.id) {
+            return true;
+        }
+        let mut contacts: Vec<_> = air
+            .iter()
+            .filter_map(|&(enemy, target)| {
+                let d = distance_sq(ship.cell, enemy.cell);
+                (d <= 40 * 40 && p.rate_vs(target) > 0).then_some((d, enemy))
+            })
+            .collect();
+        // Dual-purpose ships keep their surface orders outside an intercept.
+        if contacts.is_empty() && p.hits_ground() {
+            return true;
+        }
+        let Some(water) = reach_at(sim, MovementZone::Water, ship.cell) else {
+            return true;
+        };
+        let wet = |cell: (u16, u16)| {
+            water.stands(map, cell.0, cell.1) && !orders.blocks_ground_cell(cell, false)
+        };
+        let threats: Vec<_> = guns
+            .iter()
+            .filter_map(|&(at, gun)| {
+                let reach = gun.ground_range.clamp(1, 64) + 2;
+                (distance_sq(ship.cell, at) <= (reach + 40).pow(2) && gun.rate_vs(p) > 0)
+                    .then_some((at, reach))
+            })
+            .collect();
+        let exposure = |cell| {
+            threats
+                .iter()
+                .map(|&(at, r)| i64::from((r * r - distance_sq(cell, at)).max(0)))
+                .sum::<i64>()
+        };
+        let here = exposure(ship.cell);
+        if here > 0 {
+            let (x, y) = ship.cell;
+            let mut best = None;
+            for row in y.saturating_sub(9)..=y.saturating_add(9) {
+                for col in x.saturating_sub(9)..=x.saturating_add(9) {
+                    let at = (col, row);
+                    if !wet(at) {
+                        continue;
+                    }
+                    let danger = exposure(at);
+                    let key = (
+                        danger,
+                        distance_sq(at, view.base_center),
+                        distance_sq(at, ship.cell),
+                        at,
+                    );
+                    if danger < here && best.is_none_or(|old| key < old)
+                        && safe_course(ship.cell, at, &threats, wet)
+                    {
+                        best = Some(key);
+                    }
+                }
+            }
+            if let Some((_, _, _, at)) = best {
+                orders.move_to_exact(state, ship, at);
+                return false;
+            }
+        }
+        contacts.sort_by_key(|&(d, e)| (d, e.hp, e.id));
+        for (d, enemy) in contacts.into_iter().take(6) {
+            if d <= p.air_range.min(64).pow(2) {
+                orders.attack(state, &[ship], enemy);
+                return false;
+            }
+            if let Some(at) = firing_water(ship.cell, enemy.cell, (p.air_range - 1).max(1), |at| {
+                wet(at) && exposure(at) == 0
+            }) {
+                // A safe endpoint beyond a shore gun is a bad intercept.
+                if !safe_course(ship.cell, at, &threats, wet) {
+                    continue;
+                }
+                orders.attack_move(state, &[ship], at);
+                return false;
+            }
+        }
+        true
+    });
+}
+
+/// An undefended building a single destroyer can hit from connected water.
+pub(crate) fn coastal_raid(sim:&Simulation,view:&View,profiles:&Profiles,ship:&Profile,origin:Option<(u16,u16)>)->Option<(u64,(u16,u16))> {
+    if ship.kind != Kind::Naval || ship.underwater || !ship.hits_land
+        || ship.rate_vs_buildings() <= 0 || !(4..14).contains(&ship.ground_range) {return None;}
+    let from=origin.or_else(||view.own.iter().filter(|u|profiles.get(u.type_id).is_some_and(|p|p.naval_factory))
+        .find_map(|u|zone_cell(sim,MovementZone::Water,u.cell)))?;
+    let sea=reach_at(sim,MovementZone::Water,from)?;
+    let map=sim.zone_grid()?.map_for(MovementZone::Water)?;
+    view.seen.iter().filter_map(|target|{
+        let ty=profiles.get(target.type_id)?;
+        if !target.kind.building() || target.invulnerable || ty.capturable_tech || ty.is_wall
+            || ty.is_insignificant || ship.rate_vs(ty)<=0 {return None;}
+        let at=firing_water(from,target.cell,ship.ground_range,|(x,y)|map.zone_at(x,y,MovementLayer::Ground)==sea.component())?;
+        if view.contacts().any(|e|profiles.get(e.type_id).is_some_and(|p|
+            (p.rate_vs(ship)>0 || !e.cargo.is_empty()) && distance_to_way_sq(e.cell,from,at)<=(p.ground_range.clamp(7,64)+2).pow(2))) {return None;}
+        Some((building_worth(profiles,target.type_id)*100/(30+i64::from(isqrt(distance_sq(from,at)))),target.id,at))
+    }).max_by_key(|(score,id,_)|(*score,std::cmp::Reverse(*id))).map(|(_,id,at)|(id,at))
+}
+
 /// Pick a point in the fleet's own water where a ship can reach the
 /// objective. A square search includes corners outside the true radius.
 /// Prefer the shortest move and then the most separation from shore.
-fn firing_water(
+pub(super) fn firing_water(
     from: (u16, u16),
     target: (u16, u16),
     range: i32,
@@ -433,13 +979,79 @@ fn firing_water(
     best.map(|(_, _, cell)| cell)
 }
 
+/// How far from a target the fleet goes to see it again (`RecheckTargets=`):
+/// a cell short of the best sight among its ships. `None`: no ship sees.
+fn recheck_reach(naval: &[&Own], profiles: &Profiles) -> Option<i32> {
+    naval
+        .iter()
+        .filter_map(|unit| profiles.get(unit.type_id))
+        .map(|profile| profile.sight - 1)
+        .max()
+        .filter(|&reach| reach > 0)
+}
+
+/// How far from a target the fleet looks for water to go to: its weapons'
+/// reach, or, for a target out of sight with `RecheckTargets=`, its sight
+/// (`recheck_reach`), so that it sees the target again there.
+fn approach_reach(
+    recheck: bool,
+    contact: bool,
+    range: Option<i32>,
+    sight: Option<i32>,
+) -> Option<i32> {
+    if recheck && !contact {
+        range.zip(sight).map(|(range, sight)| range.min(sight))
+    } else {
+        range
+    }
+}
+
+/// Cells past its approach reach (`recheck_reach`) within which a fleet whose
+/// middle stands that near its target has gathered at the water it went to.
+const RECHECK_GATHERED: i32 = 3;
+
+/// Whether a fleet whose middle is `center` has gathered where it went to
+/// see `cell` from, `reach` off (`RecheckTargets=`).
+fn gathered_by(center: (u16, u16), cell: (u16, u16), reach: Option<i32>) -> bool {
+    reach.is_some_and(|reach| {
+        let near = reach + RECHECK_GATHERED;
+        distance_sq(center, cell) <= near * near
+    })
+}
+
+/// Whether the fleet, whose middle is `center`, has gathered off `id` at
+/// `cell`, a building it has not seen for longer than it remembers units
+/// (`stale`), `reach` off (`RecheckTargets=`). Only the building it goes for:
+/// the middle of a fleet spread along two shores can stand among buildings
+/// no ship of it is near.
+fn gathered_off(
+    going_for: Option<u64>,
+    id: u64,
+    stale: bool,
+    center: Option<(u16, u16)>,
+    cell: (u16, u16),
+    reach: Option<i32>,
+) -> bool {
+    stale && going_for == Some(id) && center.is_some_and(|center| gathered_by(center, cell, reach))
+}
+
+/// Whether one of `ships` (each its cell and sight) has `cell` well in its
+/// sight, a cell short of it, so that a building standing there would be
+/// seen (`RecheckTargets=`).
+fn eyes_on(ships: impl IntoIterator<Item = ((u16, u16), i32)>, cell: (u16, u16)) -> bool {
+    ships.into_iter().any(|(at, sight)| {
+        let reach = sight - 1;
+        reach > 0 && distance_sq(at, cell) <= reach * reach
+    })
+}
+
 #[allow(
     clippy::too_many_arguments,
     reason = "the think's inputs, kept explicit"
 )]
 pub(super) fn lead_navy(
     sim: &Simulation,
-    rules: &RuleSet,
+    _rules: &RuleSet,
     view: &View,
     memory: &Memory,
     profiles: &Profiles,
@@ -448,23 +1060,121 @@ pub(super) fn lead_navy(
     orders: &mut Orders<'_>,
     naval: &[&Own],
     buildings: &[(u64, (u16, u16), InternedId)],
-    unexplored: &[(u16, u16)],
+    log: &mut Vec<String>,
+) {
+    if !tuning.next_gen {
+        lead_component(sim, _rules, view, memory, profiles, tuning, state, orders, naval, buildings, log);
+        return;
+    }
+    // Only combine firepower and issue movement orders within one sea.
+    let mut fleets = std::collections::BTreeMap::new();
+    for &ship in naval {
+        if let Some(reach) = reach_at(sim, MovementZone::Water, ship.cell) {
+            fleets.entry(reach.component()).or_insert_with(Vec::new).push(ship);
+        }
+    }
+    let previous = state.naval_target;
+    let mut selected = None;
+    for fleet in fleets.values() {
+        state.naval_target = previous;
+        lead_component(sim, _rules, view, memory, profiles, tuning, state, orders, fleet, buildings, log);
+        selected = selected.or(state.naval_target);
+    }
+    state.naval_target = selected;
+}
+
+#[allow(clippy::too_many_arguments)]
+fn lead_component(
+    sim: &Simulation,
+    _rules: &RuleSet,
+    view: &View,
+    memory: &Memory,
+    profiles: &Profiles,
+    tuning: &BrainTuning,
+    state: &mut ArmyState,
+    orders: &mut Orders<'_>,
+    naval: &[&Own],
+    buildings: &[(u64, (u16, u16), InternedId)],
     log: &mut Vec<String>,
 ) {
     if naval.is_empty() {
         return;
     }
     let force = force_of(naval, profiles);
+    if tuning.next_gen
+        && naval.len() == 1
+        && let Some(ship) = profiles.get(naval[0].type_id)
+        && !orders.held(naval[0].id)
+        && let Some((id,at))=coastal_raid(sim,view,profiles,ship,Some(naval[0].cell))
+        && let Some(target)=view.contact(id)
+    {
+        state.naval_target=Some(id);
+        if at==naval[0].cell {orders.attack(state,naval,target);}
+        else {orders.move_to_exact(state,naval[0],at);}
+        return;
+    }
     let Some(from) = naval.first().map(|unit| unit.cell) else {
         return;
     };
     // Targets the ships reach: enemy buildings and ships near water.
     let mut best: Option<(i64, u64, (u16, u16))> = None;
+    let mut supporting = None;
+    let push = support::Push::current(view, state, profiles, tuning);
+    let fleet_center = centroid(naval).unwrap_or(from);
+    let fleet_speed = naval.iter().filter_map(|u| profiles.get(u.type_id))
+        .map(|p|p.speed.max(1)).min().unwrap_or(1);
     let water_map = sim
         .zone_grid()
         .and_then(|grid| grid.map_for(MovementZone::Water));
     let fleet = reach_at(sim, MovementZone::Water, from);
+    // `RecheckTargets=`: a building out of sight is gone for from water
+    // where the ships see it again; one they have in sight range yet do not
+    // see, they leave be a while, as do the land army, transports and drops.
+    let recheck = tuning.next_gen && tuning.recheck_targets;
+    let sight = if recheck {
+        recheck_reach(naval, profiles)
+    } else {
+        None
+    };
     for &(id, cell, type_id) in buildings {
+        let contact = view.contact(id).is_some();
+        if recheck {
+            if left_be_unseen(view, state, id) {
+                continue;
+            }
+            let ships = naval.iter().filter_map(|unit| {
+                profiles
+                    .get(unit.type_id)
+                    .map(|profile| (unit.cell, profile.sight))
+            });
+            // Or the fleet has gathered at the water it went to off the
+            // building it goes for, and that has gone unseen for longer than
+            // it remembers units: the ship that sees farthest may not be the
+            // one nearest it.
+            let unseen = memory
+                .objects
+                .get(&id)
+                .map_or(0, |object| view.frame.saturating_sub(object.seen));
+            let stale = unseen > tuning.memory_frames.max(0) as u32;
+            let gathered =
+                gathered_off(state.naval_target, id, stale, centroid(naval), cell, sight);
+            if !contact && (eyes_on(ships, cell) || gathered) {
+                log.push(format!(
+                    "navy: its ships {} {} at {:?} and do not see it; leaving it be",
+                    if gathered {
+                        "have gathered off"
+                    } else {
+                        "have in sight range"
+                    },
+                    sim.interner().resolve(type_id),
+                    cell
+                ));
+                state
+                    .avoid
+                    .push((id, view.frame.saturating_add(leave_be_frames(unseen))));
+                continue;
+            }
+        }
         let position = if tuning.next_gen {
             let (Some(target), Some(sea), Some(map)) = (profiles.get(type_id), fleet, water_map)
             else {
@@ -477,13 +1187,11 @@ pub(super) fn lead_navy(
                 .map(|p| p.ground_range)
                 .max();
             // Only a live contact can be attacked at range. If sight has
-            // lapsed, approach the shore to reacquire the remembered site.
-            let origin = if view.contact(id).is_some() {
-                from
-            } else {
-                cell
-            };
-            range.and_then(|r| {
+            // lapsed, approach the shore to reacquire the remembered site:
+            // with `RecheckTargets=`, only water within the ships' sight of
+            // it, else they would wait at range and never see it.
+            let origin = if contact { from } else { cell };
+            approach_reach(recheck, contact, range, sight).and_then(|r| {
                 firing_water(origin, cell, r, |(x, y)| {
                     map.zone_at(x, y, MovementLayer::Ground) == sea.component()
                 })
@@ -495,9 +1203,45 @@ pub(super) fn lead_navy(
         let defense = enemy_near(memory, profiles, water, tuning.guard_radius, true);
         let odds = ratio(&force, &defense, profiles);
         if odds < i64::from(tuning.attack_percent) {
+            // Only reconsider a rejected coastal attack when the army
+            // reaches this front with us and can actually hit its guards.
+            let Some(push) = &push else {continue};
+            let eta = i64::from(isqrt(distance_sq(fleet_center, water))) * 128 / i64::from(fleet_speed);
+            if view.contact(id).is_none_or(|e| e.invulnerable) || !push.overlaps(cell, eta) || odds < 65
+                || !naval.iter().any(|u| profiles.get(u.type_id).is_some_and(|p|
+                    p.ground_range >= 12 && profiles.get(type_id).is_some_and(|t|p.rate_vs(t)>0))) {
+                continue;
+            }
+            // A column on shore cannot absorb fire from ships beyond its guns.
+            let guards: Vec<_> = view.seen.iter().filter_map(|enemy| {
+                let p = profiles.get(enemy.type_id)?;
+                (!enemy.invulnerable && (enemy.kind.fights() || enemy.kind == Kind::Defense)
+                    && distance_sq(enemy.cell, water) <= tuning.guard_radius.saturating_pow(2))
+                    .then_some((enemy.cell, p))
+            }).collect();
+            let nearby: Vec<_> = push.troops.iter().filter_map(|&id| view.unit(id))
+                .filter(|u| distance_sq(u.cell, push.center) <= 12 * 12)
+                .filter(|u| profiles.get(u.type_id).is_some_and(|gun| {
+                    guards.iter().any(|&(at, guard)| {
+                        let range = if guard.flies { gun.air_range } else { gun.ground_range };
+                        range > 0 && gun.rate_vs(guard) > 0
+                            && distance_sq(u.cell, at) <= range.saturating_pow(2)
+                    })
+                })).collect();
+            if nearby.is_empty() {
+                continue;
+            }
+            let mut combined = force.clone();
+            combined.merge(&force_of(&nearby, profiles));
+            if ratio(&combined, &defense, profiles) >= i64::from(tuning.attack_percent) {
+                let score = building_worth(profiles,type_id);
+                if supporting.is_none_or(|(s,b,_)|score>s || (score==s && id<b)){
+                    supporting=Some((score,id,water));
+                }
+            }
             continue;
         }
-        let worth = building_worth(sim, rules, type_id);
+        let worth = building_worth(profiles, type_id);
         let distance = i64::from(isqrt(distance_sq(cell, from)));
         let weight = if tuning.next_gen && state.naval_target == Some(id) {
             120
@@ -509,8 +1253,11 @@ pub(super) fn lead_navy(
             best = Some((score, id, water));
         }
     }
-    match best {
-        Some((_, id, water)) if force.value >= i64::from(tuning.min_attack_value) / 2 => {
+    match best.or(supporting) {
+        Some((_, id, water)) if force.value >= i64::from(tuning.min_attack_value) / 2
+            || (tuning.next_gen && view.contact(id).is_some_and(|e| !e.invulnerable)
+                && formation::exposed_remnant(sim, memory, profiles, id, view.frame)
+                && enemy_near(memory, profiles, water, tuning.guard_radius, true).value == 0) => {
             if state.naval_target != Some(id) {
                 log.push(format!(
                     "navy {} ({} ships) attacks {} from {:?}",
@@ -524,6 +1271,9 @@ pub(super) fn lead_navy(
                 ));
             }
             state.naval_target = Some(id);
+            if tuning.next_gen && tuning.multi_tactics {
+                escorts::advance(sim, view, profiles, state, orders, naval, &BTreeMap::new(), water);
+            }
             let center = centroid(naval).unwrap_or(from);
             if distance_sq(center, water) <= 12 * 12
                 && let Some(contact) = view.contact(id)
@@ -547,48 +1297,21 @@ pub(super) fn lead_navy(
                 orders.attack_move(state, naval, water);
             }
         }
-        None if buildings.is_empty()
-            && let Some(water) = unexplored
-                .iter()
-                .filter_map(|&cell| reachable_near(sim, MovementZone::Water, from, cell, 14))
-                .min_by_key(|&water| (distance_sq(water, from), water)) =>
-        {
-            // No enemy building known: the ships look for the enemy at the
-            // start places not yet seen.
-            if state.naval_target.is_some() || view.frame % 900 < 30 {
-                log.push(format!(
-                    "navy ({} ships) looks for the enemy at {:?}",
-                    naval.len(),
-                    water
-                ));
-            }
-            state.naval_target = None;
-            orders.attack_move(state, naval, water);
-        }
-        None if tuning.search_map
-            && buildings.is_empty()
-            && unexplored.is_empty()
-            && let Some(water) = unexplored_blocks(sim, view, memory, from)
-                .into_iter()
-                .take(40)
-                .find_map(|cell| reachable_near(sim, MovementZone::Water, from, cell, 6)) =>
-        {
-            // Every start place seen and no enemy building known: the ships
-            // search the water for the enemy.
-            if state.naval_target.is_some() || view.frame % 900 < 30 {
-                log.push(format!(
-                    "navy ({} ships) searches the water for the enemy towards {:?}",
-                    naval.len(),
-                    water
-                ));
-            }
-            state.naval_target = None;
-            orders.attack_move(state, naval, water);
-        }
         _ => {
             state.naval_target = None;
-            // Guard the water near the base.
-            let home = reachable_near(sim, MovementZone::Water, from, view.base_center, 14)
+            // Guard the water near the base: with `AirGuardShips=`, on its
+            // side towards the enemy aircraft it remembers, else towards the
+            // nearest enemy building.
+            let toward_threat = tuning
+                .air_guard_ships
+                .then(|| home_guard::threat_from(view, memory, profiles, tuning, buildings))
+                .flatten()
+                .and_then(|threat| {
+                    let side = toward(view.base_center, threat, tuning.base_radius);
+                    reachable_near(sim, MovementZone::Water, from, side, 14)
+                });
+            let home = toward_threat
+                .or_else(|| reachable_near(sim, MovementZone::Water, from, view.base_center, 14))
                 .unwrap_or(from);
             let away: Vec<&Own> = naval
                 .iter()
@@ -615,4 +1338,65 @@ mod shore_tests {
         );
         assert_eq!(firing_water((9, 20), (20, 20), 12, coast), Some((9, 20)));
     }
+
+    /// `RecheckTargets=`: a fleet that does not see its target goes only
+    /// to water within its sight of it; the nearest water here is 10 cells
+    /// off, past a sight of 8, so there is none. In sight, or without the
+    /// key, it goes to water within its weapons' reach.
+    #[test]
+    fn an_unseen_target_is_approached_only_within_the_fleets_sight() {
+        let coast = |(x, _)| x <= 10;
+        let water = |recheck, contact| {
+            approach_reach(recheck, contact, Some(20), Some(7))
+                .and_then(|reach| firing_water((20, 20), (20, 20), reach, coast))
+        };
+        assert_eq!(water(true, false), None);
+        assert_eq!(water(true, true), Some((10, 20)));
+        assert_eq!(water(false, false), Some((10, 20)));
+        // Water within sight is still taken.
+        let reach = approach_reach(true, false, Some(20), Some(7));
+        assert_eq!(reach, Some(7));
+        assert_eq!(firing_water((20, 20), (16, 20), 7, coast), Some((10, 20)));
+        // A target no ship can hit gets no water at all.
+        assert_eq!(approach_reach(true, false, None, Some(7)), None);
+        // Sight wider than weapon range stays within weapon range so the
+        // fleet does not sail out to reacquire a target it cannot shoot.
+        assert_eq!(approach_reach(true, false, Some(5), Some(7)), Some(5));
+    }
+
+    /// A ship sees a cell a cell short of its sight; past that, or with no
+    /// sight, it does not count as having eyes on it.
+    #[test]
+    fn eyes_on_a_cell_is_a_ship_within_its_sight_less_one() {
+        assert!(eyes_on([((10, 10), 8)], (17, 10)));
+        assert!(!eyes_on([((10, 10), 8)], (18, 10)));
+        assert!(!eyes_on([((10, 10), 1)], (10, 10)));
+        assert!(eyes_on([((40, 40), 8), ((10, 10), 5)], (14, 10)));
+        assert!(!eyes_on(std::iter::empty(), (10, 10)));
+    }
+
+    /// Only the building the fleet goes for, gone unseen too long, counts as
+    /// gathered off.
+    #[test]
+    fn a_fleet_has_gathered_off_only_the_stale_building_it_goes_for() {
+        let at = Some((10, 10));
+        assert!(gathered_off(Some(5), 5, true, at, (20, 10), Some(7)));
+        assert!(!gathered_off(Some(6), 5, true, at, (20, 10), Some(7)));
+        assert!(!gathered_off(None, 5, true, at, (20, 10), Some(7)));
+        assert!(!gathered_off(Some(5), 5, false, at, (20, 10), Some(7)));
+        assert!(!gathered_off(Some(5), 5, true, None, (20, 10), Some(7)));
+    }
+
+    /// A fleet has gathered off its target when its middle is within its
+    /// approach reach and 3 cells more; with no reach, never.
+    #[test]
+    fn a_fleet_has_gathered_within_its_reach_and_three_cells() {
+        assert!(gathered_by((10, 10), (20, 10), Some(7)));
+        assert!(!gathered_by((10, 10), (21, 10), Some(7)));
+        assert!(!gathered_by((10, 10), (10, 10), None));
+    }
 }
+
+#[cfg(all(test, tests_sim_commander))]
+#[path = "air_lessons_tests.rs"]
+mod air_lessons_tests;

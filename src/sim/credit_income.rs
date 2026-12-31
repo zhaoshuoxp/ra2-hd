@@ -15,7 +15,6 @@
 //! - Part of sim/ — depends on rules/ and sim/ only. NEVER on render/, ui/,
 //!   audio/ or net/.
 
-use crate::map::entities::EntityCategory;
 use crate::map::resolved_terrain::ResolvedTerrainGrid;
 use crate::map::resolved_terrain::SharedCellDummy;
 use crate::rules::ruleset::RuleSet;
@@ -50,8 +49,6 @@ use crate::sim::timer::CdTimer;
 use crate::sim::vision::FogState;
 use crate::sim::wave::WaveStore;
 use crate::sim::world::AlphaShapes;
-#[cfg(all(test, tests_sim_c_g))]
-use crate::sim::world::DeferredDeleteQueue;
 use crate::sim::world::ExpiryListeners;
 use crate::sim::world::FrameChannel;
 use crate::sim::world::ObjectSubstrate;
@@ -61,43 +58,8 @@ use crate::sim::world::WorldMap;
 use crate::sim::world::building_operational_state;
 use crate::sim::world::gated::LifecycleTestEvents;
 
-/// `BuildingClass+0x6D0`/`+0x6D8` ProduceCash timer (oil derricks).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct ProduceCash {
-    /// Seeded to the constructor's dead state (`start = construction frame`,
-    /// `duration = 0`, `BuildingClass::Constructor @ 0x0043B92B..0x0043B937`);
-    /// only a capture from a `MultiplayPassive` house (`BuildingClass::
-    /// ChangeOwner @ 0x004482DB..0x004482F9`), Grand_Opening
-    /// (`0x00445FA5..0x00445FC8`) and the re-arm in `BuildingClass::Update @
-    /// 0x0043FD5B..0x0043FD86` give it a duration. `+0x6D4`, the middle dword,
-    /// is scratch the fire test never reads. Zero-duration on every
-    /// non-derrick object. Hashed (v135) and persisted.
-    timer: CdTimer,
-}
-
-impl ProduceCash {
-    /// The constructor's dead timer, started at `construction_frame`.
-    pub(crate) fn new(construction_frame: u32) -> Self {
-        Self {
-            timer: CdTimer::started(construction_frame as i32, 0),
-        }
-    }
-
-    /// The ProduceCash timer.
-    pub(crate) fn timer(&self) -> CdTimer {
-        self.timer
-    }
-
-    /// Start the timer at `frame` with `delay` (`ProduceCashDelay`).
-    fn arm(&mut self, frame: u32, delay: i32) {
-        self.timer = CdTimer::started(frame as i32, delay);
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn arm_for_test(&mut self, frame: u32, delay: i32) {
-        self.arm(frame, delay);
-    }
-}
+pub use vera20k_sim_world::sim::credit_income_state::Drain;
+pub(crate) use vera20k_sim_world::sim::credit_income_state::ProduceCash;
 
 /// The type's timer (slot 0, `+0x6D0`) or upgrade slot `slot - 1`'s Ares
 /// BuildingExt timer (`AresPart::cash_upgrade_timers`), in the order Ares'
@@ -109,74 +71,8 @@ fn ares_cash_timer_mut<'a>(
     slot: usize,
 ) -> &'a mut CdTimer {
     match slot {
-        0 => &mut produce_cash.timer,
+        0 => produce_cash.timer_mut(),
         upgrade => &mut entity.seldom.ares.cash_upgrade_timers[upgrade - 1],
-    }
-}
-
-/// The Floating Disc drain link pair, `TechnoClass+0x1CC`/`+0x1D0`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct Drain {
-    /// `TechnoClass+0x1CC DrainTarget`: the building this object is draining
-    /// (Floating Disc). Set by `Fire_At`'s `DrainWeapon` arm
-    /// ([`install_drain_link`]), cleared by `UnitClass::AI`'s cell recheck,
-    /// the ally check in `AI_Update`, pointer expiry and the death arm of
-    /// `TechnoClass::ReceiveDamage` (`0x007020B1`, `0x00702102`). Hashed
-    /// (v135) and persisted.
-    target: Option<u64>,
-    /// `TechnoClass+0x1D0 DrainingMe`: the object draining this one, the
-    /// reciprocal of `target`. The victim's `AI_Update` reads it for the money
-    /// transfer. Hashed (v135) and persisted.
-    draining_me: Option<u64>,
-    /// `TechnoClass+0x1D4 DrainAnim`: the drainer's `DrainAnimationType=`
-    /// anim ([`attach_drain_anim`]), un-initialized by every native break of
-    /// the link. Persisted (v422); not hashed, since the anim and its owner
-    /// are hashed with the anims.
-    anim: Option<crate::sim::anim_class::AnimId>,
-}
-
-impl crate::util::sparse::SparseDefault for Drain {
-    fn sparse_default() -> &'static Self {
-        static DEFAULT: std::sync::LazyLock<Drain> = std::sync::LazyLock::new(Drain::default);
-        &DEFAULT
-    }
-}
-
-impl Drain {
-    /// The building this object is draining.
-    pub fn target(&self) -> Option<u64> {
-        self.target
-    }
-
-    /// The object draining this one.
-    pub(crate) fn draining_me(&self) -> Option<u64> {
-        self.draining_me
-    }
-
-    /// Neither drain step can act: no link either way and no ray
-    /// ([`drain_common_step`], [`drain_unit_ai_step`]).
-    pub(crate) fn is_idle(&self) -> bool {
-        self.target.is_none() && self.draining_me.is_none() && self.anim.is_none()
-    }
-
-    /// The anim's own expiry clears the matching `+0x1D4`: its owner
-    /// callback (`0x00710427..0x0071042F`) and PointerExpired
-    /// (`0x00707930..0x00707938`).
-    pub(crate) fn expire_anim(&mut self, anim: crate::sim::anim_class::AnimId) {
-        if self.anim == Some(anim) {
-            self.anim = None;
-        }
-    }
-}
-
-#[cfg(any(test, feature = "test-support"))]
-impl Drain {
-    pub(crate) fn set_target_for_test(&mut self, target: Option<u64>) {
-        self.target = target;
-    }
-
-    pub(crate) fn set_draining_me_for_test(&mut self, draining_me: Option<u64>) {
-        self.draining_me = draining_me;
     }
 }
 
@@ -289,7 +185,7 @@ fn stock_produce_cash_on_owner_change(
     let Some(entity) = substrate.entities.get(stable_id) else {
         return;
     };
-    if entity.category() != EntityCategory::Structure {
+    if !entity.category().is_structure() {
         return;
     }
     let Some(obj) = interner.object_type(entity.type_ref(), rules) else {
@@ -370,7 +266,7 @@ fn ares_produce_cash_on_owner_change(
     let Some(entity) = substrate.entities.get(stable_id) else {
         return;
     };
-    if entity.category() != EntityCategory::Structure
+    if !entity.category().is_structure()
         || !houses
             .get(&old_owner)
             .is_some_and(|house| house.multiplay_passive())
@@ -433,6 +329,23 @@ pub(crate) fn produce_cash_on_grand_opening(
     }
 }
 
+/// Every armed cash timer counts `frames` later (the dropship loadout phase):
+/// a building its House owns from the start arms it as the scenario loads, and
+/// a stock timer whose last frame passes unseen never pays again
+/// ([`produce_cash_fires`]).
+pub(crate) fn delay_cash_timers(substrate: &mut ObjectSubstrate, frames: i32) {
+    for id in substrate.entities.keys_sorted() {
+        if let Some((entity, cash)) = substrate.entities.get_mut_with_produce_cash(id) {
+            for slot in 0..=entity.seldom.ares.cash_upgrade_timers.len() {
+                let timer = ares_cash_timer_mut(entity, cash, slot);
+                if timer.duration() != 0 {
+                    timer.delay(frames);
+                }
+            }
+        }
+    }
+}
+
 /// Ares `BuildingClass_Put_ProduceCash @ 10014490` (hook `0x004409F4`):
 /// an upgrade put with a nonzero `ProduceCashDelay` starts its own timer,
 /// CashUpgradeTimers[UpgradeLevel - 1], with a stock Start (no extra frame).
@@ -472,6 +385,7 @@ pub(crate) fn produce_cash_step(
     binary_frame: u32,
     stable_id: u64,
     rules: &RuleSet,
+    match_cheat_active: bool,
 ) {
     if rules.ares_form() {
         ares_produce_cash_step(
@@ -492,6 +406,7 @@ pub(crate) fn produce_cash_step(
             binary_frame,
             stable_id,
             rules,
+            match_cheat_active,
         );
     }
 }
@@ -516,11 +431,12 @@ fn stock_produce_cash_step(
     binary_frame: u32,
     stable_id: u64,
     rules: &RuleSet,
+    match_cheat_active: bool,
 ) {
     let Some(entity) = entities.get(stable_id) else {
         return;
     };
-    if entity.category() != EntityCategory::Structure {
+    if !entity.category().is_structure() {
         return;
     }
     let frame = binary_frame;
@@ -560,6 +476,15 @@ fn stock_produce_cash_step(
         return;
     }
     if amount > 0 {
+        let multiplier = if match_cheat_active {
+            rules.match_cheat_for_owner(interner.resolve(owner)).map_or(1, |p| p.income())
+        } else { 1 };
+        let amount = if multiplier == 1 { amount } else {
+            let balance = houses.get(&owner).map_or(0, |h| h.economy().credits());
+            (i64::from(amount) * i64::from(multiplier))
+                .min(i64::from(i32::MAX))
+                .min(i64::from(i32::MAX) - i64::from(balance)) as i32
+        };
         add_credits(&mut *houses, owner, amount);
     } else {
         spend_money(&mut *houses, owner, amount.wrapping_neg());
@@ -588,7 +513,7 @@ fn ares_produce_cash_step(
     let Some(entity) = substrate.entities.get(stable_id) else {
         return;
     };
-    if entity.category() != EntityCategory::Structure {
+    if !entity.category().is_structure() {
         return;
     }
     let owner = entity.owner();
@@ -680,15 +605,15 @@ pub(crate) fn install_drain_link(
         && substrate
             .entities
             .get(victim_id)
-            .is_some_and(|victim| victim.drain.draining_me != Some(drainer_id))
+            .is_some_and(|victim| victim.drain.draining_me() != Some(drainer_id))
     {
         substrate.ares_prism_remove_from_network(victim_id, true);
     }
     if let Some(victim) = substrate.entities.get_mut(victim_id) {
-        victim.drain.draining_me = Some(drainer_id);
+        victim.drain.drained_by(drainer_id);
     }
     if let Some(drainer) = substrate.entities.get_mut(drainer_id) {
-        drainer.drain.target = Some(victim_id);
+        drainer.drain.drain(victim_id);
     }
     if let Some(owner) = substrate
         .entities
@@ -719,7 +644,6 @@ pub(crate) fn attach_drain_anim(
     lifecycle_test_events: &mut LifecycleTestEvents,
     sounds: &mut FrameChannel<SimSoundEvent>,
     projectiles: &mut ProjectileStore,
-    waves: &mut WaveStore,
     resolved_terrain: &mut Option<ResolvedTerrainGrid>,
     shared_cell_dummy: &SharedCellDummy,
     overlay_grid: &mut Option<OverlayGrid>,
@@ -728,6 +652,7 @@ pub(crate) fn attach_drain_anim(
     alpha_shapes: &mut AlphaShapes,
     drainer_id: u64,
     rules: &RuleSet,
+    houses: Option<&crate::sim::houses::Houses>,
 ) {
     let Some(anim_name) = rules.combat_damage.drain_animation_type.as_deref() else {
         return;
@@ -764,7 +689,6 @@ pub(crate) fn attach_drain_anim(
         lifecycle_test_events,
         sounds,
         projectiles,
-        waves,
         resolved_terrain,
         shared_cell_dummy,
         overlay_grid,
@@ -774,10 +698,11 @@ pub(crate) fn attach_drain_anim(
         rules,
         descriptor,
         coord,
+        houses,
     ) {
         Ok(anim_id) => {
             if let Some(drainer) = substrate.entities.get_mut(drainer_id) {
-                drainer.drain.anim = Some(anim_id);
+                drainer.drain.attach_anim(anim_id);
             }
         }
         Err(error) => log::debug!("drain anim [{anim_name}] did not construct: {error}"),
@@ -816,7 +741,7 @@ fn remove_drain_anim(
     if let Some(anim) = substrate
         .entities
         .get_mut(drainer_id)
-        .and_then(|drainer| drainer.drain.anim.take())
+        .and_then(|drainer| drainer.drain.take_anim())
     {
         destroy_anim_with_context(
             object_placement_scope_depth,
@@ -910,19 +835,19 @@ pub(crate) fn stop_drain(
     let Some(victim_id) = substrate
         .entities
         .get(drainer_id)
-        .and_then(|entity| entity.drain.target)
+        .and_then(|entity| entity.drain.target())
     else {
         return;
     };
     if let Some(victim) = substrate.entities.get_mut(victim_id)
-        && victim.drain.draining_me == Some(drainer_id)
+        && victim.drain.draining_me() == Some(drainer_id)
     {
-        victim.drain.draining_me = None;
+        victim.drain.end_drained();
         let owner = victim.owner();
         Simulation::invalidate_house_power(houses, &mut *power_states, owner, false); //70FE93 /6FA217
     }
     if let Some(drainer) = substrate.entities.get_mut(drainer_id) {
-        drainer.drain.target = None;
+        drainer.drain.end_drain();
     }
 }
 
@@ -998,7 +923,7 @@ pub(crate) fn clear_drain_links_on_expiry(
     let Some((drain_target, draining_me)) = substrate
         .entities
         .get(expired_id)
-        .map(|entity| (entity.drain.target, entity.drain.draining_me))
+        .map(|entity| (entity.drain.target(), entity.drain.draining_me()))
     else {
         return;
     };
@@ -1033,9 +958,9 @@ pub(crate) fn clear_drain_links_on_expiry(
     }
     if let Some(victim_id) = drain_target
         && let Some(victim) = substrate.entities.get_mut(victim_id)
-        && victim.drain.draining_me == Some(expired_id)
+        && victim.drain.draining_me() == Some(expired_id)
     {
-        victim.drain.draining_me = None;
+        victim.drain.end_drained();
         let owner = victim.owner();
         Simulation::invalidate_house_power(houses, &mut *power_states, owner, false); //7020AA /70789F
     }
@@ -1043,7 +968,7 @@ pub(crate) fn clear_drain_links_on_expiry(
         && substrate
             .entities
             .get(drainer_id)
-            .is_some_and(|drainer| drainer.drain.target == Some(expired_id))
+            .is_some_and(|drainer| drainer.drain.target() == Some(expired_id))
     {
         remove_drain_anim(
             object_placement_scope_depth,
@@ -1073,7 +998,7 @@ pub(crate) fn clear_drain_links_on_expiry(
             rules,
         );
         if let Some(drainer) = substrate.entities.get_mut(drainer_id) {
-            drainer.drain.target = None;
+            drainer.drain.end_drain();
         }
         let owner = substrate
             .entities
@@ -1139,8 +1064,8 @@ pub(crate) fn drain_common_step(
         return;
     };
     let owner = entity.owner();
-    let draining_me = entity.drain.draining_me;
-    let drain_target = entity.drain.target;
+    let draining_me = entity.drain.draining_me();
+    let drain_target = entity.drain.target();
     let type_ref = entity.type_ref();
 
     if let Some(drainer_id) = draining_me
@@ -1243,8 +1168,8 @@ pub(crate) fn drain_unit_ai_step(
 ) {
     let Some((target, anim, rx, ry)) = substrate.entities.get(stable_id).map(|entity| {
         (
-            entity.drain.target,
-            entity.drain.anim,
+            entity.drain.target(),
+            entity.drain.anim(),
             entity.position.rx(),
             entity.position.ry(),
         )
@@ -1291,7 +1216,7 @@ pub(crate) fn drain_unit_ai_step(
         && substrate
             .entities
             .get(stable_id)
-            .is_some_and(|entity| entity.drain.target.is_none())
+            .is_some_and(|entity| entity.drain.target().is_none())
     {
         stop_drain(
             object_placement_scope_depth,
@@ -1362,7 +1287,7 @@ mod tests {
     /// retail `DiskDrain` range and retail `Sight=9`: `Sight` defaults to 0
     /// here, and a sightless disc never reveals the victim's cell, so the
     /// first Attack dispatch drops the target on the fog-visibility retarget
-    /// (`combat::resolve_attacker_fire`) before any shot is resolved.
+    /// (`combat::world_fire::visit_fire`) before any shot is resolved.
     fn rules() -> RuleSet {
         rules_with_refinery_foundation("2x2", 30, 30)
     }
@@ -1408,16 +1333,9 @@ mod tests {
         rules
     }
 
-    /// The anim's un-init ran: out of the logic vector, awaiting deletion
-    /// (or already deleted by a later tick).
-    fn anim_uninited(
-        anims: &AnimStore,
-        pending_delete: &DeferredDeleteQueue,
-        id: crate::sim::anim_class::AnimId,
-    ) -> bool {
-        anims
-            .get(id)
-            .is_none_or(|anim| !anim.in_logic_vector() && pending_delete.contains_object(&id))
+    fn anim_uninited(sim: &Simulation, id: crate::sim::anim_class::AnimId) -> bool {
+        sim.anim(id).is_none()
+            || (!sim.in_logic_vector(id) && sim.substrate.pending_delete.contains_object(&id))
     }
 
     /// The disc's live DrainAnim: DISKRAY, owned by the disc.
@@ -1427,7 +1345,12 @@ mod tests {
         interner: &StringInterner,
         disk: u64,
     ) -> crate::sim::anim_class::AnimId {
-        let id = entities.get(disk).unwrap().drain.anim.expect("drain anim");
+        let id = entities
+            .get(disk)
+            .unwrap()
+            .drain
+            .anim()
+            .expect("drain anim");
         let anim = anims.get(id).expect("live drain anim");
         assert_eq!(interner.resolve(anim.type_id()), "DISKRAY");
         assert_eq!(anim.owner_entity(), Some(disk));
@@ -1528,21 +1451,21 @@ mod tests {
                 .entities
                 .get_mut_with_produce_cash(id)
                 .unwrap();
-            produce_cash.timer = CdTimer::started(0, 100);
+            *produce_cash.timer_mut() = CdTimer::started(0, 100);
             sim.substrate
                 .entities
                 .mission_mut_for_test(id)
                 .unwrap()
                 .apply_test_fixture(MissionTestFixture {
-                current: MissionId::from_raw(current),
-                queued: MissionId::from_raw(queued),
-                suspended: MissionId::NONE,
-                movement_bypass_latch: 0,
-                handler_state: 0,
-                mission_start_frame: 0,
-                ai_counter: 0,
-                dispatch_timer: MissionDispatchTimer::at_frame(0),
-            });
+                    current: MissionId::from_raw(current),
+                    queued: MissionId::from_raw(queued),
+                    suspended: MissionId::NONE,
+                    movement_bypass_latch: 0,
+                    handler_state: 0,
+                    mission_start_frame: 0,
+                    ai_counter: 0,
+                    dispatch_timer: MissionDispatchTimer::at_frame(0),
+                });
             sim.session.set_binary_frame_for_test(99);
             let before = credits(&sim.houses, owner);
             produce_cash_step(
@@ -1553,13 +1476,18 @@ mod tests {
                 sim.session.binary_frame(),
                 id,
                 &rules,
+                false,
             );
             assert_eq!(
                 credits(&sim.houses, owner) - before,
                 if pays { 20 } else { 0 }
             );
             assert_eq!(
-                sim.entities().produce_cash(id).unwrap().timer.start_frame(),
+                sim.entities()
+                    .produce_cash(id)
+                    .unwrap()
+                    .timer()
+                    .start_frame(),
                 99
             );
         }
@@ -1598,7 +1526,12 @@ mod tests {
         let result = sim.advance_tick(&[order], Some(&rules), Some(&grid), None, 67);
         assert_eq!(result.executed_commands, 1, "the Attack order is admitted");
         assert_eq!(
-            sim.substrate.entities.mission(disk).unwrap().queued().known(),
+            sim.substrate
+                .entities
+                .mission(disk)
+                .unwrap()
+                .queued()
+                .known(),
             Some(MissionType::Attack),
             "the order queues Attack"
         );
@@ -1612,13 +1545,13 @@ mod tests {
         let mut linked_at = None;
         for tick in 2..=120u32 {
             run_ticks(&mut sim, &rules, 1);
-            if sim.substrate.entities.get(disk).unwrap().drain.target == Some(refinery) {
+            if sim.substrate.entities.get(disk).unwrap().drain.target() == Some(refinery) {
                 linked_at = Some(tick);
                 break;
             }
         }
         let linked_at = linked_at.expect("the DrainWeapon shot links the disc to the refinery");
-        let (disc, disc_hot) = sim.substrate.entities.get_with_hot(disk).unwrap();
+        let (_, disc_hot) = sim.substrate.entities.get_with_hot(disk).unwrap();
         // The object-AI stage (promotion + handler dispatch) precedes the
         // combat phase within a tick, so on the linking tick Attack is the
         // committed mission and its no-target exit has not yet run.
@@ -1644,7 +1577,7 @@ mod tests {
                 .get(refinery)
                 .unwrap()
                 .drain
-                .draining_me,
+                .draining_me(),
             Some(disk)
         );
         // Install_Drain_Link's AnimClass (`0x0070FDC2..0x0070FE14`).
@@ -1666,13 +1599,9 @@ mod tests {
             Some(MissionType::Guard),
             "the no-target Attack exit commits Guard"
         );
-        assert_eq!(disc.drain.target, Some(refinery));
-        assert_eq!(disc.drain.anim, Some(anim), "the ray loops while linked");
-        assert!(!anim_uninited(
-            &sim.substrate.anims,
-            &sim.substrate.pending_delete,
-            anim
-        ));
+        assert_eq!(disc.drain.target(), Some(refinery));
+        assert_eq!(disc.drain.anim(), Some(anim), "the ray loops while linked");
+        assert!(!anim_uninited(&sim, anim));
         assert!(
             credits(&sim.houses, americans) < 5_000,
             "the link keeps draining after the mission drops"
@@ -1809,7 +1738,7 @@ mod tests {
         run_ticks(&mut sim, &rules, 16);
         assert_eq!(sim.entities().get(disk).unwrap().drain.target(), None);
         assert!(
-            anim_uninited(&sim.substrate.anims, &sim.substrate.pending_delete, ray),
+            anim_uninited(&sim, ray),
             "leaving the building removes the ray"
         );
     }
@@ -1847,7 +1776,6 @@ mod tests {
             &mut sim.lifecycle_test_events,
             &mut sim.sound_events,
             &mut sim.projectiles,
-            &mut sim.waves,
             &mut sim.map.resolved_terrain,
             &sim.map.shared_cell_dummy,
             &mut sim.map.overlay_grid,
@@ -1856,6 +1784,7 @@ mod tests {
             &mut sim.alpha_shapes,
             disk,
             &rules,
+            Some(&sim.houses),
         );
         let stray = assert_drain_anim(
             &sim.substrate.entities,
@@ -1874,13 +1803,12 @@ mod tests {
         );
         run_ticks(&mut sim, &rules, 1);
         let (disc, disc_status) = sim.entities().get_with_status(disk).unwrap();
-        assert!(disc_status.is_warped_out(), "the fixture keeps the disc warped");
-        assert_eq!(disc.drain.anim, None);
-        assert!(anim_uninited(
-            &sim.substrate.anims,
-            &sim.substrate.pending_delete,
-            stray
-        ));
+        assert!(
+            disc_status.is_warped_out(),
+            "the fixture keeps the disc warped"
+        );
+        assert_eq!(disc.drain.anim(), None);
+        assert!(anim_uninited(&sim, stray));
     }
 
     /// `UnitClass::AI @ 0x007361B3`: every 16th frame the disc re-checks the
@@ -1914,7 +1842,12 @@ mod tests {
             rules.ares_form()
         ));
         assert_eq!(
-            sim.substrate.entities.get(plant).unwrap().drain.draining_me,
+            sim.substrate
+                .entities
+                .get(plant)
+                .unwrap()
+                .drain
+                .draining_me(),
             None
         );
 
@@ -1946,7 +1879,6 @@ mod tests {
             &mut sim.lifecycle_test_events,
             &mut sim.sound_events,
             &mut sim.projectiles,
-            &mut sim.waves,
             &mut sim.map.resolved_terrain,
             &sim.map.shared_cell_dummy,
             &mut sim.map.overlay_grid,
@@ -1955,6 +1887,7 @@ mod tests {
             &mut sim.alpha_shapes,
             disk,
             &rules,
+            Some(&sim.houses),
         );
         let anim = assert_drain_anim(
             &sim.substrate.entities,
@@ -1964,13 +1897,10 @@ mod tests {
         );
         run_ticks(&mut sim, &rules, 40);
         assert_eq!(
-            sim.substrate.entities.get(disk).unwrap().drain.target,
+            sim.substrate.entities.get(disk).unwrap().drain.target(),
             Some(plant)
         );
-        assert!(
-            !anim_uninited(&sim.substrate.anims, &sim.substrate.pending_delete, anim),
-            "the ray loops while linked"
-        );
+        assert!(!anim_uninited(&sim, anim), "the ray loops while linked");
 
         // Stop_Drain (`0x0070FE50`) un-inits the ray first.
         move_disc(
@@ -1981,17 +1911,21 @@ mod tests {
             21,
         );
         run_ticks(&mut sim, &rules, 17);
-        assert_eq!(sim.substrate.entities.get(disk).unwrap().drain.target, None);
         assert_eq!(
-            sim.substrate.entities.get(plant).unwrap().drain.draining_me,
+            sim.substrate.entities.get(disk).unwrap().drain.target(),
             None
         );
-        assert_eq!(sim.entities().get(disk).unwrap().drain.anim, None);
-        assert!(anim_uninited(
-            &sim.substrate.anims,
-            &sim.substrate.pending_delete,
-            anim
-        ));
+        assert_eq!(
+            sim.substrate
+                .entities
+                .get(plant)
+                .unwrap()
+                .drain
+                .draining_me(),
+            None
+        );
+        assert_eq!(sim.entities().get(disk).unwrap().drain.anim(), None);
+        assert!(anim_uninited(&sim, anim));
 
         // `0x007361E9`: a ray left without a DrainTarget goes on the next
         // UnitClass::AI, whatever the frame.
@@ -2008,7 +1942,6 @@ mod tests {
             &mut sim.lifecycle_test_events,
             &mut sim.sound_events,
             &mut sim.projectiles,
-            &mut sim.waves,
             &mut sim.map.resolved_terrain,
             &sim.map.shared_cell_dummy,
             &mut sim.map.overlay_grid,
@@ -2017,6 +1950,7 @@ mod tests {
             &mut sim.alpha_shapes,
             disk,
             &rules,
+            Some(&sim.houses),
         );
         let stray = assert_drain_anim(
             &sim.substrate.entities,
@@ -2053,12 +1987,8 @@ mod tests {
             disk,
             &rules,
         );
-        assert_eq!(sim.entities().get(disk).unwrap().drain.anim, None);
-        assert!(anim_uninited(
-            &sim.substrate.anims,
-            &sim.substrate.pending_delete,
-            stray
-        ));
+        assert_eq!(sim.entities().get(disk).unwrap().drain.anim(), None);
+        assert!(anim_uninited(&sim, stray));
 
         // The victim's expiry drops both halves and the drainer's ray.
         move_disc(
@@ -2089,7 +2019,6 @@ mod tests {
             &mut sim.lifecycle_test_events,
             &mut sim.sound_events,
             &mut sim.projectiles,
-            &mut sim.waves,
             &mut sim.map.resolved_terrain,
             &sim.map.shared_cell_dummy,
             &mut sim.map.overlay_grid,
@@ -2098,6 +2027,7 @@ mod tests {
             &mut sim.alpha_shapes,
             disk,
             &rules,
+            Some(&sim.houses),
         );
         let anim = assert_drain_anim(
             &sim.substrate.entities,
@@ -2106,13 +2036,9 @@ mod tests {
             disk,
         );
         sim.uninit_with_rules(plant, &rules);
-        assert_eq!(sim.entities().get(disk).unwrap().drain.target, None);
-        assert_eq!(sim.entities().get(disk).unwrap().drain.anim, None);
-        assert!(anim_uninited(
-            &sim.substrate.anims,
-            &sim.substrate.pending_delete,
-            anim
-        ));
+        assert_eq!(sim.entities().get(disk).unwrap().drain.target(), None);
+        assert_eq!(sim.entities().get(disk).unwrap().drain.anim(), None);
+        assert!(anim_uninited(&sim, anim));
 
         // So does the drainer's.
         let plant = sim
@@ -2139,7 +2065,6 @@ mod tests {
             &mut sim.lifecycle_test_events,
             &mut sim.sound_events,
             &mut sim.projectiles,
-            &mut sim.waves,
             &mut sim.map.resolved_terrain,
             &sim.map.shared_cell_dummy,
             &mut sim.map.overlay_grid,
@@ -2148,6 +2073,7 @@ mod tests {
             &mut sim.alpha_shapes,
             disk,
             &rules,
+            Some(&sim.houses),
         );
         let anim = assert_drain_anim(
             &sim.substrate.entities,
@@ -2157,14 +2083,15 @@ mod tests {
         );
         sim.uninit_with_rules(disk, &rules);
         assert_eq!(
-            sim.substrate.entities.get(plant).unwrap().drain.draining_me,
+            sim.substrate
+                .entities
+                .get(plant)
+                .unwrap()
+                .drain
+                .draining_me(),
             None
         );
-        assert!(anim_uninited(
-            &sim.substrate.anims,
-            &sim.substrate.pending_delete,
-            anim
-        ));
+        assert!(anim_uninited(&sim, anim));
     }
 
     #[test]

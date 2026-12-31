@@ -28,14 +28,14 @@ use crate::app::input::dispatch::{
     selected_stable_ids_in_order, selection_navigation, unselect_all,
 };
 use crate::app::input::entity_pick::{
-    SelectionMutation, compute_box_selection_snapshot_with_playfield,
-    compute_click_selection_snapshot_with_playfield,
-    compute_double_click_type_select_with_playfield,
-    compute_type_select_box_mutation_with_playfield,
-    compute_type_select_click_mutation_with_playfield, map_entity_creation_order,
+    SelectionMutation, compute_box_selection_snapshot_for_source,
+    compute_click_selection_snapshot_for_source, compute_double_click_type_select,
+    compute_type_select_box_mutation, compute_type_select_click_mutation,
+    map_entity_creation_order,
     pick_entity_at_point,
 };
 use crate::app::input::sidebar_eva;
+use crate::app::input::state::SelectAction;
 use crate::app::maps::Maps;
 use crate::app::match_runtime::sim_host::SimWrite;
 use crate::app::match_runtime::state::MatchState;
@@ -46,9 +46,7 @@ use crate::app::presentation::sidebar_actions::{press_super_weapon, sidebar_came
 use crate::app::process_assets::ProcessAssets;
 use crate::app::renderer_state::RendererState;
 use crate::app::strings::Strings;
-use crate::app::types::OrderMode;
 use crate::app::ui_sound::{UiSounds, play_ui_sounds};
-use crate::sim::selection::SelectAction;
 use crate::ui::shell::controller::DialogController;
 use crate::ui::sidebar::SidebarAction;
 
@@ -78,7 +76,14 @@ pub(crate) fn tactical_mouse(
     }
     match button {
         MouseButton::Left => {
+            let outside = crate::app::input::camera::cursor_outside_map(
+                &match_state.input,
+                &match_state.sim_runtime,
+            );
             if btn_state.is_pressed() {
+                if outside {
+                    return;
+                }
                 let refused = {
                     let (input, mut bus, match_audio, sidebar_layout_spec) = match_state
                         .planning_ctx(
@@ -110,7 +115,7 @@ pub(crate) fn tactical_mouse(
                 // 1 (0x0063A736), so LeftDown never arms a band. RESIDUAL:
                 // natively it skips the capture too; here the capture is kept
                 // so the release still reaches `connect_at_cursor`.
-                let press_on_hover_node = crate::app::input::planning_mode::hover_node(
+                let pressed_hover_node = crate::app::input::planning_mode::hover_node(
                     platform,
                     renderer,
                     frontend.chrome.screen(),
@@ -123,8 +128,12 @@ pub(crate) fn tactical_mouse(
                         match_state.sim_runtime.rules(),
                     ),
                     settings,
-                )
-                .is_some();
+                );
+                crate::app::input::planning_mode::note_left_press(
+                    &mut match_state.input,
+                    pressed_hover_node,
+                );
+                let press_on_hover_node = pressed_hover_node.is_some();
                 // gamemd takes the mouse capture on the press edge whether or
                 // not the band drag arms: the modal gates live inside the
                 // drag-arm helper 0x004AC310, not around the capture. The
@@ -189,6 +198,12 @@ pub(crate) fn tactical_mouse(
                 if !match_state.input.tactical_mouse_mut().end_left_press() {
                     return;
                 }
+                // Release capture even in the black border. A selection drag
+                // can end there, but never turn it into a map command.
+                if outside && !match_state.input.selection_state().is_band_box_active() {
+                    match_state.input.selection_state_mut().cancel_drag();
+                    return;
+                }
                 // A drawn line or block orders the group; a line too short
                 // to be one is the ordinary click below.
                 if let Some(path) = formation
@@ -240,18 +255,13 @@ pub(crate) fn tactical_mouse(
             if btn_state.is_pressed() {
                 // PlanMgr's right press 0x0063AAC0 runs first (0x006932D0).
                 crate::app::input::planning_mode::right_press(
-                    platform,
-                    renderer,
-                    frontend.chrome.screen(),
                     &mut match_state.input,
                     &match_state.sim_runtime,
-                    match_state.match_presentation.sidebar_layout_spec(),
                     crate::app::shell_rules::active_rules(
                         rules_source,
                         shell_rules,
                         match_state.sim_runtime.rules(),
                     ),
-                    settings,
                 );
                 // Otherwise the native right press has no game effect: it
                 // records the pan anchor and takes the capture, and only does
@@ -426,6 +436,7 @@ fn left_up_branches(
     }
     let LeftUp::Radar {
         target,
+        contact,
         super_weapon,
         beacon,
     } = click
@@ -498,7 +509,11 @@ fn left_up_branches(
             target_lines,
             strings,
             sounds,
-            ContextOrderTarget::Radar(target),
+            if contact {
+                ContextOrderTarget::ContactCell(target.cell)
+            } else {
+                ContextOrderTarget::Radar(target)
+            },
             true,
         );
     }
@@ -669,6 +684,8 @@ fn tactical_left_up(
         )
     };
     if planning_connected {
+        // A press on the ground can end on a node and be consumed before end_drag.
+        match_state.input.selection_state_mut().cancel_drag();
         return;
     }
     // Past PlanMgr's release (0x00693225), DetermineAction answers 0x3C in
@@ -796,6 +813,14 @@ fn tactical_left_up(
             action = SelectAction::Click(release_point.0, release_point.1);
         }
     }
+    if matches!(action, SelectAction::Click(..))
+        && crate::app::input::camera::cursor_outside_map(
+            &match_state.input,
+            &match_state.sim_runtime,
+        )
+    {
+        return;
+    }
     // A click over a beacon with nothing selected answers 0x3D
     // (0x006927C5); the release selects the beacon (0x004ABE88).
     if let SelectAction::Click(sx, sy) = action
@@ -807,7 +832,7 @@ fn tactical_left_up(
             sx,
             sy,
         );
-        if crate::app::input::beacon::beacon_at_cell(
+        if let Some(beacon) = crate::app::input::beacon::beacon_at_cell(
             match_state.match_presentation.beacons(),
             &match_state.sim_runtime,
             cell,
@@ -821,7 +846,7 @@ fn tactical_left_up(
                 shell_rules,
                 settings,
             );
-            crate::app::input::beacon::select_at_cell(&mut ctx, sounds, cell);
+            crate::app::input::beacon::select_beacon(&mut ctx, sounds, beacon);
             return;
         }
     }
@@ -877,7 +902,7 @@ fn tactical_left_up(
             && !shift
             && !is_ctrl_held(&match_state.input)
             && !is_alt_held(&match_state.input)
-            && match_state.input.queued_order_mode() == OrderMode::Move;
+            && !match_state.input.attack_move_chord();
         let window_point = renderer
             .tactical_zoom(frontend.chrome.screen())
             .map_or((sx, sy), |zoom| zoom.source_to_window(sx, sy));
@@ -998,7 +1023,7 @@ fn tactical_left_up(
                         sim.resolved_terrain(),
                     );
                     queued_selection = if let Some(clicked_id) = picked {
-                        Some(compute_type_select_click_mutation_with_playfield(
+                        Some(compute_type_select_click_mutation(
                             sim,
                             scope_order,
                             &current_selection,
@@ -1015,10 +1040,9 @@ fn tactical_left_up(
                                 .match_presentation
                                 .toggles()
                                 .type_select_use_ifv_mode(),
-                            sim.playfield_bounds().is_some(),
                         ))
                     } else {
-                        compute_click_selection_snapshot_with_playfield(
+                        compute_click_selection_snapshot_for_source(
                             match_state.presented_world(
                                 config,
                                 crate::app::shell_rules::active_rules(
@@ -1041,13 +1065,12 @@ fn tactical_left_up(
                                 match_state.sim_runtime.rules(),
                             ),
                             Some(sim.interner()),
-                            sim.playfield_bounds().is_some(),
                             sim.resolved_terrain(),
                         )
                     };
                     held_type_select_batch = true;
                 } else {
-                    queued_selection = compute_click_selection_snapshot_with_playfield(
+                    queued_selection = compute_click_selection_snapshot_for_source(
                         match_state.presented_world(
                             config,
                             crate::app::shell_rules::active_rules(
@@ -1070,7 +1093,6 @@ fn tactical_left_up(
                             match_state.sim_runtime.rules(),
                         ),
                         Some(sim.interner()),
-                        sim.playfield_bounds().is_some(),
                         sim.resolved_terrain(),
                     );
                 }
@@ -1089,7 +1111,7 @@ fn tactical_left_up(
                     max_y / z + match_state.input.camera_y(),
                 );
                 if held_type_select {
-                    queued_selection = Some(compute_type_select_box_mutation_with_playfield(
+                    queued_selection = Some(compute_type_select_box_mutation(
                         match_state.presented_world(
                             config,
                             crate::app::shell_rules::active_rules(
@@ -1119,14 +1141,13 @@ fn tactical_left_up(
                             .match_presentation
                             .toggles()
                             .type_select_use_ifv_mode(),
-                        sim.playfield_bounds().is_some(),
                     ));
                     held_type_select_batch = true;
                 } else {
                     let preflight_order = band_preflight_order
                         .as_deref()
                         .unwrap_or(screen_order.as_slice());
-                    queued_selection = compute_box_selection_snapshot_with_playfield(
+                    queued_selection = compute_box_selection_snapshot_for_source(
                         match_state.presented_world(
                             config,
                             crate::app::shell_rules::active_rules(
@@ -1153,7 +1174,6 @@ fn tactical_left_up(
                         ),
                         Some(sim.houses()),
                         Some(sim.interner()),
-                        sim.playfield_bounds().is_some(),
                     );
                 }
             }
@@ -1260,7 +1280,7 @@ fn double_click_type_select(
     let world_y = sy / match_state.input.zoom_level() + match_state.input.camera_y();
     let fog = (!match_state.control.sandbox_full_visibility())
         .then_some((sim.fog(), sim.house_alliances().as_map()));
-    compute_double_click_type_select_with_playfield(
+    compute_double_click_type_select(
         match_state.presented_world(config, rules, sim),
         &click_order,
         &screen_order,
@@ -1274,7 +1294,6 @@ fn double_click_type_select(
             .match_presentation
             .toggles()
             .type_select_use_ifv_mode(),
-        sim.playfield_bounds().is_some(),
         sim.resolved_terrain(),
     )
 }
@@ -1359,6 +1378,12 @@ fn handle_tactical_right_click(
     // admission, modifiers, audio, feedback and network scheduling. Never
     // fall through to selection on a refused right-click command.
     if settings.right_click_orders() {
+        if crate::app::input::camera::cursor_outside_map(
+            &match_state.input,
+            &match_state.sim_runtime,
+        ) {
+            return;
+        }
         let cursor = (match_state.input.cursor_x(), match_state.input.cursor_y());
         {
             let (input, painted_anchors, sandbox_full_visibility, mut bus, match_audio, target_lines) =
@@ -1398,6 +1423,25 @@ fn handle_tactical_right_click(
         );
         unselect_all(&mut ctx, sounds);
     }
+}
+
+/// Route a minimap press after left-button targeting. Classic right-click
+/// navigates immediately. In right-click order mode keep the press until
+/// release so the ordinary cancellation path can consume it before a move.
+fn minimap_press_centers_view(
+    input: &mut crate::app::input::state::MatchInputState,
+    button: MouseButton,
+    right_click_orders: bool,
+    over_image: bool,
+) -> bool {
+    if button == MouseButton::Right {
+        if right_click_orders {
+            crate::app::input::radar::begin_order_press(input, over_image, button);
+            return false;
+        }
+        input.cancel_unit_target();
+    }
+    true
 }
 
 /// Route minimap mouse edges after gadget capture has selected this region.
@@ -1522,22 +1566,22 @@ pub(crate) fn minimap_mouse(
                 );
             }
         }
-        (MouseButton::Right, true) if right_click_orders => {
-            crate::app::input::radar::begin_order_press(
-                &mut match_state.input,
-                radar_snapshot.over_minimap_image,
-                MouseButton::Right,
-            );
-        }
         (MouseButton::Left | MouseButton::Right, true) => {
-            match_state.centre_view_from_minimap_cursor(
-                platform,
-                renderer,
-                frontend,
-                rules_source,
-                shell_rules,
-                settings,
-            );
+            if minimap_press_centers_view(
+                &mut match_state.input,
+                button,
+                right_click_orders,
+                radar_snapshot.over_minimap_image,
+            ) {
+                match_state.centre_view_from_minimap_cursor(
+                    platform,
+                    renderer,
+                    frontend,
+                    rules_source,
+                    shell_rules,
+                    settings,
+                );
+            }
         }
         (MouseButton::Left, false) => {
             if let Some(click) = crate::app::input::radar::finish_order_press(
@@ -1818,6 +1862,7 @@ fn apply_sidebar_action_inner(
         }
         SidebarAction::ToggleRepairMode | SidebarAction::ToggleSellMode => {
             use crate::ui::sidebar::gadget_flash::SelectionMode;
+            match_state.input.cancel_unit_target();
             let mode = if matches!(action, SidebarAction::ToggleRepairMode) {
                 SelectionMode::Repair
             } else {
@@ -2349,5 +2394,36 @@ pub(crate) fn handle_options_hotkey(
             persistence,
             settings,
         );
+    }
+}
+
+#[cfg(all(test, tests_app))]
+mod unit_panel_tests {
+    use super::{MouseButton, minimap_press_centers_view};
+    use crate::app::input::state::{MatchInputState, UnitTarget};
+    use crate::ui::sidebar::gadget_flash::SidebarGadgetState;
+
+    #[test]
+    fn minimap_right_click_cancels_panel_target_on_the_navigation_or_order_edge() {
+        let mut input = MatchInputState::new(Default::default());
+        let mut sidebar = SidebarGadgetState::default();
+        let right = MouseButton::Right;
+        input.replace_selection_order(vec![1, 3], false);
+        for target in [UnitTarget::ForceFire, UnitTarget::Advance] {
+            input.arm_unit_target(target);
+            assert!(minimap_press_centers_view(&mut input, right, false, true));
+            assert!(!input.minimap_press_active());
+            assert!(!input.cancel_unit_target());
+            assert_eq!(input.selection_order(), &[1, 3]);
+
+            input.arm_unit_target(target);
+            assert!(!minimap_press_centers_view(&mut input, right, true, true));
+            assert_eq!(input.minimap_press_button(), Some(right));
+            assert!(input.cancel_pointer_mode(&mut sidebar));
+            input.cancel_minimap_press();
+            assert!(!input.finish_minimap_press(right));
+            assert!(!input.cancel_unit_target());
+            assert_eq!(input.selection_order(), &[1, 3]);
+        }
     }
 }

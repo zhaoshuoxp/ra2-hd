@@ -8,6 +8,7 @@
 mod action_kinds;
 pub mod client;
 pub mod decide;
+pub mod decoder;
 mod event_kinds;
 pub mod sections;
 pub mod triggers;
@@ -26,6 +27,20 @@ pub use triggers::{EventRecord, TriggerDef};
 
 /// The import module name for API 1.0 (`vera:sim@<major>.<minor>`).
 pub const SIM_IMPORT_MODULE: &str = "vera:sim@1.0";
+
+/// The import module name of the Copilot API. Only a module the host loads as
+/// a Copilot guest (`SimModule::load_copilot`) may import from it, beside
+/// [`SIM_IMPORT_MODULE`]; `rules.wasm`, map modules and ordinary bots may not.
+pub const COPILOT_IMPORT_MODULE: &str = "vera:copilot@1.0";
+
+/// The provisional imports of [`COPILOT_IMPORT_MODULE`].
+pub const COPILOT_IMPORTS: &[(&str, &str)] = &[
+    ("snapshot_capture", "(out: ptr, cap: i32, len_out: ptr) -> status"),
+    ("copilot_intents", "(out: ptr, cap: i32, len_out: ptr) -> status"),
+    ("async_submit", "(ptr: ptr, len: i32, out: ptr) -> status"),
+    ("async_receipt", "(ticket: i64, ack: i32, out: ptr) -> status"),
+    ("order_at", "(frame: i32, ordinal: i32, ptr, len: i32, out: ptr) -> status"),
+];
 
 /// The simulation imports this engine provides, with their core Wasm
 /// signatures as text (`params -> results`).
@@ -78,6 +93,7 @@ pub const IMPORTS: &[(&str, &str)] = &[
         "ini_register",
         "(kind: i32, section: i32, name: ptr, len: i32, key: i32, out: ptr) -> status",
     ),
+    ("budget_left", "() -> i32"),
 ];
 
 /// `IniKind` (RFC 0001 appendix 8.3, enum 23): what `ini_register`
@@ -177,7 +193,8 @@ pub const SCOPE_CELLS: i32 = 2;
 pub const SCOPE_TYPES: i32 = 3;
 pub const SCOPE_MODIFIERS: i32 = 7;
 pub const SCOPE_SUPER_WEAPONS: i32 = 8;
-pub const SCOPES: i32 = 9;
+pub const SCOPE_PROJECTILES: i32 = 9;
+pub const SCOPES: i32 = 10;
 
 /// Every property name of appendix section 7, deduplicated (properties with
 /// the same name share an ID), in order of first appearance; the ID is the
@@ -277,7 +294,56 @@ pub const PROPERTIES: &[&str] = &[
     "OnMap",
     // 0.5.0: 7.8 global, the house a bot module plays (RFC 0001 6j)
     "SeatHouse",
+    // 0.6.0: 7.1 objects and 7.6 cells, bridges: whether the object stands
+    // on a high bridge's deck, and the cell's standing bridge deck
+    "OnBridge",
+    "BridgeDeck",
+    // 0.6.10: 7.5 houses, the bot module playing the house (RFC 0001 6j):
+    // its state, seat, file, code digest and latest `on_frame` operations
+    "BotStatus",
+    "BotSeat",
+    "BotFile",
+    "BotDigest",
+    "BotFrameOps",
+    // 0.6.14: 7.2 modifiable properties, a unit's turret
+    "TurretIdleFacing",
+    "TurretTurnLimit",
+    // Client node input and image sizing.
+    "Draggable",
+    "ArtFit",
+    // Provisional standard player observation (append only).
+    "BuildCost",
+    "VisibleBombAttachment",
+    // The carrier a query's viewpoint object may enter; exact factories of a
+    // house or building, which `Factory.<Kind>.Type/Progress/Ready/Queued`
+    // also read of a building; `NativeFactory` is a building's own native one.
+    "CanEnter", "IsPrimaryFactory", "PerFactoryQueues", "UsesPerFactoryQueues",
+    "Factory.Building.Exists", "Factory.Building.Generation", "Factory.Building.BalanceOwed",
+    "Factory.Building.Suspended", "Factory.Building.OnHold", "Factory.Building.Waiting",
+    "Factory.Defense.Exists", "Factory.Defense.Generation", "Factory.Defense.BalanceOwed",
+    "Factory.Defense.Suspended", "Factory.Defense.OnHold", "Factory.Defense.Waiting",
+    "Factory.Infantry.Exists", "Factory.Infantry.Generation", "Factory.Infantry.BalanceOwed",
+    "Factory.Infantry.Suspended", "Factory.Infantry.OnHold", "Factory.Infantry.Waiting",
+    "Factory.Vehicle.Exists", "Factory.Vehicle.Generation", "Factory.Vehicle.BalanceOwed",
+    "Factory.Vehicle.Suspended", "Factory.Vehicle.OnHold", "Factory.Vehicle.Waiting",
+    "Factory.Naval.Exists", "Factory.Naval.Generation", "Factory.Naval.BalanceOwed",
+    "Factory.Naval.Suspended", "Factory.Naval.OnHold", "Factory.Naval.Waiting",
+    "Factory.Aircraft.Exists", "Factory.Aircraft.Generation", "Factory.Aircraft.BalanceOwed",
+    "Factory.Aircraft.Suspended", "Factory.Aircraft.OnHold", "Factory.Aircraft.Waiting",
+    "NativeFactory.Exists", "NativeFactory.Generation", "NativeFactory.BalanceOwed",
+    "NativeFactory.Suspended", "NativeFactory.OnHold", "NativeFactory.Type",
+    "NativeFactory.Progress", "NativeFactory.Ready", "NativeFactory.Queued",
 ];
+
+/// The properties only a standard player's seat reads; for every other
+/// module they do not exist.
+pub fn standard_only_property(name: &str) -> bool {
+    matches!(name, "BuildCost" | "VisibleBombAttachment" | "CanEnter" | "IsPrimaryFactory"
+        | "PerFactoryQueues" | "UsesPerFactoryQueues")
+        || name.starts_with("NativeFactory.")
+        || name.starts_with("Factory.") && [".Exists", ".Generation", ".BalanceOwed",
+            ".Suspended", ".OnHold", ".Waiting"].iter().any(|field| name.ends_with(field))
+}
 
 /// `Domain` (appendix 8.3, enum 25): the bits of a house's `ControlDomains`.
 pub const DOMAIN_PRODUCTION: i64 = 1 << 0;
@@ -301,17 +367,112 @@ pub mod refuse_reason {
     pub const RATE_LIMITED: i64 = 10;
 }
 
+/// `CommandIssuer` (appendix 8.3, enum 28): `Commanded`'s `id`.
+pub mod command_issuer {
+    /// Player input (or, in the simulation, a local client module's order
+    /// arriving on the player's command stream).
+    pub const PLAYER: i32 = 0;
+    /// A local client module's `client_send_order`, tagged locally on
+    /// `SimEvent` delivery (never enters simulation state or wire format).
+    pub const CLIENT_MODULE: i32 = 1;
+    /// A simulation or bot module's `order` (or house-order commander).
+    pub const SIM_MODULE: i32 = 2;
+}
+
 /// `EngageResult` (appendix 8.3, enum 27): the `Engage` property.
 pub const ENGAGE_OK: i64 = 0;
 pub const ENGAGE_ILLEGAL: i64 = 1;
 pub const ENGAGE_OUT_OF_RANGE: i64 = 2;
 pub const ENGAGE_NO_DAMAGE: i64 = 3;
 
+/// `RoutineKind` (appendix 8.3, enum 29): `AttachRoutine` (1043) and `DetachRoutine` (1044) `id`.
+pub mod routine_kind {
+    /// Break off a hurt unit to a rally post or away from the nearest threat.
+    pub const RETREAT: i32 = 0;
+    /// Engage, step back while weapon reloads, then re-engage.
+    pub const KITE: i32 = 1;
+    /// Hold a spy/capturer clear of nearby hostiles, then capture the target building.
+    pub const SPY_APPROACH: i32 = 2;
+    /// Rotate an aircraft's attack target across nearby threats to split fire.
+    pub const AIR_SPLIT: i32 = 3;
+}
+
 /// Factory kinds of the `Factory.<Kind>.*` properties and `TakeProduct`'s
 /// value (appendix 7.5, 8.3), in that order.
 pub const FACTORY_KINDS: [&str; 6] = [
     "Building", "Defense", "Infantry", "Vehicle", "Naval", "Aircraft",
 ];
+
+/// Detached observation wire v1. Header: version:u32, frame:u32,
+/// seat:i64, object_count:u32, reserved:u32, then five house values.
+/// Each value is i64 plus i32 status (little endian, non-Ok value zero).
+/// Object rows are reference:i64 then eleven values, in increasing ref order.
+/// Not a world/save dump. Only listed objects and gate-approved scalars.
+/// Optional detached Copilot-only observation; distinct from snapshot_v1.
+/// Header: version:u32, frame:u32, generation:u64, active:u32,
+/// beacon_count:u32, eligible_count:u32, reserved:u32.
+/// Beacon row: id:u64, kind:u32 (1..3), priority:u32 (0..100),
+/// target_kind:u32 (0=unavailable,1=entity,2=cell,3=region),
+/// reserved:u32, payload:u64 (unavailable=0, cell=standard Cell ref,
+/// region= x,y,width,height in four low-to-high u16 fields).
+/// Tail: strictly increasing eligible owned unit references, u64 each.
+/// This is local intent, not a synchronized game-state component.
+pub mod copilot_intents_v1 {
+    pub const VERSION:u32=1;
+    pub const HEADER_BYTES:usize=32;
+    pub const ROW_BYTES:usize=32;
+    pub const MAX_BEACONS:usize=64;
+    /// At most one eligible actor per visible object. A valid snapshot
+    /// always fits in the corresponding intent message.
+    pub const MAX_ACTORS: usize = super::snapshot_v1::MAX_VISIBLE_ROWS;
+    pub const MAX_BYTES:usize=HEADER_BYTES+MAX_BEACONS*ROW_BYTES+MAX_ACTORS*8;
+}
+
+pub mod snapshot_v1 {
+    pub const VERSION: u32 = 1;
+    pub const HOUSE_FIELDS: [&str; 5] =
+        ["Money", "PowerOutput", "PowerDrain", "LowPower", "IsDefeated"];
+    pub const OBJECT_FIELDS: [&str; 11] = [
+        "Owner", "Type", "Cell", "OnMap", "Visible", "Relation", "HealthPercent",
+        "Mission", "Storage", "Kills", "VisibleBombAttachment",
+    ];
+    pub const VALUE_BYTES: usize = 12;
+    pub const HEADER_BYTES: usize = 24 + HOUSE_FIELDS.len() * VALUE_BYTES;
+    pub const ROW_BYTES: usize = 8 + OBJECT_FIELDS.len() * VALUE_BYTES;
+    /// Image allocation/wire bound, not a scan/APM quota. Oversize is
+    /// explicit Refused (no partial image or leaked hidden count).
+    pub const MAX_VISIBLE_ROWS: usize = 32_768;
+    pub const MAX_BYTES: usize = HEADER_BYTES + ROW_BYTES * MAX_VISIBLE_ROWS;
+}
+
+/// Standard synchronous ingress admission codes, written with Status::Ok.
+    /// They describe submission only, never native execution.
+pub mod ingress_v1 {
+    pub const QUEUED: i64 = 1;
+    pub const DUPLICATE: i64 = 2;
+    pub const BACKPRESSURE: i64 = 3;
+    pub const STALE_FRAME: i64 = 4;
+    pub const SEQUENCE_GAP: i64 = 5;
+    pub const CONFLICT: i64 = 6;
+}
+
+/// Experimental offline worker transport. Positive submit value is a
+/// worker-local ticket (sequence + 1). A negative value is a retry/refusal,
+/// never an accepted native command. Receipt codes describe transport and
+/// actual native receiver outcomes, not eventual world effects.
+pub mod async_v1 {
+    pub const BUSY: i64 = -1;
+    pub const BACKPRESSURE: i64 = -2;
+    pub const STALE: i64 = -3;
+    pub const REVOKED: i64 = -4;
+    pub const QUEUED: i64 = 1;
+    pub const SEALED: i64 = 2;
+    pub const EXECUTING: i64 = 3;
+    pub const APPLIED: i64 = 4;
+    pub const REFUSED: i64 = 5;
+    pub const CANCELLED: i64 = 6;
+    pub const INDETERMINATE: i64 = 7;
+}
 
 /// A property's ID by name, ASCII case-insensitive.
 pub fn property_id(name: &str) -> Option<i32> {
@@ -577,7 +738,7 @@ pub const MAX_NOTIFY_BYTES: usize = 256;
 pub const MAX_NOTIFIES_PER_FRAME: u32 = 256;
 /// Largest client message (RFC 15.4, `client_send_message`). It always
 /// fits a valid delivery area, which holds at least one 120-byte record.
-pub const MAX_MESSAGE_BYTES: usize = 96;
+pub use vera20k_values::values::MAX_MESSAGE_BYTES;
 /// Messages one player sends one source per frame, and in any
 /// [`MESSAGE_WINDOW`] frames (RFC 15.4).
 pub const MESSAGES_PER_FRAME: usize = 2;
@@ -632,7 +793,8 @@ pub struct ActionParams {
     pub house: i64,
     pub other: i64,
     /// `text` and `extra`: pointer and length into module memory. The
-    /// sandbox reads `text` for `action`; `extra` is not used yet.
+    /// sandbox reads `text` for `action`, and `extra` for
+    /// [`triggers::ACTION_CREATE_PROJECTILE`] ([`SimHost::create_projectile`]).
     pub text: i32,
     pub text_len: i32,
     pub extra: i32,
@@ -742,6 +904,16 @@ pub trait SimHost {
     fn name_of(&mut self, kind: i32, id: i32) -> Result<(String, Status), Invalid>;
     /// A property's effective value; `prop` is a [`PROPERTIES`] ID.
     fn get(&mut self, reference: i64, prop: i32) -> Result<(i64, Status), Invalid>;
+    /// A detached standard observation v1, encoded in snapshot_v1 format.
+    /// The sandbox copies this only if the guest buffer fits the entire image.
+    fn snapshot_capture(&mut self) -> Result<(std::sync::Arc<[u8]>, Status), Invalid> {
+        Ok((std::sync::Arc::from([]), Status::Unsupported))
+    }
+    /// Optional Copilot intent image from the same immutable callback
+    /// observation. Ordinary Bot/client/live-world hosts do not expose it.
+    fn copilot_intents(&mut self) -> Result<(Vec<u8>, Status), Invalid> {
+        Ok((Vec::new(), Status::Unsupported))
+    }
     /// Writes a property through its owner; `prop` is a [`PROPERTIES`] ID.
     fn set(&mut self, reference: i64, prop: i32, value: i64) -> Result<Status, Invalid>;
     /// Up to `cap` (at least 1) matches of `query`, from sort key
@@ -781,6 +953,16 @@ pub trait SimHost {
         params: &ActionParams,
         text: &str,
     ) -> Result<(i64, Status), Invalid>;
+    /// Runs action [`triggers::ACTION_CREATE_PROJECTILE`] with `params.extra`
+    /// read as `spec`; returns the projectile or 0, and the status.
+    fn create_projectile(
+        &mut self,
+        _origin: i64,
+        _params: &ActionParams,
+        _spec: &decide::ProjectileSpec,
+    ) -> Result<(i64, Status), Invalid> {
+        Ok((0, Status::Unsupported))
+    }
     /// Creates a trigger (`trigger_create`); returns its handle or 0, and
     /// the status. A host without triggers answers `Unsupported`.
     fn trigger_create(&mut self, _def: &TriggerDef) -> Result<(i64, Status), Invalid> {
@@ -819,6 +1001,21 @@ pub trait SimHost {
     fn order(&mut self, _house: i64, _order: &Order) -> Result<Status, Invalid> {
         Ok(Status::Unsupported)
     }
+    /// Offline worker-only mailbox. The authenticated observation frame and
+    /// seat are implicit. Synchronous and non-worker hosts refuse by default.
+    fn async_submit(&mut self, _order: &Order) -> Result<(i64, Status), Invalid> {
+        Ok((0, Status::Unsupported))
+    }
+    /// Query a worker-local ticket, optionally retire a terminal receipt.
+    fn async_receipt(&mut self, _ticket: i64, _ack: bool) -> Result<(i64, Status), Invalid> {
+        Ok((0, Status::Unsupported))
+    }
+    /// Current-frame, zero-based queue ordinal tied to the authenticated
+    /// standard seat. Non-Ok statuses retain native admission semantics.
+    /// An old frame is never accepted as a fresh order.
+    fn order_at(&mut self, _frame: u32, _ordinal: u32, _order: &Order) -> Result<(i64, Status), Invalid> {
+        Ok((0, Status::Unsupported))
+    }
     /// Registers an INI name (`ini_register`, only from `vera_init`, which
     /// the sandbox checks along with the name's form): returns the event
     /// ID for an event, else 0, and the status.
@@ -852,6 +1049,11 @@ impl Limits {
 
     /// Bot modules (RFC 0001 6j): 32 MiB each.
     pub const BOT: Self = Self {
+        memory_bytes: 32 << 20,
+    };
+
+    /// Player-installed co-pilot client modules (RFC 0001 6i / 10): 32 MiB.
+    pub const PLAYER: Self = Self {
         memory_bytes: 32 << 20,
     };
 

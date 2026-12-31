@@ -23,6 +23,7 @@ pub fn queue_stop_for_selected(
     strings: &Strings,
     sounds: &mut UiSounds,
 ) {
+    input.cancel_unit_target();
     let (selected_ids, qualifies) = {
         let sim = bus.sim_runtime.runtime().map(|rt| &rt.simulation);
         let rules = bus.rules();
@@ -80,7 +81,7 @@ pub fn queue_stop_for_selected(
 /// Robot Tank a click selected stays put. Ares 3.0
 /// StopCommandClass_Execute_Berzerk (1005D110, hook 0x730EE5) passes over a
 /// berserk one, as Fix Original Gameplay Bugs does.
-fn stop_qualifies(
+pub fn stop_qualifies(
     sim: &crate::sim::world::Simulation,
     control: &ControlProjection<'_>,
     rules: &crate::rules::ruleset::RuleSet,
@@ -88,11 +89,7 @@ fn stop_qualifies(
 ) -> bool {
     (sim.local_techno_controllable_with(control, id, rules)
         || sim.local_techno_is_active_with(control, id, rules))
-        && !(rules.stop_skips_berserk()
-            && sim
-                .entities()
-                .get(id)
-                .is_some_and(|entity| entity.berserk.is_active()))
+        && !(rules.stop_skips_berserk() && sim.entities().berserk_is_active(id))
 }
 
 /// The Stop walk, then its cue `PlayGlobal(Rules+720, 0x2000, 1.0)`
@@ -144,6 +141,7 @@ pub fn queue_guard_for_selected(
     strings: &Strings,
     sounds: &mut UiSounds,
 ) {
+    input.cancel_unit_target();
     if input.planning().active() {
         let mut msg_ctx = bus.message_ctx();
         let rules = msg_ctx.rules;
@@ -197,6 +195,7 @@ pub fn queue_scatter_for_selected(
     strings: &Strings,
     sounds: &mut UiSounds,
 ) {
+    input.cancel_unit_target();
     let selected = selected_stable_ids_in_order(
         bus.sim_runtime.runtime().map(|rt| &rt.simulation),
         bus.rules(),
@@ -340,6 +339,7 @@ pub fn queue_deploy_undeploy_for_selected(
     strings: &Strings,
     sounds: &mut UiSounds,
 ) {
+    input.cancel_unit_target();
     let selected_ids = selected_stable_ids_in_order(
         bus.sim_runtime.runtime().map(|rt| &rt.simulation),
         bus.rules(),
@@ -439,7 +439,7 @@ pub(super) fn deploy_key_commands(
         .next()
         .and_then(|id| sim.entities().get(id));
     if let Some(building) = first.filter(|entity| {
-        entity.category() == EntityCategory::Structure
+        entity.category().is_structure()
             && entity.passenger_role().occupants().count() > 0
     }) {
         return deploy_key_command_with(sim, &control, rules, building.stable_id(), local_owner)
@@ -466,10 +466,8 @@ pub(super) fn deploy_key_commands(
                 (sim.local_techno_controllable_with(&control, id, rules)
                     || sim.local_techno_is_active_with(&control, id, rules))
                     && sim.can_deploy_slash_unload(id, rules)
-            }) && sim
-                .entities()
-                .get(id)
-                .is_some_and(|entity| !entity.berserk.is_active())
+            }) && sim.entities().get(id).is_some()
+                && !sim.entities().berserk_is_active(id)
                 && !(mixed && deployed(id) == Some(true))
         })
         .filter_map(|id| deploy_key_command_with(sim, &control, rules, id, local_owner))
@@ -520,6 +518,59 @@ pub(super) fn deploy_key_command(
         entity_id,
         local_owner,
     )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Deployment {
+    Deploy,
+    Pack,
+    Unload,
+    Fire,
+}
+
+/// The effect of pressing Deploy on this actor right now. Use the same
+/// admission and issuer as the key, with no empty passenger button.
+pub fn panel_deployment(
+    sim: &crate::sim::world::Simulation,
+    control: &ControlProjection<'_>,
+    rules: &crate::rules::ruleset::RuleSet,
+    id: u64,
+    owner: crate::sim::intern::InternedId,
+) -> Option<Deployment> {
+    let entity = sim.entities().get(id)?;
+    let object = sim.interner().object_type(entity.type_ref(), rules)?;
+    if entity.category().is_structure() {
+        return deploy_key_command_with(sim, control, Some(rules), id, Some(owner))
+            .map(|_| Deployment::Unload);
+    }
+    let passengers = entity.passenger_role().passenger_count();
+    let bunker = entity.bunker.link().installed_in().is_some();
+    if !(object.deployer
+        || object.is_simple_deployer
+        || object.deploys_into.is_some()
+        || object.deploy_fire
+        || bunker
+        || passengers > 0)
+    {
+        return None;
+    }
+    if sim.entities().berserk_is_active(id)
+        || !(sim.local_techno_controllable_with(control, id, rules)
+            || sim.local_techno_is_active_with(control, id, rules))
+        || !sim.can_deploy_slash_unload(id, rules)
+    {
+        return None;
+    }
+    deploy_key_command_with(sim, control, Some(rules), id, Some(owner))?;
+    Some(if bunker || passengers > 0 {
+        Deployment::Unload
+    } else if deployer_is_deployed(sim, Some(rules), id) == Some(true) {
+        Deployment::Pack
+    } else if crate::sim::deploy::unit_fires_on_deploy(sim.interner(), entity, rules) {
+        Deployment::Fire
+    } else {
+        Deployment::Deploy
+    })
 }
 
 fn deploy_key_command_with(

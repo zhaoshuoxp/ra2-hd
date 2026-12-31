@@ -99,7 +99,7 @@ use crate::sim::world::Simulation;
 use crate::sim::world::WorldMap;
 use crate::sim::world::cell_objects;
 use crate::sim::world::entity_object_type;
-use crate::sim::world::foot_can_enter;
+
 use crate::sim::world::gated::DebugTools;
 use crate::sim::world::gated::LifecycleTestEvents;
 use crate::util::direction::DIRECTION_DELTAS;
@@ -108,7 +108,7 @@ use crate::util::native_x87::distance_3d_leptons;
 
 /// A Unit on Drive or Ship, whose class setter is Unit 0x741970.
 fn track_unit(entity: &GameEntity) -> bool {
-    entity.category() == EntityCategory::Unit
+    entity.category().is_unit()
         && entity.locomotor.as_ref().is_some_and(|loco| {
             matches!(
                 loco.active_kind(),
@@ -120,7 +120,7 @@ fn track_unit(entity: &GameEntity) -> bool {
 /// A Unit on a Hover locomotor: the Unit setter's Foot tail reaches Hover
 /// Move_To (0x00514D90) and Stop_Moving (0x00516320).
 fn hover_unit(entity: &GameEntity) -> bool {
-    entity.category() == EntityCategory::Unit
+    entity.category().is_unit()
         && entity
             .locomotor
             .as_ref()
@@ -130,7 +130,7 @@ fn hover_unit(entity: &GameEntity) -> bool {
 /// A Unit on a Walk locomotor (no retail VehicleType; a map may assign one):
 /// the Unit setter's Foot tail reaches Walk Move_To (0x0075ACB0).
 fn walk_unit(entity: &GameEntity) -> bool {
-    entity.category() == EntityCategory::Unit
+    entity.category().is_unit()
         && entity.locomotor.as_ref().is_some_and(|loco| {
             matches!(
                 loco.active_kind(),
@@ -143,7 +143,7 @@ fn walk_unit(entity: &GameEntity) -> bool {
 /// is the Chrono Warp's (`SuperClass::Launch @ 0x006CCB4A`): the Unit
 /// setter's Foot tail reaches Teleport Move_To (`0x00718100`).
 fn teleport_unit(entity: &GameEntity) -> bool {
-    entity.category() == EntityCategory::Unit
+    entity.category().is_unit()
         && entity
             .locomotor
             .as_ref()
@@ -153,7 +153,7 @@ fn teleport_unit(entity: &GameEntity) -> bool {
 /// A Unit on a Tunnel locomotor: the Unit setter's Foot tail reaches Tunnel
 /// Move_To (`0x00728AF0`).
 fn tunnel_unit(entity: &GameEntity) -> bool {
-    entity.category() == EntityCategory::Unit
+    entity.category().is_unit()
         && entity
             .locomotor
             .as_ref()
@@ -164,7 +164,7 @@ fn tunnel_unit(entity: &GameEntity) -> bool {
 /// `Stop_Moving` through the same Unit setter. The Foot tail then calls
 /// `JumpjetLocomotionClass::Move_To` (`0x0054B1C0`) or `Stop_Moving` (`0x0054B4D0`).
 fn jumpjet_unit(entity: &GameEntity) -> bool {
-    entity.category() == EntityCategory::Unit
+    entity.category().is_unit()
         && entity
             .locomotor
             .as_ref()
@@ -176,7 +176,7 @@ fn jumpjet_unit(entity: &GameEntity) -> bool {
 /// Teleporter arm, which swaps a Drive in over the Teleport primary or ends
 /// it, before the Foot tail.
 fn teleporter_unit(interner: &StringInterner, entity: &GameEntity, rules: &RuleSet) -> bool {
-    entity.category() == EntityCategory::Unit
+    entity.category().is_unit()
         && entity_object_type(interner, entity, rules).is_some_and(|object| object.teleporter)
 }
 
@@ -185,7 +185,7 @@ fn teleporter_unit(interner: &StringInterner, entity: &GameEntity, rules: &RuleS
 /// (`+0x6E0`) unless a Magnetron holds it (`+0x2B0`, `0x00741AC3`).
 fn deployment_refuses_destination(actor: &GameEntity) -> bool {
     match actor.mission_leaf.as_unit() {
-        Some(leaf) if leaf.deployed() != 0 => actor.lift.source().is_none(),
+        Some(leaf) if leaf.deployed() != 0 => actor.lift().source().is_none(),
         _ => actor.is_deployed(),
     }
 }
@@ -221,8 +221,6 @@ pub(super) fn clear_track_head(entity: &mut GameEntity) {
 fn facing_octant(body_facing: super::FacingClass, frame: u32) -> u8 {
     crate::util::direction_tables::dir_from_facing16(body_facing.current(frame))
 }
-
-pub use vera20k_sim_world::sim::movement::state::SetterForceReassign;
 
 /// The destination the Unit setter's Dock arm leaves
 /// ([`Simulation::unit_dock_arm`]).
@@ -351,33 +349,7 @@ impl Simulation {
             probe,
             rules,
         )? {
-            assign_null_destination(
-                self.playfield_bounds(),
-                self.playfield_size_height(),
-                self.object_placement_scope_depth(),
-                &mut self.substrate,
-                &mut self.interner,
-                &self.terrain_objects,
-                &self.session,
-                &self.debug_tools,
-                &mut self.scenario_rng,
-                &self.fog,
-                &self.house_alliances,
-                &mut self.lifecycle_test_events,
-                &mut self.sound_events,
-                &*self.team_script_vm,
-                &self.houses,
-                self.map.zone_grid.as_ref(),
-                &self.map.path_grid,
-                &self.map.resolved_terrain,
-                &self.map.shared_cell_dummy,
-                self.map.overlay_grid.as_ref(),
-                &self.ares_firestorm,
-                &self.ares_tunnels,
-                &self.trigger_runtime,
-                id,
-                rules,
-            );
+            self.assign_null_destination(id, rules);
             self.apply_call_follow_ups(rules, frame_effects);
             return Ok(FootPathOutcome::Returned);
         }
@@ -716,24 +688,7 @@ impl Simulation {
         let cells = NativeCellQuery::canonical(terrain);
         let height = ground_pose::query_object_cell_height(&cells, location, status.on_bridge());
         let native_cell = terrain.native_cell_identity((cell.0 as i16, cell.1 as i16));
-        let code = foot_can_enter(
-            self.playfield_bounds(),
-            self.object_placement_scope_depth(),
-            &self.substrate.occupancy,
-            &self.substrate.raw_cell_occupation,
-            &self.substrate.entities,
-            &self.substrate.slave_managers,
-            &self.interner,
-            &self.terrain_objects,
-            &self.session,
-            &self.debug_tools,
-            &self.fog,
-            &self.house_alliances,
-            &*self.team_script_vm,
-            &self.houses,
-            self.map.resolved_terrain.as_ref(),
-            self.map.overlay_grid.as_ref(),
-            &self.ares_firestorm,
+        let code = self.entry_reads(rules).foot_can_enter(
             id,
             native_cell,
             InfantryEntryArgs {
@@ -741,7 +696,6 @@ impl Simulation {
                 height,
                 previous_cell: None,
             },
-            rules,
         )?;
         match code {
             3 => {
@@ -877,33 +831,7 @@ impl Simulation {
         };
         clear_track_head(actor);
         if actor.navigation.nav_queue().is_empty() {
-            assign_null_destination(
-                self.playfield_bounds(),
-                self.playfield_size_height(),
-                self.object_placement_scope_depth(),
-                &mut self.substrate,
-                &mut self.interner,
-                &self.terrain_objects,
-                &self.session,
-                &self.debug_tools,
-                &mut self.scenario_rng,
-                &self.fog,
-                &self.house_alliances,
-                &mut self.lifecycle_test_events,
-                &mut self.sound_events,
-                &*self.team_script_vm,
-                &self.houses,
-                self.map.zone_grid.as_ref(),
-                &self.map.path_grid,
-                &self.map.resolved_terrain,
-                &self.map.shared_cell_dummy,
-                self.map.overlay_grid.as_ref(),
-                &self.ares_firestorm,
-                &self.ares_tunnels,
-                &self.trigger_runtime,
-                id,
-                rules,
-            );
+            self.assign_null_destination(id, rules);
             self.apply_call_follow_ups(rules, frame_effects);
             return false;
         }
@@ -1436,7 +1364,7 @@ impl Simulation {
                 .substrate
                 .entities
                 .get(contact)
-                .is_some_and(|contact| contact.category() == EntityCategory::Infantry)
+                .is_some_and(|contact| contact.category().is_infantry())
         {
             crate::sim::radio::transmit_to_contact(
                 self,
@@ -1483,10 +1411,8 @@ impl Simulation {
             &mut self.fog,
             &mut self.sound_events,
             &mut self.projectiles,
-            &mut self.waves,
             &mut self.expiry_listeners,
             self.map.resolved_terrain.as_ref(),
-            self.map.smudge_grid.as_ref(),
             &mut self.alpha_shapes,
             rules,
             id,
@@ -1517,7 +1443,7 @@ impl Simulation {
             _ => None,
         };
         let original_building = requested_object
-            .filter(|(_, category)| *category == EntityCategory::Structure)
+            .filter(|(_, category)| (*category).is_structure())
             .map(|(id, _)| id);
         let enter_building = original_building.and_then(|building| {
             let object = entity_object_type(
@@ -1539,7 +1465,7 @@ impl Simulation {
         // NavCom. Foot70D7E0 owns HELLO/CanEnter on the next object turn.
         // Reuse that pending-entry owner for vehicles as well as depots.
         let mobile_target = requested_object
-            .filter(|(_, category)| *category == EntityCategory::Unit)
+            .filter(|(_, category)| (*category).is_unit())
             .map(|(id, _)| id);
         // 741CE5..741D0D: a `UnitAbsorb=` building waits there too, whatever
         // its contacts; with Ares 3.0 a `Tunnel=` one as well (10017830,
@@ -2106,14 +2032,10 @@ impl Simulation {
         let jumpjet_accepted = if skip_move_to {
             None
         } else if jumpjet {
-            let (actor, status) = self
-                .substrate
-                .entities
-                .get_mut_with_status(id)
-                .expect("same Jumpjet");
-            if super::air_movement::fly_coordinate_admitted(actor, *status)
-                && self.map.resolved_terrain.is_some()
-            {
+            // A pending mission can arrive while a jumpjet is unpowered
+            // or frozen. Its next turn decides whether it can move.
+            if self.map.resolved_terrain.is_some() {
+                let actor = self.substrate.entities.get_mut(id).expect("same Jumpjet");
                 super::navcom::publish_nav_com(actor, requested);
                 let accepted = jumpjet_move_to(
                     self.playfield_bounds(),
@@ -2294,7 +2216,7 @@ fn unit_dock_arm(
     let Some(object) = entity_object_type(interner, actor, rules) else {
         return UnitDockArm::Keep;
     };
-    if actor.category() != EntityCategory::Unit
+    if !actor.category().is_unit()
         || !(object.harvester || object.weeder)
         || !rules.harvester_can_dock_at(
             interner.resolve(actor.type_ref()),
@@ -2360,7 +2282,7 @@ fn unit_dock_arm(
         NavTargetRef::Object { id: target } => substrate
             .entities
             .get(target)
-            .filter(|target| target.category() == EntityCategory::Structure)
+            .filter(|target| target.category().is_structure())
             .map(|_| target),
         _ => None,
     };
@@ -2449,7 +2371,7 @@ fn unit_destination_power_on(
         };
         candidate != id
             && entities.get(candidate).is_some_and(|building| {
-                building.category() == EntityCategory::Structure
+                building.category().is_structure()
                     && entity_object_type(interner, building, rules)
                         .is_some_and(|object| object.unit_repair || object.bunker)
             })
@@ -2532,8 +2454,8 @@ pub(crate) fn unit_teleporter_arm(
     };
     if !teleporter_unit(&*interner, actor, rules)
         || actor.chrono_warp_latch()
-        || actor.lift.source().is_some()
-        || actor.lift.swap_active()
+        || actor.lift().source().is_some()
+        || actor.lift().swap_active()
     {
         return false;
     }
@@ -2545,7 +2467,7 @@ pub(crate) fn unit_teleporter_arm(
         .radio_contacts
         .slot(0)
         .and_then(|contact| substrate.entities.get(contact))
-        .filter(|contact| contact.category() == EntityCategory::Structure)
+        .filter(|contact| contact.category().is_structure())
         .and_then(|contact| entity_object_type(&*interner, contact, rules))
         .is_some_and(|object| object.dock_unload);
     // 0x007424D7: CellClass::Get_Unit(0) on the ground object list.
@@ -2929,7 +2851,7 @@ fn unit_factory_exit_arm(
         return FactoryExitArm::Passes;
     }
     // game.exe's arm (`0x00706601..0x007066E4`) has no Magnetron test.
-    if !rules.ra2() && actor.lift.source().is_some() {
+    if !rules.ra2() && actor.lift().source().is_some() {
         crate::sim::radio::transmit_object_message_to_contact(
             &mut *substrate,
             interner,

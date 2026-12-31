@@ -362,15 +362,15 @@ pub(crate) fn unit_ai_clear_harvesting(substrate: &mut ObjectSubstrate, id: u64)
         .get_with_hot(id)
         .is_some_and(|(entity, hot)| {
             !hot.status().is_dying()
-                && entity.category() == EntityCategory::Unit
+                && entity.category().is_unit()
                 && !native_mission_is_harvest(hot.mission())
                 && substrate
                     .miners
                     .get(id)
-                    .is_some_and(|miner| miner.harvesting)
+                    .is_some_and(|miner| miner.harvesting())
         });
     if clears {
-        substrate.update_miner(id, |miner| miner.harvesting = false);
+        substrate.update_miner(id, Miner::end_harvest);
     }
 }
 
@@ -415,7 +415,7 @@ pub(crate) fn unit_ai_nudge_off_refinery_pad(
         return;
     };
     let frame = session.binary_frame();
-    if entity.category() != EntityCategory::Unit
+    if !entity.category().is_unit()
         || !interner
             .object_type(entity.type_ref(), rules)
             .is_some_and(|object| object.harvester)
@@ -941,7 +941,7 @@ fn harvest_looking(
                 LookingAt::Teleport
             }
             LookingAt::Teleport => {
-                snap.miner.harvesting = false;
+                snap.miner.end_harvest();
                 let teleport_with_nav = substrate.entities.get(id).is_some_and(|entity| {
                     entity.navigation.nav_com().is_some()
                         && entity
@@ -1045,7 +1045,7 @@ fn harvest_looking(
                 }
             },
             LookingAt::Searched { found: true } => {
-                snap.miner.harvesting = true;
+                snap.miner.begin_harvest();
                 arm_stage(&mut *substrate, snap.entity_id, session.binary_frame(), 2);
                 snap.state = MinerState::Harvest;
                 return Ok(MinerAsk::Done);
@@ -1069,8 +1069,10 @@ fn harvest_looking(
 }
 
 /// VERA improvement (docs/en/vera-ai.md, "Harvesters from its war factory"):
-/// whether a VERA AI house leaves its no-ore latch (`House+0x242`, RA2
-/// `+0x189`) alone for a miss by miner `id`: one whose radio contact 0 is
+/// whether a house that takes the no-ore fixes
+/// ([`super::no_ore_rescan::takes_no_ore_fixes`]: VERA AI, and under Fix
+/// Original Gameplay Bugs, Original AI too) leaves its no-ore latch
+/// (`House+0x242`, RA2 `+0x189`) alone for a miss by miner `id`: one whose radio contact 0 is
 /// still the war factory it leaves, the test of the Unit setter's
 /// WeaponsFactory arm (`0x00742D46`, RA2 `0x00706601`; mission Harvest is
 /// never its Enter exception).
@@ -1080,16 +1082,17 @@ fn harvest_looking(
 /// queues the ore Cell for after the exit and sets no NavCom, so the miss
 /// path latches with ore in reach. With no clearing writer, the house's
 /// Unit chooser never takes a harvester again. Out of the factory the miner
-/// scans again, and a miss there still latches. Original AI and human
-/// houses keep the original write.
-fn vera_ai_ignores_factory_miss(
+/// scans again, and a miss there still latches. Human houses, and without
+/// the switch Original AI houses, keep the original write.
+fn ignores_factory_miss(
     entities: &EntityStore,
     interner: &StringInterner,
     house: &crate::sim::house_state::HouseState,
     id: u64,
     rules: &RuleSet,
+    policy: crate::rules::rule_policy::RulePolicy,
 ) -> bool {
-    super::no_ore_rescan::vera_ai_computer(house)
+    super::no_ore_rescan::takes_no_ore_fixes(house, rules, policy)
         && entities
             .get(id)
             .and_then(|miner| miner.seldom.radio_contacts.slot(0))
@@ -1140,7 +1143,14 @@ fn harvest_looking_missed(
         }
         snap.state = MinerState::WaitNoOre;
         if let Some(house) = houses.get_mut(&snap.owner).filter(|house| {
-            !vera_ai_ignores_factory_miss(&substrate.entities, interner, house, id, rules)
+            !ignores_factory_miss(
+                &substrate.entities,
+                interner,
+                house,
+                id,
+                rules,
+                session.rule_policy(),
+            )
         }) {
             // `MOV byte ptr [ECX+0x242], 1` at `0x0073E911`, gated on
             // `UnitType+0xE0E` (`Harvester=yes`) — true for every kind
@@ -1340,7 +1350,7 @@ fn harvest_cutting(
                 )? {
                     return Ok(MinerAsk::Done);
                 }
-                snap.miner.harvesting = false;
+                snap.miner.end_harvest();
                 // Ares 3.0 1004D680 (hooks 0x73E9F1/0x73EA17/0x73EAA6/0x73EAC6):
                 // Harvester.ShortScan.
                 let range = super::ore_scan::scan_cells(super::ore_scan::harvester_value(
@@ -1348,7 +1358,7 @@ fn harvest_cutting(
                     super::ore_scan::HarvesterKey::ShortScan,
                     rules.tiberium_short_scan(),
                 ));
-                if snap.miner.cargo.len() == usize::from(snap.miner.capacity_bales) {
+                if snap.miner.cargo().len() == usize::from(snap.miner.capacity_bales()) {
                     snap.state = MinerState::ReturnToRefinery;
                     let native = super::ore_scan::scan_for_tiberium(
                         playfield_bounds,
@@ -1455,7 +1465,7 @@ fn harvest_cutting(
                     return Ok(MinerAsk::Done);
                 }
                 snap.state = MinerState::Harvest;
-                snap.miner.harvesting = true;
+                snap.miner.begin_harvest();
                 return Ok(MinerAsk::Done);
             }
         };
@@ -1614,8 +1624,8 @@ fn harvest_ore_tick(
         // house store counts bales through `GiveWeed`.
         let remaining = snap
             .miner
-            .capacity_bales
-            .saturating_sub(snap.miner.cargo.len() as u16);
+            .capacity_bales()
+            .saturating_sub(snap.miner.cargo().len() as u16);
         let amount = remaining.min(2);
         if amount > 0 {
             snap.miner.add_bales(
@@ -1637,8 +1647,8 @@ fn harvest_ore_tick(
     }
     let request = snap
         .miner
-        .capacity_bales
-        .saturating_sub(snap.miner.cargo.len() as u16)
+        .capacity_bales()
+        .saturating_sub(snap.miner.cargo().len() as u16)
         .min(1);
     let reduction = Simulation::reduce_tiberium_at_with_native_context(
         terrain_objects,
@@ -2410,7 +2420,7 @@ fn scan_docking_type(
             entity.owner(),
             coords.x,
             coords.y,
-            entity.category() == EntityCategory::Aircraft,
+            entity.category().is_aircraft(),
         )
     };
     // `0x004DEE9B..0x004DEEAC`: a type of which the house tracks no
@@ -2648,7 +2658,8 @@ pub(crate) fn counts_as_purifier(
     !status.is_dying()
         && !status.in_limbo()
         && !e.building_up(mission)
-        && e.category() == EntityCategory::Structure
+        && e.category().is_structure()
+        && e.building_art.actually_placed()
         && interner
             .object_type(e.type_ref(), rules)
             .is_some_and(|obj| obj.ore_purifier)
@@ -2666,6 +2677,8 @@ pub(crate) fn counts_as_purifier(
 /// and skirmish enables it. A Brutal VERA commander on player rules skips
 /// retail `AIVirtualPurifiers=` and instead adds `[VeraAIBrain]
 /// VirtualPurifiers=` (1 by default) to the real purifiers its house owns.
+/// A bot seat's house (RFC 0001 6j) counts its real purifiers alone, as a
+/// player's does.
 pub(crate) fn effective_purifier_count(
     entities: &EntityStore,
     interner: &StringInterner,
@@ -2680,7 +2693,7 @@ pub(crate) fn effective_purifier_count(
         return real;
     };
     let policy = session.rule_policy();
-    if house.is_human() || !policy.uses_ai_economy() {
+    if house.is_human() || !policy.uses_ai_economy() || house.bot_uses_player_economy(policy) {
         return real;
     }
     if house.commander_uses_player_rules(policy) {

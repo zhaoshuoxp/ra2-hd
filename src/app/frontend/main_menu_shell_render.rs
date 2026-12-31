@@ -249,8 +249,16 @@ fn version_labels<'a>(
         let left = layout.tooltip_line.x + layout.tooltip_line.w;
         let width = layout.right_panel.top.x - gap - left;
         if width > 0 {
+            let text = if mods.active_multi().len() > 1 {
+                crate::i18n::tr_fill(
+                    "VERA:MainMenuMultiMod",
+                    &[("count", &mods.active_multi().len().to_string())],
+                )
+            } else {
+                crate::i18n::tr_fill("VERA:MainMenuMod", &[("mod", &active.title)])
+            };
             out.push(PaintLabel {
-                text: crate::i18n::tr_fill("VERA:MainMenuMod", &[("mod", &active.title)]).into(),
+                text: text.into(),
                 rect: RectPx::new(left, version_rect.y, width, version_rect.h),
                 align: ShellAlign::H_RIGHT,
                 rgb: SHELL_TEXT_RGB_ENABLED,
@@ -1167,12 +1175,16 @@ fn sync_shell_menu_settings(
     let Some(shell_message_box) = shell_message_box else {
         return;
     };
-    if shell_message_box.menu_settings().is_none() {
+    let Some(plan) = shell_message_box
+        .menu_settings()
+        .map(crate::ui::main_menu_dialogs::OptionsDialogState::menu_plan)
+    else {
         return;
-    }
+    };
     let controls = shell_layout::shell_menu_settings_layout(
         shell_layout::shell_screen_size(&renderer.gpu),
         &renderer.bit_font,
+        plan,
     );
     if let Some(settings) = shell_message_box.menu_settings_mut() {
         settings.shell_sync(&controls);
@@ -1219,7 +1231,7 @@ fn build_shell_message_box_overlay(
         }
         ShellMessageBoxPurpose::Notice
         | ShellMessageBoxPurpose::ModRestart(_)
-        | ShellMessageBoxPurpose::ModFiles(_) => atlas.ra2_dialog_background,
+        | ShellMessageBoxPurpose::MultiModRestart(_) => atlas.ra2_dialog_background,
         _ => None,
     }
     .or_else(|| atlas.mode_two_dialog_background(None));
@@ -1232,6 +1244,7 @@ fn build_shell_message_box_overlay(
         let controls = shell_layout::shell_menu_settings_layout(
             shell_layout::shell_screen_size(&renderer.gpu),
             &renderer.bit_font,
+            settings.menu_plan(),
         );
         (settings, controls)
     });
@@ -1381,6 +1394,18 @@ fn build_shell_message_box_overlay(
         draw.text.extend(import_parts.texts);
         controls
     });
+    // Get Mods' download, as the map downloads' boxes show theirs.
+    if let Some(progress) = message_box.mod_download() {
+        use crate::app::frontend::skirmish_shell_render::{SHELL_LABEL_TEXT_RGB, gui_paint};
+        gui_paint::push_progress(
+            &mut draw.sprites,
+            atlas.white_pixel,
+            parts.progress_track(),
+            SHELL_LABEL_TEXT_RGB,
+            progress,
+            EXIT_CONFIRM_MODAL_DEPTHS.button,
+        );
+    }
     #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     draw.sprites.extend(notes.into_iter().flatten());
     #[cfg(any(

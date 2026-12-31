@@ -11,6 +11,7 @@ use crate::app::strings::Strings;
 use crate::app::types::CategoryNavigationKind;
 use crate::app::ui_sound::UiSounds;
 use crate::assets::csf_file::{CsfArg, format_csf};
+#[cfg(test)]
 use crate::map::entities::EntityCategory;
 use crate::sim::combat::health_category;
 use crate::ui::sidebar::gadget_flash::SidebarGadgetState;
@@ -27,10 +28,10 @@ pub enum ObjectDirection {
 
 /// Display4AA2B0/4AA380 walk retained Ground/Air/Top vectors, reversing
 /// both the layer and member order for Previous. No navigation cache or sort.
-/// Sim-scale deviation: the simulation keeps Ground unordered
-/// (`DisplayLayers::submit`), so the walk visits Ground in that set's order
-/// (submission order until a removal swaps a member) rather than gamemd's
-/// roughly GetYSort-sorted vector.
+/// Sim-scale deviation: the simulation keeps every display layer unordered
+/// (`DisplayLayers::submit`), so the walk visits Ground, Air and Top in set
+/// order (submission order until a removal swaps a member) rather than
+/// gamemd's roughly GetYSort-sorted Ground and append-ordered Air/Top vectors.
 fn next_object(
     sim: &crate::sim::world::Simulation,
     rules: Option<&crate::rules::ruleset::RuleSet>,
@@ -191,7 +192,7 @@ fn combatant_selection(
     // offline latch +1C8) and Object138 owner.
     let combatant = |id: &u64| {
         sim.entities().get(*id).is_some_and(|entity| {
-            entity.category() != EntityCategory::Structure
+            !entity.category().is_structure()
                 && sim
                     .interner()
                     .object_type(entity.type_ref(), rules)
@@ -320,6 +321,24 @@ impl CategoryNavigation {
         }
     }
 
+    /// Discard outgoing-world candidate IDs while retaining process-lifetime
+    /// health and veterancy category latches.
+    pub fn clear_candidates(&mut self) {
+        self.candidates.clear();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn seed_for_test(
+        &mut self,
+        candidates: Vec<u64>,
+        health_category: Option<u8>,
+        veterancy_category: Option<u8>,
+    ) {
+        self.candidates = candidates;
+        self.health_category = health_category;
+        self.veterancy_category = veterancy_category;
+    }
+
     /// Read-only capture of the authoritative B0FE6C source and last categories.
     pub fn navigation_view(&self) -> (&[u64], Option<u8>, Option<u8>) {
         (
@@ -377,8 +396,6 @@ impl CategoryNavigation {
 pub fn reset_for_world_replacement(input: &mut crate::app::input::state::MatchInputState) {
     input.category_navigation_mut().candidates.clear();
     input.clear_selection_order();
-    // The committed ledger named the outgoing world's objects.
-    *input.selection_committed_slot_mut() = None;
 }
 
 fn category_key(kind: CategoryNavigationKind, category: u8) -> &'static str {
@@ -453,7 +470,7 @@ fn category_selection(
                     .get_with_status(*id)
                     .is_some_and(|(entity, status)| {
                         status.is_object_alive()
-                            && entity.category() != EntityCategory::Structure
+                            && !entity.category().is_structure()
                             && control.can_select(entity.owner())
                     })
             })
@@ -801,11 +818,7 @@ mod tests {
             input.type_select_mut().set_across_map_for_test(true);
             input.replace_selection_order(vec![20], false);
             // Deselect and its normal app reconciliation have no expiry fact.
-            sim.entity_mut_for_test(20)
-                .unwrap()
-                .seldom
-                .selection
-                .set_selected_for_test(false);
+            sim.entities_mut_for_test().set_selected_for_test(20, false);
             super::super::reconcile_selection_order_for_sim(&mut input, &sim, Some(&rules), &[]);
             assert_eq!(input.category_navigation().candidates, [10, 20, 30]);
 

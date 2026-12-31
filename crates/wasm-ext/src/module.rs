@@ -8,12 +8,13 @@ use std::sync::Arc;
 use wasmparser::{FuncType, Payload, TypeRef, ValType, Validator, WasmFeatures};
 
 use crate::client::{CLIENT_IMPORT_MODULE, CLIENT_IMPORTS};
+use crate::decoder::{DECODER_IMPORT_MODULE, DECODER_IMPORTS};
 use crate::decide::{DecideRecord, ResultArea};
 use crate::host::Ctx;
 use crate::instrument::{self, DEPTH, METER, STOP, STOP_BUDGET, STOP_DEPTH};
 use crate::sections::{self, Delivery, Sections};
 use crate::{
-    EventRecord, Export, Fault, IMPORTS, Limits, LoadError, MAX_MESSAGE_BYTES, ModuleState,
+    COPILOT_IMPORT_MODULE, COPILOT_IMPORTS, EventRecord, Export, Fault, IMPORTS, Limits, LoadError, MAX_MESSAGE_BYTES, ModuleState,
     PAGE_BYTES, SIM_IMPORT_MODULE, SimHost, VarDecl,
 };
 
@@ -23,30 +24,44 @@ use crate::{
 pub(crate) enum World {
     /// `rules.wasm`, `vera:sim@1.0` ([`crate::host`]).
     Sim,
+    /// A Copilot guest: everything of [`World::Sim`], and
+    /// `vera:copilot@1.0` ([`crate::copilot_host`]).
+    Copilot,
     /// `ui.wasm`, `vera:client@1.0` ([`crate::client_host`]).
     Client,
+    /// The launcher's content decoder, `vera:decoder@1.0` ([`crate::decoder_host`]).
+    Decoder,
 }
 
 impl World {
     pub(crate) const fn import_module(self) -> &'static str {
         match self {
-            Self::Sim => SIM_IMPORT_MODULE,
+            Self::Sim | Self::Copilot => SIM_IMPORT_MODULE,
             Self::Client => CLIENT_IMPORT_MODULE,
+            Self::Decoder => DECODER_IMPORT_MODULE,
         }
     }
 
-    const fn imports(self) -> &'static [(&'static str, &'static str)] {
-        match self {
-            Self::Sim => IMPORTS,
+    /// The imports `module` offers this world; `None` when the world may not
+    /// import from it.
+    fn imports(self, module: &str) -> Option<&'static [(&'static str, &'static str)]> {
+        if self == Self::Copilot && module == COPILOT_IMPORT_MODULE {
+            return Some(COPILOT_IMPORTS);
+        }
+        (module == self.import_module()).then_some(match self {
+            Self::Sim | Self::Copilot => IMPORTS,
             Self::Client => CLIENT_IMPORTS,
-        }
+            Self::Decoder => DECODER_IMPORTS,
+        })
     }
 
-    /// The SDK-generated initialization export that replaces `start`.
+    /// The SDK-generated initialization export that replaces `start`; a
+    /// decoder has none and needs none.
     const fn init_export(self) -> &'static str {
         match self {
-            Self::Sim => "vera_init",
+            Self::Sim | Self::Copilot => "vera_init",
             Self::Client => "client_init",
+            Self::Decoder => "nothing",
         }
     }
 }
@@ -68,11 +83,13 @@ pub const MAX_BATCH: usize = 16;
 /// Load-time shape limits (RFC section 3, open question 7), so compiling a
 /// downloaded map's module cannot stall the lobby.
 const MAX_FUNCTIONS: u32 = 20_000;
+const MAX_TABLE_ELEMENTS: u64 = 65_536;
 const MAX_BODY_BYTES: usize = 1 << 20;
 const MAX_MODULE_BYTES: usize = 8 << 20;
 
 /// Why a call trapped, named the same on every runtime: the text becomes
-/// part of the module's stop reason, which every machine must agree on.
+/// part of the module's stop reason, which every machine must agree on. Only
+/// a Copilot guest's reason carries the runtime's own detail instead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TrapKind {
     Unreachable,
@@ -85,6 +102,8 @@ pub(crate) enum TrapKind {
     BadConversionToInteger,
     /// The runtime's own stack ran out before the rewrite's depth limit.
     StackOverflow,
+    /// A wall-clock deadline interrupted execution (`World::Decoder`).
+    Deadline,
     /// A host call stopped the module (its fault says why), or another error.
     Other,
 }
@@ -101,6 +120,7 @@ impl TrapKind {
             Self::IntegerDivisionByZero => "integer divide by zero",
             Self::BadConversionToInteger => "invalid conversion to integer",
             Self::StackOverflow => "call stack exhausted",
+            Self::Deadline => "execution time limit exceeded",
             Self::Other => "module call failed",
         }
     }
@@ -122,6 +142,9 @@ pub(crate) trait Runtime: Sized {
     /// argument lists the engine's exports take: none, `(i32, i32)`,
     /// `(i64, i32, i32)` and `(f32, f32)`.
     fn call(&mut self, name: &str, args: &[Arg]) -> Result<(), TrapKind>;
+    /// [`Self::call`] for an export returning one `i32` (a decoder's): the
+    /// argument lists `(i32)`, `(i32, i32)` and `(i32, i64, i32, i32, i32)`.
+    fn call_i32(&mut self, name: &str, args: &[Arg]) -> Result<i32, TrapKind>;
     /// The module's memory size in bytes, 0 without memory.
     fn memory_len(&self) -> usize;
     /// Copies module memory at `offset` into `buf`; false out of bounds.
@@ -133,10 +156,14 @@ pub(crate) trait Runtime: Sized {
     /// rewrite stores every mutable global as an integer).
     fn global(&mut self, name: &str) -> u64;
     fn set_global(&mut self, name: &str, bits: u64) -> Result<(), String>;
+    /// Sets a per-call wall-clock deadline when the runtime supports
+    /// interrupting guest execution (`World::Decoder` on native).
+    fn set_deadline(&mut self, _deadline: Option<std::time::Duration>) {}
 }
 
 /// One loaded simulation module.
 pub struct SimModuleOn<R> {
+    world: World,
     /// The module as supplied, before load-time rewriting; saves carry it.
     bytes: Vec<u8>,
     rt: R,
@@ -159,10 +186,26 @@ pub struct SimModuleOn<R> {
 
 #[allow(private_bounds)]
 impl<R: Runtime> SimModuleOn<R> {
+    /// Available during initialization, before a launch assigns houses.
+    pub fn is_copilot(&self) -> bool {
+        self.world == World::Copilot
+    }
+
     /// Checks, rewrites and instantiates the module. No module code runs:
     /// modules with a `start` section are rejected.
     pub fn load(bytes: &[u8], limits: Limits) -> Result<Self, LoadError> {
-        check(bytes, World::Sim)?;
+        Self::load_in(bytes, limits, World::Sim)
+    }
+
+    /// [`SimModuleOn::load`] for a guest the host runs as a Copilot: it may
+    /// also import `vera:copilot@1.0`, and its traps keep the runtime's own
+    /// error text and backtrace.
+    pub fn load_copilot(bytes: &[u8], limits: Limits) -> Result<Self, LoadError> {
+        Self::load_in(bytes, limits, World::Copilot)
+    }
+
+    fn load_in(bytes: &[u8], limits: Limits, world: World) -> Result<Self, LoadError> {
+        check(bytes, world)?;
         let sections = Arc::new(Sections::read(bytes).map_err(LoadError::Invalid)?);
         let delivery = sections.delivery;
         let max_pages = (limits.memory_bytes / PAGE_BYTES) as u64;
@@ -189,7 +232,7 @@ impl<R: Runtime> SimModuleOn<R> {
         let rt = R::instantiate(
             &rewritten.bytes,
             Ctx::new(Arc::clone(&sections)),
-            World::Sim,
+            world,
         )
         .map_err(LoadError::Invalid)?;
         // A message is written into the delivery area; any valid area holds
@@ -217,6 +260,7 @@ impl<R: Runtime> SimModuleOn<R> {
             )));
         }
         let mut module = Self {
+            world,
             bytes: bytes.to_vec(),
             rt,
             sections,
@@ -235,8 +279,21 @@ impl<R: Runtime> SimModuleOn<R> {
     /// Loads `bytes` and puts back a state taken with [`SimModuleOn::state`].
     /// No module code runs: initialization ran before the save.
     pub fn restore(bytes: &[u8], limits: Limits, state: &ModuleState) -> Result<Self, LoadError> {
+        Self::load(bytes, limits)?.with_state(state)
+    }
+
+    /// [`SimModuleOn::restore`] for a [`SimModuleOn::load_copilot`] guest.
+    pub fn restore_copilot(
+        bytes: &[u8],
+        limits: Limits,
+        state: &ModuleState,
+    ) -> Result<Self, LoadError> {
+        Self::load_copilot(bytes, limits)?.with_state(state)
+    }
+
+    fn with_state(self, state: &ModuleState) -> Result<Self, LoadError> {
         let invalid = |why: String| LoadError::Invalid(format!("saved module state: {why}"));
-        let mut module = Self::load(bytes, limits)?;
+        let mut module = self;
         if state.globals.len() != module.globals.len() {
             return Err(invalid(format!(
                 "{} globals saved, module has {}",
@@ -543,26 +600,46 @@ pub(crate) fn invoke<R: Runtime>(
     args: &[Arg],
     budget: u64,
 ) -> Result<u64, Fault> {
+    run(rt, budget, |rt| rt.call(name, args)).map(|(used, ())| used)
+}
+
+/// [`invoke`] for an export returning one `i32`: the operations used and
+/// the value.
+pub(crate) fn invoke_i32<R: Runtime>(
+    rt: &mut R,
+    name: &str,
+    args: &[Arg],
+    budget: u64,
+) -> Result<(u64, i32), Fault> {
+    run(rt, budget, |rt| rt.call_i32(name, args))
+}
+
+fn run<R: Runtime, T>(
+    rt: &mut R,
+    budget: u64,
+    call: impl FnOnce(&mut R) -> Result<T, TrapKind>,
+) -> Result<(u64, T), Fault> {
     rt.with_ctx(|ctx| {
         ctx.fault = None;
+        ctx.trap_detail = None;
         ctx.budget = budget;
     });
     let started = [(METER, budget), (DEPTH, 0), (STOP, 0)]
         .into_iter()
         .try_for_each(|(name, bits)| rt.set_global(name, bits));
     let result = match started {
-        Ok(()) => rt.call(name, args),
+        Ok(()) => call(rt),
         Err(_) => Err(TrapKind::Other),
     };
-    let fault = rt.with_ctx(|ctx| ctx.fault.take());
+    let (fault, detail) = rt.with_ctx(|ctx| (ctx.fault.take(), ctx.trap_detail.take()));
     let used = budget.saturating_sub(rt.global(METER));
     let stop = rt.global(STOP) as u32 as i32;
     match result {
-        Ok(()) => Ok(used),
+        Ok(value) => Ok((used, value)),
         Err(trap) => Err(fault.unwrap_or_else(|| match stop {
             STOP_BUDGET => Fault::Budget,
             STOP_DEPTH => Fault::Trap(TrapKind::StackOverflow.text().into()),
-            _ => Fault::Trap(trap.text().into()),
+            _ => Fault::Trap(detail.unwrap_or_else(|| trap.text().into())),
         })),
     }
 }
@@ -574,18 +651,27 @@ pub(crate) fn export_fits(
     name: &str,
     params: &[ValType],
 ) -> Result<bool, LoadError> {
+    export_shaped(exports, name, params, &[])
+}
+
+/// Whether the module exports function `name`; one that does must take
+/// `params` and return `results`.
+pub(crate) fn export_shaped(
+    exports: &[(String, FuncType)],
+    name: &str,
+    params: &[ValType],
+    results: &[ValType],
+) -> Result<bool, LoadError> {
     let Some((_, ty)) = exports.iter().find(|(export, _)| export == name) else {
         return Ok(false);
     };
-    match ty.params() == params && ty.results().is_empty() {
+    let list = |types: &[ValType]| types.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");
+    match ty.params() == params && ty.results() == results {
         true => Ok(true),
         false => Err(LoadError::Invalid(format!(
-            "export {name} must have signature ({}) -> ()",
-            params
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join(", ")
+            "export {name} must have signature ({}) -> ({})",
+            list(params),
+            list(results)
         ))),
     }
 }
@@ -623,6 +709,7 @@ pub(crate) fn check(bytes: &[u8], world: World) -> Result<(), LoadError> {
                 "uses a disallowed Wasm feature or is malformed: {e}"
             ))
         })?;
+    let mut total_table_elements: u64 = 0;
     for payload in wasmparser::Parser::new(0).parse_all(bytes) {
         match payload.map_err(|e| invalid(e.to_string()))? {
             Payload::StartSection { .. } => {
@@ -644,17 +731,41 @@ pub(crate) fn check(bytes: &[u8], world: World) -> Result<(), LoadError> {
                 let module = world.import_module();
                 for import in imports.into_imports() {
                     let import = import.map_err(|e| invalid(e.to_string()))?;
-                    if import.module != module {
+                    let Some(available) = world.imports(import.module) else {
                         return Err(invalid(format!(
                             "imports {}::{}; only {module} is available",
                             import.module, import.name
                         )));
-                    }
+                    };
                     if !matches!(import.ty, TypeRef::Func(_)) {
                         return Err(invalid(format!("imports non-function {}", import.name)));
                     }
-                    if !world.imports().iter().any(|(name, _)| *name == import.name) {
+                    if !available.iter().any(|(name, _)| *name == import.name) {
                         return Err(invalid(format!("imports unknown function {}", import.name)));
+                    }
+                }
+            }
+            Payload::TableSection(tables) => {
+                for table in tables {
+                    let table = table.map_err(|e| invalid(e.to_string()))?;
+                    if table.ty.initial > MAX_TABLE_ELEMENTS {
+                        return Err(invalid(format!(
+                            "declares a table of {} elements, limit {MAX_TABLE_ELEMENTS}",
+                            table.ty.initial
+                        )));
+                    }
+                    if let Some(maximum) = table.ty.maximum
+                        && maximum > MAX_TABLE_ELEMENTS
+                    {
+                        return Err(invalid(format!(
+                            "declares a table with maximum {maximum} elements, limit {MAX_TABLE_ELEMENTS}"
+                        )));
+                    }
+                    total_table_elements = total_table_elements.saturating_add(table.ty.initial);
+                    if total_table_elements > MAX_TABLE_ELEMENTS {
+                        return Err(invalid(format!(
+                            "declares tables totalling {total_table_elements} elements, limit {MAX_TABLE_ELEMENTS}"
+                        )));
                     }
                 }
             }

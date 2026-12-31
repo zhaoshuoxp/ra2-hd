@@ -23,8 +23,8 @@ Cloakable=no                        ; the carrier gains cloak ability
 ForceDecloak=no                     ; attach decloaks the carrier
 Unkillable=no                       ; clamps lethal damage; the carrier survives
 PenetratesIronCurtain=no
-AllowTransfer=                      ; retained; no transfer site consumes it
-AllowTransfer.Convert=              ; retained; no transfer site consumes it
+AllowTransfer=                      ; a type conversion keeps the effect; default no for the type's own, yes for others
+AllowTransfer.Convert=              ; overrides AllowTransfer for a type conversion
 Animation=                          ; AnimType shown on the carrier
 Animation.ResetOnReapply=no         ; refresh kills and recreates the AnimClass
 Animation.TemporalAction=none       ; none/hides/temporal/paused/pausedtemporal
@@ -194,6 +194,29 @@ keys: VERA20K reads them only from a `[BuildingTypes]` section, so a
 Vehicle/Infantry/Aircraft section with the same key neither inherits the value
 nor turns Phobos on.
 
+The same `BuildingTypeExt` nullable rules cover the combat stages' reload
+divisors and a tank bunker's wall cues:
+
+```ini
+[CombatDamage]
+OccupyROFMultiplier=1.0              ; global garrison reload divisor
+BunkerROFMultiplier=1.0              ; global tank-bunker reload divisor
+[AudioVisual]
+BunkerWallsUpSound=                  ; global entering cue
+BunkerWallsDownSound=                ; global leaving cue
+[BARRACKS]
+OccupyROFMultiplier=                 ; absent inherits [CombatDamage]
+[BUNKER]
+BunkerROFMultMultiplier=             ; Phobos's spelling; absent inherits [CombatDamage]
+BunkerWallsUpSound=                  ; absent inherits [AudioVisual]
+BunkerWallsDownSound=                ; absent inherits [AudioVisual]
+```
+
+`BunkerROFMultMultiplier` keeps Phobos's doubled `Mult` and applies only to
+buildings. Omit a wall sound to use the global cue. An unregistered `none`
+or `<none>` selects silence. Other unknown names, including `<default>`, leave
+the previous choice in place. All four keys follow `[General] Phobos=`.
+
 ## Where VERA20K owns it
 
 - `rules/attach_effect.rs`: the `[AttachEffectTypes]` catalog
@@ -211,6 +234,11 @@ nor turns Phobos on.
 - `sim/attach_effect/combat.rs`: one shared `AttachEffectAttachInfo` pass for
   warhead detonations and weapon firing; `sim/combat/world_fire.rs` calls the
   weapon pass at `FireAt_BeforeTruelyFire`.
+- `sim/combat/world_fire.rs` and `sim/combat/rof.rs`: the occupant and bunker
+  damage and reload stages read the building type's nullable values, falling
+  back to `[CombatDamage]`.
+- `sim/docking/bunker_link.rs`: the tank bunker's up/down wall sounds read the
+  building type's cue, falling back to `[AudioVisual]`.
 - `sim/game_entity/attach_effect.rs`: the carrier-side attach sites
   (`CreateAndAttach` gate, stacking counts, source House).
 - `sim/combat/world_receiver.rs`: damage-time arms — expire/revenge weapons
@@ -227,12 +255,18 @@ nor turns Phobos on.
 - Presentation: the tint block feeds the existing damage-tint lane; a
   carrier's `ForceDecloak` runs through the stock cloak transitions.
 
+With `ApplyPerTargetEffectsOnDetonate=yes`, special impacts such as mind control apply effects before their main action. A positive `CellSpread` checks each nearby ground or airborne target once.
+
 ## Residuals
 
 - `LaserTrail.Type` is retained as the raw key text: VERA20K has no
   LaserTrail catalog or trail owner yet, so no trail is drawn.
-- `AllowTransfer` is retained (`Nullable<bool>`, `AllowTransfer.Convert`
-  alongside) but no transfer site consumes it yet.
+- `AllowTransfer` and `AllowTransfer.Convert` apply to a type conversion
+  only: the old type's own effects leave unless the key keeps them or the new
+  type attaches them too, effects from elsewhere stay unless the key or
+  `AffectTypes`/`IgnoreTypes`/`AffectsTarget` rules the new type out, and the
+  new type's `AttachEffect.AttachTypes` list attaches. No effect moves from
+  one techno to another yet.
 - `Duration.ApplyFirepowerMult` and `Duration.ApplyArmorMultOnTarget` fold
   the invoking Techno's current firepower and the target's current armor into
   `RefreshDuration`, including an override duration. A refreshed animation
@@ -251,7 +285,3 @@ nor turns Phobos on.
   is drawn per applicable effect with a warhead and source house, is still not
   modeled. The duration firepower factor now folds the occupied-building,
   bunker and per-type open-topped/transport stages over their globals.
-- The per-target pass runs only in the ordinary-damage arm of bullet
-  detonation and `DamageArea`; a warhead on a special arm (Ivan bomb, mind
-  control, temporal, locomotor, ...) skips its per-target effects and
-  prefix draws.

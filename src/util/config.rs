@@ -40,6 +40,14 @@ pub fn requested_settings_dir() -> Option<&'static Path> {
     SETTINGS_DIR.get().map(PathBuf::as_path)
 }
 
+/// Only an explicit -SPAWN launch can opt into a launcher-owned profile.
+/// An environment override alone must never select the ordinary game profile.
+#[cfg(windows)]
+pub fn isolated_spawn_dir() -> Option<&'static Path> {
+    requested_settings_dir()
+        .filter(|_| std::env::var("VERA20K_ISOLATED_SPAWN").is_ok_and(|value| value == "1"))
+}
+
 #[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
 thread_local! {
     static WEB_MOD: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
@@ -67,6 +75,55 @@ pub struct GameConfig {
     pub gameplay: GameplayConfig,
     /// Local player profile (name pre-filled into skirmish/multiplayer setup).
     pub profile: ProfileConfig,
+    /// How finished diagnostic replay segments are retained on disk.
+    pub replay: ReplayConfig,
+}
+
+/// How the files of finished matches under `replays/` are retained.
+///
+/// A match leaves one `.vrep` file or, where it cannot be played back, a
+/// diagnostic segment of plain JSON. This setting only controls what happens
+/// to *older* files afterwards: delete the oldest of each kind, and gzip the
+/// segments before that. It is app-owned bookkeeping, never simulation input.
+///
+/// `[VERA] CompressReplays=` is explicit so a player can keep every finished
+/// match. When it is off nothing the game wrote to `replays/` is archived or
+/// deleted, so the newest file is always identifiable by its name and
+/// modification time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReplayConfig {
+    /// Gzip older segments and prune beyond `keep_segments`, or keep every
+    /// segment as plain JSON. Defaults to `true` for compatibility.
+    pub compress: bool,
+    /// `.vrep` files, and apart from them segments (gzip included), kept when
+    /// `compress` is on.
+    pub keep_segments: usize,
+    /// Newest segments left as plain JSON when `compress` is on.
+    pub keep_plain_segments: usize,
+}
+
+impl Default for ReplayConfig {
+    fn default() -> Self {
+        Self {
+            compress: true,
+            keep_segments: 20,
+            keep_plain_segments: 5,
+        }
+    }
+}
+
+impl ReplayConfig {
+    /// Clamp counts to a safe range: at least one segment is kept, and the
+    /// plain count never exceeds the total. Applied at load time so a bad
+    /// hand-edited value cannot delete the segment just written.
+    pub fn normalized(mut self) -> Self {
+        self.keep_segments = self.keep_segments.max(1);
+        // Keep at least the newest segment plain: the replay-history archive
+        // reads that exact .json path right after the flush, so gzipping it
+        // here would make the archive step fail.
+        self.keep_plain_segments = self.keep_plain_segments.clamp(1, self.keep_segments);
+        self
+    }
 }
 
 /// Local player profile settings.
@@ -108,6 +165,12 @@ pub struct PathsConfig {
     /// from `[Paths] Mod`. The text as written: `app::mods` decides whether
     /// it names a usable folder, so a wrong name never stops the config load.
     mod_name: Option<String>,
+    /// Experimental: whether `[VERA] ExperimentalMaster` and
+    /// `[VERA] MultiModMode` are both enabled at startup.
+    multi_mod_mode: bool,
+    /// Ordered list of enabled mod folder names from `[MultiMod]` (`0=`, `1=`, ...),
+    /// capped at 32 entries.
+    multi_mod_order: Vec<String>,
     saved_game_dir: bool,
     migration: Option<legacy::Migration>,
 }
@@ -160,6 +223,17 @@ impl PathsConfig {
         self.mod_name.as_deref().filter(|name| !name.is_empty())
     }
 
+    /// Whether experimental Multi-Mod Mode is active (`ExperimentalMaster` && `MultiModMode`).
+    pub fn multi_mod_mode(&self) -> bool {
+        self.multi_mod_mode
+    }
+
+    /// Ordered mod folder names from `[MultiMod]` (`0=`, `1=`, ...), capped at
+    /// 32 entries; the `[Paths] Mod` one while that section was never saved.
+    pub fn multi_mod_order(&self) -> &[String] {
+        &self.multi_mod_order
+    }
+
     /// Client extension modules' local key-value stores, one folder per mod
     /// or map (RFC 0001 section 10, "Storage"; `app::ui_modules::storage`).
     pub fn wasm_storage_dir(&self) -> PathBuf {
@@ -179,6 +253,31 @@ impl PathsConfig {
             return PathBuf::from(WEB_BOTS_DIR);
         }
         self.settings_dir.join("Bots")
+    }
+
+    /// Player-installed co-pilot client modules (`ui.wasm`, RFC 0001 6i / 10).
+    pub fn copilots_dir(&self) -> PathBuf {
+        if cfg!(all(
+            feature = "wasm",
+            target_arch = "wasm32",
+            target_os = "unknown"
+        )) {
+            return PathBuf::from(WEB_COPILOTS_DIR);
+        }
+        self.settings_dir.join("Copilots")
+    }
+
+    /// Co-pilot module search folders in priority order: the player's writable
+    /// [`Self::copilots_dir`] first, then any read-only bundled `Copilots/`
+    /// resource folder shipped beside the packaged application.
+    pub fn copilots_dirs(&self) -> Vec<PathBuf> {
+        let user = self.copilots_dir();
+        #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
+        let bundled = bundled_copilots_dir()
+            .filter(|dir| resolved_directory(dir) != resolved_directory(&user));
+        #[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
+        let bundled: Option<PathBuf> = None;
+        std::iter::once(user).chain(bundled).collect()
     }
 
     /// VERA's own pictures of maps for the setup screens' previews, by each
@@ -220,6 +319,16 @@ pub const WEB_MODS_DIR: &str = "/mods";
 /// The browser build's Bots folder (`PathsConfig::bots_dir`).
 pub const WEB_BOTS_DIR: &str = "/bots";
 
+/// The browser build's Copilots folder (`PathsConfig::copilots_dir`).
+pub const WEB_COPILOTS_DIR: &str = "/copilots";
+
+#[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
+fn bundled_copilots_dir() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let program = exe.parent()?;
+    crate::util::platform_dir::packaged_resource_dir(program, "Copilots")
+}
+
 /// Shared by packaged and direct launches. No writable setting defaults to
 /// the retail installation, even when VERA's executable is installed there.
 #[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
@@ -240,9 +349,19 @@ pub fn default_settings_dir() -> Result<PathBuf> {
         .context("no Android data directory: android_main must call entry::adopt_android_data_dir")
 }
 
+#[cfg(target_os = "horizon")]
+pub fn default_settings_dir() -> Result<PathBuf> {
+    // Horizon has no HOME; the Switch shell sets platform_dir to the selected
+    // SD profile folder before the engine starts.
+    Ok(crate::util::platform_dir::get()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("sdmc:/switch/vera20k")))
+}
+
 #[cfg(not(any(
     all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"),
-    target_os = "android"
+    target_os = "android",
+    target_os = "horizon"
 )))]
 pub fn default_settings_dir() -> Result<PathBuf> {
     if cfg!(target_os = "windows") {
@@ -277,10 +396,24 @@ fn linux_data_home(xdg_data_home: Option<std::ffi::OsString>, home: &Path) -> Pa
         .unwrap_or_else(|| home.join(".local/share"))
 }
 
+/// Whether `path` names a place of its own rather than one under another.
+///
+/// Horizon spells the SD card's root `sdmc:/`, which `Path::is_absolute` does
+/// not recognise: it only knows a leading `/`. Keeping `sdmc:` rooted stops
+/// `join_folder` from doubling it into `sdmc:/switch/vera20k/sdmc:/game`.
+fn is_rooted(path: &Path) -> bool {
+    path.is_absolute()
+        || path.to_str().is_some_and(|text| {
+            text.as_bytes()
+                .get(..6)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"sdmc:/"))
+        })
+}
+
 /// Join a rebased path even before a first-run profile directory exists.
 /// A parent component after a real symlink must retain its filesystem meaning.
 fn join_folder(base: &Path, path: &Path) -> PathBuf {
-    if path.is_absolute() {
+    if is_rooted(path) {
         return path.to_owned();
     }
     let mut result = base.to_owned();
@@ -317,13 +450,30 @@ pub struct GraphicsConfig {
     /// Retained for sealed capture checks. Interactive sparkles follow the
     /// Options page's DetailLevel.
     pub extra_animations: bool,
-    /// VERA presentation option: show terrain through translucent fog while
-    /// concealing unseen enemy objects. Off by default for the retail look.
+    /// Opt in to translucent rendering outside matches that already use
+    /// mist. Fog of War enables mist in skirmish, LAN and online play.
     pub translucent_fog: bool,
+    /// Keep original shroud shading while concealing objects under Fog of War.
+    pub fog_hides_objects: bool,
+    /// Local skirmish radar. An unset preference follows the active mod.
+    pub radar_coverage: Option<bool>,
+    /// Selection drawer. An unset preference follows the active mod.
+    pub unit_command_panel: Option<bool>,
     /// VERA presentation option: draw buildings on terrain level 15 and up at
     /// their tile row (`locomotor_visual::building_terrain_correction`). Off
     /// by default: the original game draws them 1-2 px lower.
     pub high_terrain_building_lift: bool,
+}
+
+impl GraphicsConfig {
+    /// An explicit translucent preference wins when both settings are on.
+    pub fn translucent_shroud(&self, match_fog: bool) -> bool {
+        self.translucent_fog || (match_fog && !self.fog_hides_objects)
+    }
+
+    pub fn conceals_objects(&self, match_fog: bool, fog_of_war: bool) -> bool {
+        match_fog || self.translucent_fog || (self.fog_hides_objects && fog_of_war)
+    }
 }
 
 impl Default for GraphicsConfig {
@@ -331,6 +481,9 @@ impl Default for GraphicsConfig {
         Self {
             extra_animations: true,
             translucent_fog: false,
+            fog_hides_objects: false,
+            radar_coverage: None,
+            unit_command_panel: None,
             high_terrain_building_lift: false,
         }
     }
@@ -369,8 +522,14 @@ pub const fn default_input_delay_ticks() -> u32 {
 }
 
 impl GameConfig {
-    #[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
     pub fn load() -> Result<Self> {
+        Self::load_with_game(None)
+    }
+
+    /// [`Self::load`] for a start that names its game folder (a replay's
+    /// `--ra2-dir`).
+    #[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
+    pub fn load_with_game(game: Option<&Path>) -> Result<Self> {
         // The browser mounts one imported game and keeps the selected mod
         // in memory. Desktop paths in an imported profile have no meaning here.
         let directory = default_settings_dir()?;
@@ -379,22 +538,29 @@ impl GameConfig {
         let mut ini = StartupIni::new(&bytes);
         ini.ignore_paths();
         let mut config = ini
-            .config(&directory, Path::new("/retail"))
+            .config(&directory, game.unwrap_or(Path::new("/retail")))
             .context(ConfigFileError { path, parse: true })?;
         config.paths.mod_name = web_mod();
         Ok(config)
     }
 
+    /// [`Self::load`] for a start that names its game folder (a replay's
+    /// `--ra2-dir`), which wins over `VERA20K_GAME_DIR`.
     #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
-    pub fn load() -> Result<Self> {
+    pub fn load_with_game(game: Option<&Path>) -> Result<Self> {
         let working = std::env::current_dir()?;
+        #[cfg(target_os = "horizon")]
+        let exe = working.join("vera20k-client.nro");
+        #[cfg(not(target_os = "horizon"))]
         let exe = std::env::current_exe()?;
-        let mut config = Self::load_from(&working, &exe)?;
         // The launcher sets these only in the game child's environment.
         // Never patch the player's saved profile for one match.
-        if let Some(game) = std::env::var_os("VERA20K_GAME_DIR").filter(|p| !p.is_empty()) {
-            config = config.with_retail_directory(working.join(game))?;
-        }
+        let game = game.map(Path::to_path_buf).or_else(|| {
+            std::env::var_os("VERA20K_GAME_DIR")
+                .filter(|p| !p.is_empty())
+                .map(|game| working.join(game))
+        });
+        let mut config = Self::load_from_with_game(&working, &exe, game)?;
         if let Ok(name) = std::env::var("VERA20K_PLAYER_NAME") {
             config.profile.name = Some(name);
         }
@@ -409,6 +575,10 @@ impl GameConfig {
             (
                 "VERA20K_TRANSLUCENT_FOG",
                 &mut config.graphics.translucent_fog,
+            ),
+            (
+                "VERA20K_FOG_HIDES_OBJECTS",
+                &mut config.graphics.fog_hides_objects,
             ),
             (
                 "VERA20K_HIGH_TERRAIN_BUILDING_LIFT",
@@ -426,23 +596,18 @@ impl GameConfig {
         Ok(config)
     }
 
-    /// Explicit launch-local assets override; writable settings retain their
-    /// existing owner and must still remain outside the selected retail root.
-    pub fn with_retail_directory(mut self, directory: PathBuf) -> Result<Self> {
-        // The implicit legacy import source follows the installation. Keep
-        // an independently configured profile directory as the first source.
-        if self.paths.legacy_settings_dir == self.paths.ra2_dir {
-            self.paths.legacy_settings_dir = directory.clone();
-        }
-        self.paths.ra2_dir = directory;
-        self.paths.separate_settings_from_assets()?;
-        Ok(self)
-    }
-
     pub fn path() -> Option<PathBuf> {
         #[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
         return Some(profile_path(&default_settings_dir().ok()?));
-        #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
+        #[cfg(target_os = "horizon")]
+        {
+            let working = std::env::current_dir().ok()?;
+            return Self::path_for(&working, &working.join("vera20k-client.nro")).ok();
+        }
+        #[cfg(not(any(
+            all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"),
+            target_os = "horizon"
+        )))]
         Self::path_for(
             &std::env::current_dir().ok()?,
             &std::env::current_exe().ok()?,
@@ -456,10 +621,24 @@ impl GameConfig {
     }
 
     pub fn load_from(working: &Path, executable: &Path) -> Result<Self> {
+        Self::load_from_with_game(working, executable, None)
+    }
+
+    /// A game folder the start names replaces the profile's or the fallback
+    /// before the settings check, which then judges only the folder this
+    /// launch plays. The Windows launcher installs the engine in its settings
+    /// folder, so checking the program's folder first would fail the start.
+    pub fn load_from_with_game(
+        working: &Path,
+        executable: &Path,
+        game: Option<PathBuf>,
+    ) -> Result<Self> {
         let source = ProfileSource::locate(working, executable)?;
         #[cfg(target_os = "android")]
         let fallback = android_unconfigured_asset_root()?;
-        #[cfg(not(target_os = "android"))]
+        #[cfg(target_os = "horizon")]
+        let fallback = PathBuf::from("sdmc:/game");
+        #[cfg(not(any(target_os = "android", target_os = "horizon")))]
         let fallback = retail_asset_root_from_executable(executable)?;
         let mut config = Self::read_profile(
             &source.directory,
@@ -467,6 +646,14 @@ impl GameConfig {
             &source.portable,
             default_settings_dir().ok().as_deref(),
         )?;
+        if let Some(game) = game {
+            // The implicit legacy import source follows the installation. Keep
+            // an independently configured profile directory as the first source.
+            if config.paths.legacy_settings_dir == config.paths.ra2_dir {
+                config.paths.legacy_settings_dir = game.clone();
+            }
+            config.paths.ra2_dir = game;
+        }
         config.paths.separate_settings_from_assets()?;
         Ok(config)
     }
@@ -541,6 +728,7 @@ impl GameConfig {
             "VERA20K_INPUT_DELAY_TICKS",
             "VERA20K_EXTRA_ANIMATIONS",
             "VERA20K_TRANSLUCENT_FOG",
+            "VERA20K_FOG_HIDES_OBJECTS",
             "VERA20K_HIGH_TERRAIN_BUILDING_LIFT",
             "VERA20K_PAUSE_ON_FOCUS_LOSS",
         ] {
@@ -687,12 +875,12 @@ impl ProfileSource {
         if let Some(dir) = std::env::var_os("VERA20K_SETTINGS_DIR").filter(|p| !p.is_empty()) {
             return Self::discover(vec![working.join(dir)], default_settings_dir());
         }
-        #[cfg(target_os = "android")]
+        #[cfg(any(target_os = "android", target_os = "horizon"))]
         let beside = {
             let _ = executable;
             default_settings_dir()?
         };
-        #[cfg(not(target_os = "android"))]
+        #[cfg(not(any(target_os = "android", target_os = "horizon")))]
         let beside = retail_asset_root_from_executable(executable)?;
         let mut folders = vec![working.to_owned(), beside];
         folders.dedup();
@@ -715,7 +903,7 @@ impl ProfileSource {
             // an installation without an available platform data directory.
             if (directory.join("Cargo.toml").is_file()
                 || default.is_err()
-                || cfg!(target_os = "android"))
+                || cfg!(any(target_os = "android", target_os = "horizon")))
                 && (fs::exists(directory.join(legacy::ORIGINAL))
                     || fs::exists(directory.join(legacy::OLD_FILE)))
             {
@@ -740,7 +928,7 @@ pub fn android_unconfigured_asset_root() -> Result<PathBuf> {
 }
 
 /// Return the directory that retail `WinMain` makes its file-search root.
-#[cfg(any(not(target_os = "android"), test))]
+#[cfg(any(not(any(target_os = "android", target_os = "horizon")), test))]
 fn retail_asset_root_from_executable(executable: &Path) -> Result<PathBuf> {
     executable
         .parent()
@@ -804,6 +992,44 @@ mod tests {
             GameConfig::load_in(&fixture.0.join("launch"), &fixture.0.join("app")).unwrap();
         assert_eq!(config.paths.ra2_dir, fixture.0.join("app"));
         assert_eq!(config.paths.settings_dir(), fixture.0.join("launch"));
+    }
+
+    #[test]
+    fn fog_object_concealment_keeps_match_visibility_and_can_use_classic_shading() {
+        let f = ConfigFixture::new();
+        std::fs::write(f.0.join("launch/VERA.INI"), "").unwrap();
+        let mut graphics = f.load().unwrap().graphics;
+        assert!(!graphics.fog_hides_objects);
+        assert!(graphics.translucent_shroud(true));
+        assert!(graphics.conceals_objects(true, true));
+        assert!(!graphics.conceals_objects(false, true));
+        std::fs::write(f.0.join("launch/VERA.INI"), "[VERA]\nFogHidesObjects=yes\n").unwrap();
+        graphics = f.load().unwrap().graphics;
+        assert!(graphics.fog_hides_objects);
+        assert!(!graphics.translucent_shroud(true));
+        assert!(!graphics.translucent_shroud(false));
+        assert!(graphics.conceals_objects(true, true));
+        assert!(graphics.conceals_objects(false, true));
+        assert!(!graphics.conceals_objects(false, false));
+        graphics.translucent_fog = true;
+        assert!(graphics.translucent_shroud(true));
+        assert!(graphics.conceals_objects(false, false));
+    }
+
+    #[test]
+    fn hud_preferences_distinguish_a_missing_value_from_a_player_opt_out() {
+        let f = ConfigFixture::new();
+        let defaults = f.load().unwrap().graphics;
+        assert_eq!(defaults.unit_command_panel, None);
+        assert_eq!(defaults.radar_coverage, None);
+        let profile = f.0.join("launch/VERA.INI");
+        std::fs::write(&profile, "[VERA]\nUnitCommandPanel=no\nRadarCoverage=yes\n").unwrap();
+        let config = f.load().unwrap();
+        assert_eq!(config.graphics.unit_command_panel, Some(false));
+        assert_eq!(config.graphics.radar_coverage, Some(true));
+        assert!(!config.graphics.translucent_fog);
+        std::fs::write(&profile, "[VERA]\nUnitCommandPanel=\n").unwrap();
+        assert_eq!(f.load().unwrap().graphics.unit_command_panel, None);
     }
 
     #[test]
@@ -1485,6 +1711,66 @@ mod tests {
     }
 
     #[test]
+    fn a_named_game_folder_replaces_a_program_folder_that_holds_the_settings() {
+        // The Windows launcher installs the engine in %LOCALAPPDATA%\VERA20K,
+        // which is the settings folder VERA20k, and names the game folder.
+        const CHILD: &str = "VERA20K_TEST_NAMED_GAME";
+        if let Some(root) = std::env::var_os(CHILD).map(PathBuf::from) {
+            let app = root.join("app");
+            let game = root.join("game");
+            let load = |game: Option<&Path>| {
+                GameConfig::load_from_with_game(
+                    &root.join("launch"),
+                    &app.join("vera20k"),
+                    game.map(Path::to_path_buf),
+                )
+            };
+            let refused = |config: Result<GameConfig>| {
+                config.is_err_and(|error| error.to_string().contains("outside the game folder"))
+            };
+            assert!(refused(load(None)));
+            let config = load(Some(game.as_path())).unwrap();
+            assert_eq!(config.paths.ra2_dir, game);
+            assert_eq!(config.paths.settings_dir(), app);
+            assert_eq!(config.gameplay.input_delay_ticks, 2);
+            // A named game folder still may not hold the settings.
+            assert!(refused(load(Some(app.as_path()))));
+            assert!(refused(load(Some(root.as_path()))));
+            println!("{CHILD}=done");
+            return;
+        }
+        let fixture = ConfigFixture::new();
+        let app = fixture.0.join("app");
+        std::fs::write(app.join(FILENAME), "[VERA]\nInputDelayTicks=2\n").unwrap();
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child.args([
+            "--exact",
+            "util::config::tests::a_named_game_folder_replaces_a_program_folder_that_holds_the_settings",
+            "--nocapture",
+        ]);
+        for (key, _) in std::env::vars_os() {
+            if key.to_string_lossy().starts_with("VERA20K_") {
+                child.env_remove(key);
+            }
+        }
+        // The platform settings folder lies in the program folder too, so
+        // the settings cannot move out of the fallback game folder.
+        for key in ["HOME", "XDG_DATA_HOME", "LOCALAPPDATA"] {
+            child.env(key, &app);
+        }
+        let output = child
+            .env(CHILD, &fixture.0)
+            .env("VERA20K_SETTINGS_DIR", &app)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains(&format!("{CHILD}=done")),
+            "{output:?}"
+        );
+    }
+
+    #[test]
     fn invalid_bootstrap_settings_are_reported_without_rewriting() {
         let f = ConfigFixture::new();
         let path = f.0.join("launch/VERA.INI");
@@ -1594,5 +1880,134 @@ mod tests {
         assert_eq!(cfg.ini.profile, IniProfile::Custom);
 
         println!("VERA20K_FORCE_RA2_CHILD=done");
+    }
+
+    #[test]
+    fn sdmc_paths_are_treated_as_rooted_when_joining() {
+        assert!(is_rooted(Path::new("sdmc:/game")));
+        assert!(is_rooted(Path::new("SDMC:/switch/vera20k")));
+        assert!(!is_rooted(Path::new("sdmc:relative")));
+        assert!(!is_rooted(Path::new("saves/slot.bin")));
+        assert_eq!(
+            join_folder(Path::new("sdmc:/switch/vera20k"), Path::new("sdmc:/game")),
+            Path::new("sdmc:/game")
+        );
+    }
+
+    #[test]
+    fn replay_retention_defaults_and_explicit_values() {
+        // No key: compatibility defaults.
+        let cfg = StartupIni::new(b"")
+            .config(Path::new("/tmp"), Path::new("/tmp/ra2"))
+            .unwrap();
+        assert_eq!(
+            cfg.replay,
+            ReplayConfig {
+                compress: true,
+                keep_segments: 20,
+                keep_plain_segments: 5,
+            }
+        );
+
+        // Explicit off plus custom counts.
+        let cfg = StartupIni::new(
+            b"[VERA]\nCompressReplays=no\nReplayKeepSegments=50\nReplayKeepPlain=40\n",
+        )
+        .config(Path::new("/tmp"), Path::new("/tmp/ra2"))
+        .unwrap();
+        assert_eq!(
+            cfg.replay,
+            ReplayConfig {
+                compress: false,
+                keep_segments: 50,
+                keep_plain_segments: 40,
+            }
+        );
+
+        // Counts are clamped so a bad value cannot delete the just-written
+        // segment or leave more "plain" than "total".
+        let cfg = StartupIni::new(b"[VERA]\nReplayKeepSegments=0\nReplayKeepPlain=9\n")
+            .config(Path::new("/tmp"), Path::new("/tmp/ra2"))
+            .unwrap();
+        assert_eq!(cfg.replay.keep_segments, 1);
+        assert_eq!(cfg.replay.keep_plain_segments, 1);
+        // keep_plain has a floor of 1 so the just-written segment stays plain
+        // for the replay-history archive step.
+        let cfg = StartupIni::new(b"[VERA]\nReplayKeepPlain=0\n")
+            .config(Path::new("/tmp"), Path::new("/tmp/ra2"))
+            .unwrap();
+        assert_eq!(cfg.replay.keep_plain_segments, 1);
+
+        // A bad boolean is rejected, not silently defaulted.
+        assert!(
+            StartupIni::new(b"[VERA]\nCompressReplays=maybe\n")
+                .config(Path::new("/tmp"), Path::new("/tmp/ra2"))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn multi_mod_config_order_quoting_and_master_gate() {
+        let ini = b"\
+[Paths]
+Mod=SingleMod
+
+[VERA]
+ExperimentalMaster=yes
+MultiModMode=yes
+
+[MultiMod]
+2=\"Mod; With Semicolon\"
+0=FirstMod
+bad=Ignored
+1=  Spaced  
+0=DuplicateIgnored
+";
+        let cfg = StartupIni::new(ini)
+            .config(Path::new("/tmp"), Path::new("/tmp/ra2"))
+            .unwrap();
+        assert_eq!(cfg.paths.mod_name(), Some("SingleMod"));
+        assert!(cfg.paths.multi_mod_mode());
+        assert_eq!(
+            cfg.paths.multi_mod_order(),
+            &["FirstMod", "Spaced", "Mod; With Semicolon"]
+        );
+
+        let gated = StartupIni::new(
+            b"[Paths]\nMod=SingleMod\n[VERA]\nExperimentalMaster=no\nMultiModMode=yes\n[MultiMod]\n0=A\n",
+        )
+        .config(Path::new("/tmp"), Path::new("/tmp/ra2"))
+        .unwrap();
+        assert!(!gated.paths.multi_mod_mode());
+        assert_eq!(gated.paths.mod_name(), Some("SingleMod"));
+        assert_eq!(gated.paths.multi_mod_order(), &["A"]);
+
+        // Turning the mode on keeps the mod in use, until a list is saved; an
+        // unreadable switch is off.
+        let order = |ini: &str| {
+            let config = StartupIni::new(ini.as_bytes())
+                .config(Path::new("/tmp"), Path::new("/tmp/ra2"))
+                .unwrap();
+            (
+                config.paths.multi_mod_mode(),
+                config.paths.multi_mod_order().to_vec(),
+            )
+        };
+        let on = "[Paths]\nMod=Solo\n[VERA]\nExperimentalMaster=yes\nMultiModMode=yes\n";
+        assert_eq!(order(on), (true, vec!["Solo".to_owned()]));
+        assert_eq!(order(&format!("{on}[MultiMod]\n0=\n")), (true, vec![]));
+        assert!(!order("[VERA]\nExperimentalMaster=maybe\nMultiModMode=yes\n").0);
+
+        // Capped at 32 non-empty entries in numeric order.
+        let mut many = String::from("[MultiMod]\n");
+        for i in (0..40).rev() {
+            many.push_str(&format!("{i}=Mod{i:02}\n"));
+        }
+        let capped = StartupIni::new(many.as_bytes())
+            .config(Path::new("/tmp"), Path::new("/tmp/ra2"))
+            .unwrap();
+        assert_eq!(capped.paths.multi_mod_order().len(), 32);
+        assert_eq!(capped.paths.multi_mod_order()[0], "Mod00");
+        assert_eq!(capped.paths.multi_mod_order()[31], "Mod31");
     }
 }

@@ -7,7 +7,6 @@
 
 use super::construction::{entity_object_type, structure_start_facing_applies};
 use super::{constructed_upgrade_host, unlimbo_class_entry};
-use crate::map::entities::EntityCategory;
 use crate::rules::ruleset::RuleSet;
 use crate::sim::building_upgrades::try_install_building_upgrade;
 use crate::sim::entity_store::EntityStore;
@@ -106,7 +105,7 @@ impl Simulation {
             .substrate
             .entities
             .get(stable_id)
-            .is_some_and(|entity| entity.category() == EntityCategory::Infantry);
+            .is_some_and(|entity| entity.category().is_infantry());
         let (requested_position, placement) = unlimbo_class_entry(
             self.playfield_bounds(),
             self.object_placement_scope_depth(),
@@ -180,7 +179,51 @@ impl Simulation {
             stable_id,
             rules,
         );
+        // Phobos `BuildingTypeExt::PlaceDown` removes the `CanBeBuiltOn`
+        // Terrain object the building now covers (`Hooks.Placing.cpp`:
+        // `CanBeBuiltOn` recognized at MapClass::PlaceDown / overlay Unlimbo).
+        // Do it after the building is actually revealed so a refused Unlimbo
+        // can never consume the Terrain.
+        self.remove_buildable_terrain_under(stable_id, rules);
         Some(stable_id)
+    }
+
+    pub(super) fn remove_buildable_terrain_under(&mut self, stable_id: u64, rules: &RuleSet) {
+        if !rules.phobos() {
+            return;
+        }
+        let Some(entity) = self.substrate.entities.get(stable_id) else {
+            return;
+        };
+        if !entity.category().is_structure() {
+            return;
+        }
+        let Some(ty) = entity_object_type(&self.interner, entity, rules) else {
+            return;
+        };
+        let origin = (entity.position.rx(), entity.position.ry());
+        for cell in
+            crate::sim::crew_survival::foundation_cells(origin.0, origin.1, &ty.foundation)
+        {
+            let Some(id) = self.terrain_objects.id_at(cell) else {
+                continue;
+            };
+            let Some(object) = self.terrain_objects.get(id) else {
+                continue;
+            };
+            let Some(terrain_type) = rules
+                .terrain_object_type_case_insensitive(self.interner.resolve(object.type_ref()))
+            else {
+                continue;
+            };
+            if !terrain_type.can_be_built_on(
+                rules.general.tibtree_can_be_built_on,
+                rules.general.terrain_can_be_built_on,
+            ) {
+                continue;
+            }
+            self.retire_non_entity_object(id, UninitContext::new(rules));
+        }
     }
 }
 

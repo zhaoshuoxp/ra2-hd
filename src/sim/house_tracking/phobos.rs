@@ -5,18 +5,20 @@ use super::*;
 use crate::sim::entity_store::EntityStore;
 use crate::sim::houses::Houses;
 
-/// TechnoExt::HasBeenPlacedOnMap, written by the Unlimbo hook at 0x006F6D85.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub(crate) struct PhobosPlacement {
-    has_been_placed: bool,
-}
-
 /// Hooks.cpp's Enabled/IsBeingDeleted controls. Only synchronous loading and
 /// UnInit change these; stable save/tick boundaries are enabled at depth zero.
 #[derive(Debug, Clone)]
 pub struct PhobosLimboControl {
     enabled: bool,
     deletion_depth: u32,
+}
+
+impl PhobosLimboControl {
+    /// Whether the Limbo and Unlimbo hooks count.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn counts_limbo_for_test(&self) -> bool {
+        self.enabled
+    }
 }
 
 impl Default for PhobosLimboControl {
@@ -54,7 +56,7 @@ impl HouseTracking {
     }
 
     fn change_phobos_limbo_count(&mut self, entity: &GameEntity, delta: i32) {
-        if entity.tracking_facts().insignificant || entity.tracking_facts().dont_score() {
+        if entity.tracking_facts().insignificant() || entity.tracking_facts().dont_score() {
             return;
         }
         let count = self.phobos_limbo_counts[category_index(entity.category())]
@@ -125,6 +127,21 @@ pub(crate) fn finish_phobos_map_objects(
     phobos_limbo_control.enabled = true;
 }
 
+/// The controls between frames: on exactly when the game plays Phobos, whose
+/// StartTracking hook (`0x00687B18`) turns them on once the scenario is read.
+/// A new game settles them after its map objects, which a map without any
+/// skips; a load settles them again, as they are not saved and decode on.
+/// Neither runs inside an UnInit, so no deletion is under way.
+pub(crate) fn settle_phobos_limbo_control(
+    phobos_limbo_control: &mut crate::sim::world::gated::PhobosLimboControl,
+    phobos: bool,
+) {
+    *phobos_limbo_control = PhobosLimboControl {
+        enabled: phobos,
+        deletion_depth: 0,
+    };
+}
+
 /// TechnoClass_Unlimbo_RemoveTracking @ 0x006F6D85 precedes Added_To_Game.
 /// First placement never subtracts: construction alone added no limbo count.
 pub(crate) fn phobos_tracking_before_unlimbo(
@@ -137,7 +154,7 @@ pub(crate) fn phobos_tracking_before_unlimbo(
 ) {
     if let Some(entity) = entities.get_mut(id) {
         if phobos_limbo_control.enabled
-            && entity.seldom.phobos_placement.has_been_placed
+            && entity.seldom.phobos_placement.has_been_placed()
             && let Some(house) = houses.get_mut(&entity.owner())
         {
             house
@@ -148,10 +165,10 @@ pub(crate) fn phobos_tracking_before_unlimbo(
         // placement also registers a type with `AutoDeath.Behavior=` in
         // `ScenarioExt::AutoDeathObjects`, so a later limbo still receives
         // the scenario sweep.
-        if !entity.seldom.phobos_placement.has_been_placed && auto_death {
+        if !entity.seldom.phobos_placement.has_been_placed() && auto_death {
             auto_death_objects.register(id);
         }
-        entity.seldom.phobos_placement.has_been_placed = true;
+        entity.seldom.phobos_placement.place();
     }
 }
 
@@ -175,31 +192,26 @@ pub(crate) fn phobos_tracking_before_limbo(
     }
 }
 
-/// TechnoClass_UnInit_Wrapper at Foot call 0x004DE60B / Building vt 0x007E3FB4.
-/// Like Phobos, decrement a limboed object even if it was never placed;
-/// signed counter history must not be rebuilt from the surviving objects.
-pub(crate) fn phobos_tracking_begin_uninit(
-    entities: &EntityStore,
-    phobos_limbo_control: &mut crate::sim::world::gated::PhobosLimboControl,
-    houses: &mut Houses,
-    id: u64,
-) {
-    if phobos_limbo_control.enabled
-        && let Some((entity, status)) = entities.get_with_status(id)
-        && status.in_limbo()
-        && let Some(house) = houses.get_mut(&entity.owner())
-    {
-        house
-            .tracking_mut(WRITE)
-            .change_phobos_limbo_count(entity, -1);
+impl PhobosLimboControl {
+    /// TechnoClass_UnInit_Wrapper at Foot call 0x004DE60B / Building vt 0x007E3FB4.
+    /// Like Phobos, decrement a limboed object even if it was never placed;
+    /// signed counter history must not be rebuilt from the surviving objects.
+    pub(crate) fn begin_uninit(&mut self, entities: &EntityStore, houses: &mut Houses, id: u64) {
+        if self.enabled
+            && let Some((entity, status)) = entities.get_with_status(id)
+            && status.in_limbo()
+            && let Some(house) = houses.get_mut(&entity.owner())
+        {
+            house
+                .tracking_mut(WRITE)
+                .change_phobos_limbo_count(entity, -1);
+        }
+        self.deletion_depth += 1;
     }
-    phobos_limbo_control.deletion_depth += 1;
-}
 
-pub(crate) fn phobos_tracking_end_uninit(
-    phobos_limbo_control: &mut crate::sim::world::gated::PhobosLimboControl,
-) {
-    phobos_limbo_control.deletion_depth -= 1;
+    pub(crate) fn end_uninit(&mut self) {
+        self.deletion_depth -= 1;
+    }
 }
 
 /// TechnoClass_Captured_UpdateTracking @ 0x007015C9 transfers limbo counts

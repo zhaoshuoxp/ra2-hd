@@ -15,10 +15,9 @@
 //!
 //! Nothing reaches `sim/`.
 
-use crate::assets::asset_manager::AssetManager;
 use crate::assets::hva_file::HvaFile;
 use crate::assets::vxl_file::VxlFile;
-use crate::rules::ruleset::RuleSet;
+use crate::rules::voxel_asset_catalog::LoadedVoxelModel;
 
 /// The turret index of section 0's rotor key; section `n`'s is `n` below.
 const KEY_BASE: i32 = -0x5248_0000;
@@ -53,17 +52,9 @@ pub fn rotor_sections(vxl: &VxlFile, hva: Option<&HvaFile>) -> Vec<usize> {
         .collect()
 }
 
-/// The rotor keys `type_id` draws: each rotor section's turret index, and the
-/// body's HVA frame count. Empty for a type without rotors.
-pub fn rotor_keys(
-    assets: &AssetManager,
-    type_id: &str,
-    rules: Option<&RuleSet>,
-) -> Vec<(i32, u32)> {
-    let Some(model) = crate::rules::voxel_asset_catalog::load_voxel_model(assets, type_id, rules)
-    else {
-        return Vec::new();
-    };
+/// The rotor keys `model` draws: each rotor section's turret index, and the
+/// body's HVA frame count. Empty for a model without rotors.
+pub fn rotor_keys(model: &LoadedVoxelModel) -> Vec<(i32, u32)> {
     let Some(main) = model.main() else {
         return Vec::new();
     };

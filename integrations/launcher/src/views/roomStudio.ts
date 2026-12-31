@@ -3,7 +3,7 @@ import { freshRoomOptions } from '../state/store';
 import { persistConfig } from '../state/persistence';
 import { renderRuleSummary } from '../features/ruleSummary';
 import { playText } from '../features/playText';
-import { participantReadiness, roomReadiness, type Readiness } from '../features/roomReadiness';
+import { participantReadiness, roomReadiness, withoutNotices, type Readiness } from '../features/roomReadiness';
 import { speedCodes } from '../ui/matchChoices';
 import {
   resumeLobbyMatch,
@@ -18,6 +18,7 @@ import {
   getAvailableOnlineModesForEdition,
   normalizeUpgradeCrateLimit,
   resolveOnlineGameModeForEdition,
+  stripPreservedHostOptionsForReset,
 } from '../features/onlineCompat';
 import { rankBadgeLabel, renderRankBadgeSvg } from '../features/rankBadges';
 import {
@@ -66,6 +67,8 @@ export interface RoomStudioViewContext {
   publishHostOptions: (uploadMapIfNeeded?: boolean) => Promise<void>;
   sendGuestChoice: (observer?: boolean) => Promise<void>;
   syncGuestMapAndReady: (revision: number, hostOptions: Record<string, unknown>, forceProbe?: boolean) => Promise<void>;
+  retryMapUpload: () => Promise<void>;
+  toggleGuestReady: () => Promise<void>;
   startOnlineRoomMatch: () => Promise<void>;
   triggerResumeOnlineMatch: () => Promise<void>;
   openLaunchMatchModal: (custom?: { title: string; subtitle: string }) => void;
@@ -97,6 +100,17 @@ function syncActions(isHost: boolean) {
     missingRoomMap: !isHost && status === 'mapNeeded',
     roomProbeError: room.inRoom && room.hostOptions && retry ? room.roomProbe?.error || statusText(status) : '',
   };
+}
+
+/** The host's map upload: under way, or failed with a button to send it again. */
+function mapUploadStatus(): string {
+  const room = state.online.room;
+  const tone = 'px-2 py-0.5 rounded-[2px] text-xs font-mono bg-[#241b07] border border-[#f59e0b]/50 text-[#fbbf24]';
+  if (room.mapUploading) {
+    return `<span class="${tone}">${esc(L('Uploading map…', '上传地图中…', 'Karte wird hochgeladen…', 'กำลังอัปโหลดแผนที่…', 'Đang tải bản đồ lên…'))}</span>`;
+  }
+  if (!room.isHost || !room.mapUploadFailed || room.mapUploadFailed !== room.localMapPath) return '';
+  return `<button id="room-retry-upload-btn" class="${tone} cursor-pointer hover:text-white">${esc(playText('retryUpload'))}</button>`;
 }
 
 function statusText(status: Readiness): string {
@@ -150,6 +164,28 @@ function paintReadiness(stage: HTMLElement, live: boolean) {
       guest.title = self === 'rulesMismatch' ? playText('roomDataHint') : '';
     }
   }
+  const readyBtn = stage.querySelector<HTMLButtonElement>('#room-guest-ready-btn');
+  if (readyBtn) {
+    const self = participants.get(me) ?? roomReadiness(rm, me, true, false);
+    const isReady = roomReadiness(withoutNotices(rm), me, true, false) === 'ready';
+    const hasVerifiedPayload = rm.pendingReadyPayload?.revision === rm.revision;
+    const canToggle =
+      !rm.readyTogglePending &&
+      hasVerifiedPayload &&
+      rm.localSync === null &&
+      rm.mapStatusMap[me] === 1;
+    readyBtn.disabled = !canToggle;
+    readyBtn.dataset.readiness = self;
+    readyBtn.classList.toggle('btn-amber', !isReady);
+    readyBtn.classList.toggle('btn-steel', isReady);
+    readyBtn.classList.toggle('opacity-65', !canToggle);
+    readyBtn.textContent = isReady
+      ? readyBtn.dataset.cancelReady!
+      : canToggle || (rm.readyTogglePending && self === 'notReady')
+        ? readyBtn.dataset.acceptReady!
+        : statusText(self);
+    readyBtn.title = self === 'rulesMismatch' ? playText('roomDataHint') : '';
+  }
 }
 
 /**
@@ -170,13 +206,15 @@ export function patchRoomStudioLiveDom(stage: HTMLElement): boolean {
   const liveRoom = isLiveOnline() && state.online.connected && state.online.room.inRoom;
   const rm = state.online.room;
   const isHost = !liveRoom || rm.isHost;
+  const manualGuestReady = liveRoom && !isHost && !rm.autoReady && !rm.isQuickMatch;
   const { missingRoomMap, roomProbeError } = syncActions(isHost);
 
   // Fall back to full render if structural banners or host/guest role flipped.
   if (
     root.dataset.roomMissingMap !== (missingRoomMap ? '1' : '0') ||
     root.dataset.roomProbeErr !== (roomProbeError ? '1' : '0') ||
-    root.dataset.roomIsHost !== (isHost ? '1' : '0')
+    root.dataset.roomIsHost !== (isHost ? '1' : '0') ||
+    root.dataset.roomManualReady !== (manualGuestReady ? '1' : '0')
   ) {
     return false;
   }
@@ -195,9 +233,7 @@ export function patchRoomStudioLiveDom(stage: HTMLElement): boolean {
   // 1. Local map upload
   const uploadHost = stage.querySelector<HTMLElement>('[data-room-uploading-host]');
   if (uploadHost) {
-    uploadHost.innerHTML = rm.mapUploading
-      ? `<span class="px-2 py-0.5 rounded-[2px] text-xs font-mono bg-[#241b07] border border-[#f59e0b]/50 text-[#fbbf24]">${esc(L('Uploading map…', '上传地图中…', 'Karte wird hochgeladen…', 'กำลังอัปโหลดแผนที่…', 'Đang tải bản đồ lên…'))}</span>`
-      : '';
+    uploadHost.innerHTML = mapUploadStatus();
   }
   // 2. Resume match CTA host (`relay_renewed` / `timing_confirmed`)
   const resumeHost = stage.querySelector<HTMLElement>('[data-room-resume-host]');
@@ -324,6 +360,7 @@ export function renderRoomStudio(stage: HTMLElement, ctx: RoomStudioViewContext)
     : [...availableRoomModes, roomOnlineMode];
   const odds = computeRoomOdds();
   const myNick = state.online.nickname || state.user.name;
+  const manualGuestReady = liveRoom && !isHost && !rm.autoReady && !rm.isQuickMatch;
   const { missingRoomMap, roomProbeError } = syncActions(isHost);
   const startOccupants: Record<number, RoomSeat[]> = {};
   r.seats.forEach((s) => {
@@ -365,12 +402,8 @@ export function renderRoomStudio(stage: HTMLElement, ctx: RoomStudioViewContext)
   if (r.options.bans.stolenTech) activeExtraRoomTags.push(t.banNoStolenTech);
   if (r.options.superweaponLimit >= 2) activeExtraRoomTags.push(`${t.superweaponLimit} ${r.options.superweaponLimit}`);
   if (r.options.upgradeCrateLimit >= 2) activeExtraRoomTags.push(`${t.upgradeCrateLimit} ${r.options.upgradeCrateLimit}`);
-  if (r.watching !== 'live') {
-    activeExtraRoomTags.push(`${t.watchingLabel}: ${r.watching === 'delayed' ? t.watchDelayed : t.watchOff}`);
-  }
   if (r.options.terrainDeformation) activeExtraRoomTags.push(t.optTerrainDeform);
   if (r.options.buildingQueue) activeExtraRoomTags.push(t.optBuildingQueue);
-  if (roomMode.observers_allowed && !r.allowSpectators) activeExtraRoomTags.push(L('No Spectators', '禁观战', 'Keine Zuschauer', 'ห้ามผู้ชม', 'Cấm khán giả'));
   if (r.options.techLevel !== 10) activeExtraRoomTags.push(`TL ${r.options.techLevel}`);
   if (!roomMode.requires_bases && !r.options.bases) activeExtraRoomTags.push(L('No Bases', '无基地', 'Keine Basen', 'ไม่มีฐาน', 'Không căn cứ'));
   if (!r.options.bridgesDestroyable) activeExtraRoomTags.push(L('Solid Bridges', '桥梁不可毁', 'Feste Brücken', 'สะพานไม่พัง', 'Cầu bất tử'));
@@ -406,13 +439,13 @@ export function renderRoomStudio(stage: HTMLElement, ctx: RoomStudioViewContext)
   setHtmlPreservingImages(
     stage,
     `
-    <div data-room-studio-root data-room-missing-map="${missingRoomMap ? '1' : '0'}" data-room-probe-err="${roomProbeError ? '1' : '0'}" data-room-is-host="${isHost ? '1' : '0'}" class="shrink-0 mb-3 flex flex-wrap items-end justify-between gap-3">
+    <div data-room-studio-root data-room-missing-map="${missingRoomMap ? '1' : '0'}" data-room-probe-err="${roomProbeError ? '1' : '0'}" data-room-is-host="${isHost ? '1' : '0'}" data-room-manual-ready="${manualGuestReady ? '1' : '0'}" class="shrink-0 mb-3 flex flex-wrap items-end justify-between gap-3">
       <div>
         <div class="flex items-center gap-2.5">
           <h1 class="text-xl sm:text-2xl font-bold uppercase text-white title-glow leading-none">${esc(localizeRoomTitle(r.name, r.nameZh, r.nameDe))}</h1>
           ${liveRoom ? `<span class="px-2 py-0.5 rounded-[2px] text-xs font-mono bg-[#0b2a1c]/85 border border-[#36e388]/50 text-[#5ef0a2]">LIVE · ${esc(lobbyHostLabel())}</span>` : ''}
           ${rm.isQuickMatch ? `<span class="px-2 py-0.5 rounded-[2px] text-xs font-mono bg-[#241b07] border border-[#f59e0b]/50 text-[#fbbf24]">${esc(L('QUICK MATCH', '快速匹配', 'SCHNELLSPIEL', 'จับคู่ด่วน', 'ĐẤU NHANH'))}</span>` : ''}
-          <span data-room-uploading-host class="contents">${rm.mapUploading ? `<span class="px-2 py-0.5 rounded-[2px] text-xs font-mono bg-[#241b07] border border-[#f59e0b]/50 text-[#fbbf24]">${esc(L('Uploading map…', '上传地图中…', 'Karte wird hochgeladen…', 'กำลังอัปโหลดแผนที่…', 'Đang tải bản đồ lên…'))}</span>` : ''}</span>
+          <span data-room-uploading-host class="contents">${mapUploadStatus()}</span>
 
         </div>
         <p class="text-xs mt-1.5 flex items-center gap-2 drop-shadow">
@@ -829,19 +862,10 @@ export function renderRoomStudio(stage: HTMLElement, ctx: RoomStudioViewContext)
                     .join('')}
                 </select>
               </label>
-              <label class="sm:col-span-2 flex items-center justify-between gap-2 min-w-0 text-[#8cb4de]">
-                <span class="truncate">${esc(t.watchingLabel)}</span>
-                <select id="room-watching-sel" ${!isHost ? 'disabled' : ''} class="inline-select h-6 pl-1.5 text-xs text-white cursor-pointer shrink-0 ${!isHost ? 'opacity-50' : ''}">
-                  <option value="live" ${r.watching === 'live' ? 'selected' : ''}>${esc(t.watchLive)}</option>
-                  <option value="delayed" ${r.watching === 'delayed' ? 'selected' : ''}>${esc(t.watchDelayed)}</option>
-                  <option value="off" ${r.watching === 'off' ? 'selected' : ''}>${esc(t.watchOff)}</option>
-                </select>
-              </label>
             </div>
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 pt-0.5">
               ${renderRoomSwitch('data-opt-toggle="terrainDeformation"', t.optTerrainDeform, r.options.terrainDeformation, !isHost)}
               ${renderRoomSwitch('data-opt-toggle="buildingQueue"', t.optBuildingQueue, r.options.buildingQueue, !isHost)}
-              ${renderRoomSwitch('data-room-allow-spec="1"', t.allowSpectators, canSpectate, !isHost || !roomMode.observers_allowed)}
             </div>
           </div>
 
@@ -872,7 +896,9 @@ export function renderRoomStudio(stage: HTMLElement, ctx: RoomStudioViewContext)
             ? `<button id="room-start-btn" ${rm.startPending ? 'disabled' : ''} class="btn-amber h-11 px-10 rounded-[3px] text-sm font-bold uppercase cursor-pointer ${rm.startPending ? 'opacity-65' : ''}">${esc(
               rm.startPending ? L('STARTING MATCH…', '正在启动中继对局…', 'MATCH WIRD GESTARTET…', 'กำลังเริ่มแมตช์…', 'ĐANG BẮT ĐẦU TRẬN…') : t.startMatch
             )}</button>`
-            : `<span data-room-guest-status data-synced="${esc(L('SYNCED · WAITING FOR HOST', '已同步 · 等待房主开始比赛', 'SYNCHRONISIERT · WARTE AUF HOST', 'ซิงค์แล้ว · รอโฮสต์เริ่มเกม', 'Đã đồng bộ · Chờ chủ phòng'))}" class="h-11 px-6 rounded-[3px] recessed-panel border border-[#52a0f2]/40 text-xs font-mono inline-flex items-center truncate"></span>`
+            : manualGuestReady
+              ? `<button id="room-guest-ready-btn" type="button" data-accept-ready="${esc(L('READY', '准备就绪', 'BEREIT', 'พร้อม', 'SẴN SÀNG'))}" data-cancel-ready="${esc(L('READY ✓ (CANCEL)', '已就绪 ✓（取消）', 'BEREIT ✓ (ABBRECHEN)', 'พร้อมแล้ว ✓ (ยกเลิก)', 'ĐÃ SẴN SÀNG ✓ (HỦY)'))}" class="btn-amber h-11 px-8 rounded-[3px] text-sm font-bold uppercase cursor-pointer"></button>`
+              : `<span data-room-guest-status data-synced="${esc(L('SYNCED · WAITING FOR HOST', '已同步 · 等待房主开始比赛', 'SYNCHRONISIERT · WARTE AUF HOST', 'ซิงค์แล้ว · รอโฮสต์เริ่มเกม', 'Đã đồng bộ · Chờ chủ phòng'))}" class="h-11 px-6 rounded-[3px] recessed-panel border border-[#52a0f2]/40 text-xs font-mono inline-flex items-center truncate"></span>`
       }
       ${isHost ? `<button id="room-change-map" type="button" class="btn-cobalt h-11 px-7 rounded-[3px] text-sm font-bold uppercase cursor-pointer">${esc(t.changeMap)}</button>` : ''}
       <button id="room-leave-btn" class="btn-steel h-11 px-6 rounded-[3px] text-xs font-semibold uppercase tracking-wider cursor-pointer shrink-0">${esc(t.leaveLobby)}</button>
@@ -1056,14 +1082,6 @@ export function renderRoomStudio(stage: HTMLElement, ctx: RoomStudioViewContext)
         syncAfterRoomEdit(false);
         return;
       }
-      if (sel.id === 'room-watching-sel') {
-        if (liveRoom && !isHost) return;
-        state.activeRoom.watching = sel.value;
-        state.activeRoom.revision++;
-        ctx.renderAll();
-        syncAfterRoomEdit(false);
-        return;
-      }
       if (sel.dataset.roomAiDiff) {
         if (liveRoom && !isHost) return;
         const s = state.activeRoom.seats.find((x) => x.id === sel.dataset.roomAiDiff);
@@ -1071,6 +1089,7 @@ export function renderRoomStudio(stage: HTMLElement, ctx: RoomStudioViewContext)
           const v = Number(sel.value);
           s.aiDifficulty = wireNameToAiDifficulty(v);
           s.os = aiDifficultyToOs(s.aiDifficulty);
+          delete s.aiMetadata;
           state.activeRoom.revision++;
           ctx.renderAll();
           syncAfterRoomEdit(false);
@@ -1138,6 +1157,11 @@ export function renderRoomStudio(stage: HTMLElement, ctx: RoomStudioViewContext)
       }
       if (target.closest('#room-reset-rules') && isHost && !rm.isQuickMatch) {
         r.options = freshRoomOptions();
+        r.allowSpectators = getActiveRoomMode().observers_allowed;
+        rm.autoReady = true;
+        rm.startSuppressedAutoReady = false;
+        rm.hostOptions = stripPreservedHostOptionsForReset(rm.hostOptions);
+        for (const seat of r.seats) delete seat.seatCredits;
         rememberRules(r.options);
         r.revision++;
         ctx.renderAll();
@@ -1164,6 +1188,10 @@ export function renderRoomStudio(stage: HTMLElement, ctx: RoomStudioViewContext)
           state.activeRoom.optionsTab = 'options';
           ctx.renderAll();
         }
+        return;
+      }
+      if (target.closest('#room-retry-upload-btn')) {
+        void ctx.retryMapUpload();
         return;
       }
       if (target.closest('#room-resume-match-btn')) {
@@ -1224,6 +1252,11 @@ export function renderRoomStudio(stage: HTMLElement, ctx: RoomStudioViewContext)
         ctx.openMapPickerModal();
         return;
       }
+      const guestReadyBtn = target.closest<HTMLButtonElement>('#room-guest-ready-btn');
+      if (guestReadyBtn && !guestReadyBtn.disabled) {
+        void ctx.toggleGuestReady();
+        return;
+      }
       const startBtn = target.closest<HTMLButtonElement>('#room-start-btn');
       if (startBtn && !startBtn.disabled) {
         if (liveRoom) void ctx.startOnlineRoomMatch();
@@ -1266,7 +1299,8 @@ export function renderRoomStudio(stage: HTMLElement, ctx: RoomStudioViewContext)
       }
       const seatColorBtn = target.closest<HTMLButtonElement>('[data-seat-color]');
       if (seatColorBtn?.dataset.seatColor && !seatColorBtn.disabled) {
-        const s = state.activeRoom.seats.find((x) => x.id === seatColorBtn.dataset.seatColor);
+        const seatId = seatColorBtn.dataset.seatColor;
+        const s = state.activeRoom.seats.find((x) => x.id === seatId);
         if (s && (isHost || s.isMe)) {
           const palette = getRoomColorPalette();
           const usedByOthers = new Set(
@@ -1287,37 +1321,43 @@ export function renderRoomStudio(stage: HTMLElement, ctx: RoomStudioViewContext)
             extendedHeading: L('More Colors', '更多颜色', 'Weitere Farben', 'สีเพิ่มเติม', 'Thêm màu'),
             inUseLabel: L('In use', '已使用', 'Belegt', 'ถูกใช้แล้ว', 'Đang dùng'),
             onSelectColor: (pickedIndex) => {
-              if (!s.colorRandom && s.colorIdx === pickedIndex) return;
-              const wasRandom = Boolean(s.colorRandom);
-              const prevColor = s.colorIdx;
-              if (isHost && state.activeRoom.seats.length <= palette.length) {
+              const liveSeat = state.activeRoom.seats.find((x) => x.id === seatId);
+              const liveHost = !(isLiveOnline() && state.online.connected && state.online.room.inRoom) || state.online.room.isHost;
+              if (!liveSeat || (!liveHost && !liveSeat.isMe)) return;
+              if (!liveSeat.colorRandom && liveSeat.colorIdx === pickedIndex) return;
+              const livePalette = getRoomColorPalette();
+              const wasRandom = Boolean(liveSeat.colorRandom);
+              const prevColor = liveSeat.colorIdx;
+              if (liveHost && state.activeRoom.seats.length <= livePalette.length) {
                 const otherAi = state.activeRoom.seats.find(
-                  (x) => x.id !== s.id && x.isAi && !x.colorRandom && x.colorIdx === pickedIndex
+                  (x) => x.id !== liveSeat.id && x.isAi && !x.colorRandom && x.colorIdx === pickedIndex
                 );
                 if (otherAi) {
                   const usedAfterPick = new Set<number>([pickedIndex]);
                   for (const seat of state.activeRoom.seats) {
-                    if (seat.id !== s.id && seat.id !== otherAi.id && !seat.colorRandom) {
+                    if (seat.id !== liveSeat.id && seat.id !== otherAi.id && !seat.colorRandom) {
                       usedAfterPick.add(seat.colorIdx);
                     }
                   }
                   if (!wasRandom && prevColor !== pickedIndex && !usedAfterPick.has(prevColor)) {
                     otherAi.colorIdx = prevColor;
                   } else {
-                    const free = palette.find((c) => !usedAfterPick.has(c.index));
+                    const free = livePalette.find((c) => !usedAfterPick.has(c.index));
                     if (free) otherAi.colorIdx = free.index;
                   }
                 }
               }
-              s.colorIdx = pickedIndex;
-              s.colorRandom = false;
+              liveSeat.colorIdx = pickedIndex;
+              liveSeat.colorRandom = false;
               state.activeRoom.revision++;
               ctx.renderAll();
               syncAfterRoomEdit(false);
             },
             onSelectRandom: () => {
-              if (s.colorRandom) return;
-              s.colorRandom = true;
+              const liveSeat = state.activeRoom.seats.find((x) => x.id === seatId);
+              const liveHost = !(isLiveOnline() && state.online.connected && state.online.room.inRoom) || state.online.room.isHost;
+              if (!liveSeat || (!liveHost && !liveSeat.isMe) || liveSeat.colorRandom) return;
+              liveSeat.colorRandom = true;
               state.activeRoom.revision++;
               ctx.renderAll();
               syncAfterRoomEdit(false);
@@ -1398,13 +1438,6 @@ export function renderRoomStudio(stage: HTMLElement, ctx: RoomStudioViewContext)
           syncAfterRoomEdit(false);
         }
         return;
-      }
-      if (target.closest('[data-room-allow-spec]')) {
-        if ((liveRoom && !isHost) || !roomMode.observers_allowed) return;
-        state.activeRoom.allowSpectators = !state.activeRoom.allowSpectators;
-        state.activeRoom.revision++;
-        ctx.renderAll();
-        syncAfterRoomEdit(false);
       }
     },
   });

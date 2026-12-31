@@ -89,12 +89,8 @@ impl ResolvedTheaterInputs {
             morphable,
             trig: Some(TrigTable::embedded()),
             // 0xFF is the overlay pack's "none".
-            fences: [&extras.farm_fence, &extras.town_fence].map(|name| {
-                overlays
-                    .id_for_name(name)
-                    .filter(|&id| id != u8::MAX)
-                    .map(i32::from)
-            }),
+            fences: [&extras.farm_fence, &extras.town_fence]
+                .map(|name| overlays.id_for_name(name).map(i32::from)),
         }
     }
 
@@ -412,7 +408,7 @@ fn war_damage(
     };
     let mut rng = RmgRng::new(seed ^ RUINS_SALT);
     for (index, object) in urban.iter().enumerate() {
-        if object.category != crate::map::entities::EntityCategory::Structure
+        if !object.category.is_structure()
             || tech
                 .iter()
                 .any(|kind| kind.name.eq_ignore_ascii_case(&object.name))
@@ -477,7 +473,7 @@ fn apply_derelicts_and_damage(
         let share = damage_amount.clamp(0, 100);
         let ceiling = DAMAGED_MAX - (DAMAGED_MAX - RUINED_MIN) * share / 100;
         for entity in map_file.entities.iter_mut() {
-            if entity.category != crate::map::entities::EntityCategory::Structure {
+            if !entity.category.is_structure() {
                 continue;
             }
             if rng.uniform(0, 99) < share {
@@ -549,6 +545,7 @@ fn generate_once(
         seed: options.seed_u16(),
         ore_variant: options.extras.get(super::extras::Extra::OreVariant),
         town_variant: options.extras.get(super::extras::Extra::TownVariant),
+        town_style: options.extras.get(super::extras::Extra::TownStyle),
         embellish: {
             use super::extras::Extra;
             let value = |extra| options.extras.get(extra);
@@ -662,6 +659,7 @@ mod tests {
     use crate::map::rmg::phases::shore::{SubTile, TileBlock};
     use crate::map::theater::TheaterCliffRanges;
     use crate::rules::ini_parser::IniFile;
+    use crate::rules::overlay_types::OverlayId;
     use crate::rules::terrain_rules::LandType;
 
     struct OneByOne(TileBlock);
@@ -832,7 +830,7 @@ mod tests {
             )
             .into_parts();
             let tiles: Vec<i32> = g.map_file.cells.iter().map(|c| c.tile_index).collect();
-            let overlays: Vec<(u16, u16, u8)> = g
+            let overlays: Vec<(u16, u16, OverlayId)> = g
                 .map_file
                 .overlays
                 .iter()
@@ -853,7 +851,11 @@ mod tests {
         );
     }
 
-    type Projection = (Vec<i32>, Vec<(u16, u16, u8, u8)>, Vec<(u8, u16, u16)>);
+    type Projection = (
+        Vec<i32>,
+        Vec<(u16, u16, OverlayId, u8)>,
+        Vec<(u8, u16, u16)>,
+    );
 
     /// The comparable content of a generated map: what the emitter projected
     /// plus the start positions.

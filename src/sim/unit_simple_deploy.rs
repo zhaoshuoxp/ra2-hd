@@ -3,7 +3,6 @@
 //! deployment Anim. Jumpjet consumes the same landing-for-deploy byte134.
 //! Evidence and executable boundary controls: tools/spatial_oracle/unit_simple_deploy.
 
-use crate::map::entities::EntityCategory;
 use crate::map::resolved_terrain::ResolvedTerrainGrid;
 use crate::map::resolved_terrain::SharedCellDummy;
 use crate::rules::ruleset::RuleSet;
@@ -30,7 +29,6 @@ use crate::sim::rng::SimRng;
 use crate::sim::scenario_session::ScenarioSession;
 use crate::sim::smudge_grid::SmudgeGrid;
 use crate::sim::terrain_object::TerrainObjectStore;
-use crate::sim::wave::WaveStore;
 use crate::sim::world::AlphaShapes;
 use crate::sim::world::FrameChannel;
 use crate::sim::world::ObjectSubstrate;
@@ -42,7 +40,7 @@ use crate::sim::world::lifecycle::ObjectPlacementScope;
 use crate::sim::world::{FrameEffects, Simulation};
 
 pub fn is_simple_deployer(interner: &StringInterner, entity: &GameEntity, rules: &RuleSet) -> bool {
-    entity.category() == EntityCategory::Unit
+    entity.category().is_unit()
         && interner
             .object_type(entity.type_ref(), rules)
             .is_some_and(|object| {
@@ -94,7 +92,6 @@ impl Simulation {
                 &mut self.lifecycle_test_events,
                 &mut self.sound_events,
                 &mut self.projectiles,
-                &mut self.waves,
                 &self.houses,
                 &mut self.map,
                 &mut self.dirty_cells,
@@ -134,6 +131,10 @@ impl Simulation {
                 && let Some(entity) = self.substrate.entities.get_mut(id)
             {
                 entity.mission_leaf.set_unit_deployed(0);
+            }
+            // An expire weapon the conversion fired can kill the unit.
+            if !self.substrate.entities.is_object_alive(id) {
+                return Ok(1);
             }
             let entity = self
                 .substrate
@@ -196,7 +197,6 @@ pub(crate) fn update_unit_simple_deploy(
     lifecycle_test_events: &mut LifecycleTestEvents,
     sounds: &mut FrameChannel<SimSoundEvent>,
     projectiles: &mut ProjectileStore,
-    waves: &mut WaveStore,
     houses: &Houses,
     map: &mut WorldMap,
     dirty_cells: &mut DirtyCells,
@@ -382,7 +382,6 @@ pub(crate) fn update_unit_simple_deploy(
                         &mut *lifecycle_test_events,
                         &mut *sounds,
                         &mut *projectiles,
-                        &mut *waves,
                         &mut map.resolved_terrain,
                         &map.shared_cell_dummy,
                         &mut map.overlay_grid,
@@ -393,6 +392,7 @@ pub(crate) fn update_unit_simple_deploy(
                         name,
                         !deploying && object.deploying_anim_reverse_for_undeploy,
                         rules,
+                        Some(&*houses),
                     )?
                 };
                 let anim = substrate
@@ -432,7 +432,7 @@ pub(crate) fn update_unit_simple_deploy(
         && let Some(disguise) = substrate
             .entities
             .get_mut(id)
-            .and_then(|e| e.seldom.disguise.as_mut())
+            .and_then(|e| e.existing_disguise_mut())
         && disguise.is_disguised()
     {
         disguise.clear_unit();
@@ -609,7 +609,6 @@ fn start_unit_deploy_anim(
     lifecycle_test_events: &mut LifecycleTestEvents,
     sounds: &mut FrameChannel<SimSoundEvent>,
     projectiles: &mut ProjectileStore,
-    waves: &mut WaveStore,
     resolved_terrain: &mut Option<ResolvedTerrainGrid>,
     shared_cell_dummy: &SharedCellDummy,
     overlay_grid: &mut Option<OverlayGrid>,
@@ -620,6 +619,7 @@ fn start_unit_deploy_anim(
     name: &str,
     reverse: bool,
     rules: &RuleSet,
+    houses: Option<&crate::sim::houses::Houses>,
 ) -> Result<u64, String> {
     let (entity, status) = substrate
         .entities
@@ -634,10 +634,7 @@ fn start_unit_deploy_anim(
     // GetRemapColour705D70 freezes the owner's current/disguised palette
     // at this producer, rather than following later owner/disguise changes.
     let remap_house = entity
-        .seldom
-        .disguise
-        .as_ref()
-        .filter(|state| state.is_disguised())
+        .active_disguise()
         .and_then(|state| state.house())
         .unwrap_or(entity.owner());
     let (rx, ry, sx, sy, z) = (
@@ -667,7 +664,6 @@ fn start_unit_deploy_anim(
         lifecycle_test_events,
         sounds,
         projectiles,
-        waves,
         resolved_terrain,
         shared_cell_dummy,
         overlay_grid,
@@ -681,6 +677,7 @@ fn start_unit_deploy_anim(
             y: coord.y,
             z: coord.z,
         },
+        houses,
     )
     .map_err(|error| error.to_string())?;
     substrate

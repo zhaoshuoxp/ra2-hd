@@ -12,7 +12,6 @@
 //! commands at the frame's tail, so the warp's first Process frame is the
 //! one after the destination click.
 
-use super::SuperWeaponInstance;
 use crate::map::resolved_terrain::test_grid;
 use crate::rules::locomotor_type::LocomotorKind;
 use crate::rules::ruleset::RuleSet;
@@ -308,7 +307,11 @@ fn retail_chrono_warped_harrier_takes_off_at_its_next_order() {
             .entities
             .get_with_status(harrier)
             .expect("alive");
-        current_fly_height(entity, status.on_bridge(), sim.map.resolved_terrain.as_ref())
+        current_fly_height(
+            entity,
+            status.on_bridge(),
+            sim.map.resolved_terrain.as_ref(),
+        )
     };
     assert_eq!(height(&sim), 0);
     charge_chronosphere(&mut sim, americans);
@@ -427,6 +430,131 @@ fn retail_chrono_warp_telefrags_the_unit_at_the_destination() {
     step(&mut sim, &rules);
     assert!(dead(&sim, victim), "killed on the landing frame");
     assert_eq!(cell(&sim, tank), TARGET);
+}
+
+#[cfg(tests_sim_superweapon)]
+#[test]
+fn chronosphere_provider_loss_preserves_one_destination_for_a_map_grant() {
+    let (mut rules, mut sim, owner) = world_with(chrono_edge_rules(false), 64, &[]);
+    rules.general.fix_original_bugs = true;
+    let tank = spawn(&mut sim, &rules, "MTNK", "Americans", SOURCE);
+    let sphere = sim.interner.get("ChronoSphereSpecial").unwrap();
+    assert!(sim.trigger_grant_super_for_test(&rules, owner, sphere, true));
+    click(&mut sim, &rules, owner, "ChronoSphereSpecial", SOURCE);
+    assert!(!sim.super_weapons[&owner][&sphere].is_active());
+    click(&mut sim, &rules, owner, "ChronoWarpSpecial", TARGET);
+    assert!(sim.entities().get(tank).unwrap().chrono_warp_latch());
+    assert!(!sim.super_weapons[&owner][&sphere].is_one_time());
+    assert!(!sim.super_weapons[&owner][&sphere].is_active());
+    let second = spawn(&mut sim, &rules, "MTNK", "Americans", (20, 21));
+    click(&mut sim, &rules, owner, "ChronoWarpSpecial", (35, 35));
+    assert!(!sim.entities().get(second).unwrap().chrono_warp_latch());
+}
+
+#[cfg(tests_sim_superweapon)]
+#[test]
+fn chronosphere_provider_loss_only_blocks_a_pending_warp_with_the_fix() {
+    for fix in [false, true] {
+        let Some((mut rules, mut sim, owner)) = retail_world() else {
+            return;
+        };
+        rules.general.fix_original_bugs = fix;
+        let tank = spawn(&mut sim, &rules, "MTNK", "Americans", SOURCE);
+        let sphere = charge_chronosphere(&mut sim, owner);
+        click(&mut sim, &rules, owner, "ChronoSphereSpecial", SOURCE);
+        assert_eq!(sim.super_weapons[&owner][&sphere].chrono_cell(), SOURCE);
+        super::update_owned_supers(&mut sim, &rules, owner, &mut Default::default());
+        let source = &sim.super_weapons[&owner][&sphere];
+        assert!(!source.is_active() && !source.is_suspended());
+        let warp = sim.interner.get("ChronoWarpSpecial").unwrap();
+        let cancelled = sim.sound_events.iter().any(|event| {
+            matches!(event, crate::sim::world::SimSoundEvent::SuperWeaponStatusChanged {
+                owner: house, sw_type
+            } if *house == owner && *sw_type == warp)
+        });
+        assert_eq!(cancelled, fix);
+        if fix {
+            assert!(source.placement_anim().is_none());
+        }
+        click(&mut sim, &rules, owner, "ChronoWarpSpecial", TARGET);
+        assert_eq!(sim.entities().get(tank).unwrap().chrono_warp_latch(), !fix);
+        assert_eq!(
+            sim.super_weapons[&owner][&warp].chrono_cell(),
+            if fix { (0, 0) } else { SOURCE }
+        );
+    }
+}
+
+#[cfg(tests_sim_superweapon)]
+#[test]
+fn chronosphere_provider_loss_with_a_second_provider() {
+    let Some((mut rules, mut sim, owner)) = retail_world() else {
+        return;
+    };
+    rules.general.fix_original_bugs = true;
+    sim.power_states.map_mut_for_test().entry(owner).or_default();
+    let first = sim
+        .spawn_object("GACSPH", "Americans", 10, 10, 0, &rules)
+        .unwrap();
+    let other = sim
+        .spawn_object("GACSPH", "Americans", 30, 30, 0, &rules)
+        .unwrap();
+    let tank = spawn(&mut sim, &rules, "MTNK", "Americans", SOURCE);
+    let sphere = charge_chronosphere(&mut sim, owner);
+    click(&mut sim, &rules, owner, "ChronoSphereSpecial", SOURCE);
+    sim.uninit_with_rules(first, &rules);
+    sim.process_pending_delete_with(&rules, &mut Default::default(), 1, false);
+    assert!(!sim.entities().contains(first));
+    assert!(sim.entities().contains(other));
+    assert!(sim.super_weapons[&owner][&sphere].is_active());
+    click(&mut sim, &rules, owner, "ChronoWarpSpecial", TARGET);
+    assert!(sim.entities().get(tank).unwrap().chrono_warp_latch());
+}
+
+/// A unit warped onto an Iron-Curtained one is killed by it (Update_Position
+/// `0x0071840F`), and Update_Position's tail still puts its raw occupation
+/// down (`0x0071872C..0x00718789`) after the kill's UnInit took it off the
+/// map, so its vehicle bit stays behind with nobody to clear it: an
+/// invisible obstacle. Under Fix Original Gameplay Bugs the tail skips the
+/// put for a dead owner, as Phobos's
+/// `TeleportLocomotionClass_MakeRoom_OccupationFix` (hook `0x71872C`).
+#[cfg(tests_sim_superweapon)]
+#[test]
+fn fix_original_bugs_a_chrono_warp_killed_by_the_iron_curtain_leaves_no_mark() {
+    for fix in [false, true] {
+        let Some(mut rules) = retail_rules() else {
+            return;
+        };
+        rules.general.fix_original_bugs = fix;
+        assert_eq!(rules.chrono_walk_skips_dead_owner_mark(), fix);
+        let (rules, mut sim, americans) = world_with(rules, 64, &[]);
+        let tank = spawn(&mut sim, &rules, "MTNK", "Americans", SOURCE);
+        let victim = spawn(&mut sim, &rules, "HTNK", "Russians", TARGET);
+        let frame = sim.session.binary_frame();
+        crate::sim::superweapon::invulnerability::apply_invulnerability(
+            sim.substrate.entities.get_mut(victim).unwrap(),
+            frame,
+            10_000,
+            crate::sim::superweapon::invulnerability::InvulnKind::IronCurtain,
+        );
+        charge_chronosphere(&mut sim, americans);
+        click(&mut sim, &rules, americans, "ChronoSphereSpecial", SOURCE);
+        click(&mut sim, &rules, americans, "ChronoWarpSpecial", TARGET);
+        for _ in 0..90 {
+            step(&mut sim, &rules);
+        }
+        assert!(dead(&sim, tank), "the Iron Curtain kills the warped tank");
+        assert!(!dead(&sim, victim));
+        // The tail puts the mark at the coordinate the tank left: off, its
+        // vehicle bit stays there with no one on the cell.
+        assert_eq!(
+            sim.substrate
+                .raw_cell_occupation
+                .ground_bits(SOURCE.0, SOURCE.1),
+            if fix { 0 } else { 0x20 },
+            "fix {fix}"
+        );
+    }
 }
 
 /// Two Foots on the destination: vanilla reads each object's successor

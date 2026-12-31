@@ -6,8 +6,7 @@
 //! audio objects live in `RendererState` / `AppAudioRuntime`.
 
 pub(crate) use super::frontend_owners::{
-    CampaignShellOwner, MainMenuOwner, ScorePagesOwner, ShellMessageBox, ShellMessageBoxPurpose,
-    SkirmishAuxOwner,
+    CampaignShellOwner, MainMenuOwner, ScorePagesOwner, ShellMessageBoxPurpose, SkirmishAuxOwner,
 };
 pub(crate) use super::shell_chrome::ShellChromeOwner;
 
@@ -73,6 +72,8 @@ pub(crate) struct FrontendState {
     pub(crate) login_info: crate::app::shell_wol::login_info::LoginInfo,
     /// The mod this run reads on top of the game folder (`app::mods`).
     pub(crate) mods: crate::app::mods::Mods,
+    /// In-game Play Profiles & Customize page state (`app::play_profiles`).
+    pub(crate) play_profiles: crate::app::play_profiles::PlayProfiles,
     /// The release check, its main-menu offer and the download (desktop only).
     #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     pub(crate) updater: crate::app::updater::Updater,
@@ -151,6 +152,10 @@ impl FrontendState {
             scroll_text: self.multiplayer_shell_runtime.scroll_text(mode),
             replays_playing: self.replays.playing(),
             keyboard_dialog_open: self.main_menu.keyboard_dialog().is_some(),
+            online_buddies: self
+                .wol
+                .as_ref()
+                .is_some_and(crate::app::shell_wol::WolVisit::buddies_in_match),
         }
     }
 
