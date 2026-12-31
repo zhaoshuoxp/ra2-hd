@@ -15,7 +15,9 @@ fn weight(index: i32) -> i32 {
 }
 
 /// Full-coverage cubic blend weights `(source_weight, destination_weight)` for
-/// zoomed-out anti-aliased lines collapsed to single-pixel target stores.
+/// zoomed-out anti-aliased lines collapsed to single-pixel target stores, and
+/// for smooth ones (RA2 HD fork, tools/ra2hd/README.md, topic 59), which take their
+/// coverage from the ideal line instead.
 pub fn full_intensity_weights(intensity: NativeF32Bits) -> (i32, i32) {
     let k = ((256.0 * f64::from(f32::from_bits(intensity.bits()))) as i32).clamp(0, 256);
     (weight(k), weight(256 - k))
@@ -34,6 +36,19 @@ pub struct AntialiasedPixel {
     pub z: u16,
     pub source_weight: i32,
     pub destination_weight: i32,
+    /// VERA-only (smooth lines): this pixel's share of the step, of 256.
+    pub coverage: i32,
+}
+
+/// The clip an antialiased line walks in: 4BC7D1..4BC831 intersects the
+/// caller clip with the surface inset by 1, then adds the INTERSECTION origin
+/// to both relative endpoints.
+pub(crate) fn antialiased_clip(clip: [i32; 4], size: [i32; 2]) -> [i32; 4] {
+    let left = clip[0].max(1);
+    let top = clip[1].max(1);
+    let right = (clip[0] + clip[2]).min(size[0] - 1);
+    let bottom = (clip[1] + clip[3]).min(size[1] - 1);
+    [left, top, right - left, bottom - top]
 }
 
 pub fn antialiased_line(
@@ -46,13 +61,7 @@ pub fn antialiased_line(
     z_origin_y: i32,
     mut emit: impl FnMut([AntialiasedPixel; 2]),
 ) {
-    //4BC7D1..4BC831 intersects the caller clip with the surface inset by1,
-    //then adds the INTERSECTION origin to both relative endpoints.
-    let left = clip[0].max(1);
-    let top = clip[1].max(1);
-    let right = (clip[0] + clip[2]).min(size[0] - 1);
-    let bottom = (clip[1] + clip[3]).min(size[1] - 1);
-    let clip = [left, top, right - left, bottom - top];
+    let clip = antialiased_clip(clip, size);
     let Some((a, b, _, _)) = super::clipped_z_line(from, to, [z_adjust; 2], clip) else {
         return;
     };
@@ -93,6 +102,7 @@ pub fn antialiased_line(
                 z,
                 source_weight: weight(k),
                 destination_weight: weight(256 - k),
+                coverage: amount,
             }
         });
         emit(pair);

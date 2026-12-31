@@ -94,6 +94,7 @@ mod antialiased;
 #[cfg(test)]
 pub use antialiased::CUBIC_TABLE;
 pub use antialiased::{antialiased_line, full_intensity_weights};
+pub(crate) use antialiased::antialiased_clip;
 
 /// Presentation safety budget for authored shapes. Clipping alone does not
 /// bound the native wrapping midpoint loops. The largest radial native
@@ -595,6 +596,22 @@ fn clipped_z_line(
         };
     }
     Some((a, b, za, zb))
+}
+
+/// VERA-only (RA2 HD fork, tools/ra2hd/README.md, topic 59): the line
+/// [`rasterize_z_clipped`] walks from `from` to `to` in `clip`, as the ideal
+/// line through its unclipped end pixels' centres in the pixels its stores
+/// land at, and whether its walk steps along x. `None` when it draws nothing.
+pub fn ideal_line(
+    from: [i32; 2],
+    to: [i32; 2],
+    clip: [i32; 4],
+) -> Option<([f32; 2], [f32; 2], bool)> {
+    let (a, b, _, _) = clipped_z_line(from, to, [0, 0], clip)?;
+    let centre = |point: [i32; 2]| {
+        [0, 1].map(|axis| point[axis].wrapping_add(clip[axis]) as f32 + 0.5)
+    };
+    Some((centre(from), centre(to), b[0] - a[0] > (b[1] - a[1]).abs()))
 }
 
 pub fn rasterize_z_clipped(

@@ -1046,6 +1046,12 @@ pub fn render_game<S>(
     let terrain = &mut state.renderer.terrain_draw_renderer;
     let gpu = &state.renderer.gpu;
     terrain.begin_surface_lines();
+    // VERA-only (RA2 HD fork, tools/ra2hd/README.md, topic 59).
+    terrain.set_smooth_surface_lines(crate::render::hd_art::twins_on(
+        gpu.device(),
+        viewport.zoom,
+        hd_art_on,
+    ));
     terrain.set_surface_line_subpixel_offset(surface_line_subpixel_offset(viewport, world_camera));
     let laser_draws = lasers
         .draws()

@@ -31,6 +31,16 @@ impl SurfaceLineBatch {
 /// Whole-map views can span more than 32767 world pixels. Keep both A
 /// coordinates intact. A point (mode 6) carries its signed
 /// channels in `strength`, `destination_weight` and `source_x`.
+///
+/// VERA-only (RA2 HD fork, tools/ra2hd/README.md, topic 59): `shape` says which target
+/// pixels of the zoomed surface the store covers, and how much. 0 is its
+/// logical pixel's whole block, as the original's pixel magnified;
+/// [`SHAPE_ROW`] and [`SHAPE_COLUMN`] the part of the ideal one-pixel line
+/// `from`..`to` (logical pixel centres) over the column (or row) of its
+/// logical pixel `owner`, which may reach the neighbouring blocks; and
+/// [`SHAPE_DOT`] a disc one logical pixel across at `from`. The
+/// store's colour lands in proportion to the coverage. `zoom` is the
+/// surface's target pixels per logical pixel.
 #[repr(C)]
 #[derive(Clone, Copy, Default, bytemuck::Pod, bytemuck::Zeroable)]
 struct Operation {
@@ -44,11 +54,54 @@ struct Operation {
     gate_y: i32,
     source_x: i32,
     source_y: i32,
+    shape: u32,
+    owner_x: i32,
+    owner_y: i32,
+    from_x: f32,
+    from_y: f32,
+    to_x: f32,
+    to_y: f32,
+    zoom: f32,
 }
 
-// Eleven scalars: 44-byte storage-array stride in Rust and WGSL, without hidden
-// vec2 padding. https://www.w3.org/TR/WGSL/#alignment-and-size
-const _: () = assert!(std::mem::size_of::<Operation>() == 44);
+// Nineteen scalars: 76-byte storage-array stride in Rust and WGSL, without
+// hidden vec2 padding. https://www.w3.org/TR/WGSL/#alignment-and-size
+const _: () = assert!(std::mem::size_of::<Operation>() == 76);
+
+/// [`Operation::shape`]: an X-major line's part over its pixel's column.
+const SHAPE_ROW: u32 = 1;
+/// [`Operation::shape`]: a Y-major line's part over its pixel's row.
+const SHAPE_COLUMN: u32 = 2;
+/// [`Operation::shape`]: a disc one logical pixel across.
+const SHAPE_DOT: u32 = 3;
+
+/// `operation` drawn smooth on a surface of `zoom` target pixels a logical
+/// pixel: covering the ideal line ([`surface_line::ideal_line`]: its ends and
+/// whether its walk steps along x) over `owner`'s column, or row, `offset`
+/// logical pixels on ([`SurfaceLineGpu::subpixel_offset`]). A line of one
+/// pixel keeps its block.
+fn line_shape(
+    operation: Operation,
+    owner: [i32; 2],
+    ([from_x, from_y], [to_x, to_y], x_major): ([f32; 2], [f32; 2], bool),
+    zoom: f32,
+    offset: [f32; 2],
+) -> Operation {
+    if [from_x, from_y] == [to_x, to_y] {
+        return operation;
+    }
+    Operation {
+        shape: if x_major { SHAPE_ROW } else { SHAPE_COLUMN },
+        owner_x: owner[0],
+        owner_y: owner[1],
+        from_x: from_x + offset[0],
+        from_y: from_y + offset[1],
+        to_x: to_x + offset[0],
+        to_y: to_y + offset[1],
+        zoom,
+        ..operation
+    }
+}
 
 fn packed_rgb(rgb: [u8; 3]) -> u32 {
     u32::from(rgb[0]) | (u32::from(rgb[1]) << 8) | (u32::from(rgb[2]) << 16)
@@ -92,10 +145,14 @@ fn opaque_rect(
     }
 }
 
+/// `draw`'s ordered stores. `smooth` (VERA's HD art zoomed in,
+/// [`TerrainDrawRenderer::set_smooth_surface_lines`]) gives lines and points
+/// their [`Operation::shape`]s; off, every store covers its pixel's block.
 fn raster_draw(
     draw: SurfaceDraw,
     viewport: SurfaceLineViewport,
     size: [u32; 2],
+    smooth: bool,
     subpixel_offset: [f32; 2],
     emit: &mut impl FnMut(&[([i32; 2], Operation)]),
 ) -> Result<(), crate::render::wave_geometry::WaveRasterError> {
@@ -110,6 +167,7 @@ fn raster_draw(
     let logical_size: [i32; 2] = std::array::from_fn(|axis| {
         ((size[axis] as f32 - subpixel_offset[axis]).max(0.0) / viewport.zoom).ceil() as i32
     });
+    let line_offset = subpixel_offset.map(|v| v / viewport.zoom);
     let line = match draw {
         SurfaceDraw::OpaqueRect { rect, word } => {
             opaque_rect(rect, word, None, viewport, size, subpixel_offset, emit);
@@ -191,19 +249,30 @@ fn raster_draw(
         SurfaceDraw::Point(point) => {
             let screen = point.screen.to_array();
             // The shader admits, modulates and packs it by the live A (`point_word`).
-            emit(&[(
-                screen,
+            let operation = Operation {
+                // Keep the signed candidate intact across the scalar ABI.
+                z: point.candidate_z as u32,
+                strength: point.rgb[0],
+                destination_weight: point.rgb[1],
+                source_x: point.rgb[2],
+                a_sample: screen,
+                mode: 6,
+                ..Default::default()
+            };
+            let operation = if smooth {
                 Operation {
-                    // Keep the signed candidate intact across the scalar ABI.
-                    z: point.candidate_z as u32,
-                    strength: point.rgb[0],
-                    destination_weight: point.rgb[1],
-                    source_x: point.rgb[2],
-                    a_sample: screen,
-                    mode: 6,
-                    ..Default::default()
-                },
-            )]);
+                    shape: SHAPE_DOT,
+                    owner_x: screen[0],
+                    owner_y: screen[1],
+                    from_x: screen[0] as f32 + 0.5 + line_offset[0],
+                    from_y: screen[1] as f32 + 0.5 + line_offset[1],
+                    zoom: viewport.zoom,
+                    ..operation
+                }
+            } else {
+                operation
+            };
+            emit(&[(screen, operation)]);
             return Ok(());
         }
         SurfaceDraw::Ellipse {
@@ -230,11 +299,23 @@ fn raster_draw(
         // parameter branches remain explicit residuals until a caller ports them.
         assert_eq!(line.z_adjust[0], line.z_adjust[1]);
         let zoomed_out = viewport.zoom < ZOOM_OUT_SNAP_MAX;
-        let (full_src_w, full_dst_w) = if zoomed_out {
+        let (full_src_w, full_dst_w) = if zoomed_out || smooth {
             crate::render::surface_line::full_intensity_weights(intensity)
         } else {
             (0, 0)
         };
+        // Smooth, the coverage of the ideal line stands in for the pair's
+        // split: each step stores its primary pixel at full intensity, on
+        // its own old word.
+        let ideal = smooth
+            .then(|| {
+                crate::render::surface_line::ideal_line(
+                    line.from,
+                    line.to,
+                    crate::render::surface_line::antialiased_clip(viewport.clip, logical_size),
+                )
+            })
+            .flatten();
         antialiased_line(
             line.from,
             line.to,
@@ -250,6 +331,31 @@ fn raster_draw(
                 // logical primary's center after presentation zoom, never the
                 // secondary output's depth. Native parity is zoom1.
                 let gate = target_sample(pair[0].primary);
+                if let Some(ideal) = ideal {
+                    // The step's pixel nearer the ideal line: the one with
+                    // the larger share, the primary on a tie.
+                    let nearer = if pair[1].coverage > pair[0].coverage { 1 } else { 0 };
+                    let primary = pair[nearer].point;
+                    let source = target_sample(primary);
+                    let operation = Operation {
+                        z: u32::from(pair[0].z),
+                        strength: full_src_w,
+                        rgb: packed_rgb(rgb),
+                        a_sample: sample,
+                        mode: 3,
+                        destination_weight: full_dst_w,
+                        gate_x: gate[0],
+                        gate_y: gate[1],
+                        source_x: source[0],
+                        source_y: source[1],
+                        ..Default::default()
+                    };
+                    emit(&[(
+                        primary,
+                        line_shape(operation, primary, ideal, viewport.zoom, line_offset),
+                    )]);
+                    return;
+                }
                 if zoomed_out {
                     // When zoomed out, collapse the 2-pixel AA pair onto a
                     // single mode-3 primary blend so rays stay symmetric and
@@ -266,8 +372,7 @@ fn raster_draw(
                             destination_weight: full_dst_w,
                             gate_x: gate[0],
                             gate_y: gate[1],
-                            source_x: 0,
-                            source_y: 0,
+                            ..Default::default()
                         },
                     )]);
                     return;
@@ -291,6 +396,7 @@ fn raster_draw(
                             gate_y: gate[1],
                             source_x: source[0],
                             source_y: source[1],
+                            ..Default::default()
                         },
                     )
                 });
@@ -306,6 +412,9 @@ fn raster_draw(
         SurfaceLineBlend::Replace(word) => (u32::from(word), 2, 0),
         SurfaceLineBlend::Antialiased { .. } => unreachable!(),
     };
+    let ideal = smooth
+        .then(|| crate::render::surface_line::ideal_line(line.from, line.to, viewport.clip))
+        .flatten();
     let emit_pixel = |pixel: crate::render::surface_line::LinePixel| {
         //4BDF00 advances A only with Y; packed4BFD30 advances both axes.
         let sample = if mode == 1 {
@@ -313,17 +422,19 @@ fn raster_draw(
         } else {
             pixel.point
         };
-        emit(&[(
-            pixel.point,
-            Operation {
-                z: u32::from(pixel.z),
-                rgb,
-                strength,
-                a_sample: sample,
-                mode,
-                ..Default::default()
-            },
-        )]);
+        let operation = Operation {
+            z: u32::from(pixel.z),
+            rgb,
+            strength,
+            a_sample: sample,
+            mode,
+            ..Default::default()
+        };
+        let operation = match ideal {
+            Some(ideal) => line_shape(operation, pixel.point, ideal, viewport.zoom, line_offset),
+            None => operation,
+        };
+        emit(&[(pixel.point, operation)]);
     };
     if mode == 0 {
         rasterize(
@@ -393,13 +504,17 @@ fn operation_word(index: u32) -> u32 {
     return textureLoad(operation_table, fallback_table_texel(index), 0).r;
 }
 fn operation_at(index: u32) -> Operation {
-    let base = index * 11u;
+    let base = index * 19u;
     return Operation(operation_word(base), bitcast<i32>(operation_word(base + 1u)),
         operation_word(base + 2u), bitcast<i32>(operation_word(base + 3u)),
         bitcast<i32>(operation_word(base + 4u)), operation_word(base + 5u),
         bitcast<i32>(operation_word(base + 6u)), bitcast<i32>(operation_word(base + 7u)),
         bitcast<i32>(operation_word(base + 8u)), bitcast<i32>(operation_word(base + 9u)),
-        bitcast<i32>(operation_word(base + 10u)));
+        bitcast<i32>(operation_word(base + 10u)), operation_word(base + 11u),
+        bitcast<i32>(operation_word(base + 12u)), bitcast<i32>(operation_word(base + 13u)),
+        bitcast<f32>(operation_word(base + 14u)), bitcast<f32>(operation_word(base + 15u)),
+        bitcast<f32>(operation_word(base + 16u)), bitcast<f32>(operation_word(base + 17u)),
+        bitcast<f32>(operation_word(base + 18u)));
 }",
     );
     // GLSL ES 3.00 has no integer mix(), naga's lowering of vector select.
@@ -537,6 +652,9 @@ pub(super) struct SurfaceLineGpu {
     #[cfg(any(test, feature = "test-support"))]
     test_operation_limit: Option<usize>,
     work: Vec<([i32; 2], Operation)>,
+    /// The operations `work` uploads as: smooth, each store once for every
+    /// block it lands in ([`smooth_cost`]).
+    work_cost: usize,
     /// Derived solely from work's output points; clear on every upload,
     ///prepare and begin. Bounds cross-pixel dependencies, not display state.
     /// Membership only: every operation of a frame with rays or antialiased
@@ -545,6 +663,9 @@ pub(super) struct SurfaceLineGpu {
     operations: Vec<Operation>,
     instances: Vec<PixelInstance>,
     cover: SnapshotCover,
+    /// VERA-only: draw lines and points smooth this frame
+    /// ([`TerrainDrawRenderer::set_smooth_surface_lines`]).
+    smooth: bool,
     /// Target-pixel shift aligning floored logical line coordinates with the
     /// zoomed world camera's sub-world-pixel offset (may be fractional at
     /// fractional zoom when floored and rounded camera origins differ). Zero
@@ -694,10 +815,12 @@ impl SurfaceLineGpu {
             #[cfg(any(test, feature = "test-support"))]
             test_operation_limit: None,
             work: Vec::new(),
+            work_cost: 0,
             written: Default::default(),
             operations: Vec::new(),
             instances: Vec::new(),
             cover: SnapshotCover::default(),
+            smooth: false,
             subpixel_offset: [0.0; 2],
         }
     }
@@ -722,6 +845,7 @@ impl SurfaceLineGpu {
                 px[0] >= 0 && px[1] >= 0 && px[0] < max_x && px[1] < max_y
             });
             if self.work.is_empty() {
+                self.work_cost = 0;
                 self.written.clear();
                 return;
             }
@@ -730,20 +854,32 @@ impl SurfaceLineGpu {
         // Only the staged chunk is sorted and written here: batches before this
         // one keep their own buffers, so repeated calls across a wave pile-on
         // stay linear in the frame's total operations.
-        self.work.sort_by_key(|(point, _)| (point[1], point[0]));
         self.operations.clear();
         self.instances.clear();
         self.cover.reset(size);
-        let mut start = 0;
-        while start < self.work.len() {
-            let point = self.work[start].0;
-            let mut end = start + 1;
-            while end < self.work.len() && self.work[end].0 == point {
-                end += 1;
+        // Each block's stores, a range of `operations`: a run of the sorted
+        // work, or (smooth) its own and its neighbours' line stores in their
+        // order ([`smooth_blocks`]).
+        let mut groups: Vec<([i32; 2], std::ops::Range<usize>)> = Vec::new();
+        if self.smooth && !zoomed_out {
+            smooth_blocks(&self.work, &mut self.operations, &mut groups);
+        } else {
+            self.work.sort_by_key(|(point, _)| (point[1], point[0]));
+            let mut start = 0;
+            while start < self.work.len() {
+                let point = self.work[start].0;
+                let mut end = start + 1;
+                while end < self.work.len() && self.work[end].0 == point {
+                    end += 1;
+                }
+                self.operations
+                    .extend(self.work[start..end].iter().map(|(_, op)| *op));
+                groups.push((point, start..end));
+                start = end;
             }
-            let op_start = self.operations.len() as u32;
-            self.operations
-                .extend(self.work[start..end].iter().map(|(_, op)| *op));
+        }
+        for (point, range) in groups {
+            let (start, end) = (range.start, range.end);
             if zoomed_out {
                 let x = point[0] as f32;
                 let y = point[1] as f32;
@@ -754,7 +890,7 @@ impl SurfaceLineGpu {
                         2.0 / size[0] as f32,
                         -2.0 / size[1] as f32,
                     ],
-                    span: [op_start, (end - start) as u32],
+                    span: [start as u32, (end - start) as u32],
                 });
                 let ux = point[0] as u32;
                 let uy = point[1] as u32;
@@ -769,7 +905,7 @@ impl SurfaceLineGpu {
                         zoom / size[0] as f32 * 2.0,
                         -zoom / size[1] as f32 * 2.0,
                     ],
-                    span: [op_start, (end - start) as u32],
+                    span: [start as u32, (end - start) as u32],
                 });
                 self.cover.add(
                     x.floor().max(0.) as u32,
@@ -788,7 +924,7 @@ impl SurfaceLineGpu {
             };
             // Snapshot the shared primary gate as well as output coverage.
             //Cross-source pairs remain atomic across every chunk boundary.
-            for (_, operation) in &self.work[start..end] {
+            for operation in &self.operations[start..end] {
                 if operation.mode == 3 || operation.mode == 5 {
                     let [l, t, r, b] = pixel(operation.gate_x, operation.gate_y);
                     self.cover.add(l, t, r, b);
@@ -802,7 +938,6 @@ impl SurfaceLineGpu {
                     self.cover.add(l, t, r, b);
                 }
             }
-            start = end;
         }
         let index = self.active;
         let op_capacity = self.operations.len().next_power_of_two();
@@ -885,11 +1020,66 @@ impl SurfaceLineGpu {
         self.cover.snapshot_rects(&mut batch.snapshot);
         self.active += 1;
         self.work.clear();
+        self.work_cost = 0;
         self.written.clear();
     }
 }
 
+/// The blocks a store lands in drawn smooth ([`smooth_blocks`]): a line
+/// store its pixel's and the two across its line's major axis, a point the
+/// nine around it, any other its own.
+fn smooth_cost(operation: &Operation) -> usize {
+    match operation.shape {
+        SHAPE_ROW | SHAPE_COLUMN => 3,
+        SHAPE_DOT => 9,
+        _ => 1,
+    }
+}
+
+/// VERA-only (RA2 HD fork, tools/ra2hd/README.md, topic 59): the blocks a smooth upload
+/// draws, each with its stores appended to `operations` and its range in
+/// `groups`. A line store ([`SHAPE_ROW`], [`SHAPE_COLUMN`]) can cover the
+/// eight blocks around its pixel, so each of those draws it too; every other
+/// store draws in its own block. A block takes its stores in `work`'s order,
+/// and so every target pixel has one writer. Blocks go row by row.
+fn smooth_blocks(
+    work: &[([i32; 2], Operation)],
+    operations: &mut Vec<Operation>,
+    groups: &mut Vec<([i32; 2], std::ops::Range<usize>)>,
+) {
+    let mut blocks: std::collections::BTreeMap<[i32; 2], Vec<usize>> = Default::default();
+    for (index, (point, operation)) in work.iter().enumerate() {
+        for dy in -1..=1 {
+            for dx in -1..=1 {
+                let reaches = match operation.shape {
+                    SHAPE_ROW => dx == 0,
+                    SHAPE_COLUMN => dy == 0,
+                    SHAPE_DOT => true,
+                    _ => (dx, dy) == (0, 0),
+                };
+                if reaches {
+                    let block = [point[1].saturating_add(dy), point[0].saturating_add(dx)];
+                    blocks.entry(block).or_default().push(index);
+                }
+            }
+        }
+    }
+    for ([y, x], indices) in blocks {
+        let start = operations.len();
+        operations.extend(indices.iter().map(|&index| work[index].1));
+        groups.push(([x, y], start..operations.len()));
+    }
+}
+
 impl TerrainDrawRenderer {
+    /// VERA-only (RA2 HD fork, tools/ra2hd/README.md, topic 59): whether the surface
+    /// lines and points prepared next draw smooth at the zoomed surface's
+    /// resolution, as while VERA's HD art draws zoomed in
+    /// (`hd_art::twins_on`). Off, each store fills its pixel's block.
+    pub fn set_smooth_surface_lines(&mut self, on: bool) {
+        self.surface_lines.smooth = on;
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn set_surface_line_operation_limit(&mut self, limit: Option<usize>) {
         self.surface_lines.test_operation_limit = limit;
@@ -937,6 +1127,7 @@ impl TerrainDrawRenderer {
     pub fn begin_surface_lines(&mut self) {
         self.surface_lines.active = 0;
         self.surface_lines.work.clear();
+        self.surface_lines.work_cost = 0;
         self.surface_lines.written.clear();
         self.surface_lines.subpixel_offset = [0.0; 2];
     }
@@ -964,6 +1155,7 @@ impl TerrainDrawRenderer {
     ) -> SurfaceLineBatch {
         let start = self.surface_lines.active;
         self.surface_lines.work.clear();
+        self.surface_lines.work_cost = 0;
         self.surface_lines.written.clear();
         let Some(targets) = &self.targets else {
             return SurfaceLineBatch::default();
@@ -1009,9 +1201,12 @@ impl TerrainDrawRenderer {
                 && operations
                     .iter()
                     .any(|(point, op)| op.mode == 5 && gpu.written.contains(point));
-            if dependency || gpu.work.len() + operations.len() > limit.max(operations.len()) {
+            // Smooth, a store uploads once per block it lands in.
+            let cost: usize = operations.iter().map(|(_, op)| smooth_cost(op)).sum();
+            if dependency || gpu.work_cost + cost > limit.max(cost) {
                 gpu.upload(device, queue, viewport.zoom, size);
             }
+            gpu.work_cost += cost;
             for &(point, operation) in operations {
                 gpu.work.push((point, operation));
                 if track_dependencies {
@@ -1035,13 +1230,14 @@ impl TerrainDrawRenderer {
             }
             let first = gpu.active;
             let subpixel_offset = gpu.subpixel_offset;
+            let smooth = gpu.smooth && !zoomed_out;
             // When zoomed out, consecutive walked pixels of a cumulative-blend
             // draw (`Mix`/`Add`/`Antialiased`/`Brighten`) collapse onto one
             // screen pixel; hold the nearest-Z op per pixel so beams/rays stay
             // continuous without over-brightening or Z-edge dropouts.
             let mut pending_cumulative: Option<([i32; 2], [i32; 2], Operation)> = None;
             if let Err(error) =
-                raster_draw(draw, viewport, size, subpixel_offset, &mut |operations| {
+                raster_draw(draw, viewport, size, smooth, subpixel_offset, &mut |operations| {
                     if zoomed_out {
                         if operations.len() == 1 && matches!(operations[0].1.mode, 0 | 1 | 3 | 8) {
                             let (point, op) = operations[0];
@@ -1076,6 +1272,7 @@ impl TerrainDrawRenderer {
                 //explicit residual, not a clamp, partial beam or game crash.
                 gpu.active = first;
                 gpu.work.clear();
+                gpu.work_cost = 0;
                 gpu.written.clear();
                 log::warn!("Wave unsupported native raster domain {error:?}: {draw:?}");
             } else if let Some((_, prev_pt, prev_op)) = pending_cumulative.take() {
@@ -1103,6 +1300,7 @@ impl TerrainDrawRenderer {
                                 SurfaceDraw::Line(line),
                                 viewport,
                                 size,
+                                false,
                                 subpixel_offset,
                                 &mut |operations| {
                                     for &(point, op) in operations {
@@ -1162,6 +1360,7 @@ impl TerrainDrawRenderer {
                     }),
                     viewport,
                     size,
+                    false,
                     subpixel_offset,
                     &mut |operations| {
                         for &(point, op) in operations {
@@ -1373,3 +1572,7 @@ pub mod welding_tests;
 #[cfg(all(test, tests_render_s_z))]
 #[path = "spotlight_tests.rs"]
 mod spotlight_tests;
+
+#[cfg(all(test, tests_render_s_z))]
+#[path = "smooth_line_tests.rs"]
+mod smooth_line_tests;

@@ -21,6 +21,7 @@ fn spotlight_brightening_uses_original_clipped_three_axis_visits_without_alpha()
                 zoom: 1.,
             },
             [clip[2] as u32, clip[3] as u32],
+            false,
             [0.0; 2],
             &mut |ops| {
                 for &(point, op) in ops {
