@@ -53,7 +53,7 @@ pub const MOD: &str = "RA2HD";
 /// RA2 HD fork, phase 4 (topic 44): the public edition's version (owner,
 /// 2026-12-10), which the release files are named after
 /// (`ra2hd/packaging/build_release.sh`).
-pub const VERSION: &str = "1.2.0";
+pub const VERSION: &str = "1.2.1";
 /// RA2 HD fork, phase 4 (topic 44): the public edition's mod folder beside
 /// the app, as the shared mod volumes unpack.
 pub const BESIDE: &str = "RA2HD-Mod";

@@ -1650,3 +1650,5 @@ problem), often differently.
 - 2026-12-31: topics 56 to 59, ideas and code from jhaizhou-ops/ra2-hd
   (also based on v0.5.4, GPL-3.0; its art is not under the GPL and none of
   it is used here).
+- 2026-12-31: `VERSION` 1.2.1, for full packages with topics 56 to 59 and
+  the bar's Cheat Panel switch.
