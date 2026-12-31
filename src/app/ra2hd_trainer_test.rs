@@ -37,8 +37,9 @@
 //! object of any kind nearest it; `/@unit`, its nearest that is no
 //! building; `/@ground`, its nearest no building out of the air; each
 //! `@` kind with `/<rx>/<ry>` measures from that cell instead;
-//! `ForceAttack:` is the same with Ctrl held, for an ally) and
-//! `Probe` (log only).
+//! `ForceAttack:` is the same with Ctrl held, for an ally),
+//! `MasterSwitch:<0|1>` (untick or tick the Options page's trainer switch)
+//! and `Probe` (log only).
 
 use std::sync::{Mutex, OnceLock};
 
@@ -48,6 +49,7 @@ use crate::app::input::hotkeys::ra2hd_trainer::{ITEMS, TrainerItem};
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Step {
     Item(TrainerItem),
+    MasterSwitch(bool),
     SelectAll,
     CaptureFirst,
     Save,
@@ -98,6 +100,9 @@ fn parse_step(name: &str) -> Option<Step> {
         let rx = parts.next()?.parse().ok()?;
         let ry = parts.next()?.parse().ok()?;
         return Some(Step::PlaceAt(type_id, rx, ry));
+    }
+    if let Some(on) = name.strip_prefix("MasterSwitch:") {
+        return Some(Step::MasterSwitch(on == "1"));
     }
     if let Some(index) = name.strip_prefix("CommandBar:") {
         return index.parse().ok().map(Step::CommandBar);
@@ -276,6 +281,13 @@ fn run(state: &mut AppState, step: &Step, progress: &mut Progress) -> String {
                 );
             }
             format!("selected {count}")
+        }
+        Step::MasterSwitch(on) => {
+            state.settings.tick_box(
+                crate::ui::main_menu_dialogs::options::LauncherCheckboxId::Ra2hdTrainer,
+                *on,
+            );
+            format!("trainer switch {on}")
         }
         Step::CaptureFirst => {
             let (_, target) = targets(state);

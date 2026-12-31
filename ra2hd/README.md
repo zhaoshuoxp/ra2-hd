@@ -26,7 +26,7 @@ and unpack the mod folder, then point `mod` in `ra2hd/config.toml` (from
 installation supplies the game data.
 
 ```bash
-cargo build --release --bin vera20k
+cargo build --profile shipping --bin vera20k
 ra2hd/packaging/build_packages.sh ~/RA2HD-packages --no-build
 ```
 

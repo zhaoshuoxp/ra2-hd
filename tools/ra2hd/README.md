@@ -76,6 +76,9 @@ Each topic: what it is for, where it lives, and how to check it still works.
    Hooks: `app/frame.rs`, `app/handler.rs`, `app/renderer_state.rs`,
    `app/presentation/sidebar_surface.rs`,
    `presentation/render/{mod,draw_passes}.rs`.
+   Zoomed out it composes at 1x and shrinks, down to 0.5; farther out the
+   frame draws at the camera's zoom. While the wheel's zoom eases between
+   two such zooms the frames keep the HD art (`hd_art::note_whole_zoom`).
    Check: test `upscale_pass`; no shimmer while scrolling at 178%.
 5. **Edge smoothing**. FXAA over the tactical view
    (`render/edge_smooth.rs`, `VERA20K_EDGE_SMOOTH=1`). Since v0.5.4 upstream
@@ -104,14 +107,16 @@ Each topic: what it is for, where it lives, and how to check it still works.
 
 9. **Playable build** (phase 2, W5). `tools/ra2hd/build_app.sh` writes
    `RA2HD.app` (default `~/RA2HD-Phase2`): the release program named
-   `RA2HD`, the HD mod in `Contents/Resources/Mods/RA2HD`. Started from it,
+   `RA2HD`, the HD mod in `Contents/Resources/Mods/RA2HD`, and VERA's ice
+   tiles in `Contents/Resources/Terrain` (beside the program on Windows):
+   since they are no longer inside the program a map that uses them does not
+   load without the folder. The packages before 1.2.0 lack it. Started from it,
    the program keeps its data in `~/Library/Application Support/RA2HD`
    (not VERA20K's), starts its first VERA.INI with `[Paths] Mod=RA2HD`
    (upstream dropped config.toml at v0.5.0), and links the data folder's `Mods/RA2HD` to the
    bundle's mod on every launch, and starts its first VERA.INI with HD art
    on at 2x, the Widescreen Menus, the HD radar and VSync on and an
-   autosave every ten minutes and the original game's AI for computer
-   players (what Easy, Medium and Brutal play since v0.5.4), the Options zoom left at Auto, which then
+   autosave every ten minutes, the Options zoom left at Auto, which then
    frames the match on RA2 HD's 900-pixel height (topic 10)
    (`util/ra2hd_app.rs`). Upstream's
    app-bundle mode does the rest (data folder as working directory, the
@@ -581,7 +586,8 @@ Each topic: what it is for, where it lives, and how to check it still works.
       command on an untouched world closes the replay log, which plays up
       to that point, and nothing is recorded after it
       (`input/ra2hd_trainer.rs` `send`); the replay code is upstream's
-      unchanged. A replay of 1.1.1 or older with trainer commands in it does
+      unchanged. A command that is refused or has nothing to do leaves the
+      log open and the game unmarked (`Simulation::ra2hd_trainer_acts`). A replay of 1.1.1 or older with trainer commands in it does
       not load.
     - Saves: a save carries the sustained state in a trailer after the
       snapshot (`sim/snapshot/ra2hd_trainer_save.rs`), put back after the
@@ -1097,9 +1103,9 @@ Each topic: what it is for, where it lives, and how to check it still works.
 
 45. **RA2 HD's name, version and icon** (phase 4, P6, owner 2026-12-10).
     `BUILD_STAMP` (the main menu's version line, the status screen,
-    telemetry) is `RA2 HD 1.1.0 (VERA20K <engine version>)`
+    telemetry) is `RA2 HD <version> (VERA20K <engine version>)`
     (`util/ra2hd_app.rs`, `VERSION` and `BUILD_STAMP`; hook in
-    `app/mod.rs`), and the edition page's line reads `Red Alert 2 HD 1.1.0
+    `app/mod.rs`), and the edition page's line reads `Red Alert 2 HD <version>
     (VERA20K <engine version>)`. Both packages carry the Electron RA2 HD
     app's icon (`electron/desktop/icons`) instead of upstream's red star
     (macOS, `tools/ra2hd/build_app.sh`) and the retail game's icon
@@ -1120,6 +1126,9 @@ Each topic: what it is for, where it lives, and how to check it still works.
     it, the mod as a real `Mods\RA2HD` folder and `RA2HD-Movies` beside the
     program. Red Alert 2 Mode's `expand90.mix` is a link inside the app
     and a copy in the Windows folder (a zip keeps no links there).
+    `build_full.sh` refuses a program of another `VERSION`. Build the macOS
+    program first (`cargo build --profile shipping --bin vera20k`), and
+    pass `--mod`: `ra2hd/config.toml` may name an older mod.
 
 47. **Campaign movie waits, the campfire, the trainer pop-up and HD unit
     gaps** (phase 4,
@@ -1294,6 +1303,27 @@ Each topic: what it is for, where it lives, and how to check it still works.
     `app/persistence/options_profile.rs`, `ui/main_menu_dialogs/options.rs`,
     `options/shell/launcher_pages.rs`, `i18n/ra2hd_trainer.*.ini`.
     Check: test `ra2hd_text_is_on_by_default_and_round_trips`.
+
+55. **Vehicles stay HD on slopes and in crowds** (owner 2026-12-30).
+    Upstream draws a vehicle on a slope from a picture made tilted for it
+    (`render/hd_tilt.rs`) and, until that is made, the level picture leaned.
+    Two things kept units on their level pictures or on voxels:
+    - `render/hd_voxel.rs` `look_for_demand`: tilts asked for in the match's
+      opening, when no reader thread runs yet, were marked as asked and
+      dropped for the whole match. The reader now starts for them. A leaned
+      level picture also lost its lower edge on some slopes.
+    - `render/picture_stream.rs`: a body's file is read whole, 32 headings,
+      so some 40 models on screen filled the 512 MiB of vehicle pages
+      (`PAGE_BUDGET`, now 1024 MiB, taken as it is needed) and the rest
+      found no room while the crowd stood there. A drawn frame that finds
+      every page in use now takes the place of one undrawn for 120 hooks
+      (`undrawn`), and for the next 600 only drawn frames are read.
+    A vehicle without a picture in the mod (HOWI, not in play) stays a
+    voxel. A new model or turret shows as a voxel for one or two frames the
+    first time it is drawn after the opening, as upstream's does.
+    Check: tests `picture_stream`; a map with every ground vehicle on slope
+    cells: 49 of 51 bodies tilted (before, none), the others being HOWI and
+    a Mirage Tank standing as a tree.
 
 ## Syncing with upstream
 
@@ -1541,12 +1571,24 @@ problem), often differently.
   - New with it: topics 53 and 54, the "Allow cheat codes" box kept out of
     the play profiles, and VERA's cheats and the trainer made one tool
     under the trainer's switch (topic 29).
-  - **Not compiled yet.** The session had no access to crates.io. Checked
-    without it: the architecture guards built with `rustc` alone (76
-    passed), `tools.group_tests check`, and `rustc`'s name and type errors
-    crate by crate compared with a clean v0.5.4. Still to do: the build,
-    the whole library suite, fidelity, and the captures (HD units on a
-    slope, building guns, helicopters' rotors, the campaign loading page at
-    16:9 and 16:10, HD Font off, the bar's Cheat Panel button and the
-    panel's RA2 HD tab: `run_trainer.sh` steps `ClickTrainer:5` and
-    `CheatPanel:5`).
+  - Compiled and checked on the owner's Mac (Rust 1.101): the trainer's
+    recording made upstream's (topic 29), topic 55, and `VERSION` 1.2.0.
+    The whole library suite, 15596 passed, 0 failed, 1068 ignored. The
+    parity digests of 3100 ticks are the same with HD art on and off.
+    Looked at in captures: three bases, building guns, vehicles on slopes,
+    the campaign loading page at 16:9 and 16:10, the bar's Cheat Panel
+    button and the panel's RA2 HD tab in both languages, HD Font off, zooms
+    0.8 and 0.25. `run_trainer.sh` with `MasterSwitch:0`: every effect
+    ends, a save's load brings its own back; `--replay-verify` passes on
+    the log the first cheat closed. Not looked at: helicopters' rotors in
+    flight, `campaign-sov1-loading-first-frame` (topic 33).
+  - A review of the whole fork diff before packaging found and fixed: far
+    zoom-outs composed at up to eleven times the window (`WholeZoom`, now
+    at most twice), HD art flashing to 1x while the wheel eased below 1
+    (`hd_art::note_whole_zoom`), no HD copy at sidebar scales 5 and 7,
+    cameo names and the skirmish menu not following the HD switch, a
+    refused or idle trainer command ending the recording, the panel's money
+    target cut to 10 million, motion smoothing off after a pause with VSync
+    off, Kratos numbers and radar coverage at the frame's scale under a
+    whole zoom, campaign movie waits in a network campaign, and
+    `Terrain` missing from every package (topic 9).

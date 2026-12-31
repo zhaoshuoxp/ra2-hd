@@ -30,7 +30,6 @@ HdArtDensity=2
 WholeZoom=yes
 VSync=yes
 RenderInterpolation=yes
-OriginalAI=yes
 HealthBars=1
 EOF
 countries=(0 8 0 8 0 8 9 9)

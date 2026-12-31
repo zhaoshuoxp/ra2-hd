@@ -34,7 +34,6 @@ HdArt=yes
 HdArtDensity=2
 WholeZoom=yes
 VSync=no
-OriginalAI=yes
 Language=${LANG_TAG:-zh-CN}
 RA2HDTrainer=yes
 ${EXTRA_VERA:-}

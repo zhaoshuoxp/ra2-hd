@@ -92,6 +92,9 @@ cp "$here/windows/README-public.md" "$win/README.md"
 cp "$here/windows/RA2HD.cmd" "$win/RA2HD.cmd"
 cp "$here/bench/windows/playable.ps1" "$win/windows/playable.ps1"
 cp "$exe" "$win/windows/vera20k.exe"
+# VERA's ice tiles, which playable.ps1 puts beside the program.
+mkdir "$win/windows/Terrain"
+cp "$repo/data/Terrain/vera_ice.mix" "$repo/data/Terrain/vera_ice_tiles.ini" "$win/windows/Terrain/"
 cp "$repo/LICENSE-GPL" "$win/LICENSE-GPL"
 
 # The movie pack, with its credit.

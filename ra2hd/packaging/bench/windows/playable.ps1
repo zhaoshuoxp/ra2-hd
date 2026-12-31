@@ -158,6 +158,18 @@ $Out = (Resolve-Path -LiteralPath $Out).Path
 Copy-Item -LiteralPath $exe -Destination (Join-Path $Out 'RA2HD.exe.new') -Force
 Move-Item -LiteralPath (Join-Path $Out 'RA2HD.exe.new') -Destination (Join-Path $Out 'RA2HD.exe') -Force
 
+# VERA's ice tiles beside the program (src/assets/ice_pack.rs), which must be
+# the program's own build's: the public package's copy, else the source's.
+$terrain = @((Join-Path $here 'Terrain'), (Join-Path $here 'vera20k-src\data\Terrain')) |
+    Where-Object { Test-Path -LiteralPath (Join-Path $_ 'vera_ice.mix') } | Select-Object -First 1
+if ($terrain) {
+    $tiles = Join-Path $Out 'Terrain'
+    New-Item -ItemType Directory -Force $tiles | Out-Null
+    foreach ($file in 'vera_ice.mix', 'vera_ice_tiles.ini') {
+        Copy-Item -LiteralPath (Join-Path $terrain $file) -Destination (Join-Path $tiles $file) -Force
+    }
+}
+
 # A junction at $link to $target: made when missing, pointed at $target when
 # it points elsewhere (the package was moved or renamed, and the old target
 # may be gone). A real folder there is the player's own and is left alone.
@@ -220,8 +232,8 @@ if ($want) {
 
 # VERA.INI: the game folder and the HD mod ([Paths]), then the macOS app's
 # first settings (src/util/ra2hd_app.rs, FIRST_SETTINGS): HD art at 2x, the
-# Widescreen Menus, the HD radar, VSync, an autosave every ten minutes, the
-# original game's AI. Ares=Off as the benchmark runs: the package's game
+# Widescreen Menus, the HD radar, VSync, an autosave every ten minutes.
+# Ares=Off as the benchmark runs: the package's game
 # folder carries Ares.dll. Written as UTF-8 without a BOM, so a game folder
 # with Chinese in its path is kept.
 $settings = Join-Path $Out 'VERA.INI'

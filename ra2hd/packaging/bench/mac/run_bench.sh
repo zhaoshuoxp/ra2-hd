@@ -35,7 +35,6 @@ WholeZoom=${WHOLE_ZOOM:-yes}
 VSync=${VSYNC:-yes}
 HighRefreshRateInBattle=${HIGH_REFRESH:-no}
 RenderInterpolation=yes
-OriginalAI=yes
 EOF
 # Slot sides must match make_bench_map.py --sides 0,1,2,0,1,2,0,1:
 # country 0 Americans, 8 Russians, 9 YuriCountry.

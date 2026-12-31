@@ -37,7 +37,7 @@ done
 [ -n "$out" ] || { echo "usage: build_packages.sh OUT_DIR [--with-game-data DIR] [--no-build]" >&2; exit 2; }
 [ ! -e "$out" ] || { echo "$out exists" >&2; exit 1; }
 mod="$RA2HD_MOD"
-[ -f "$mod/artmd.ini" ] || { echo "no mod at $mod" >&2; exit 1; }
+[ -d "$mod/hd_art" ] || { echo "no mod at $mod" >&2; exit 1; }
 if [ -n "$game" ]; then
   [ -f "$game/ra2md.mix" ] || { echo "no Yuri's Revenge archives in $game" >&2; exit 1; }
 fi

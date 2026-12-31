@@ -140,7 +140,7 @@ function Run-Vera($art, $scene, $pass) {
     # no config.toml); the run's folder is the working directory.
     @('[Paths]', "GameDir=$yr", $modLine, '[INI]', 'Profile=yr', '[VERA]', 'FullScreen=yes', 'Zoom=100', 'Ares=Off', ('HdArt=' + $(if ($art -eq 'hd') { 'yes' } else { 'no' })), "HdArtDensity=$Density", ('WholeZoom=' + $(if ($WholeZoom -ne 0) { 'yes' } else { 'no' })),
       ('VSync=' + $(if ($pass -eq 'uncapped') { 'no' } else { 'yes' })),
-      ('HighRefreshRateInBattle=' + $(if ($pass -eq 'vrr') { 'yes' } else { 'no' })), 'RenderInterpolation=yes', 'OriginalAI=yes',
+      ('HighRefreshRateInBattle=' + $(if ($pass -eq 'vrr') { 'yes' } else { 'no' })), 'RenderInterpolation=yes',
       $(if ($Api) { "GraphicsAPI=$Api" })) |
         Set-Content -Encoding ascii (Join-Path $out 'VERA.INI')
     $countries = @(0, 8, 0, 8, 0, 8, 9, 9)

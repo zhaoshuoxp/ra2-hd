@@ -14,8 +14,9 @@
 # (default OUT_DIR: ~/RA2HD-Phase2): the program named RA2HD, which keeps its
 # data in ~/Library/Application Support/RA2HD (src/util/ra2hd_app.rs), and
 # the HD mod in Contents/Resources/Mods/RA2HD. A plain build carries
-# the languages and VERA's terrain inside the program, so nothing else is
-# needed. The mod is cloned (APFS copy-on-write), which costs no space.
+# the languages inside the program; VERA's ice tiles go beside them in
+# Contents/Resources/Terrain (src/assets/ice_pack.rs), without which a map
+# that uses them does not load. The mod is cloned (APFS copy-on-write), which costs no space.
 #
 # Environment: RA2HD_PROGRAM, the program to ship (default: target/shipping/
 # vera20k, which the build writes); RA2HD_MOD, the mod folder to ship (default: the `mod` path of
@@ -76,6 +77,8 @@ sed -e 's/<string>VERA20K<\/string>/<string>RA2HD<\/string>/' \
 plutil -lint -s "$stage/Contents/Info.plist"
 cp "$program" "$stage/Contents/MacOS/RA2HD"
 cp LICENSE-GPL "$stage/Contents/Resources/"
+mkdir "$stage/Contents/Resources/Terrain"
+cp data/Terrain/vera_ice.mix data/Terrain/vera_ice_tiles.ini "$stage/Contents/Resources/Terrain/"
 # Icon: RA2 HD's own, the Electron RA2 HD app's (phase 4, topic 45).
 cp electron/desktop/icons/app-icon.icns "$stage/Contents/Resources/RA2HD.icns"
 if [ "$with_mod" = 1 ]; then

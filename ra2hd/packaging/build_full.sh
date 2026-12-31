@@ -13,7 +13,8 @@
 #                  VERA.INI's [Paths] GameDir to the bundled game on every
 #                  launch (src/util/ra2hd_app.rs, GAME)
 #   RA2HD/         RA2HD.exe with VERA.INI ([Paths] GameDir=Game, relative to
-#                  it), Mods\RA2HD, Game and RA2HD-Movies beside it
+#                  it), Mods\RA2HD, Game, RA2HD-Movies and Terrain (VERA's ice
+#                  tiles, src/assets/ice_pack.rs) beside it
 #   RA2HD-<version>-Full-macOS-arm64.zip, RA2HD-<version>-Full-Windows-x64.zip
 #                  (stored, not compressed), unless --no-zip
 #
@@ -49,6 +50,13 @@ done
 movies="$RA2HD_MOVIES"
 [ -f "$movies/manifest.json" ] || { echo "no HD movies at $movies" >&2; exit 1; }
 version="$(sed -n 's/^pub const VERSION: \&str = "\(.*\)";/\1/p' "$repo/src/util/ra2hd_app.rs")"
+# Both programs are of this version: --program and --windows-exe name files
+# that an earlier build may have left.
+program="${program:-$repo/target/shipping/vera20k}"
+for file in "$program" "$exe"; do
+  LC_ALL=C grep -a -q "RA2 HD $version (VERA20K " "$file" || {
+    echo "$file is not RA2 HD $version" >&2; exit 1; }
+done
 mkdir -p "$out"
 out="$(cd "$out" && pwd)"
 
@@ -63,7 +71,7 @@ copy_mod() {  # copy_mod DEST: the packed mod without Finder litter
 }
 
 # macOS: one app.
-RA2HD_MOD="$mod" RA2HD_PROGRAM="${program:-$repo/target/shipping/vera20k}" \
+RA2HD_MOD="$mod" RA2HD_PROGRAM="$program" \
   "$repo/tools/ra2hd/build_app.sh" --no-build --no-mod "$out"
 res="$out/RA2HD.app/Contents/Resources"
 copy_mod "$res/Mods/RA2HD"
@@ -81,6 +89,8 @@ win="$out/RA2HD"
 mkdir -p "$win/Mods"
 cp "$exe" "$win/RA2HD.exe"
 cp "$repo/LICENSE-GPL" "$win/"
+mkdir "$win/Terrain"
+cp "$repo/data/Terrain/vera_ice.mix" "$repo/data/Terrain/vera_ice_tiles.ini" "$win/Terrain/"
 copy_mod "$win/Mods/RA2HD"
 # Red Alert 2 Mode's name of the 2x pictures: a copy, since a zip keeps no
 # links on Windows (windows\playable.ps1 makes a hard link instead).
@@ -104,6 +114,10 @@ printf '%s\r\n' \
   'Double-click RA2HD.exe. If Windows SmartScreen stops it, choose More info,' \
   'then Run anyway. Keep the folder together: VERA.INI names Game, Mods' \
   'and RA2HD-Movies beside the program. Settings and saves stay in this folder.' \
+  '' \
+  'Upgrading: unpack into a new folder, then copy your own VERA.INI and the' \
+  'saves folder over from the old one. Unpacking over the old folder replaces' \
+  'your VERA.INI with the first settings.' \
   > "$win/README.txt"
 
 if [ "$zip" = 1 ]; then
