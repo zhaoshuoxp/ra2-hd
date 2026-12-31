@@ -334,6 +334,7 @@ fn sloped_and_naval_ground_units_produce_pose_masked_shadows() {
             false,
             UnitRenderSlopeState::Stable(0),
             EntityDrawBand::Ground,
+            false,
             [(
                 body_entry,
                 UnitTextureSource::Stable(body_entry.page),
@@ -356,6 +357,7 @@ fn sloped_and_naval_ground_units_produce_pose_masked_shadows() {
         false,
         UnitRenderSlopeState::Stable(2),
         EntityDrawBand::Ground,
+        false,
         [(
             body_entry,
             UnitTextureSource::Stable(body_entry.page),
@@ -380,6 +382,7 @@ fn sloped_and_naval_ground_units_produce_pose_masked_shadows() {
         false,
         UnitRenderSlopeState::Stable(0),
         EntityDrawBand::Ground,
+        false,
         [(
             body_entry,
             UnitTextureSource::Stable(body_entry.page),
@@ -407,6 +410,7 @@ fn sloped_and_naval_ground_units_produce_pose_masked_shadows() {
             false,
             UnitRenderSlopeState::Stable(0),
             EntityDrawBand::Ground,
+            false,
             [(
                 body_entry,
                 UnitTextureSource::Stable(body_entry.page),
@@ -429,6 +433,7 @@ fn sloped_and_naval_ground_units_produce_pose_masked_shadows() {
             false,
             UnitRenderSlopeState::Stable(0),
             EntityDrawBand::Ground,
+            false,
             [(
                 body_entry,
                 UnitTextureSource::Stable(body_entry.page),

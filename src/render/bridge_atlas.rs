@@ -1499,6 +1499,7 @@ mod tests {
             &queue,
             &batch,
             &[body_spr, neighbor_spr, shadow_spr],
+            &HashMap::new(),
         );
         let shadow_indices = atlas.texture.for_shadow().source_indices.clone();
         assert_eq!(atlas.texture.for_draw().source_indices, shadow_indices);
@@ -1669,6 +1670,7 @@ mod tests {
                 offset_x: 0.0,
                 offset_y: 0.0,
             }],
+            &HashMap::new(),
         );
         assert_eq!(shadow_only.mip_level_count(), 1);
     }
