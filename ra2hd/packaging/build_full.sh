@@ -97,7 +97,7 @@ printf '%s\r\n' \
   '[Paths]' 'GameDir=Game' 'Mod=RA2HD' \
   '[INI]' 'Profile=yr' \
   '[VERA]' 'HdArt=yes' 'HdArtDensity=2' 'WideMainMenu=yes' 'HdRadar=yes' 'VSync=yes' \
-  'AutosaveMinutes=10' 'OriginalAI=yes' 'Ares=Off' > "$win/VERA.INI"
+  'AutosaveMinutes=10' 'Ares=Off' > "$win/VERA.INI"
 printf '%s\r\n' \
   "RA2 HD $version, full edition (private: carries the original game's files)." \
   '' \

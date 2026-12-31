@@ -287,7 +287,7 @@ if ($GameDir -or -not ($named -or $imports)) {
           '[Paths]', "GameDir=$yr", 'Mod=RA2HD',
           '[INI]', 'Profile=yr',
           '[VERA]', 'HdArt=yes', 'HdArtDensity=2', 'WideMainMenu=yes', 'HdRadar=yes', 'VSync=yes',
-          'AutosaveMinutes=10', 'OriginalAI=yes', 'Ares=Off')
+          'AutosaveMinutes=10', 'Ares=Off')
         [System.IO.File]::WriteAllLines($settings, [string[]]$lines, $utf8)
         Write-Host "First VERA.INI, game folder $yr, HD art on"
     }

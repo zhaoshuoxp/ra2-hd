@@ -111,7 +111,7 @@ Each topic: what it is for, where it lives, and how to check it still works.
    bundle's mod on every launch, and starts its first VERA.INI with HD art
    on at 2x, the Widescreen Menus, the HD radar and VSync on and an
    autosave every ten minutes and the original game's AI for computer
-   players (`OriginalAI=yes`, as the bench), the Options zoom left at Auto, which then
+   players (what Easy, Medium and Brutal play since v0.5.4), the Options zoom left at Auto, which then
    frames the match on RA2 HD's 900-pixel height (topic 10)
    (`util/ra2hd_app.rs`). Upstream's
    app-bundle mode does the rest (data folder as working directory, the
@@ -1526,3 +1526,20 @@ problem), often differently.
     v1.0.0's volumes. The whole library suite, 11953 passed, 0 failed,
     956 ignored; the owner tested the Windows full edition with the
     workflow's program before the release.
+- 2026-12-31 (v0.5.4, on `claude/zealous-johnson-04jadg`; v0.5.1 to
+  v0.5.3 skipped): 1009 upstream commits, 59 conflicting code files (136
+  hunks) plus the READMEs.
+  - Upstream covers, fork code deleted: health bars scaled with the zoom,
+    the camera's sub-pixel shift (topic 5), building guns' pictures
+    (topic 7), HD units on slopes (#6734, #6853). `OriginalAI` is gone
+    upstream (#6706, the opponent is picked per player), so the first
+    settings no longer write it (topic 44).
+  - New with it: topics 53 and 54, and VERA's cheats kept out of the play
+    profiles (topic 29).
+  - **Not compiled yet.** The session had no access to crates.io. Checked
+    without it: the architecture guards built with `rustc` alone (76
+    passed), `tools.group_tests check`, and `rustc`'s name and type errors
+    crate by crate compared with a clean v0.5.4. Still to do: the build,
+    the whole library suite, fidelity, and the captures (HD units on a
+    slope, building guns, helicopters' rotors, the campaign loading page at
+    16:9 and 16:10, HD Font off).
