@@ -44,6 +44,10 @@ done
 [ ! -e "$out" ] || { echo "$out exists" >&2; exit 1; }
 [ -f "$exe" ] || { echo "no $exe" >&2; exit 1; }
 "$here/check_windows_exe.sh" "$exe"
+for file in dxcompiler.dll LICENSE-DXC.txt; do
+  [ -f "$(dirname "$exe")/$file" ] || {
+    echo "no $file beside $exe (both are in the workflow's artifact)" >&2; exit 1; }
+done
 command -v 7zz > /dev/null || { echo "no 7zz (brew install sevenzip)" >&2; exit 1; }
 version="$(sed -n 's/^pub const VERSION: &str = "\(.*\)";/\1/p' "$repo/src/util/ra2hd_app.rs")"
 [ -n "$version" ] || { echo "no VERSION in src/util/ra2hd_app.rs" >&2; exit 1; }
@@ -92,6 +96,8 @@ cp "$here/windows/README-public.md" "$win/README.md"
 cp "$here/windows/RA2HD.cmd" "$win/RA2HD.cmd"
 cp "$here/bench/windows/playable.ps1" "$win/windows/playable.ps1"
 cp "$exe" "$win/windows/vera20k.exe"
+# Beside the program, where wgpu looks for it; playable.ps1 copies it there.
+cp "$(dirname "$exe")/dxcompiler.dll" "$(dirname "$exe")/LICENSE-DXC.txt" "$win/windows/"
 # VERA's ice tiles, which playable.ps1 puts beside the program.
 mkdir "$win/windows/Terrain"
 cp "$repo/data/Terrain/vera_ice.mix" "$repo/data/Terrain/vera_ice_tiles.ini" "$win/windows/Terrain/"

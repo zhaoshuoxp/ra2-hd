@@ -157,6 +157,14 @@ $Out = (Resolve-Path -LiteralPath $Out).Path
 # Replace the program only once the copy is complete.
 Copy-Item -LiteralPath $exe -Destination (Join-Path $Out 'RA2HD.exe.new') -Force
 Move-Item -LiteralPath (Join-Path $Out 'RA2HD.exe.new') -Destination (Join-Path $Out 'RA2HD.exe') -Force
+# The DirectX Shader Compiler the package brings; an owner's own build has none
+# and uses Windows' FXC.
+foreach ($file in @('dxcompiler.dll', 'LICENSE-DXC.txt')) {
+    $source = Join-Path $here $file
+    if (Test-Path -LiteralPath $source -PathType Leaf) {
+        Copy-Item -LiteralPath $source -Destination (Join-Path $Out $file) -Force
+    }
+}
 
 # VERA's ice tiles beside the program (src/assets/ice_pack.rs), which must be
 # the program's own build's: the public package's copy, else the source's.

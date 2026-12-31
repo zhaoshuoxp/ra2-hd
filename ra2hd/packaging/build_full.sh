@@ -19,7 +19,8 @@
 #                  (stored, not compressed), unless --no-zip
 #
 # --game: a retail Yuri's Revenge folder (ra2.mix, ra2md.mix).
-# --windows-exe: the Windows program (ra2hd-windows.yml's vera20k.exe);
+# --windows-exe: the Windows program (ra2hd-windows.yml's vera20k.exe, with
+#   the artifact's dxcompiler.dll and LICENSE-DXC.txt beside it);
 #   without it only the macOS edition is made, and with --no-mac only the
 #   Windows one.
 # --program: the macOS program (default: target/shipping/vera20k).
@@ -51,6 +52,10 @@ done
 if [ -n "$exe" ]; then
   [ -f "$exe" ] || { echo "no Windows program $exe" >&2; exit 1; }
   "$here/check_windows_exe.sh" "$exe"
+  for file in dxcompiler.dll LICENSE-DXC.txt; do
+    [ -f "$(dirname "$exe")/$file" ] || {
+      echo "no $file beside $exe (both are in the workflow's artifact)" >&2; exit 1; }
+  done
 fi
 movies="$RA2HD_MOVIES"
 [ -f "$movies/manifest.json" ] || { echo "no HD movies at $movies" >&2; exit 1; }
@@ -98,6 +103,7 @@ if [ -n "$exe" ]; then
 win="$out/RA2HD"
 mkdir -p "$win/Mods"
 cp "$exe" "$win/RA2HD.exe"
+cp "$(dirname "$exe")/dxcompiler.dll" "$(dirname "$exe")/LICENSE-DXC.txt" "$win/"
 cp "$repo/LICENSE-GPL" "$win/"
 mkdir "$win/Terrain"
 cp "$repo/data/Terrain/vera_ice.mix" "$repo/data/Terrain/vera_ice_tiles.ini" "$win/Terrain/"
@@ -125,9 +131,11 @@ printf '%s\r\n' \
   'then Run anyway. Keep the folder together: VERA.INI names Game, Mods' \
   'and RA2HD-Movies beside the program. Settings and saves stay in this folder.' \
   '' \
-  'Upgrading: unpack into a new folder, then copy your own VERA.INI and the' \
-  'saves folder over from the old one. Unpacking over the old folder replaces' \
-  'your VERA.INI with the first settings.' \
+  'Upgrading: unpack into a new folder, then copy your own files over from the' \
+  'old one, those that are there: VERA.INI, VERAUI.INI, SkirmishSetups.ini and' \
+  'the folders saves, replays, PlayProfiles, Maps and NetworkMaps. From 1.0.0' \
+  'keep the new VERA.INI, which that version did not have. Unpacking over the' \
+  'old folder replaces your VERA.INI with the first settings.' \
   > "$win/README.txt"
 fi
 
