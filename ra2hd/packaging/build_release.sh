@@ -107,7 +107,7 @@ EOF
 fi
 
 # Archives.
-(cd "$stage" && ditto -c -k --sequesterRsrc --keepParent RA2HD.app "../RA2HD-$version-macOS-arm64.zip")
+(cd "$stage" && ditto -c -k --norsrc --noextattr --noqtn --keepParent RA2HD.app "../RA2HD-$version-macOS-arm64.zip")
 (cd "$stage" && 7zz a -tzip -mx=9 "../RA2HD-$version-Windows-x64.zip" RA2HD-Windows > /dev/null)
 if [ "$packs" = 1 ]; then
 (cd "$stage" && 7zz a -t7z -mx=0 -v1900m "../RA2HD-$version-Mod.7z" RA2HD-Mod > /dev/null)

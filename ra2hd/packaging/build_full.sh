@@ -132,7 +132,7 @@ printf '%s\r\n' \
 fi
 
 if [ "$zip" = 1 ] && [ "$mac" = 1 ]; then
-  (cd "$out" && ditto -c -k --zlibCompressionLevel 0 --keepParent RA2HD.app \
+  (cd "$out" && ditto -c -k --norsrc --noextattr --noqtn --zlibCompressionLevel 0 --keepParent RA2HD.app \
     "RA2HD-$version-Full-macOS-arm64.zip")
 fi
 if [ "$zip" = 1 ] && [ -n "$exe" ]; then
