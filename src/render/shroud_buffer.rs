@@ -1176,7 +1176,7 @@ pub struct ShroudBuffer {
     /// Translucent-fog policy, expressed as the fraction of native A darkening
     /// that survives; this source's own value keeps native fixtures intact.
     fog_strength_milli: u32,
-    /// VERA-only (RA2 HD fork, tools/ra2hd/README.md, topic 59): readers interpolate
+    /// VERA-only (RA2 HD fork, tools/ra2hd/README.md, topic 58): readers interpolate
     /// the plane between its pixels' centres ([`Self::set_smooth_a`]).
     smooth_a: bool,
     /// What the plane holds: the blits of the last composition.
@@ -1371,7 +1371,7 @@ impl ShroudBuffer {
         }
     }
 
-    /// VERA-only (RA2 HD fork, tools/ra2hd/README.md, topic 59): while HD art zooms in,
+    /// VERA-only (RA2 HD fork, tools/ra2hd/README.md, topic 58): while HD art zooms in,
     /// the world blitters read the plane interpolated between its pixels'
     /// centres at each target pixel, so shroud and fog edges shade at the
     /// window's pixels instead of in whole game pixels. Off, each target

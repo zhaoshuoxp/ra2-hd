@@ -1325,6 +1325,39 @@ Each topic: what it is for, where it lives, and how to check it still works.
     cells: 49 of 51 bodies tilted (before, none), the others being HOWI and
     a Mirage Tank standing as a tree.
 
+56. **Aircraft keep their HD picture while they bank and pitch** (owner
+    2026-12-31; idea from jhaizhou-ops/ra2-hd, GPL-3.0, which draws the
+    level picture unleaned). An airframe tilted by its flight fell back to
+    the voxel. `presentation/instances/units.rs` now leans the level picture
+    by the flight's tilt (`hd_units.rs` `flight_affine`), as a vehicle's
+    leans until its slope picture is made (topic 55). Stock YR rules give
+    every `Fly` aircraft `PitchAngle=0` and no bank, so nothing changes
+    there; it shows with rules that set them.
+    Check: test `a_banking_aircraft_leans_its_level_picture`; a map giving
+    ORCA `PitchAngle=20`, `RollAngle=30`.
+57. **Smooth shadows** (owner 2026-12-31; from jhaizhou-ops/ra2-hd,
+    GPL-3.0). Zoomed in with HD art on, a shadow's stencil is drawn along
+    the outline marching squares gives its pixels (`marching_cover` in
+    `sprite_source.wgsl`, `voxel_marching_cover` in
+    `sprite_voxel_shader.wgsl`) instead of in whole game pixels.
+    `update_match_camera` passes the switch as camera flag 2, from
+    `hd_art::twins_on`; off, every shader draws as upstream's.
+    Check: test `smooth_shadows_run_between_their_pixels_centres` (GPU).
+58. **Smooth shroud and fog** (owner 2026-12-31; from jhaizhou-ops/ra2-hd,
+    GPL-3.0). Under the same switch (`ShroudBuffer::set_smooth_a`) the world
+    shaders read the shroud's plane interpolated between its pixels'
+    centres. A pixel's light is then its neighbours' too, so kept ground
+    (`KeptPlane`, `terrain_picture.rs`) is compared one pixel wider and
+    redrawn when the switch changes.
+    Check: the `shroud` tests; a capture at zoom 250 of a start's edge.
+
+    Tried from the same source and not taken: refreshing fog and radar only
+    when the viewer's own plane changed. Comparing the planes made the
+    world copy cost about 100 us in place of 18, to save a cell walk of
+    25 us that most pictures still needed (dense map, 2560x1600; match
+    digests identical). Upstream already skips the redraw when the walk
+    finds nothing new.
+
 ## Syncing with upstream
 
 `tools/ra2hd/sync_upstream.sh` does the routine part. The fork takes
@@ -1593,3 +1626,6 @@ problem), often differently.
     off, Kratos numbers and radar coverage at the frame's scale under a
     whole zoom, campaign movie waits in a network campaign, and
     `Terrain` missing from every package (topic 9).
+- 2026-12-31: topics 56 to 58, ideas and code from jhaizhou-ops/ra2-hd
+  (also based on v0.5.4, GPL-3.0; its art is not under the GPL and none of
+  it is used here).

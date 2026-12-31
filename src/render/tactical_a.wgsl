@@ -66,7 +66,7 @@ fn tactical_a_gate(position: vec2f) -> u32 {
 }
 
 // The A that darkens target point `position`: its game pixel's, or with
-// VERA's smooth shroud (RA2 HD fork, tools/ra2hd/README.md, topic 59) the
+// VERA's smooth shroud (RA2 HD fork, tools/ra2hd/README.md, topic 58) the
 // plane interpolated between its pixels' centres, a pixel past its edge
 // reading the edge's own.
 fn tactical_a_at(position: vec2f) -> u32 {

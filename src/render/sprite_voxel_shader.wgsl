@@ -643,8 +643,9 @@ struct FragOutput {
 
 // RA2 HD fork (tools/ra2hd/README.md, topic 57), from jhaizhou-ops/ra2-hd
 // (GPL-3.0): whether the point `f` (0..1 each way) of a cell between four
-// stencil texel centres lies inside the outline marching squares draws through their `corners` (1 lit, 0 not:
-// top-left, top-right, bottom-left, bottom-right). Edges cross between the
+// stencil texel centres lies inside the outline marching squares draws
+// through their `corners` (1 lit, 0 not: top-left, top-right, bottom-left,
+// bottom-right). Edges cross between the
 // centres at their midpoints and join straight, so a staircase of whole
 // pixels becomes its diagonal; two lit corners across a cell join.
 fn voxel_marching_cover(corners: vec4f, f: vec2f) -> bool {
