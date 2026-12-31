@@ -3072,7 +3072,8 @@ pub(crate) fn ensure_native_loading_atlas(
             presentation.width,
             &presentation.background_name,
             &presentation.background_palette_name,
-            wide,
+            // RA2 HD fork (topic 53).
+            wide.then_some(size),
             presentation.theme,
         );
         if atlas.is_some() {

@@ -170,7 +170,7 @@ The unit panel and local radar coverage default to off in the original game. To 
 
 The following campaign options in `[VERA]` in `VERA.INI` all default to `no`:
 
-- `CampaignWideLayout=yes` places the objectives beside the mission artwork with a glass progress bar on 16:9 displays. Original Shape, incompatible artwork or text that does not fit keeps the classic layout.
+- `CampaignWideLayout=yes` (the RA2 HD fork's default) places the objectives beside the mission artwork with a glass progress bar on displays from 3:2 to 16:9, 16:10 included. Original Shape, incompatible artwork or text that does not fit keeps the classic layout.
 - `CampaignFactionColors=yes` uses fixed faction colors for the wide screen, campaign trigger messages and the player's credits. This overrides the mod's side message color (`MessageTextColor=`). Explicit script colors take precedence. Digit grouping remains independent.
 - `CampaignWaitForInput=yes` waits for a key press, mouse click or tap after loading a new offline single-player campaign mission with the wide layout active. Network and co-op games, spectators, replays and saved-game loads start as usual.
 

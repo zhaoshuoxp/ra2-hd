@@ -126,7 +126,7 @@ lang: zh-CN
 
 以下战役选项位于 `VERA.INI` 的 `[VERA]` 节，默认均为 `no`。
 
-- `CampaignWideLayout=yes` 在 16:9 屏幕上并排显示任务目标和原图，并使用玻璃进度条。启用原始比例（OriginalShape）、素材不兼容或文字放不下时保留原版布局。
+- `CampaignWideLayout=yes`（RA2 HD 分支默认开启）在 3:2 到 16:9（含 16:10）的屏幕上并排显示任务目标和原图，并使用玻璃进度条。启用原始比例（OriginalShape）、素材不兼容或文字放不下时保留原版布局。
 - `CampaignFactionColors=yes` 为宽屏载入界面、战役触发消息和玩家资金使用固定阵营色。此选项会取代模组为阵营设置的消息颜色（`MessageTextColor=`）。脚本明确指定的颜色优先。资金数字分组独立生效。
 - `CampaignWaitForInput=yes` 仅在离线单人战役新任务实际使用宽屏布局时提示“按任意键或点击画面继续”。联机、合作、观战、回放和读取存档仍按原流程开始。
 

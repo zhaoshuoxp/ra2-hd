@@ -693,7 +693,8 @@ impl Default for RetailOptionsProfile {
             hd_radar: false,
             smooth_online_menus: false,
             wide_main_menu: false,
-            campaign_wide_layout: false,
+            // RA2 HD fork (topic 53): on; upstream leaves it off.
+            campaign_wide_layout: true,
             campaign_faction_colors: false,
             campaign_wait_for_input: false,
             group_credits_digits: false,

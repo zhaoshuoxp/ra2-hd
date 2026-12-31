@@ -767,7 +767,9 @@ pub fn push_progress_meter(
 mod widescreen;
 
 pub fn campaign_wide(scale: ShellScale, [w, h]: [u32; 2]) -> bool {
-    is_wide(scale) && h > 0 && (w as f32 / h as f32 - 16. / 9.).abs() <= 0.035
+    // RA2 HD fork (topic 53): from 3:2, 16:10 included, not 16:9 alone
+    // (`loading_screen_chrome::wide_rows`).
+    is_wide(scale) && h > 0 && (1.49..=16. / 9. + 0.035).contains(&(w as f32 / h as f32))
 }
 
 pub fn active_campaign_layout(
@@ -780,11 +782,23 @@ pub fn active_campaign_layout(
         && native
             .atlas
             .as_ref()
-            .is_some_and(|a| a.wide_campaign.is_some() && a.wide_picture.is_none())
+            // RA2 HD fork (topic 53): the page made for a window of this shape.
+            .is_some_and(|a| a.wide_picture.is_none() && wide_page(a, size).is_some())
         && native
             .campaign_presentation
             .as_ref()
             .is_some_and(|c| widescreen::fits(font, c))
+}
+
+/// RA2 HD fork (topic 53): the wide page of `atlas`, when a window `size`
+/// has the shape it was composed for.
+fn wide_page(
+    atlas: &LoadingScreenAtlas,
+    size: [u32; 2],
+) -> Option<crate::render::loading_screen_chrome::WideCampaign> {
+    atlas
+        .wide_campaign
+        .filter(|page| crate::render::loading_screen_chrome::wide_rows_fit(page.rows, size))
 }
 
 fn build_native_loading_frame_plan(
@@ -801,7 +815,7 @@ fn build_native_loading_frame_plan(
     elapsed: Option<u64>,
 ) -> NativeLoadingFramePlan {
     if let Some(c) = campaign
-        && let Some(art) = atlas.wide_campaign
+        && let Some(art) = wide_page(atlas, render_size)
         && atlas.wide_picture.is_none()
         && campaign_wide(scale, render_size)
         && let Some(plan) = widescreen::plan(

@@ -138,10 +138,13 @@ pub(super) fn plan(
     let copy = lines(font, c, original)?;
     let ready = elapsed.is_some();
     let sx = w as f32 / 1067.;
-    let sy = h as f32 / 600.;
     let mut instances = Vec::with_capacity(3);
     let width = page.pixel_size[0];
     let height = page.pixel_size[1];
+    // RA2 HD fork (topic 53): a page taller than 16:9 has more rows, half of
+    // the spare ones above the briefing.
+    let sy = h as f32 / height;
+    let margin = ((height - 600.) / 2.).max(0.).floor();
     let bar_top = height - meter.pixel_size[1];
     let mut body = page;
     body.uv_size[1] *= bar_top / height;
@@ -193,7 +196,11 @@ pub(super) fn plan(
         }
     }
     let mut glyphs = Vec::new();
-    for line in copy {
+    for mut line in copy {
+        let title = line.y == 4.;
+        if line.y >= 45. {
+            line.y += margin;
+        }
         for (offset, color, z) in [(line.size, [0, 0, 0], 0.52), (0., line.color, 0.50)] {
             glyphs.extend(font.build_text_weighted(
                 line.text,
@@ -202,7 +209,7 @@ pub(super) fn plan(
                 z,
                 color.map(|v| v as f32 / 255.),
                 [0., 0.],
-                if line.y == 4. {
+                if title {
                     TextWeight::Bold
                 } else {
                     TextWeight::Regular
@@ -226,11 +233,14 @@ pub(super) fn plan(
             (bar_top + rows.start as f32) * sy,
             (bar_top + rows.end as f32) * sy,
             (aperture[1] - aperture[0]) as f32 * sx,
+            sy,
             ms,
         ));
     }
     Some(NativeLoadingFramePlan {
         wide: Vec::new(),
+        // RA2 HD fork, phase 3: the band is the 4:3 page's.
+        ra2hd_wide: Vec::new(),
         instances,
         text_draws,
     })
@@ -246,6 +256,8 @@ fn prompt(
     top: f32,
     bottom: f32,
     span: f32,
+    // RA2 HD fork (topic 53): the page's scale, as its rows vary.
+    px: f32,
     elapsed_ms: u64,
 ) -> NativeLoadingTextDraw {
     let prompt = crate::i18n::tr("VERA:CampaignContinue");
@@ -253,7 +265,6 @@ fn prompt(
     let high = 0.5 + 0.5 * (phase * std::f32::consts::TAU).cos();
     let ink = [247., 235., 222.].map(|v| v / 255. * (0.76 + 0.24 * high));
     let outline = (h as f32 / 1080.).round().clamp(1., 2.);
-    let px = h as f32 / 600.;
     let usable = bottom - top - 2. * (outline + (1.5 * px).ceil());
     let measure = |glyphs: &[SpriteInstance]| {
         let mut low = [f32::INFINITY; 2];

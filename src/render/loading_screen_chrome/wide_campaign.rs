@@ -7,6 +7,49 @@ pub(super) const PAGE: &str = "__wide_campaign_page";
 pub(super) const METER: &str = "__wide_campaign_meter";
 use crate::render::campaign_ui::Theme;
 const W: usize = 1067;
+// RA2 HD fork (tools/ra2hd/README.md, topic 53): the bar's rows, the page
+// from the HD pack's pictures and pages taller than 16:9.
+const BAR_ROWS: usize = 40;
+#[path = "ra2hd_wide_hd.rs"]
+mod ra2hd_wide_hd;
+
+/// RA2 HD fork: the page's rows for a window `[width, height]`, 600 at 16:9
+/// and more in a taller one, so that its pixels stay square.
+pub fn wide_rows([w, h]: [u32; 2]) -> usize {
+    ((W as f64 * f64::from(h) / f64::from(w.max(1))).round() as usize).clamp(600, 720)
+}
+
+/// RA2 HD fork: whether the page of `rows` rows fits a window `[width,
+/// height]` with its pixels as good as square.
+pub fn wide_rows_fit(rows: usize, [w, h]: [u32; 2]) -> bool {
+    h > 0 && rows > 0 && (w as f32 / h as f32 - W as f32 / rows as f32).abs() <= 0.035
+}
+
+/// RA2 HD fork: whether pixel `texel` of the bar's row `y` and housing column
+/// `column` is one of the chain's or the end cables' lights.
+fn is_light(column: usize, y: usize, [r, g, b, _]: [u8; 4]) -> bool {
+    let chain = (1..=8).contains(&y);
+    let end_cable = y <= 34 && !(22..778).contains(&column);
+    (chain || end_cable) && r > g.saturating_add(8) && r > b.saturating_add(8)
+}
+
+/// RA2 HD fork: the fill's column that lights housing column `column`.
+fn fill_column(column: usize) -> usize {
+    match column.saturating_sub(172) {
+        u @ 0..18 => u + 23,
+        u @ 438.. => u - 23,
+        u => u,
+    }
+}
+
+/// RA2 HD fork: what [`prepare`] composes.
+pub(super) struct WidePieces {
+    pub pieces: [ChromePiece; 2],
+    pub aperture: [u32; 2],
+    /// The same two at the HD art's density, when the pack has the mission's
+    /// picture.
+    pub hd: Option<[crate::render::ra2hd_shell_art::HdPiece; 2]>,
+}
 pub const GLASS_ROWS: std::ops::Range<usize> = 13..36;
 fn rgba([r, g, b]: [u8; 3]) -> [u8; 4] {
     [r, g, b, 255]
@@ -67,6 +110,8 @@ fn page_pixel(
     body: &ChromePiece,
     theme: Theme,
     grid: Option<[u8; 3]>,
+    // RA2 HD fork: the rows a taller page has above and below the art.
+    margin: usize,
 ) -> [u8; 4] {
     if y < 45 {
         if y == 44 {
@@ -84,6 +129,8 @@ fn page_pixel(
         }
         return [16, 14, 15, 255];
     }
+    // RA2 HD fork: the spare rows show the backdrop alone.
+    let y = y.saturating_sub(margin).clamp(45, 559);
     if (276..=1061).contains(&x) && (46..=553).contains(&y) {
         if x == 276 || x == 1061 || y == 46 || y == 553 {
             return rgba(theme.line);
@@ -198,11 +245,13 @@ fn oklch_glass(glow: [u8; 4], hue: [f64; 2]) -> [u8; 4] {
 pub(super) fn prepare(
     pieces: &[ChromePiece],
     theme: Option<Theme>,
-    wide: bool,
-) -> Option<([ChromePiece; 2], [u32; 2])> {
-    if !wide {
-        return None;
-    }
+    // RA2 HD fork: the page's rows ([`wide_rows`]), and the HD pack's
+    // pictures of `pieces`, as `ra2hd_shell_art::hd_pieces` gives them.
+    rows: Option<usize>,
+    hd: &[Option<crate::render::ra2hd_shell_art::HdPiece>],
+) -> Option<WidePieces> {
+    let rows = rows.filter(|&rows| rows >= 600)?;
+    let margin = (rows - 600) / 2;
     let get = |name: &str, w, h| {
         pieces.iter().find(|p| {
             p.label == name && p.width == w && p.height == h && p.rgba.len() == (w * h * 4) as usize
@@ -238,12 +287,13 @@ pub(super) fn prepare(
             .map_or([52, 0, 0], |(rgb, _)| rgb)
     });
     let theme = theme.unwrap_or(Theme::CLASSIC);
-    let mut page = Vec::with_capacity(W * 600 * 4);
+    let mut page = Vec::with_capacity(W * rows * 4);
+    let mut glass = vec![0u8; W * BAR_ROWS];
     let mut lit = Vec::with_capacity(W * 40 * 4);
     let mut aperture = [W, 0];
-    for y in 0..560 {
+    for y in 0..rows - BAR_ROWS {
         for x in 0..W {
-            page.extend_from_slice(&page_pixel(x, y, body, theme, grid));
+            page.extend_from_slice(&page_pixel(x, y, body, theme, grid, margin));
         }
     }
     for y in 0..40 {
@@ -263,10 +313,7 @@ pub(super) fn prepare(
             let mut dark = opaque(pixel(housing, column, y)?);
             // SPLDBRL frame 0: the chain spans rows 1–8, and the cables
             // trace the outer edges. Preserve the glass reflections and steel.
-            let chain = (1..=8).contains(&y);
-            let end_cable = y <= 34 && !(22..778).contains(&column);
-            let [r, g, b, _] = dark;
-            if (chain || end_cable) && r > g.saturating_add(8) && r > b.saturating_add(8) {
+            if is_light(column, y, dark) {
                 dark = color_glass(dark);
             }
             let coverage = edges.as_ref().map_or(0, |[left, right]| match column {
@@ -275,19 +322,14 @@ pub(super) fn prepare(
                 611..=628 => right.get(628 - column).copied().unwrap_or_default(),
                 _ => 0,
             });
+            glass[y * W + x] = coverage;
             let mut light = dark;
             if coverage > 0 {
                 aperture[0] = aperture[0].min(x);
                 aperture[1] = aperture[1].max(x + 1);
                 // Only the straight section supplies lamp color. Neither the
                 // painted bevel nor transparency of SPLDBR supplies a contour.
-                let u = column.saturating_sub(172);
-                let u = match u {
-                    0..18 => u + 23,
-                    438.. => u - 23,
-                    _ => u,
-                };
-                let glow = color_glass(pixel(fill, u, y - 12)?);
+                let glow = color_glass(pixel(fill, fill_column(column), y - 12)?);
                 for ((slot, base), lit) in light.iter_mut().zip(dark).zip(glow).take(3) {
                     let a = u32::from(coverage);
                     *slot = ((u32::from(base) * (255 - a) + u32::from(lit) * a + 127) / 255) as u8;
@@ -300,12 +342,25 @@ pub(super) fn prepare(
     if aperture[0] >= aperture[1] {
         return None;
     }
-    Some((
-        [
+    // RA2 HD fork: the same page from the pack's pictures.
+    let art = [body, housing, fill].map(|piece| {
+        let index = pieces.iter().position(|other| std::ptr::eq(other, piece))?;
+        hd.get(index)?.as_ref()
+    });
+    let hd = ra2hd_wide_hd::compose(
+        [body, housing, fill],
+        art,
+        &page,
+        [rows, margin],
+        &glass,
+        color_glass,
+    );
+    Some(WidePieces {
+        pieces: [
             ChromePiece {
                 label: PAGE.into(),
                 width: W as u32,
-                height: 600,
+                height: rows as u32,
                 rgba: page,
             },
             ChromePiece {
@@ -315,8 +370,9 @@ pub(super) fn prepare(
                 rgba: lit,
             },
         ],
-        [aperture[0] as u32, aperture[1] as u32],
-    ))
+        aperture: [aperture[0] as u32, aperture[1] as u32],
+        hd,
+    })
 }
 
 // Sample from metal toward glass. The brightest rim texel belongs to the cap;
@@ -361,8 +417,8 @@ fn campaign_modernization_requires_wide_and_complete_chrome() {
         piece(CAMPAIGN_BAR_BACKGROUND_LABEL, 800, 40),
         piece(CAMPAIGN_PROGRESS_LABEL, 456, 25),
     ];
-    assert!(prepare(&pieces, None, true).is_some());
-    assert!(prepare(&pieces, None, false).is_none());
+    assert!(prepare(&pieces, None, Some(600), &[]).is_some());
+    assert!(prepare(&pieces, None, None, &[]).is_none());
     pieces[2].rgba.pop();
-    assert!(prepare(&pieces, None, true).is_none());
+    assert!(prepare(&pieces, None, Some(600), &[]).is_none());
 }

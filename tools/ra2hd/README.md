@@ -1260,6 +1260,24 @@ Each topic: what it is for, where it lives, and how to check it still works.
     Check: a match where a Prism Tank fires logs no
     "HD art: no picture of SREFTUR"; a capture right after the shot.
 
+53. **The wide campaign loading page in HD** (v0.5.4 sync, owner's ToDo
+    item 1). Upstream's wide mission page (`CampaignWideLayout`: briefing on
+    the left, picture on the right, VERA's progress bar along the bottom,
+    in its own colours) is on by default here, and drawn from the HD
+    pack's page, progress housing and fill at up to 4x where upstream
+    composes it from the 800x600 originals. It covers windows from 3:2 to
+    16:9 (upstream 16:9 alone), so 16:10 too: the page keeps its 1067
+    columns and grows from 600 to 720 rows, half the extra rows above and
+    half below, where only the grid shows. A window outside that range, or
+    a page the layout cannot place, falls back to topic 36's page.
+    Code: `render/loading_screen_chrome/ra2hd_wide_hd.rs`. Hooks:
+    `render/loading_screen_chrome.rs`, `.../wide_campaign.rs` (the rows),
+    `render/chrome_atlas.rs` (`pack_chrome_pieces`),
+    `app/loading/{pump,render}.rs`, `app/loading/render/widescreen.rs`,
+    `app/persistence/options_profile.rs` (the default).
+    Check: tests `ra2hd_wide_hd`, `wide_campaign`; a campaign loading
+    capture at 1920x1080 and 1920x1200.
+
 ## Syncing with upstream
 
 `tools/ra2hd/sync_upstream.sh` does the routine part. The fork takes

@@ -439,18 +439,30 @@ pub fn pack_chrome_atlas(
     atlas_name: &str,
     pieces: &[ChromePiece],
 ) -> Option<(BatchTexture, Vec<ChromeAtlasEntry>)> {
-    if pieces.is_empty() {
-        return None;
-    }
     // RA2 HD fork, phase 2: RA2 HD's pictures for the pieces it has, at
-    // their own density (`render/ra2hd_shell_art.rs`); a page they would make
-    // too large for this GPU keeps the 1x pieces.
-    let mut hd = crate::render::ra2hd_shell_art::hd_pieces(
+    // their own density (`render/ra2hd_shell_art.rs`).
+    let hd = crate::render::ra2hd_shell_art::hd_pieces(
         batch.hd_menus(),
         pieces
             .iter()
             .map(|piece| (piece.width, piece.height, piece.rgba.as_slice())),
     );
+    pack_chrome_pieces(gpu, batch, atlas_name, pieces, hd)
+}
+
+/// RA2 HD fork: [`pack_chrome_atlas`] with the HD picture of each piece given
+/// (none past the end of `hd`). A page they would make too large for this GPU
+/// keeps the 1x pieces.
+pub fn pack_chrome_pieces(
+    gpu: &GpuContext,
+    batch: &BatchRenderer,
+    atlas_name: &str,
+    pieces: &[ChromePiece],
+    mut hd: Vec<Option<crate::render::ra2hd_shell_art::HdPiece>>,
+) -> Option<(BatchTexture, Vec<ChromeAtlasEntry>)> {
+    if pieces.is_empty() {
+        return None;
+    }
     let stored = |hd: &[Option<crate::render::ra2hd_shell_art::HdPiece>]| -> Vec<(u32, u32)> {
         pieces
             .iter()

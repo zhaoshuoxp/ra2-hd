@@ -31,12 +31,15 @@ const LOADING_PREVIEW_LABEL: &str = "__selected_map_preview__";
 // keep their atlas labels distinct from asset names and one another.
 mod wide_campaign;
 pub use wide_campaign::GLASS_ROWS;
+pub use wide_campaign::{wide_rows, wide_rows_fit};
 
 #[derive(Clone, Copy)]
 pub struct WideCampaign {
     pub page: LoadingScreenEntry,
     pub meter: LoadingScreenEntry,
     pub aperture: [u32; 2],
+    /// RA2 HD fork (topic 53): the page's rows ([`wide_rows`]).
+    pub rows: usize,
 }
 
 const CAMPAIGN_BACKGROUND_LABEL: &str = "__campaign_background__";
@@ -517,7 +520,8 @@ pub fn build_campaign_loading_screen_atlas(
     width: LoadingScreenWidth,
     background_name: &str,
     background_palette_name: &str,
-    wide: bool,
+    // RA2 HD fork (topic 53): the window the wide layout is for, if any.
+    wide: Option<[u32; 2]>,
     theme: Option<crate::render::campaign_ui::Theme>,
 ) -> Option<LoadingScreenAtlas> {
     let mut rendered =
@@ -536,14 +540,29 @@ pub fn build_campaign_loading_screen_atlas(
             )
         });
     let original_len = rendered.len();
-    let mut aperture =
-        wide_campaign::prepare(&rendered, theme, wide && width == LoadingScreenWidth::W800).map(
-            |(pieces, aperture)| {
-                rendered.extend(pieces);
-                aperture
-            },
-        );
-    let (texture, packed) = pack_chrome_atlas(gpu, batch, "Loading", &rendered).or_else(|| {
+    // RA2 HD fork (topic 53): the wide page from the pack's pictures, and as
+    // tall as the window.
+    let rows = wide
+        .filter(|_| width == LoadingScreenWidth::W800)
+        .map(wide_rows);
+    let mut hd = crate::render::ra2hd_shell_art::hd_pieces(
+        batch.hd_menus(),
+        rendered
+            .iter()
+            .map(|piece| (piece.width, piece.height, piece.rgba.as_slice())),
+    );
+    let mut aperture = wide_campaign::prepare(&rendered, theme, rows, &hd).map(|page| {
+        rendered.extend(page.pieces);
+        if let Some(pictures) = page.hd {
+            hd.resize_with(original_len, || None);
+            hd.extend(pictures.map(Some));
+        }
+        page.aperture
+    });
+    let packed = crate::render::chrome_atlas::pack_chrome_pieces(
+        gpu, batch, "Loading", &rendered, hd,
+    );
+    let (texture, packed) = packed.or_else(|| {
         aperture.take()?;
         rendered.truncate(original_len);
         pack_chrome_atlas(gpu, batch, "Loading", &rendered)
@@ -560,6 +579,7 @@ pub fn build_campaign_loading_screen_atlas(
                 page: *by_label.get(wide_campaign::PAGE)?,
                 meter: *by_label.get(wide_campaign::METER)?,
                 aperture,
+                rows: rows?,
             })
         }),
         wide_picture: None,
