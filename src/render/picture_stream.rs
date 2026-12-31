@@ -92,6 +92,9 @@ const WHOLE_FILE_FRAMES: usize = 96;
 pub const OPENING: std::time::Duration = std::time::Duration::from_secs(5);
 /// Hooks a made frame goes undrawn before another may take its place.
 const SPARE_FRAMES: u64 = 600;
+/// RA2 HD fork: hooks any frame goes undrawn before a drawn one that finds
+/// every page full and in use may take its place ([`PictureStream::undrawn`]).
+const UNDRAWN_FRAMES: u64 = 120;
 /// Frames between two cache summaries in the log.
 const SUMMARY_FRAMES: u64 = 600;
 /// Whether this build can decode on threads of its own: not the browser's.
@@ -119,6 +122,10 @@ pub struct PictureStream {
     wanted: Vec<u32>,
     /// Slots that found no room, wanted again after an eviction.
     no_room: Vec<u32>,
+    /// RA2 HD fork: the hook clock when a frame last found every page full
+    /// and in use. For [`SPARE_FRAMES`] after it only the frames drawn are
+    /// wanted, not the rest of their files.
+    crowded: Option<u64>,
     /// Each running job's slots, by file.
     jobs: HashMap<usize, Vec<u32>>,
     /// The owner's call this frame ([`Self::frame`]): HD entries are handed
@@ -199,6 +206,9 @@ struct Slot {
     room: [u32; 2],
     /// The hook clock when it was last drawn while resident.
     used: AtomicU64,
+    /// RA2 HD fork: the hook clock when it was last drawn, resident or not;
+    /// 0 before that (most of a file's frames, read with a drawn one).
+    drawn: AtomicU64,
 }
 
 struct KeyStream {
@@ -229,6 +239,7 @@ impl PictureStream {
             demand: Mutex::new(Vec::new()),
             wanted: Vec::new(),
             no_room: Vec::new(),
+            crowded: None,
             jobs: HashMap::new(),
             active: false,
             frame: 0,
@@ -322,6 +333,7 @@ impl PictureStream {
             place: None,
             room: [0; 2],
             used: AtomicU64::new(0),
+            drawn: AtomicU64::new(0),
         });
     }
 
@@ -354,6 +366,9 @@ impl PictureStream {
             return None;
         }
         let stream = self.keys.get(key)?;
+        self.slots[stream.slot as usize]
+            .drawn
+            .store(self.frame, Ordering::Relaxed);
         if let Some((entry, page)) = &stream.hd {
             for used in [
                 &self.pool.pages[*page].used,
@@ -462,8 +477,15 @@ impl PictureStream {
 
     /// Want the slots the draws asked for, and with a whole file's slot
     /// (or one of a file of at most [`WHOLE_FILE_FRAMES`] frames) every
-    /// other idle one of that file.
+    /// other idle one of that file, unless the pages are crowded.
     fn want(&mut self, demand: Vec<u32>) {
+        if self
+            .crowded
+            .is_some_and(|at| self.frame <= at + SPARE_FRAMES)
+        {
+            self.wanted.extend(demand);
+            return;
+        }
         for &slot in &demand {
             let file = &self.files[self.slots[slot as usize].file];
             if !file.whole && file.slots.len() > WHOLE_FILE_FRAMES {
@@ -664,21 +686,32 @@ impl PictureStream {
             return;
         }
         let can_add = u8::try_from(pages.len()).is_ok();
-        let spare = self.spare(slot, &tile);
-        let room = spare.map_or(tile.extent, |spare| self.slots[spare as usize].room);
-        let place = match spare {
-            Some(spare) => self.slots[spare as usize]
-                .place
-                .map(|(page, at)| (page, at, Fresh::Reused(spare))),
+        let taken = |spare: u32| {
+            let it = &self.slots[spare as usize];
+            it.place
+                .map(|(page, at)| (page, at, Fresh::Reused(spare), it.room))
+        };
+        let place = match self.spare(slot, &tile) {
+            Some(spare) => taken(spare),
             None => self
                 .pool
-                .place(tile.scale, tile.extent, self.frame, can_add),
+                .place(tile.scale, tile.extent, self.frame, can_add)
+                .map(|(page, at, fresh)| (page, at, fresh, tile.extent)),
         };
-        let Some((page, at, fresh)) = place else {
+        let crowded = place.is_none();
+        let place = place.or_else(|| taken(self.undrawn(slot, &tile)?));
+        if crowded {
+            self.crowded = Some(self.frame);
+        }
+        let Some((page, at, fresh, room)) = place else {
+            // One that nothing draws is wanted when it is drawn.
+            let drawn = self.drawn_within(slot, UNDRAWN_FRAMES);
             self.slots[slot as usize]
                 .state
-                .store(NO_ROOM, Ordering::Relaxed);
-            self.no_room.push(slot);
+                .store(if drawn { NO_ROOM } else { IDLE }, Ordering::Relaxed);
+            if drawn {
+                self.no_room.push(slot);
+            }
             return;
         };
         let (side, scale) = (self.pool.pages[page].side, self.pool.pages[page].scale);
@@ -746,6 +779,40 @@ impl PictureStream {
             .filter(|(_, slot)| takes(slot))
             .min_by_key(|(_, slot)| slot.room[0] * slot.room[1])?;
         u32::try_from(spare).ok()
+    }
+
+    /// Whether `slot` was drawn in the last `frames` hooks.
+    fn drawn_within(&self, slot: u32, frames: u64) -> bool {
+        let drawn = self.slots[slot as usize].drawn.load(Ordering::Relaxed);
+        drawn != 0 && drawn + frames >= self.frame
+    }
+
+    /// RA2 HD fork: the resident frame whose place `slot`'s `tile` takes when
+    /// every page is full and in use, and `slot` is drawn: the smallest large
+    /// enough of those not drawn for [`UNDRAWN_FRAMES`]. A turning body's file
+    /// is read whole, so a crowd of many models filled the pages mostly with
+    /// headings no unit faced, and the last models of it, with every tilted
+    /// picture, stayed at game pixels while it was on screen.
+    fn undrawn(&self, slot: u32, tile: &HdTile) -> Option<u32> {
+        if !self.drawn_within(slot, UNDRAWN_FRAMES) {
+            return None;
+        }
+        (0..u32::try_from(self.slots.len()).ok()?)
+            .filter(|&other| {
+                let it = &self.slots[other as usize];
+                it.place
+                    .is_some_and(|(page, _)| self.pool.pages[page].scale == tile.scale)
+                    && it
+                        .room
+                        .iter()
+                        .zip(tile.extent)
+                        .all(|(&room, side)| room >= side)
+                    && !self.drawn_within(other, UNDRAWN_FRAMES)
+            })
+            .min_by_key(|&other| {
+                let room = self.slots[other as usize].room;
+                room[0] * room[1]
+            })
     }
 
     /// `slot` is on pool page `page` with its tile at `at`: its keys get HD
@@ -1502,5 +1569,70 @@ mod tests {
         assert_eq!(stream.pool.pages[page].used(), stream.frame);
         assert_eq!(stream.slots[4].used.load(Ordering::Relaxed), stream.frame);
         assert!(stream.pool.place(4, [12, 8], stream.frame, false).is_none());
+    }
+
+    /// RA2 HD fork: with every page full and in use, a drawn frame takes the
+    /// place of one nothing draws, a file's too; one that nothing draws takes
+    /// none, and the rest of a file is no longer wanted with its drawn frame.
+    #[test]
+    fn a_drawn_frame_takes_the_place_of_an_undrawn_one_in_a_crowd() {
+        let mut stream = PictureStream::default();
+        let file: PictureFile = ("BODY.png".into(), Some([16, 16]));
+        let bytes = crate::assets::mix_archive::SharedBytes::from(Arc::<[u8]>::from(&[0u8][..]));
+        let source = HdSource {
+            bytes: crate::render::picture_atlas::PictureBytes {
+                picture: bytes,
+                mask: None,
+            },
+            canvas: [16, 16],
+            scale: 4,
+        };
+        stream.add_whole_file(file.clone(), source, 64);
+        for frame in 0..6 {
+            let id = PictureFrameId {
+                file: file.0.clone(),
+                size: file.1,
+                frame,
+                deferred: true,
+            };
+            stream.add_frame(&id, [0, 0], [4, 4]);
+        }
+        let extent = tile_extent([4, 4]);
+        let tile = |extent| HdTile {
+            scale: 4,
+            extent,
+            levels: 1,
+            color: Vec::new(),
+            house: Vec::new(),
+            indices: Vec::new(),
+        };
+        stream.frame = 1000;
+        for slot in 0..4u32 {
+            let (page, place, _) = stream.pool.place(4, extent, 1000, true).unwrap();
+            stream.slots[slot as usize].room = extent;
+            stream.set_resident(slot, page, place, &HashMap::new());
+        }
+        let draw = |stream: &PictureStream, slot: usize, at: u64| {
+            stream.slots[slot].drawn.store(at, Ordering::Relaxed);
+        };
+        assert_eq!(stream.undrawn(4, &tile(extent)), None, "it is not drawn");
+        draw(&stream, 4, 1000);
+        draw(&stream, 0, 1000);
+        draw(&stream, 1, 1000 - UNDRAWN_FRAMES);
+        assert_eq!(stream.undrawn(4, &tile(extent)), Some(2));
+        draw(&stream, 2, 1000);
+        draw(&stream, 3, 999 - UNDRAWN_FRAMES);
+        assert_eq!(stream.undrawn(4, &tile(extent)), Some(3));
+        assert_eq!(stream.undrawn(4, &tile([12, 8])), None, "too wide");
+        draw(&stream, 3, 1000);
+        assert_eq!(stream.undrawn(4, &tile(extent)), None, "all drawn");
+
+        stream.crowded = Some(1000);
+        stream.want(vec![4]);
+        assert_eq!(stream.wanted, [4], "only the drawn one");
+        stream.wanted.clear();
+        stream.frame += SPARE_FRAMES + 1;
+        stream.want(vec![4]);
+        assert_eq!(stream.wanted, [5, 4], "the whole file again");
     }
 }

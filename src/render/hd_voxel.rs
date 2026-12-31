@@ -63,9 +63,13 @@ const PAGE_LEVELS: u32 = 2;
 
 /// The HD pages' byte budget, about two models a page. Half on a phone or
 /// tablet, whose memory the whole app shares
-/// (`picture_stream::DEFAULT_BUDGET_MB`).
+/// (`picture_stream::DEFAULT_BUDGET_MB`). RA2 HD fork: the desktop's is that
+/// of the sprite atlas's art, twice upstream's 512 MiB. The level pictures of
+/// some 50 models on screen filled that, every page with one of them in use,
+/// so the last models and all the tilted pictures found no room and drew as
+/// voxels or as leaned level pictures for as long as the crowd stood there.
 #[cfg(not(any(target_os = "android", target_os = "horizon")))]
-const PAGE_BUDGET: u64 = 512 << 20;
+const PAGE_BUDGET: u64 = 1024 << 20;
 #[cfg(target_os = "android")]
 const PAGE_BUDGET: u64 = 256 << 20;
 #[cfg(target_os = "horizon")]
@@ -541,6 +545,13 @@ impl HdVoxels {
                 .opening
                 .is_some_and(|end| std::time::Instant::now() < end);
         let mut finished = Vec::new();
+        // RA2 HD fork: the opening looks for images without the reader, which
+        // the tilts need all the same: a tilt asked for before the first
+        // reader was dropped for the whole match, so units on slopes kept
+        // their level pictures.
+        if !tilts.is_empty() && !super::hd_art::read_at_once() && self.reader.is_none() {
+            self.reader = Reader::spawn(&self.dir).map(Mutex::new);
+        }
         for ((model, tilt), pitch) in tilts {
             if self.tilts.contains_key(&(model, tilt)) {
                 continue;
