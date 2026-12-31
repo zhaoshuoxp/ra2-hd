@@ -1429,11 +1429,13 @@ pub enum LauncherCheckboxId {
     /// RA2 HD fork: the HD movie pack's pictures over the Bink movies
     /// (topic 35).
     Ra2hdMovies,
+    /// RA2 HD fork: smooth HD text while HD art is on (topic 54).
+    Ra2hdText,
 }
 
 impl LauncherCheckboxId {
     // RA2 HD fork: the fork's boxes come last.
-    pub const COUNT: usize = Self::Ra2hdMovies as usize + 1;
+    pub const COUNT: usize = Self::Ra2hdText as usize + 1;
 
     /// Whether the box is an experimental feature under `ExperimentalMaster`.
     pub const fn is_experimental(self) -> bool {
@@ -1728,6 +1730,13 @@ pub const ROWS: &[Row] = {
         row!(General, List(Font), "Font"),
         // VERA's HD art switch; Display is full at 640x480.
         row!(General, List(HdLook), "HdLook"),
+        // RA2 HD fork: HD text or the Font above, under HD art (topic 54).
+        row!(
+            General,
+            Checkbox(Ra2hdText),
+            "VERA:RA2HDText",
+            "VERA:RA2HDTextHelp"
+        ),
         row!(General, Checkbox(YrOriginalStyle), "YrOriginalStyle"),
         row!(
             General,
@@ -2031,6 +2040,8 @@ impl Default for LauncherOptionsValues {
             C::BuildPerimeter,
             // RA2 HD fork: the HD movies start on (topic 35).
             C::Ra2hdMovies,
+            // And HD text (topic 54).
+            C::Ra2hdText,
             C::DistanceSound,
             #[cfg(target_os = "android")]
             C::TouchControls,

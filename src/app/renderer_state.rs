@@ -533,6 +533,7 @@ impl RendererState {
     pub fn use_game_font(&mut self, fnt: &crate::assets::fnt_file::FntFile) {
         if !self.bit_font.is_built_from(fnt) {
             let noto = self.bit_font.uses_noto();
+            let hd_text = self.bit_font.hd_text();
             self.bit_font = BitFont::from_fnt(
                 self.gpu.device(),
                 self.gpu.queue(),
@@ -541,8 +542,8 @@ impl RendererState {
             );
             self.bit_font.set_noto(noto);
             // RA2 HD fork, phase 2: the new font keeps HD text, which the
-            // frame sets beside the menus' HD switch (`app::frame`).
-            self.bit_font.set_hd_text(self.batch_renderer.hd_menus());
+            // frame sets from the HD switches (`app::frame`).
+            self.bit_font.set_hd_text(hd_text);
         }
     }
 

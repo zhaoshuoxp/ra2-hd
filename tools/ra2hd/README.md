@@ -1278,6 +1278,18 @@ Each topic: what it is for, where it lives, and how to check it still works.
     Check: tests `ra2hd_wide_hd`, `wide_campaign`; a campaign loading
     capture at 1920x1080 and 1920x1200.
 
+54. **HD text or the original font** (v0.5.4 sync, owner's ToDo item 2).
+    With HD art on, HD text (topic 12) covered upstream's `Font=` choice.
+    `[VERA] RA2HDText=` (Options: General, and the main menu's Experimental
+    page; on by default) turns it off, and the HD interface then draws in
+    `Font=`: GAME.FNT's pixels, or Noto. Installs from before keep HD text.
+    The build icons' names (topic 21) and the result banner (topic 18) are
+    lettered into their pictures and do not change.
+    Hooks: `app/frame.rs`, `app/renderer_state.rs`, `render/bit_font.rs`,
+    `app/persistence/options_profile.rs`, `ui/main_menu_dialogs/options.rs`,
+    `options/shell/launcher_pages.rs`, `i18n/ra2hd_trainer.*.ini`.
+    Check: test `ra2hd_text_is_on_by_default_and_round_trips`.
+
 ## Syncing with upstream
 
 `tools/ra2hd/sync_upstream.sh` does the routine part. The fork takes

@@ -527,6 +527,9 @@ pub struct RetailOptionsProfile {
     /// RA2 HD fork: `[VERA] RA2HDMovies=`, the HD movie pack's pictures over
     /// the Bink movies (topic 35). On by default.
     ra2hd_movies: bool,
+    /// RA2 HD fork: `[VERA] RA2HDText=`, smooth HD text while HD art is on
+    /// (topic 54); off, `Font=` draws there too. On by default.
+    ra2hd_text: bool,
     /// RA2 HD fork: `[VERA] RA2HDCompleted=`, the campaign missions won
     /// without the trainer, by map and difficulty (topic 34).
     ra2hd_completed: std::collections::BTreeMap<String, u8>,
@@ -755,6 +758,7 @@ impl Default for RetailOptionsProfile {
             ra2hd_trainer: false,
             ra2hd_trainer_options: Default::default(),
             ra2hd_movies: true,
+            ra2hd_text: true,
             ra2hd_completed: Default::default(),
             compact_super_timers: false,
             grouped_super_timers: false,
@@ -795,7 +799,7 @@ pub struct FormattedProfileSections {
     // RA2 HD fork: nine more: the art density and the whole zoom (phase 1),
     // five for the trainer (topic 29), one for the missions won (topic 34),
     // one for the HD movies (topic 35).
-    pub vera: [(&'static str, String); 103 + 3 * cfg!(target_os = "android") as usize],
+    pub vera: [(&'static str, String); 104 + 3 * cfg!(target_os = "android") as usize],
 }
 
 impl RetailOptionsLoad {
@@ -1183,6 +1187,8 @@ impl RetailOptionsProfile {
             }
             // RA2 HD fork: the HD movies' switch (topic 35).
             self.ra2hd_movies = vera.read_bool("RA2HDMovies", self.ra2hd_movies);
+            // RA2 HD fork: the HD text switch (topic 54).
+            self.ra2hd_text = vera.read_bool("RA2HDText", self.ra2hd_text);
             // RA2 HD fork: the missions won (topic 34).
             self.ra2hd_completed = crate::ui::campaign_shell::ra2hd_missions::parse_completed(
                 &vera.read_string("RA2HDCompleted", "", 4096),
@@ -1539,6 +1545,8 @@ impl RetailOptionsProfile {
                 ("RA2HDTrainer", format_bool(self.ra2hd_trainer).to_string()),
                 // RA2 HD fork: the HD movies' switch (topic 35).
                 ("RA2HDMovies", format_bool(self.ra2hd_movies).to_string()),
+                // RA2 HD fork: the HD text switch (topic 54).
+                ("RA2HDText", format_bool(self.ra2hd_text).to_string()),
                 (
                     "CompactSuperTimers",
                     format_bool(self.compact_super_timers).to_string(),
@@ -2260,6 +2268,10 @@ impl RetailOptionsProfile {
     pub fn ra2hd_movies(&self) -> bool {
         self.ra2hd_movies
     }
+    /// RA2 HD fork: smooth HD text while HD art is on (topic 54).
+    pub fn ra2hd_text(&self) -> bool {
+        self.ra2hd_text
+    }
     /// RA2 HD fork: the campaign missions won without the trainer, each
     /// map's difficulties as bits (topic 34).
     pub fn ra2hd_completed(&self) -> &std::collections::BTreeMap<String, u8> {
@@ -2524,6 +2536,8 @@ macro_rules! stored_box {
             C::Ra2hdTrainer => $($borrow)+ $profile.ra2hd_trainer,
             // RA2 HD fork: the HD movies' switch (topic 35).
             C::Ra2hdMovies => $($borrow)+ $profile.ra2hd_movies,
+            // RA2 HD fork: the HD text switch (topic 54).
+            C::Ra2hdText => $($borrow)+ $profile.ra2hd_text,
             C::AutomationAllowed => $($borrow)+ $profile.automation_allowed,
             C::CompactSuperTimers => $($borrow)+ $profile.compact_super_timers,
             C::GroupedSuperTimers => $($borrow)+ $profile.grouped_super_timers,
@@ -3098,6 +3112,24 @@ mod tests {
             assert!(String::from_utf8_lossy(&written).contains(expected));
             let restored = load_snapshot(&startup, &written).retained_profile;
             assert_eq!(initial.font(), restored.font());
+        }
+    }
+
+    /// RA2 HD fork (topic 54): installs from before the switch keep HD text,
+    /// whatever their `Font=` says.
+    #[test]
+    fn ra2hd_text_is_on_by_default_and_round_trips() {
+        let startup = RetailStartupOptions::default();
+        for (input, on) in [
+            (&b""[..], true),
+            (&b"[VERA]\nFont=Classic\n"[..], true),
+            (&b"[VERA]\nRA2HDText=no\n"[..], false),
+        ] {
+            let profile = load_snapshot(&startup, input).retained_profile;
+            assert_eq!(profile.ra2hd_text(), on);
+            let written = profile.transform_settings(input);
+            let restored = load_snapshot(&startup, &written).retained_profile;
+            assert_eq!(restored.ra2hd_text(), on);
         }
     }
 

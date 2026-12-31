@@ -383,6 +383,11 @@ impl BitFont {
         self.engine.get_mut().set_hd(on);
     }
 
+    /// RA2 HD fork: whether [`Self::set_hd_text`] is on.
+    pub fn hd_text(&self) -> bool {
+        self.hd_text
+    }
+
     /// Start a frame: the glyph atlas may empty or grow here, never while
     /// instances that sample it are being built.
     pub fn begin_frame(&mut self, device: &wgpu::Device, batch: &BatchRenderer) {

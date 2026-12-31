@@ -317,6 +317,10 @@ pub(super) fn controls(
                 // so it is found from the main menu (owner 2026-12-08,
                 // topic 29).
                 Check::Ra2hdTrainer,
+                // RA2 HD fork: HD text (topic 54). Android's extra row above
+                // leaves no room here; its General page has the box.
+                #[cfg(not(target_os = "android"))]
+                Check::Ra2hdText,
             ]
             .into_iter()
             .filter(|&id| preference_visible(plan, id))
