@@ -787,7 +787,7 @@ fn phobos_active_anim_keeps_all_frames_and_follows_next_in_the_building_scheme()
         None,
         None,
     );
-    let PreparedSpriteAtlas::Raster(work, upload) = prepared else {
+    let PreparedSpriteAtlas::Raster(work, mut upload) = prepared else {
         panic!("the building must produce an atlas raster");
     };
     let (rendered, _, _) = upload.drawn(work.render()).expect("a drawn refresh");
@@ -1113,7 +1113,7 @@ fn static_preview_keeps_the_ore_effect_added_at_scenario_start() {
         Some(sim.interner()),
         Some(&live),
     );
-    let PreparedSpriteAtlas::Raster(work, upload) = prepared else {
+    let PreparedSpriteAtlas::Raster(work, mut upload) = prepared else {
         panic!("expected the ore effect in the preview atlas");
     };
     let (sprites, _, _) = upload.drawn(work.render()).unwrap();
@@ -1388,7 +1388,7 @@ fn custom_effects_sharing_an_image_keep_their_own_palette_on_every_frame() {
         None,
         None,
     );
-    let PreparedSpriteAtlas::Raster(work, upload) = prepared else {
+    let PreparedSpriteAtlas::Raster(work, mut upload) = prepared else {
         panic!("expected a raster job for the three effects");
     };
     let (rendered, _, rows) = upload.drawn(work.render()).unwrap();
@@ -1494,7 +1494,7 @@ fn prepare_sprite_atlas_registers_free_anim_is_veins_player_scheme() {
         Some(sim.interner()),
         None,
     );
-    let PreparedSpriteAtlas::Raster(work, upload) = prepared else {
+    let PreparedSpriteAtlas::Raster(work, mut upload) = prepared else {
         panic!("synthetic free IsVeins animation must produce an atlas raster");
     };
     let (rendered, unrenderable, _) = upload.drawn(work.render()).expect("a drawn refresh");
@@ -1694,7 +1694,7 @@ fn prepare_sprite_atlas_registers_building_slot_alt_palette_default_scheme() {
         None,
         None,
     );
-    let PreparedSpriteAtlas::Raster(work, upload) = prepared else {
+    let PreparedSpriteAtlas::Raster(work, mut upload) = prepared else {
         panic!("synthetic building slot must produce an atlas raster");
     };
     let (rendered, unrenderable, _) = upload.drawn(work.render()).expect("a drawn refresh");

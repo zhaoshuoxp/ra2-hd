@@ -274,10 +274,12 @@ pub fn tooltips(
     .enumerate()
     .filter(|(_, (cell, _))| cell.popup == popup)
     .map(
-        |(index, (cell, [x, y, w, h]))| crate::ui::tooltips::TipRegion {
-            id: TIP_ID_BASE + index as u32,
-            rect: crate::ui::tooltips::TipRect::new(x, y, w, h),
-            text: tip_text(cell, settings),
+        |(index, (cell, [x, y, w, h]))| {
+            crate::ui::tooltips::TipRegion::new(
+                TIP_ID_BASE + index as u32,
+                crate::ui::tooltips::TipRect::new(x, y, w, h),
+                tip_text(cell, settings),
+            )
         },
     )
     .collect()

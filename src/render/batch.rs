@@ -3991,6 +3991,7 @@ impl BatchRenderer {
             source_indices: self.default_source_indices.clone(),
             width: texture.width(),
             height: texture.height(),
+            own_cover: false,
         }
     }
 

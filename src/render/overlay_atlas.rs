@@ -1449,6 +1449,8 @@ fn render_decoded_wall_frame_variants(
             draw_point_offset,
             extended,
             source: None,
+            // RA2 HD fork: a remapped wall is the retail frame.
+            hd: None,
         });
     }
     sprites
@@ -2457,6 +2459,7 @@ mod tests {
             draw_point_offset: [0; 2],
             extended: false,
             source: None,
+            hd: None,
         };
         let mut sprites = [
             sprite("ORE", 2, 1),
@@ -2989,6 +2992,7 @@ mod tests {
             draw_point_offset: [0; 2],
             extended: false,
             source: None,
+            hd: None,
         }
     }
 
@@ -3180,6 +3184,7 @@ mod tests {
                 draw_point_offset: [0; 2],
                 extended: false,
                 source: None,
+                hd: None,
             });
         }
         let packed_mixed = pack_overlay_pixels(&mixed, 4096);
@@ -3400,6 +3405,7 @@ mod tests {
                 draw_point_offset: [0; 2],
                 extended: false,
                 source: None,
+                hd: None,
             },
         ];
         let atlas = pack_overlay_sprites(&device, &queue, &batch, &sprites);

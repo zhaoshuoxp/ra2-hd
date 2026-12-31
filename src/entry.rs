@@ -402,7 +402,8 @@ pub fn finish(result: Result<RunEnd>) -> Result<i32> {
     // RA2 HD fork, phase 2 (owner): leaving the RA2HD app's game copy goes
     // back to its edition picker (`util::ra2hd_app`).
     let restart = restart.or_else(|| {
-        crate::util::ra2hd_app::plays().then_some(crate::app::restart::Restart::Edition)
+        crate::util::ra2hd_app::plays()
+            .then_some(crate::app::restart::Restart::Edition { encrypted: false })
     });
     if status == 0
         && let Some(restart) = restart

@@ -645,7 +645,8 @@ pub(crate) fn finish_presentation_assets(
                 let rank = u8::from(!(0..=10).contains(&object.tech_level));
                 (object.ui_name.as_deref(), person, rank)
             };
-            let text = crate::assets::csf_file::type_ui_name(ui_name?.into(), csf.as_ref());
+            let text = 
+                crate::assets::csf_file::type_ui_name(ui_name?.into(), world.csf.as_ref());
             // A label the string table lacks names nothing.
             if text.starts_with("MISSING:") {
                 return None;
