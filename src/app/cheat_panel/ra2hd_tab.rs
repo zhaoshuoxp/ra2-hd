@@ -101,9 +101,11 @@ pub fn layout(inner_x: f32, body_y: f32, inner_w: f32, s: f32) -> TabLayout {
     }
 }
 
-/// How wide each tab is, in logical pixels: six fit the row that held five,
-/// "Superweapons" keeping the width it had and "AI" giving most.
-pub const TAB_WIDTHS: [f32; 6] = [67.0, 67.0, 84.0, 67.0, 43.0, 67.0];
+/// How wide each tab is, in logical pixels, and the gap between two: six
+/// fit the 420-pixel row that held five, each wide enough for its own label
+/// ("Superweapons" and "Unit Spawner" are the long ones).
+pub const TAB_WIDTHS: [f32; 6] = [60.0, 60.0, 93.0, 87.0, 50.0, 55.0];
+pub const TAB_GAP: f32 = 3.0;
 
 #[cfg(all(test, tests_app_leaf))]
 mod tests {
@@ -123,6 +125,11 @@ mod tests {
         assert!(facts.is_on(TrainerItem::FastUnits) && facts.is_on(TrainerItem::Capture));
         assert!(facts.label(TrainerItem::FastUnits).contains("12"));
         assert!(facts.label(TrainerItem::ClearProtection).contains("34"));
+    }
+
+    #[test]
+    fn the_tabs_fill_their_row() {
+        assert_eq!(TAB_WIDTHS.iter().sum::<f32>() + 5.0 * TAB_GAP, 420.0);
     }
 
     #[test]

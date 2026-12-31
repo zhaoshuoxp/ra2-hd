@@ -1511,8 +1511,8 @@ impl CheatPanelData {
         // Tabs row.
         let tabs_y = title_bar.bottom() + 4.0 * s;
         let tab_h = 26.0 * s;
-        let tab_gap = 5.0 * s;
         // RA2 HD fork: six tabs in the row of five, each its own width.
+        let tab_gap = ra2hd_tab::TAB_GAP * s;
         let mut tab_x = inner_x;
         let tabs = std::array::from_fn(|i| {
             let tab_w = ra2hd_tab::TAB_WIDTHS[i] * s;
