@@ -12,6 +12,15 @@ Writes, under the mod folder given:
 where <hash> is the FNV-1a 64 of the 1x frame (u16le width, u16le height,
 RGBA bytes), the key the sidebar's HD art looks pictures up by.
 
+The retail frames come from a run without the mod with
+VERA20K_HD_DUMP_SIDEBAR=<folder> (one run a side, SKIRMISH_SIDE=0 and 8 of
+run_trainer.sh with NOMOD=1), by default the work tree's
+phase2/work/runs.noindex/w13/sidebar-dump-*. Their HD faces come from the
+configured mod, loose or packed (hd_art/pack/sidebar.mix).
+
+For a packed mod, give an empty folder as <mod dir> and add its pictures to
+the archives with ../phase1/pack_mix.py <folder> <archive> --base <archive>.
+
 Usage: make_trainer_icons.py <mod dir> [<mod dir> ...] [--preview out.png]
 """
 
@@ -19,6 +28,7 @@ import os as _os, sys as _sys
 _sys.path.insert(0, _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), '..'))
 import ra2hd_paths as P  # noqa: E402  paths from ra2hd/config.toml
 import glob
+import io
 import math
 import os
 import struct
@@ -26,6 +36,9 @@ import sys
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
+
+_sys.path.insert(0, _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), '..', 'phase1'))
+from pack_mix import mix_id, read_mix  # noqa: E402
 
 W, H = 52, 32
 SS = 8  # supersampling of the vector drawing
@@ -74,6 +87,14 @@ def retail_frame(hash_hex):
     width, height = struct.unpack("<HH", raw[:4])
     assert fnv(width, height, raw[4:]) == int(hash_hex, 16), path
     return Image.frombytes("RGBA", (width, height), raw[4:])
+
+
+def retail_hd(hash_hex):
+    """The retail frame's 4x picture in the mod, loose or packed."""
+    path = os.path.join(RETAIL_HD, hash_hex + ".png")
+    if not os.path.exists(path):
+        path = io.BytesIO(read_mix(RETAIL_HD + ".mix")[mix_id(hash_hex + ".png")])
+    return Image.open(path).convert("RGBA")
 
 
 def cleared(face, box, scale):
@@ -434,7 +455,7 @@ def build(mods, preview=None):
     for side, hashes in RETAIL.items():
         for frame, hash_hex in enumerate(hashes):
             small = retail_frame(hash_hex)
-            big = Image.open(os.path.join(RETAIL_HD, hash_hex + ".png")).convert("RGBA")
+            big = retail_hd(hash_hex)
             assert big.size == (W * 4, H * 4)
             faces[side, frame, 1] = cleared(small, CLEAR[side], 1)
             faces[side, frame, 4] = cleared(big, CLEAR[side], 4)

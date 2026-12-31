@@ -9,6 +9,7 @@
 #   HD=1|0                   HD art (default 1); LANG_TAG=en|zh-CN|zh-TW
 #   HIDDEN_SIZE=WxH, ZOOM=N  window size and zoom; NOMOD=1 plays without the mod
 #   SKIP_MOVIES=0            play movies (default 1: every movie ends at once)
+#   EXTRA_INI=<Key=value>    more [VERA] lines, e.g. RA2HDText=no
 #   SKIRMISH_SIDE=<country>  the skirmish player's country (0 America, 9 Yuri)
 set -euo pipefail
 eval "$(python3 "$(dirname "$0")/../ra2hd_paths.py" --shell)"  # RA2HD_* paths (ra2hd/config.toml)
@@ -17,24 +18,23 @@ bin="${VERA20K_BIN:-$RA2HD_WORK/phase3/work/vera20k-trainer}"
 yr="$RA2HD_GAME"
 mod="${HD_MOD:-$RA2HD_MOD}"
 out="$RA2HD_WORK/phase3/work/runs.noindex/$label-$(date +%Y%m%d-%H%M%S)"
-mkdir -p "$out"; mod_line='mod = "RA2HD"'
+mkdir -p "$out"; mod_line="Mod=RA2HD"
 if [ "${NOMOD:-0}" = 1 ]; then
   mod_line=""
 else
   mkdir -p "$out/Mods"
   ln -s "$mod" "$out/Mods/RA2HD"
 fi
-cat > "$out/config.toml" <<EOF
-[paths]
-ra2_dir = "$yr"
-settings_dir = "."
-$mod_line
-[ini]
-profile = "yr"
-EOF
 hdart=yes; [ "${HD:-1}" = 0 ] && hdart=no
 ra2mode=no; [ "${RA2:-0}" = 1 ] && ra2mode=yes
+# Since VERA20K v0.5.0 the startup paths are VERA.INI's [Paths]; the run's
+# folder is the working directory, so its VERA.INI is the profile.
 cat > "$out/VERA.INI" <<EOF
+[Paths]
+GameDir=$yr
+$mod_line
+[INI]
+Profile=yr
 [VERA]
 FullScreen=yes
 Zoom=${ZOOM:-100}
@@ -44,10 +44,10 @@ HdArtDensity=${DENSITY:-2}
 WholeZoom=yes
 VSync=no
 RenderInterpolation=yes
-OriginalAI=yes
 RA2Mode=$ra2mode
 Language=${LANG_TAG:-en}
 RA2HDTrainer=yes
+${EXTRA_INI:-}
 EOF
 if [ -n "${CAMPAIGN:-}" ]; then
   human="${DIFF_HUMAN:-1}"
