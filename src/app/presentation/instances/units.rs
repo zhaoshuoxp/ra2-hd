@@ -1364,7 +1364,24 @@ pub(crate) fn unit_visitor<'a>(
                 } else {
                     [crate::render::hd_voxel::Tilt::Slope(0); 4]
                 };
+                // RA2 HD fork (tools/ra2hd/README.md, topic 56): an aircraft
+                // banked or pitched in normal flight leans its level picture.
+                let flight = match body {
+                    BodyDraw::Pose(
+                        tilt @ (PoseTilt::FlyNormal { .. } | PoseTilt::Flight { .. }),
+                    ) => Some(tilt),
+                    _ => None,
+                };
                 let lean = |drawn| {
+                    if let Some(tilt) = flight {
+                        return super::hd_units::flight_affine(
+                            crate::render::vxl_raster::voxel_facing_step(
+                                (render_pose.body >> 8) as u8,
+                            ),
+                            tilt,
+                        )
+                        .unwrap_or_default();
+                    }
                     if ground_pose.is_none()
                         && matches!(slope_state, UnitRenderSlopeState::Stable(_))
                         && drawn == tilts[0]
@@ -1643,7 +1660,9 @@ pub(crate) fn unit_visitor<'a>(
                         shadow,
                         pieces,
                     );
-                } else if let BodyDraw::Pose(tilt) = body {
+                } else if let BodyDraw::Pose(tilt) = body
+                    && !(flight.is_some() && body_ready.is_some())
+                {
                     let key = UnitSpriteKey {
                         type_id: type_str.into(),
                         turret_index,

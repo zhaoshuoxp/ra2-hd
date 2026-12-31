@@ -295,10 +295,44 @@ pub(super) fn slope_affine(
         slope_blend,
         ..pose
     };
-    let (t, l) = (body(slope_type, pose), body(pictured, level));
+    screen_lean(body(pictured, level), body(slope_type, pose))
+}
+
+/// [`slope_affine`] for an aircraft in normal flight, drawn from the level
+/// picture of its heading: a pack has no banked or pitched one. `None` in
+/// level flight, and for a pose that is not normal flight.
+/// RA2 HD fork (tools/ra2hd/README.md, topic 56).
+pub(super) fn flight_affine(
+    step: u8,
+    tilt: crate::render::unit_atlas::PoseTilt,
+) -> Option<[f32; 4]> {
+    use crate::render::unit_atlas::PoseTilt;
+    let [pitch, roll, attitude] = match tilt {
+        PoseTilt::FlyNormal {
+            pitch,
+            roll,
+            aircraft_pitch,
+        } => [pitch, roll, aircraft_pitch],
+        // Its continuous yaw stays the picture's heading, as in level flight.
+        PoseTilt::Flight { angles, .. } => angles,
+        _ => return None,
+    };
+    let body = |pitch, roll, attitude| {
+        glam::Mat3::from_mat4(
+            crate::render::vxl_raster::voxel_camera_view()
+                * crate::util::voxel_pose::normal_fly_locomotor_matrix(step, pitch, roll, attitude),
+        )
+    };
+    screen_lean(body(0.0, 0.0, 0.0), body(pitch, roll, attitude))
+}
+
+/// The 2x2 map, as an offset from identity, that best takes the screen points
+/// of a body at camera matrix `level` to those at `tilted`. `None` for no
+/// lean to speak of.
+fn screen_lean(level: glam::Mat3, tilted: glam::Mat3) -> Option<[f32; 4]> {
     // Screen x is camera row 0, screen y the negated camera row 1.
     let rows = |m: glam::Mat3| [m.row(0), -m.row(1)];
-    let ([t0, t1], [l0, l1]) = (rows(t), rows(l));
+    let ([t0, t1], [l0, l1]) = (rows(tilted), rows(level));
     // Hull-shaped spread: long forward (x), narrower across (y), low (z).
     let spread = glam::Vec3::new(1.0, 0.45, 0.25);
     let dot = |a: glam::Vec3, b: glam::Vec3| (a * spread * b).element_sum();
@@ -457,6 +491,32 @@ mod tests {
     /// A picture is placed from its own draw point and reads its own page in
     /// the owner's colour; its light and depth, the rectangle the body and
     /// turret share included, stay the voxel's.
+    #[test]
+    fn a_banking_aircraft_leans_its_level_picture() {
+        use crate::render::unit_atlas::PoseTilt;
+        let fly = |pitch, roll| PoseTilt::FlyNormal {
+            pitch,
+            roll,
+            aircraft_pitch: 0.0,
+        };
+        for step in 0..32 {
+            assert_eq!(flight_affine(step, fly(0.0, 0.0)), None);
+            let [left, right] =
+                [0.35, -0.35].map(|roll| flight_affine(step, fly(0.0, roll)).expect("a bank leans"));
+            assert_ne!(left, right, "the two banks differ at heading {step}");
+            for [a, b, c, d] in [left, right] {
+                let area = (1.0 + a) * (1.0 + d) - b * c;
+                assert!((0.4..1.6).contains(&area), "heading {step}: area {area}");
+            }
+            let smooth = PoseTilt::Flight {
+                facing: 0,
+                angles: [0.0, 0.35, 0.0],
+            };
+            assert_eq!(flight_affine(step, smooth), Some(left));
+        }
+        assert_eq!(flight_affine(0, PoseTilt::Rocket(0.5)), None);
+    }
+
     #[test]
     fn a_picture_keeps_the_voxel_draws_light_and_depth() {
         let picture = ShpSpriteEntry {
