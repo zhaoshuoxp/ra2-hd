@@ -7,11 +7,10 @@
 //! heal and protection, capture, fast unit production, fast recharge) and
 //! the instant win live here.
 //!
-//! Every change arrives as one [`TrainerCommand`] between frames. The app
-//! records it in the replay log at that boundary and saves the sustained
-//! state in a save trailer, so a trainer game's save and replay play back
-//! the same. Admission is VERA's: an offline match's living local human
-//! house, or the playback of a recorded trainer command.
+//! Every change arrives as one [`TrainerCommand`] between frames. As with
+//! VERA's own cheats, no replay records it: the log ends before the first
+//! one. A save carries the sustained state in a trailer. Admission is
+//! VERA's: an offline match's living local human house.
 
 use std::collections::BTreeSet;
 
@@ -58,8 +57,7 @@ impl TrainerSettings {
 }
 
 /// One trainer input, applied between frames.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrainerCommand {
     /// Add credits; refused when the balance would pass [`MAX_CREDITS`].
     AddCredits(i32),
@@ -118,24 +116,6 @@ pub struct TrainerExtra {
     fast_recharge: bool,
     protected: BTreeSet<u64>,
     captures: Vec<u64>,
-    /// A recorded trainer command played back: replay admits the trainer.
-    playback: bool,
-}
-
-impl TrainerExtra {
-    /// What [`Simulation::clear_debug_tools`] keeps.
-    pub fn cleared(&self) -> Self {
-        Self {
-            playback: self.playback,
-            ..Self::default()
-        }
-    }
-}
-
-/// The admission gate on top of VERA's offline one.
-pub fn admitted(context: DebugSessionContext, extra: &TrainerExtra) -> bool {
-    context == DebugSessionContext::Offline
-        || (context == DebugSessionContext::Replay && extra.playback)
 }
 
 /// The sustained switches for the app's display.
@@ -307,15 +287,6 @@ impl Simulation {
         self.debug_tools.context
     }
 
-    /// Whether the trainer holds anything a dropped context would lose: a
-    /// running switch, protection, or work queued for the next frame.
-    pub fn ra2hd_trainer_engaged(&self) -> bool {
-        trainer_settings(&self.debug_tools) != TrainerSettings::default()
-            || !self.debug_tools.ra2hd.protected.is_empty()
-            || !self.debug_tools.ra2hd.captures.is_empty()
-            || self.debug_tools.pending != 0
-    }
-
     /// The sustained switches, for the bar's toggles.
     pub fn ra2hd_trainer_settings(&self) -> TrainerSettings {
         trainer_settings(&self.debug_tools)
@@ -478,8 +449,16 @@ pub struct TrainerProbe {
 }
 
 impl Simulation {
-    /// Apply one trainer command for the local player. The caller records
-    /// the admitted command at this boundary.
+    /// End the fork's own switches, protection and queued captures; VERA's
+    /// Reset All ends its own beside it.
+    pub fn clear_ra2hd_trainer(&mut self) {
+        self.note_revision();
+        self.debug_tools.ra2hd = TrainerExtra::default();
+    }
+
+    /// Apply one trainer command for the local player. Like VERA's cheats it
+    /// is not recorded: the caller closes an untouched world's replay log
+    /// first.
     pub fn apply_ra2hd_trainer(
         &mut self,
         command: &TrainerCommand,
@@ -545,7 +524,7 @@ impl Simulation {
             TrainerCommand::Reveal => {
                 // The Spy Satellite's MapClass::Reveal, as VERA's skirmish
                 // SpySat cheat.
-                self.reveal_map_for_owner(owner, rules);
+                self.house_maps().set_explored(owner, true, rules);
             }
             // The win is VERA's TAction 67 producer, which only builds with
             // `dev-overlays` (the RA2 HD client always has it).
@@ -562,8 +541,7 @@ impl Simulation {
             TrainerCommand::Win => return Err(DebugToolsError::Refused),
             TrainerCommand::Reset => {
                 self.set_ra2hd_settings(owner, TrainerSettings::default())?;
-                self.debug_tools.ra2hd.protected.clear();
-                self.debug_tools.ra2hd.captures.clear();
+                self.clear_ra2hd_trainer();
             }
             TrainerCommand::Restore(save) => {
                 self.set_ra2hd_settings(owner, save.settings)?;
@@ -586,35 +564,6 @@ impl Simulation {
         self.debug_tools.owner = Some(owner);
         self.debug_tools.modified = true;
         Ok(())
-    }
-
-    /// The state hash this played-back world would have after
-    /// [`Self::clear_debug_tools`], which RA2 HD 1.1.0 ran outside the replay
-    /// log when a trainer game ended (the context's drop), before it sealed
-    /// the log's ending. None unless recorded trainer input played back.
-    /// Copies the world, so only a failed ending check asks.
-    pub fn ra2hd_hash_after_unrecorded_clear(&self) -> Option<u64> {
-        if self.debug_tools.context != DebugSessionContext::Replay
-            || !self.debug_tools.ra2hd.playback
-        {
-            return None;
-        }
-        let mut world = self.clone();
-        world.clear_debug_tools();
-        Some(world.state_hash())
-    }
-
-    /// [`Self::apply_ra2hd_trainer`] for a recorded command: replay admits
-    /// the trainer from its first recorded input on.
-    pub fn replay_ra2hd_trainer(
-        &mut self,
-        command: &TrainerCommand,
-        rules: &RuleSet,
-    ) -> Result<(), DebugToolsError> {
-        if self.debug_tools.context == DebugSessionContext::Replay {
-            self.debug_tools.ra2hd.playback = true;
-        }
-        self.apply_ra2hd_trainer(command, rules)
     }
 
     fn set_ra2hd_settings(
@@ -1014,8 +963,8 @@ mod tests {
         let saved = trainer_save(&sim.debug_tools);
         assert_eq!(saved.settings.flags.money_target, MAX_CREDITS);
         assert_eq!(saved.settings.fast_units_seconds, MAX_FAST_UNIT_SECONDS);
-        let json = serde_json::to_string(&TrainerCommand::Restore(saved.clone())).unwrap();
-        let restored: TrainerCommand = serde_json::from_str(&json).unwrap();
+        let json = serde_json::to_string(&saved).unwrap();
+        let restored = TrainerCommand::Restore(serde_json::from_str(&json).unwrap());
         sim.apply_ra2hd_trainer(&TrainerCommand::Reset, &rules)
             .unwrap();
         // Reset ends every effect; the game stays marked as changed, so its
@@ -1034,22 +983,19 @@ mod tests {
     }
 
     #[test]
-    fn replay_admits_only_recorded_playback() {
-        let (mut sim, owner, _) = offline();
+    fn replays_and_network_games_refuse_every_command() {
+        let (mut sim, _, _) = offline();
         let rules = rules();
         sim.set_debug_session_context(DebugSessionContext::Replay);
         assert_eq!(
             sim.apply_ra2hd_trainer(&TrainerCommand::AddCredits(10), &rules),
             Err(DebugToolsError::Unavailable)
         );
-        sim.replay_ra2hd_trainer(&TrainerCommand::AddCredits(10), &rules)
-            .unwrap();
-        assert_eq!(sim.houses[&owner].economy().credits(), 510);
         // Network sessions refuse it outright.
         let (mut sim, _, _) = offline();
         sim.set_debug_session_context(DebugSessionContext::Network);
         assert_eq!(
-            sim.replay_ra2hd_trainer(&TrainerCommand::AddCredits(10), &rules),
+            sim.apply_ra2hd_trainer(&TrainerCommand::AddCredits(10), &rules),
             Err(DebugToolsError::Unavailable)
         );
     }

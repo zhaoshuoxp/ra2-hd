@@ -37,10 +37,6 @@ pub use vera20k_sim_world::sim::replay::*;
 pub enum RecordedServiceInput {
     Scenario(ScenarioServiceInput),
     Cheat { skirmish_cheat: SkirmishCheat },
-    // RA2 HD fork: an admitted offline trainer command (topic 29).
-    Trainer {
-        ra2hd_trainer: crate::sim::cheats::ra2hd_trainer::TrainerCommand,
-    },
 }
 
 impl RecordedServiceInput {
@@ -56,12 +52,6 @@ impl RecordedServiceInput {
                     .map_err(|reason| {
                         anyhow::anyhow!("recorded skirmish cheat rejected: {reason}")
                     })?;
-                Ok(Vec::new())
-            }
-            // RA2 HD fork: play the trainer command back at its boundary.
-            Self::Trainer { ra2hd_trainer } => {
-                sim.replay_ra2hd_trainer(ra2hd_trainer, rules)
-                    .map_err(|reason| anyhow::anyhow!("recorded trainer command rejected: {reason}"))?;
                 Ok(Vec::new())
             }
         }
@@ -799,11 +789,7 @@ impl ReplayLog {
         {
             let state_hash = sim.state_hash();
             anyhow::ensure!(
-                state_hash == recorded
-                    // RA2 HD fork (topic 29): a trainer game RA2 HD 1.1.0
-                    // recorded sealed its ending after the match end's
-                    // unrecorded clear of the trainer's switches.
-                    || sim.ra2hd_hash_after_unrecorded_clear() == Some(recorded),
+                state_hash == recorded,
                 "replay final state hash mismatch: recorded {recorded:#018x}, replayed {state_hash:#018x}",
             );
             anyhow::ensure!(
@@ -913,21 +899,6 @@ impl ReplayLog {
             skirmish_cheat: command,
         });
         Ok(effect)
-    }
-
-    /// RA2 HD fork: apply and record a trainer command at one boundary, as
-    /// [`Self::apply_skirmish_cheat`] does (topic 29).
-    pub fn apply_ra2hd_trainer(
-        &mut self,
-        sim: &mut Simulation,
-        rules: &RuleSet,
-        command: crate::sim::cheats::ra2hd_trainer::TrainerCommand,
-    ) -> Result<(), crate::sim::cheats::DebugToolsError> {
-        sim.apply_ra2hd_trainer(&command, rules)?;
-        self.record_service(RecordedServiceInput::Trainer {
-            ra2hd_trainer: command,
-        });
-        Ok(())
     }
 
     fn record_service(&mut self, input: RecordedServiceInput) {

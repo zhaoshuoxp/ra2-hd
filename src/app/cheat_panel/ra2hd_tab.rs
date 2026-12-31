@@ -1,7 +1,7 @@
 //! RA2 HD fork: the Cheat Panel's RA2 HD tab (tools/ra2hd/README.md, topic
 //! 29): the trainer's functions VERA's own tabs lack. A button hands its
-//! function to the trainer (`input::ra2hd_trainer`), which records it in the
-//! replay log, as the command bar's button does.
+//! function to the trainer (`input::ra2hd_trainer`), as the command bar's
+//! button does.
 
 use super::PanelRect;
 use crate::app::input::hotkeys::ra2hd_trainer::TrainerItem;

@@ -57,11 +57,6 @@ pub struct MatchDiagnosticsState {
     /// Deferred F10/V fog-toggle request when a threaded tick was in flight.
     #[cfg(feature = "debug-tools")]
     pending_toggle_reveal: bool,
-    /// RA2 HD fork (topic 29): every trainer change of this timeline went
-    /// through the replay log, so the log still plays the game back. Set
-    /// by the fork trainer's first command on an untouched world, cleared
-    /// with the segment at a timeline boundary.
-    ra2hd_trainer_recorded: bool,
 }
 
 /// The map as the match loaded it, and the minutes a viewer can jump to.
@@ -86,7 +81,6 @@ impl Default for MatchDiagnosticsState {
             replay_artifact_sha256: None,
             replay_startup_refusal: None,
             wall_clock_epoch: crate::util::time::Instant::now(),
-            ra2hd_trainer_recorded: false,
             replay_retention: crate::util::config::ReplayConfig::default(),
             #[cfg(feature = "debug-tools")]
             pending_toggle_reveal: false,
@@ -704,10 +698,7 @@ impl MatchDiagnosticsState {
         // Trainer changes are deliberately outside the ordinary command log.
         // The caller closes the valid prefix before the first such mutation;
         // never emit an apparently replayable continuation afterward.
-        // RA2 HD fork: the fork trainer's commands are in the log
-        // (`RecordedServiceInput::Trainer`), so a game only they changed
-        // keeps recording, as it did before upstream v0.5.0.
-        if sim.trainer_modified() && !self.ra2hd_trainer_recorded {
+        if sim.trainer_modified() {
             self.replay_log = None;
             return None;
         }
@@ -1053,40 +1044,12 @@ impl MatchDiagnosticsState {
         if result.is_err() {
             self.replay_log = None;
         }
-        // RA2 HD fork: the next timeline's changes are not known recorded.
-        self.ra2hd_trainer_recorded = false;
         #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
         {
             self.match_file = None;
         }
         self.saved_start = None;
         result
-    }
-
-    /// RA2 HD fork (topic 29): see the field.
-    pub fn ra2hd_trainer_recorded(&self) -> bool {
-        self.ra2hd_trainer_recorded
-    }
-
-    /// RA2 HD fork (topic 29): whether one of VERA's own cheats, which the
-    /// replay log does not record, must end the log before it runs: the
-    /// world is untouched, or the log carries every change so far.
-    pub fn ra2hd_cheat_ends_log(&self, sim: &crate::sim::world::Simulation) -> bool {
-        !sim.trainer_modified() || self.ra2hd_trainer_recorded
-    }
-
-    /// RA2 HD fork (topic 29): the fork trainer's first command on a world
-    /// no trainer changed yet, sent through the open log.
-    pub fn ra2hd_note_trainer_recorded(&mut self) {
-        self.ra2hd_trainer_recorded = self.replay_log.is_some();
-    }
-
-    /// RA2 HD fork (topic 29): the trainer's `Offline` context must outlast
-    /// a match end or a screen change while the log that recorded its
-    /// commands is still open: the context's drop clears the trainer's
-    /// switches outside the log, so the log is sealed and written first.
-    pub fn ra2hd_trainer_holds_context(&self) -> bool {
-        self.ra2hd_trainer_recorded && self.replay_log.is_some()
     }
 }
 
@@ -1303,28 +1266,6 @@ mod tests {
             replay_log: Some(sample_log()),
             ..Default::default()
         }
-    }
-
-    /// RA2 HD fork (topic 29): a game whose log records the trainer holds
-    /// the trainer's context while that log is open, and no longer once the
-    /// log is written.
-    #[test]
-    fn a_recorded_trainer_game_holds_its_context_until_the_log_is_written() {
-        let root = test_path("ra2hd-trainer-hold");
-        let mut diagnostics = diagnostics_with_segment();
-        assert!(!diagnostics.ra2hd_trainer_holds_context());
-        diagnostics.ra2hd_note_trainer_recorded();
-        assert!(diagnostics.ra2hd_trainer_holds_context());
-        diagnostics
-            .flush_to(41, &root, 1_234)
-            .expect("teardown flush succeeds")
-            .expect("segment flushes");
-        assert!(!diagnostics.ra2hd_trainer_holds_context());
-        // No log, nothing recorded: nothing to hold.
-        let mut idle = MatchDiagnosticsState::default();
-        idle.ra2hd_note_trainer_recorded();
-        assert!(!idle.ra2hd_trainer_holds_context());
-        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

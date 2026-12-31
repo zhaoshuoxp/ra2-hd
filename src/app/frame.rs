@@ -817,13 +817,6 @@ impl App {
             let extra_debug_active = state.diag.telemetry_active();
             #[cfg(not(feature = "debug-tools"))]
             let extra_debug_active = false;
-            // RA2 HD fork: the trainer asks for the offline context here
-            // (topic 29); the service below stays its only writer.
-            let extra_debug_active = extra_debug_active
-                || crate::app::input::ra2hd_trainer::keeps_session(
-                    &state.settings,
-                    &state.match_state,
-                );
             #[cfg(feature = "telemetry-dashboard")]
             let spectator_map_view = state.diag.map_view.is_active();
             #[cfg(not(feature = "telemetry-dashboard"))]

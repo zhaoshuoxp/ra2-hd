@@ -28,7 +28,7 @@ and in `docs/`.
   benchmark switches only. The fidelity check below proves it after each
   sync. The one exception is the offline trainer (topic 29): its sim
   side is VERA's own trainer (`sim/cheats.rs`) plus fork files, every effect of
-  it waits for a recorded trainer command, and with the trainer unused
+  it waits for a trainer command, and with the trainer unused
   the digests stay those of the build without it.
 - **No formatting churn.** Run `rustfmt --edition 2024` only on lines you
   wrote. Reformatting an upstream file made three of the first sync's
@@ -575,29 +575,30 @@ Each topic: what it is for, where it lives, and how to check it still works.
       campaign continues to its win movie, score and next mission as
       usual). Every change is one `TrainerCommand` applied between frames
       (`Simulation::apply_ra2hd_trainer`), admitted only with VERA's
-      `Offline` debug context or while a replay plays recorded trainer
-      input.
-    - Recording: the app sends each command through the replay log
-      (`ReplayLog::apply_ra2hd_trainer`, `RecordedServiceInput::Trainer`),
-      as VERA's skirmish cheats do, so a replay plays the game back the
-      same; a save carries the sustained state in a trailer after the
-      snapshot (`sim/snapshot/ra2hd_trainer_save.rs`), put back through the
-      same recorded path after the load. A save of a game the trainer
-      changed gets the `[Trainer]` mark in its name.
+      `Offline` debug context.
+    - Recording: none, as for VERA's own cheats (owner 2026-12-31; until
+      1.1.1 the replay log carried the trainer's commands). The first
+      command on an untouched world closes the replay log, which plays up
+      to that point, and nothing is recorded after it
+      (`input/ra2hd_trainer.rs` `send`); the replay code is upstream's
+      unchanged. A replay of 1.1.1 or older with trainer commands in it does
+      not load.
+    - Saves: a save carries the sustained state in a trailer after the
+      snapshot (`sim/snapshot/ra2hd_trainer_save.rs`), put back after the
+      load. A save of a game the trainer changed gets the `[Trainer]` mark
+      in its name.
     - Admission (`app/input/ra2hd_trainer.rs` `service`): an offline
       campaign or skirmish gets the `Offline` context, a LAN or online one
       `Network`, replay playback none; the bar and the keys refuse
       outside an offline game and say why. Since upstream v0.5.0 the
       context has one writer, VERA's Cheat Panel service
-      (`app/cheat_panel_runtime.rs`); the trainer asks for `Offline`
-      through that service's `extra_debug_active` (`keeps_session`, one
-      hunk in `app/frame.rs`) while the master switch is on or anything of
-      the trainer's still runs. It must not write the context itself: two
-      writers hand it back and forth every frame, and each change clears
-      every switch. Turning the master switch off in a game ends the
-      running effects through a recorded Reset. A running switch takes a
-      changed amount (fast units' seconds, the minimum credits, the damage
-      multiplier) at once, not only when next turned on.
+      (`app/cheat_panel_runtime.rs`), which the master switch admits. The
+      trainer must not write the context itself: two writers hand it back
+      and forth every frame, and each change clears every switch. Turning
+      the master switch off in a game drops the context, which ends every
+      effect. A running switch takes a changed amount (fast units' seconds,
+      the minimum credits, the damage multiplier) at once, not only when
+      next turned on.
       The amounts are pushed only when the Options page's value changes
       (`TrainerUi::see_options`), so the Cheat Panel's own credits target
       and damage scale stay.
@@ -622,23 +623,13 @@ Each topic: what it is for, where it lives, and how to check it still works.
       has what VERA's tabs lack: heal, protect and unprotect the selected,
       clear all protection, capture, fast units, instant win, reset. A
       button queues its `TrainerItem` for `ra2hd_trainer::service`, the
-      bar's recorded path. Six tabs share the row of five with a width
-      each (`TAB_WIDTHS`). The panel's Reset All also sends the trainer's
-      Reset. No Recharge Wait and the panel's instant recharge are one
+      bar's path. Six tabs share the row of five with a width
+      each (`TAB_WIDTHS`). The panel's Reset All also ends the
+      trainer's own effects (`clear_ra2hd_trainer`). No Recharge Wait and the panel's instant recharge are one
       switch (`CheatFlags::instant_superweapons`; the trainer's older
-      `fast_recharge` is still read from saves and replays).
+      `fast_recharge` is still read from saves).
     - Still the fork's in either place: Instant Build covers buildings
       only (units are Fast Units), and Full Power adds 100,000.
-    - Replay: a game only the trainer changed keeps recording
-      (`MatchDiagnosticsState::ra2hd_trainer_recorded`, set by the
-      trainer's first command on an untouched world). Upstream drops the
-      log of any game `trainer_modified()`, which before v0.5.0 was
-      compiled out of the fork's build.
-      VERA does not record its panel's cheats, so the first of them ends
-      the log where it still plays back
-      (`MatchDiagnosticsState::ra2hd_cheat_ends_log`, asked at each place
-      upstream asks `trainer_modified()` before such a cheat); having the
-      switch on or the panel open does not end it.
     - UI: the buttons sit in the bottom command bar right of its own
       buttons (`app/presentation/sidebar_command_bar.rs`), in five groups
       as tabs when the bar has room, else behind one group button (right
@@ -698,7 +689,7 @@ Each topic: what it is for, where it lives, and how to check it still works.
     A trainer key or a layout button bound to a trainer command queues its
     item on `TrainerUi` (`app/in_game_dispatch/hotkeys.rs`); `service`
     drains the queue on the next runtime pass.
-    Hooks: `Cargo.toml`, `sim/cheats.rs`, `sim/replay/player.rs`,
+    Hooks: `Cargo.toml`, `sim/cheats.rs`,
     `sim/snapshot.rs`, `sim/snapshot/repository.rs` (the save trailer),
     `architecture_guards/*.rs` (the trainer's pinned `is_human_player` reads),
     `sim/power_system.rs`, `sim/world/master_frame.rs`, `sim/production/factory.rs`,
@@ -720,7 +711,7 @@ Each topic: what it is for, where it lives, and how to check it still works.
     client); a scripted run of every function in a skirmish and a
     campaign mission (ALL01UMD, and ALL02UMD for building, which ALL01UMD
     has no yard for); the trainer win there goes on to the next mission's
-    initial save; `--replay-verify` of a trainer game's replay; a direct
+    initial save; `--replay-verify` of the log a first command closed; a direct
     LAN pair (`tools/spawn/spawn-e2e.mjs direct`) logs every command
     refused with context `Network`; the parity digests with the master
     switch off equal the build without the trainer. Retail screenshots

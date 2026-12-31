@@ -932,13 +932,11 @@ fn skirmish_ai_difficulty(
     if !trainer_ready {
         return Err("VERA:CheatUnavailable");
     }
-    // RA2 HD fork: also a log of the trainer's commands (topic 29).
-    let ends_log = match_state.sim_runtime.home_runtime().is_some_and(|home| {
-        match_state
-            .match_diagnostics
-            .ra2hd_cheat_ends_log(&home.simulation)
-    });
-    if ends_log {
+    let modified = match_state
+        .sim_runtime
+        .home_runtime()
+        .is_some_and(|home| home.simulation.trainer_modified());
+    if !modified {
         sim_tick::close_home_replay_segment_for_new_timeline(
             &match_state.sim_runtime,
             &mut match_state.match_diagnostics,
@@ -1006,8 +1004,7 @@ fn skirmish_edit_trainer_flags(
     if flags == current {
         return Ok(message);
     }
-    // RA2 HD fork: also a log of the trainer's commands (topic 29).
-    if match_state.match_diagnostics.ra2hd_cheat_ends_log(sim) {
+    if !sim.trainer_modified() {
         sim_tick::close_home_replay_segment_for_new_timeline(
             &match_state.sim_runtime,
             &mut match_state.match_diagnostics,
@@ -1161,8 +1158,7 @@ fn skirmish_promote_selected(
     if !sim.trainer_can_promote_selected() {
         return Ok("No selected units to promote".to_owned());
     }
-    // RA2 HD fork: also a log of the trainer's commands (topic 29).
-    if match_state.match_diagnostics.ra2hd_cheat_ends_log(sim) {
+    if !sim.trainer_modified() {
         sim_tick::close_home_replay_segment_for_new_timeline(
             &match_state.sim_runtime,
             &mut match_state.match_diagnostics,
@@ -1394,12 +1390,7 @@ fn place_skirmish_spawn(state: &mut AppState) -> Result<String, &'static str> {
             target_house.as_deref(),
             &home.resources.rules,
         )?;
-        // RA2 HD fork: also a log of the trainer's commands (topic 29).
-        if state
-            .match_state
-            .match_diagnostics
-            .ra2hd_cheat_ends_log(&home.simulation)
-        {
+        if !home.simulation.trainer_modified() {
             sim_tick::close_home_replay_segment_for_new_timeline(
                 &state.match_state.sim_runtime,
                 &mut state.match_state.match_diagnostics,

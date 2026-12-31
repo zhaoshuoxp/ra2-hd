@@ -18,7 +18,7 @@ use crate::sim::world::ObjectSubstrate;
 use crate::sim::world::Simulation;
 use crate::sim::world::gated::DebugTools;
 
-// RA2 HD fork: the offline trainer's commands, recording and extra effects
+// RA2 HD fork: the offline trainer's commands and extra effects
 // (tools/ra2hd/README.md, topic 29). A child module so it reaches this state.
 #[path = "ra2hd_trainer.rs"]
 pub mod ra2hd_trainer;
@@ -197,12 +197,9 @@ impl Simulation {
         let replay_locked = self.debug_tools.replay_locked;
         #[cfg(feature = "debug-tools")]
         let logged = std::mem::take(&mut self.debug_tools.logged_entities);
-        // RA2 HD fork: a replay that played back trainer input stays admitted.
-        let ra2hd = self.debug_tools.ra2hd.cleared();
         self.debug_tools = DebugToolsState {
             modified,
             replay_locked,
-            ra2hd,
             context: if replay_locked {
                 DebugSessionContext::Replay
             } else {
@@ -299,8 +296,7 @@ fn trainer_write_owner(
     debug_tools: &DebugTools,
     houses: &Houses,
 ) -> Result<InternedId, DebugToolsError> {
-    // RA2 HD fork: recorded trainer input also writes during its playback.
-    if !ra2hd_trainer::admitted(debug_tools.context, &debug_tools.ra2hd)
+    if debug_tools.context != DebugSessionContext::Offline
         || session.execution_topology().is_lockstep()
     {
         return Err(DebugToolsError::Unavailable);

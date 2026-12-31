@@ -162,22 +162,6 @@ fn sync_sim_and_drain(
         return false;
     }
     let desired_context = session_context(screen, facts, panel_admitted, extra_debug_active);
-    // RA2 HD fork (tools/ra2hd/README.md, topic 29): a game whose replay log
-    // carries the trainer's commands keeps the `Offline` context until that
-    // log is sealed and written. Dropping it clears the trainer's switches
-    // outside the log (full power's power recheck, All Technology's tech
-    // recheck), so the match end's context drop would seal an ending that
-    // playback, whose context stays `Replay`, never reaches.
-    let desired_context = if desired_context == DebugSessionContext::Disabled
-        && match_diagnostics.ra2hd_trainer_holds_context()
-        && sim_runtime
-            .runtime()
-            .is_some_and(|rt| rt.simulation.debug_session_context() == DebugSessionContext::Offline)
-    {
-        DebugSessionContext::Offline
-    } else {
-        desired_context
-    };
 
     // Record whether the armed superweapon cursor belonged to a trainer grant
     // (including a paired PostClick stage like Chrono Warp) before context
@@ -894,8 +878,7 @@ fn close_unmodified_recording(ctx: &mut CheatApplyContext<'_>) {
     if ctx
         .sim_runtime
         .home_runtime()
-        // RA2 HD fork: also a log of the trainer's commands (topic 29).
-        .is_some_and(|runtime| ctx.match_diagnostics.ra2hd_cheat_ends_log(&runtime.simulation))
+        .is_some_and(|runtime| !runtime.simulation.trainer_modified())
     {
         sim_tick::close_home_replay_segment_for_new_timeline(
             ctx.sim_runtime,
@@ -1394,28 +1377,21 @@ fn apply_action(ctx: &mut CheatApplyContext<'_>, action: CheatPanelAction) {
                 ctx.panel.set_status(tr("VERA:CheatTargetCancelled"));
             }
         }
-        // RA2 HD fork: the trainer runs it this frame, on its recorded path
-        // (topic 29).
+        // RA2 HD fork: the trainer runs it this frame (topic 29).
         CheatPanelAction::Ra2hd(item) => ctx.input.ra2hd_trainer_mut().queue(item),
         CheatPanelAction::ResetAll => {
-            // RA2 HD fork: the trainer's own switches and protection end as
-            // well (topic 29). A log that carries every change so far takes
-            // that Reset alone: none of VERA's unrecorded cheats ran, so
-            // there is no granted power to clear outside it.
-            let recorded = ctx.match_diagnostics.ra2hd_trainer_recorded();
-            ctx.input.ra2hd_trainer_mut().queue(
-                crate::app::input::hotkeys::ra2hd_trainer::TrainerItem::Reset,
-            );
-            if !recorded {
-                let Some(rt) = ctx.sim_runtime.write_sim(SimWrite::Debug) else {
-                    return;
-                };
-                let _ = rt.simulation.set_cheat_flags(CheatFlags::default());
-                let _ = rt
-                    .simulation
-                    .trainer_clear_granted_superweapons(&rt.resources.rules);
-                rt.simulation.apply_debug_tools(&rt.resources.rules);
-            }
+            let Some(rt) = ctx.sim_runtime.write_sim(SimWrite::Debug) else {
+                return;
+            };
+            let _ = rt.simulation.set_cheat_flags(CheatFlags::default());
+            // RA2 HD fork: the trainer's own switches, protection and capture
+            // mode end as well (topic 29).
+            rt.simulation.clear_ra2hd_trainer();
+            ctx.input.ra2hd_trainer_mut().set_capture(false);
+            let _ = rt
+                .simulation
+                .trainer_clear_granted_superweapons(&rt.resources.rules);
+            rt.simulation.apply_debug_tools(&rt.resources.rules);
             if !ctx.spectator_map_view {
                 *ctx.sandbox_full_visibility = ctx.watching_whole_map;
             }
@@ -1428,7 +1404,6 @@ fn apply_action(ctx: &mut CheatApplyContext<'_>, action: CheatPanelAction) {
                 .targeting_mode()
                 .and_then(TargetingMode::as_super_weapon)
                 .map(str::to_owned)
-                && let Some(rt) = ctx.sim_runtime.runtime()
                 && !is_local_superweapon_active(&rt.simulation, &rt.resources.rules, &armed)
             {
                 ctx.input.clear_targeting_mode();
@@ -1721,6 +1696,8 @@ fn trainer_error(err: DebugToolsError) -> String {
         DebugToolsError::NoLocalHouse => "VERA:CheatNoPlayer",
         DebugToolsError::NotAiHouse => "VERA:CheatNotComputer",
         DebugToolsError::UnknownHouse => "VERA:CheatUnknownPlayer",
+        // RA2 HD fork (topic 29).
+        DebugToolsError::Refused => "VERA:RA2HDTrainerRefused",
     })
 }
 

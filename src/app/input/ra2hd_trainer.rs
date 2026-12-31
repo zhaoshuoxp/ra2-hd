@@ -2,8 +2,7 @@
 //!
 //! The trainer runs on VERA's own debug trainer (`sim::cheats`) and its
 //! fork part (`sim::cheats::ra2hd_trainer`). This file admits it, sends its
-//! commands the way VERA's skirmish cheats go (recorded in the replay log at
-//! the boundary where they change the world), lays its buttons out on the
+//! commands (which end the replay log, as VERA's cheats do), lays its buttons out on the
 //! command bar's free tiles, owns the capture cursor mode, and carries its
 //! state through saves. The master switch admits VERA's own cheats with it
 //! (the Cheat Panel, the chat commands, the RPC), and the panel's RA2 HD tab
@@ -138,9 +137,7 @@ fn refusal_of(gate: Gate) -> Option<&'static str> {
     }
 }
 
-/// Runs every frame before tick admission: admits the trainer for an
-/// offline match, refuses it in a network one, and ends what the master
-/// switch turned off.
+/// Runs every frame before tick admission.
 pub fn service(state: &mut AppState) {
     admit(state);
     // What the hotkey dispatch handed over (a key, or a layout's button
@@ -156,42 +153,12 @@ pub fn service(state: &mut AppState) {
     }
 }
 
-/// The trainer's say in the debug context, which VERA's Cheat Panel
-/// service writes: an offline match keeps `Offline` while the master
-/// switch is on, and after it goes off until the recorded Reset has ended
-/// what was running.
-pub fn keeps_session(settings: &RetailOptionsProfile, match_state: &MatchState) -> bool {
-    settings.ra2hd_trainer()
-        || match_state
-            .sim_runtime
-            .runtime()
-            .is_some_and(|runtime| runtime.simulation.ra2hd_trainer_engaged())
-}
-
+/// Leaves capture mode where the trainer cannot act, and follows the
+/// Options page's amounts. The debug context is VERA's Cheat Panel service's
+/// to write: turning the master switch off drops it, which ends every
+/// effect.
 fn admit(state: &mut AppState) {
-    let match_state = &mut state.match_state;
-    if match_state.match_diagnostics.is_replay_playback() {
-        match_state.input.ra2hd_trainer_mut().set_capture(false);
-        return;
-    }
-    let Some(runtime) = match_state.sim_runtime.runtime() else {
-        return;
-    };
-    // The context is VERA's to write (`cheat_panel_runtime::service`, with
-    // `keeps_session` as the trainer's say in it): a second writer would
-    // drop the trainer's state at every change of hands.
-    let sim = &runtime.simulation;
-    let settings = sim.ra2hd_trainer_settings();
-    let protected = sim.ra2hd_protected_count() != 0;
-    if !state.settings.ra2hd_trainer() {
-        state.match_state.input.ra2hd_trainer_mut().set_capture(false);
-        // The switch went off with effects running, the bar's or the Cheat
-        // Panel's: end them through the recorded path, as the Reset button
-        // does. The panel's granted powers go with the context's drop.
-        if (settings != TrainerSettings::default() || protected) && can_send(state) {
-            let _ = send(state, TrainerCommand::Reset);
-        }
-    } else if state.match_state.input.ra2hd_trainer().capture()
+    if state.match_state.input.ra2hd_trainer().capture()
         && refusal(&state.match_state, &state.settings).is_some()
     {
         state.match_state.input.ra2hd_trainer_mut().set_capture(false);
@@ -236,59 +203,29 @@ fn admit(state: &mut AppState) {
     }
 }
 
-/// [`refusal`] without the master switch, for the switch's own reset.
-fn can_send(state: &AppState) -> bool {
-    let match_state = &state.match_state;
-    !match_state.control.frame_stopped()
-        && !match_state.paused()
-        && match_state.scenario_outcome.is_none()
-        && match_state.scenario_exit.is_none()
-        && match_state
-            .sim_runtime
-            .runtime()
-            .is_some_and(|runtime| runtime.simulation.trainer_available())
-}
-
-/// Apply `command` and record it in the replay log at this boundary, as
-/// VERA's skirmish cheats do.
+/// Apply `command`. As before VERA's own cheats, an untouched world's replay
+/// log is closed first and nothing is recorded after it.
 fn send(state: &mut AppState, command: TrainerCommand) -> Result<(), &'static str> {
     use crate::app::match_runtime::{sim_tick, sim_tick_driver};
     sim_tick_driver::finish_threaded_frame(state);
     let match_state = &mut state.match_state;
-    sim_tick::prepare_replay_recording(
-        &match_state.sim_runtime,
-        &match_state.session,
-        &match_state.startup,
-        &mut match_state.match_diagnostics,
-        match_state.map_meta.source(),
-        match_state.map_meta.hash(),
-        match_state
-            .live_network
-            .as_ref()
-            .is_some_and(|live| live.dispatches_every_frame()),
-        &state.process_assets,
-    );
-    // The first change of a world no trainer touched: from here the log
-    // carries every change, until one of VERA's own cheats, which it does
-    // not record, ends it (`MatchDiagnosticsState::ra2hd_cheat_ends_log`).
     if match_state
         .sim_runtime
-        .runtime()
+        .home_runtime()
         .is_some_and(|runtime| !runtime.simulation.trainer_modified())
     {
-        match_state.match_diagnostics.ra2hd_note_trainer_recorded();
+        sim_tick::close_home_replay_segment_for_new_timeline(
+            &match_state.sim_runtime,
+            &mut match_state.match_diagnostics,
+            match_state.control.frame_stopped(),
+        );
     }
     let Some(runtime) = match_state.sim_runtime.write_sim(SimWrite::Command) else {
         return Err("VERA:RA2HDTrainerUnavailable");
     };
-    let result = match match_state.match_diagnostics.replay_log_mut() {
-        Some(log) => {
-            log.apply_ra2hd_trainer(&mut runtime.simulation, &runtime.resources.rules, command)
-        }
-        None => runtime
-            .simulation
-            .apply_ra2hd_trainer(&command, &runtime.resources.rules),
-    };
+    let result = runtime
+        .simulation
+        .apply_ra2hd_trainer(&command, &runtime.resources.rules);
     result.map_err(|error| match error {
         crate::sim::cheats::DebugToolsError::Refused => "VERA:RA2HDTrainerRefused",
         _ => "VERA:RA2HDTrainerUnavailable",
@@ -359,7 +296,7 @@ fn run(state: &mut AppState, item: TrainerItem) -> Result<String, &'static str> 
                 };
             }
             // One switch with the Cheat Panel's instant recharge. The
-            // fork's own flag stays for the saves and replays that hold it.
+            // fork's own flag stays for the saves that hold it.
             TrainerItem::FastRecharge => {
                 let on = settings.fast_recharge || flags.instant_superweapons;
                 flags.instant_superweapons = !on;
@@ -577,8 +514,7 @@ fn capture_target(state: &AppState) -> Option<u64> {
     )
 }
 
-/// After a save is loaded: put the trainer state its trailer carries back,
-/// through the recorded path so the new replay segment starts with it.
+/// After a save is loaded: put the trainer state its trailer carries back.
 pub fn restore_after_load(state: &mut AppState, path: &std::path::Path) {
     let Some(save) = crate::app::persistence::ra2hd_trainer_save::read_trailer(path) else {
         return;
