@@ -38,7 +38,9 @@
 //! building; `/@ground`, its nearest no building out of the air; each
 //! `@` kind with `/<rx>/<ry>` measures from that cell instead;
 //! `ForceAttack:` is the same with Ctrl held, for an ally),
-//! `MasterSwitch:<0|1>` (untick or tick the Options page's trainer switch)
+//! `MasterSwitch:<0|1>` (untick or tick the Options page's trainer switch),
+//! `FoldBar:<0|1>` (open or fold the command bar), `Language:<tag>` (the
+//! interface language, as the Options page changes it in a match)
 //! and `Probe` (log only).
 
 use std::sync::{Mutex, OnceLock};
@@ -50,6 +52,8 @@ use crate::app::input::hotkeys::ra2hd_trainer::{ITEMS, TrainerItem};
 enum Step {
     Item(TrainerItem),
     MasterSwitch(bool),
+    FoldBar(bool),
+    Language(String),
     SelectAll,
     CaptureFirst,
     Save,
@@ -103,6 +107,12 @@ fn parse_step(name: &str) -> Option<Step> {
     }
     if let Some(on) = name.strip_prefix("MasterSwitch:") {
         return Some(Step::MasterSwitch(on == "1"));
+    }
+    if let Some(folded) = name.strip_prefix("FoldBar:") {
+        return Some(Step::FoldBar(folded == "1"));
+    }
+    if let Some(tag) = name.strip_prefix("Language:") {
+        return Some(Step::Language(tag.to_owned()));
     }
     if let Some(index) = name.strip_prefix("CommandBar:") {
         return index.parse().ok().map(Step::CommandBar);
@@ -288,6 +298,31 @@ fn run(state: &mut AppState, step: &Step, progress: &mut Progress) -> String {
                 *on,
             );
             format!("trainer switch {on}")
+        }
+        Step::FoldBar(folded) => {
+            state
+                .match_state
+                .match_presentation
+                .sidebar_mut()
+                .gadgets_mut()
+                .command_bar_closed = *folded;
+            format!("command bar folded {folded}")
+        }
+        Step::Language(tag) => {
+            let rules_source = crate::app::shell_rules::RulesSource::of(
+                state.frontend.chrome.shell_route(),
+                state.frontend.chrome.screen(),
+            );
+            let applied = crate::app::shell_driver::use_language(
+                &mut state.frontend,
+                &mut state.maps,
+                &mut state.match_state,
+                rules_source,
+                &state.shell_rules,
+                &mut state.strings,
+                tag,
+            );
+            format!("language {tag}: {applied}")
         }
         Step::CaptureFirst => {
             let (_, target) = targets(state);

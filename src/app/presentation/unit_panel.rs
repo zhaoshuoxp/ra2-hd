@@ -78,6 +78,8 @@ impl UnitPanel {
             crate::ui::sidebar::command_bar::CommandBarLayout,
             Vec<Option<usize>>,
         )>,
+        // RA2 HD fork (topic 29): the trainer's cells right of the commands.
+        trainer: &[crate::app::input::ra2hd_trainer_bar::BarCell],
     ) {
         self.placement.commands_end = bar.map(|(layout, slots)| {
             let last = slots
@@ -86,8 +88,14 @@ impl UnitPanel {
                 .rposition(Option::is_some)
                 .and_then(|slot| layout.slot(slot))
                 .unwrap_or(layout.left_cap);
-            let [x, _, w, _] = frame.bar_rect_to_frame_px(last);
-            (x + w) as f32
+            let right = |rect| {
+                let [x, _, w, _] = frame.bar_rect_to_frame_px(rect);
+                (x + w) as f32
+            };
+            trainer
+                .iter()
+                .map(|cell| right(cell.rect))
+                .fold(right(last), f32::max)
         });
     }
 

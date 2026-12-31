@@ -28,6 +28,40 @@ use crate::rules::ruleset::RuleSet;
 
 use crate::sim::world::Simulation;
 
+/// RA2 HD fork (Q6): letter the build icons' names in the table's language, as
+/// the match loads and again when the language changes in it.
+pub(crate) fn name_sidebar_cameos(
+    atlas: &mut SidebarCameoAtlas,
+    rules: &RuleSet,
+    csf: Option<&crate::assets::csf_file::CsfFile>,
+) {
+    atlas.name_cameos(|type_id, superweapon| {
+        use crate::rules::object_type::ObjectCategory;
+        // A shared cameo goes by its buildable type (TechLevel 0-10), a
+        // superweapon by its own picture, not the placeholder.
+        let (ui_name, person, rank) = if superweapon {
+            let weapon = rules.super_weapon(type_id)?;
+            let placeholder = weapon
+                .sidebar_image
+                .as_deref()
+                .is_none_or(|image| image.eq_ignore_ascii_case("XXXXICON"));
+            (weapon.ui_name.as_deref(), false, u8::from(placeholder))
+        } else {
+            let object = rules.object(type_id)?;
+            let person = object.category == ObjectCategory::Infantry;
+            let rank = u8::from(!(0..=10).contains(&object.tech_level));
+            (object.ui_name.as_deref(), person, rank)
+        };
+        let text = crate::assets::csf_file::type_ui_name(ui_name?.into(), csf);
+        // A label the string table lacks names nothing.
+        if text.starts_with("MISSING:") {
+            return None;
+        }
+        let short = crate::render::ra2hd_cameo_names::short_name(text.trim(), person);
+        Some((rank, short.to_owned()))
+    });
+}
+
 pub(crate) fn build_sidebar_cameo_atlas(
     gpu: &GpuContext,
     batch: &BatchRenderer,
@@ -628,32 +662,7 @@ pub(crate) fn finish_presentation_assets(
             rules,
             asset_manager,
         ));
-        atlas.name_cameos(|type_id, superweapon| {
-            use crate::rules::object_type::ObjectCategory;
-            // A shared cameo goes by its buildable type (TechLevel 0-10), a
-            // superweapon by its own picture, not the placeholder.
-            let (ui_name, person, rank) = if superweapon {
-                let weapon = rules.super_weapon(type_id)?;
-                let placeholder = weapon
-                    .sidebar_image
-                    .as_deref()
-                    .is_none_or(|image| image.eq_ignore_ascii_case("XXXXICON"));
-                (weapon.ui_name.as_deref(), false, u8::from(placeholder))
-            } else {
-                let object = rules.object(type_id)?;
-                let person = object.category == ObjectCategory::Infantry;
-                let rank = u8::from(!(0..=10).contains(&object.tech_level));
-                (object.ui_name.as_deref(), person, rank)
-            };
-            let text = 
-                crate::assets::csf_file::type_ui_name(ui_name?.into(), world.csf.as_ref());
-            // A label the string table lacks names nothing.
-            if text.starts_with("MISSING:") {
-                return None;
-            }
-            let short = crate::render::ra2hd_cameo_names::short_name(text.trim(), person);
-            Some((rank, short.to_owned()))
-        });
+        name_sidebar_cameos(atlas, rules, world.csf.as_ref());
     }
     let match_layout_ini = read_match_layouts(asset_manager);
     let uimd = crate::rules::retail_sources::select_uimd(asset_manager);

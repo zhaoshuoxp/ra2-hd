@@ -568,7 +568,7 @@ pub fn ensure_main_menu_shell_chrome(
     main_menu: &mut MainMenuOwner,
     process_assets: &ProcessAssets,
 ) -> bool {
-    if shell_art.main_menu_chrome().is_some() {
+    if shell_art.main_menu_chrome_fits(renderer) {
         return true;
     }
     if main_menu.shell_error().is_some() {

@@ -75,6 +75,22 @@ impl FrameReader {
         }
     }
 
+    /// Why the pictures ended before the track did, once [`Self::next_frame`]
+    /// has answered `None`; `None` at the track's own end.
+    pub fn failure(&self) -> Option<String> {
+        // SAFETY: plain property reads on the reader this object owns.
+        unsafe {
+            match self.reader.status() {
+                AVAssetReaderStatus::Completed => None,
+                AVAssetReaderStatus::Reading => Some("a picture could not be read".into()),
+                _ => Some(self.reader.error().map_or_else(
+                    || "the reader stopped".into(),
+                    |error| error.localizedDescription().to_string(),
+                )),
+            }
+        }
+    }
+
     /// The next picture, or `None` at the end of the track or on an error.
     pub fn next_frame(&mut self) -> Option<DecodedFrame> {
         // SAFETY: the sample buffer and its pixel buffer stay retained while

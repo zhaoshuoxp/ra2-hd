@@ -90,6 +90,10 @@ const WHOLE_FILE_FRAMES: usize = 96;
 /// objects at game pixels until their HD copies stream in (a slower PC
 /// showed the switch a few frames into the match).
 pub const OPENING: std::time::Duration = std::time::Duration::from_secs(5);
+/// Hooks after the match's first within which the opening may start. HD art
+/// switched on or the first zoom in later in a battle streams as usual: the
+/// opening's waits would hold the frames up in the middle of play.
+pub const OPENING_HOOKS: u64 = 600;
 /// Hooks a made frame goes undrawn before another may take its place.
 const SPARE_FRAMES: u64 = 600;
 /// RA2 HD fork: hooks any frame goes undrawn before a drawn one that finds
@@ -430,7 +434,7 @@ impl PictureStream {
         // Through the opening (`OPENING`) a hook waits for every frame
         // its picture drew, as a capture does for every frame.
         let now = std::time::Instant::now();
-        if self.opening.is_none() && !demand.is_empty() {
+        if self.opening.is_none() && !demand.is_empty() && self.frame <= OPENING_HOOKS {
             self.opening = Some(now + OPENING);
         }
         let deadline = self.opening.unwrap_or(now);
@@ -475,9 +479,17 @@ impl PictureStream {
         self.summary();
     }
 
+    /// The match's hooks so far.
+    pub fn hooks(&self) -> u64 {
+        self.frame
+    }
+
     /// Want the slots the draws asked for, and with a whole file's slot
     /// (or one of a file of at most [`WHOLE_FILE_FRAMES`] frames) every
-    /// other idle one of that file, unless the pages are crowded.
+    /// other idle one of that file, unless the pages are crowded. A tilted
+    /// body's frames are made one by one (`FrameSource::Made`), not read
+    /// with their file: only the drawn heading is wanted, or it would wait
+    /// behind all the others of its tilt.
     fn want(&mut self, demand: Vec<u32>) {
         if self
             .crowded
@@ -488,7 +500,8 @@ impl PictureStream {
         }
         for &slot in &demand {
             let file = &self.files[self.slots[slot as usize].file];
-            if !file.whole && file.slots.len() > WHOLE_FILE_FRAMES {
+            let made = matches!(file.source, FrameSource::Made(_));
+            if !file.whole && (made || file.slots.len() > WHOLE_FILE_FRAMES) {
                 continue;
             }
             let slots = &self.slots;
@@ -1421,6 +1434,39 @@ mod tests {
             frame,
             house_color: crate::rules::house_colors::HouseColorIndex(0),
         }
+    }
+
+    /// RA2 HD fork: a tilted body's drawn heading is wanted alone, not after
+    /// every other heading of its tilt.
+    #[test]
+    fn a_made_file_wants_only_its_drawn_frame() {
+        struct Tilted;
+        impl MadeFrames for Tilted {
+            fn canvas(&self) -> [u32; 2] {
+                [8, 8]
+            }
+            fn scale(&self) -> u32 {
+                4
+            }
+            fn make(&self, _: usize) -> Option<(Vec<u8>, Vec<u8>)> {
+                None
+            }
+        }
+        let mut stream = PictureStream::default();
+        let file: PictureFile = ("TANK tilted".into(), Some([8, 8]));
+        stream.add_made_file(file.clone(), Arc::new(Tilted), 16384);
+        for frame in 0..32 {
+            let id = PictureFrameId {
+                file: file.0.clone(),
+                size: file.1,
+                frame,
+                deferred: false,
+            };
+            stream.add_frame(&id, [0, 0], [4, 4]);
+        }
+        stream.slots[20].state.store(WANTED, Ordering::Relaxed);
+        stream.want(vec![20]);
+        assert_eq!(stream.wanted, [20]);
     }
 
     /// While zoomed in, a frame drawn is wanted once; once on an HD page its

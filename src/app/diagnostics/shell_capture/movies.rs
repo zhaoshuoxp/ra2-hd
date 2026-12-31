@@ -66,6 +66,17 @@ pub(super) const RETAIL_CAMPAIGN_MAPS: [&str; 14] = [
     "SOV07TMD.MAP",
 ];
 
+/// The emblem slot of `menu` that starts `side`'s campaign.
+fn campaign_slot(
+    menu: &crate::ui::campaign_shell::CampaignMenu,
+    side: crate::ui::campaign_shell::CampaignSide,
+) -> Option<usize> {
+    (0..crate::ui::campaign_shell::EMBLEMS.len()).find(|&slot| {
+        menu.campaign(slot)
+            .is_some_and(|campaign| campaign.battle.eq_ignore_ascii_case(side.campaign_name()))
+    })
+}
+
 /// What a Mods capture presses once the page has settled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ModsPress {
@@ -1402,7 +1413,23 @@ impl MoviesCapture {
                         )
                     };
                     if let MoviesTarget::CampaignStart { side, .. } = self.target {
-                        let rect = layout.emblem(side);
+                        // Ares moves the Soviet campaign to another slot.
+                        let (slot, rect) = {
+                            let owners = host.owners();
+                            let menu = owners
+                                .frontend
+                                .campaign_shell
+                                .state()
+                                .context("campaign page missing before press")?
+                                .menu();
+                            let slot = campaign_slot(menu, side)
+                                .context("no emblem starts the campaign")?;
+                            let rect = layout
+                                .emblem_rect(menu, slot)
+                                .context("campaign emblem geometry missing")?;
+                            (slot, rect)
+                        };
+                        let emblem = crate::ui::campaign_shell::EMBLEMS[slot];
                         let point = (rect.x + rect.w / 2, rect.y + rect.h / 2);
                         host.owners_mut()
                             .match_state
@@ -1422,11 +1449,11 @@ impl MoviesCapture {
                                 crate::ui::campaign_shell::CAMPAIGN_DIALOG,
                             );
                             ensure!(
-                                pressed == Some(side.emblem()),
+                                pressed == Some(emblem),
                                 "emblem press was not admitted"
                             );
                             self.route.push(json!({"dialog": 0x94, "frame": frame,
-                                "action": "emblem press", "emblem": side.emblem(),
+                                "action": "emblem press", "emblem": emblem,
                                 "campaign": side.campaign_name(), "point": [point.0, point.1],
                                 "difficulty": campaign.difficulty()}));
                         }
@@ -1529,8 +1556,15 @@ impl MoviesCapture {
                     host.owners().dialogs,
                     crate::ui::campaign_shell::CAMPAIGN_DIALOG,
                 );
+                let emblem = host
+                    .owners()
+                    .frontend
+                    .campaign_shell
+                    .state()
+                    .and_then(|campaign| campaign_slot(campaign.menu(), side))
+                    .map(|slot| crate::ui::campaign_shell::EMBLEMS[slot]);
                 ensure!(
-                    pressed == Some(side.emblem()),
+                    pressed.is_some() && pressed == emblem,
                     "campaign emblem press changed before release"
                 );
                 entry::handle_campaign_mouse_up(host);
@@ -1542,7 +1576,7 @@ impl MoviesCapture {
                     );
                     self.route.push(
                         json!({"dialog": 0x94, "frame": frame, "action": "emblem release",
-                        "emblem": side.emblem(), "campaign": side.campaign_name(),
+                        "emblem": emblem, "campaign": side.campaign_name(),
                         "difficulty": owners.settings.difficulty()}),
                     );
                     Self::restore_neutral_pointer(&owners.renderer.gpu, owners.match_state.input);

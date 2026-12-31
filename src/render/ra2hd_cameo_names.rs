@@ -316,30 +316,50 @@ pub fn cover_retail_name(rgba: &mut [u8], width: usize, height: usize, factor: u
     }
 }
 
-/// The faces names are lettered in, each read from disk on its first use
+/// The faces names are lettered in (the narrow Latin one first), each read from disk on its first use
 /// and kept for the rest of one lettering pass.
 #[derive(Default)]
 pub struct Faces {
+    narrow: Option<Option<(Vec<u8>, usize)>>,
     latin: Option<Option<(Vec<u8>, usize)>>,
     han: Option<Option<(Vec<u8>, usize)>>,
 }
 
 impl Faces {
-    /// The face for `text`: its bytes and its index in a collection.
+    /// The first face with every letter of `text`: its bytes and its index
+    /// in a collection. None leaves the cameo its retail name.
     fn get(&mut self, text: &str) -> Option<(&[u8], usize)> {
+        let whole = |face: &Option<(Vec<u8>, usize)>| {
+            face.as_ref().is_some_and(|(data, index)| {
+                swash::FontRef::from_index(data, *index)
+                    .is_some_and(|font| super::ra2hd_result_banner::has_all_letters(font, text))
+            })
+        };
         let han = super::ra2hd_result_banner::is_han(text);
-        let cell = if han { &mut self.han } else { &mut self.latin };
+        let narrow = !han
+            && whole(
+                self.narrow
+                    .get_or_insert_with(|| std::fs::read(NARROW).ok().map(|data| (data, 0))),
+            );
+        let cell = if narrow {
+            &mut self.narrow
+        } else if han {
+            &mut self.han
+        } else {
+            &mut self.latin
+        };
         cell.get_or_insert_with(|| {
-            let narrow = (!han)
-                .then(|| std::fs::read(NARROW).ok())
-                .flatten()
-                .filter(|data| swash::FontRef::from_index(data, 0).is_some());
-            narrow
-                .map(|data| (data, 0))
-                .or_else(|| face_for(text).map(|(data, index)| (data.into_owned(), index)))
-        })
-        .as_ref()
-        .map(|(data, index)| (data.as_slice(), *index))
+            face_for(text).map(|(data, index)| (data.into_owned(), index))
+        });
+        cell.as_ref()?
+            .as_ref()
+            .filter(|_| narrow || cell.as_ref().is_some_and(&whole))
+            .map(|(data, index)| (data.as_slice(), *index))
+    }
+
+    /// Whether some face here letters `text` whole.
+    pub fn letters(&mut self, text: &str) -> bool {
+        self.get(text).is_some()
     }
 }
 

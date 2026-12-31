@@ -685,7 +685,7 @@ impl Simulation {
     /// Heal the selected objects to full, as VERA's heal-all does for every
     /// object.
     fn heal_targets(&mut self, owner: InternedId, targets: &[u64], rules: &RuleSet) {
-        let mut healed_structure = false;
+        let mut healed_structures = Vec::new();
         for &id in targets.iter().take(MAX_TARGETS) {
             if !self.commanded_live(owner, id) {
                 continue;
@@ -699,11 +699,26 @@ impl Simulation {
             };
             if let Some(health) = self.substrate.entities.health_mut(id) {
                 health.set(strength);
-                healed_structure |= structure;
+                if structure {
+                    healed_structures.push((id, strength));
+                }
             }
         }
-        if healed_structure {
+        if !healed_structures.is_empty() {
             Self::invalidate_house_power(&self.houses, &mut self.power_states, owner, true);
+        }
+        self.show_structures_healed(&healed_structures, rules);
+    }
+
+    /// Structures a cheat set to full health lose their damaged art and
+    /// smoke, as repaired ones do; health alone leaves both.
+    pub(super) fn show_structures_healed(&mut self, healed: &[(u64, i32)], rules: &RuleSet) {
+        for &(id, strength) in healed {
+            if let Some(estimate) = self.substrate.entities.estimated_health_mut(id) {
+                estimate.reset(strength);
+            }
+            self.refresh_building_damage_state(id, rules);
+            Self::retire_damage_smoke_after_heal(&self.interner, &mut self.substrate, id, rules);
         }
     }
 

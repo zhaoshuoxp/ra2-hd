@@ -912,7 +912,7 @@ impl Simulation {
             }
         }
         if pending & 1 != 0 {
-            let mut healed_structure = false;
+            let mut healed_structures = Vec::new();
             let entities = &mut self.substrate.entities;
             let interner = &self.interner;
             entities.for_each_entry_mut(
@@ -920,6 +920,7 @@ impl Simulation {
                 |entry| {
                     let status = entry.status();
                     let health = entry.health();
+                    let id = entry.id();
                     let entity = entry.get();
                     // RA2 HD fork (topic 29): every house the player commands.
                     if !ra2hd_trainer::commands_house(
@@ -938,17 +939,19 @@ impl Simulation {
                     {
                         let (entity, mut hot) = entry.into_hot_mut();
                         hot.health_mut().set(object.strength);
-                        healed_structure |=
-                            entity.category().is_structure();
+                        if entity.category().is_structure() {
+                            healed_structures.push((id, object.strength));
+                        }
                     }
                 },
             );
             // The paused action bypasses Building AI's ordinary health sample.
             // Ask the existing House owner to refresh retained generation even
             // if the building's next live AI visit is gated.
-            if healed_structure {
+            if !healed_structures.is_empty() {
                 Self::invalidate_house_power(&self.houses, &mut self.power_states, owner, true);
             }
+            self.show_structures_healed(&healed_structures, rules);
         }
         if pending & 2 != 0 {
             self.substrate.entities.for_each_entry_mut(

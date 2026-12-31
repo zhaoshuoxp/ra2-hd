@@ -168,6 +168,10 @@ impl MapPictures {
             let Some(record) = records.get(self.next_unpictured) else {
                 return false;
             };
+            // A row whose picture is asked for stays the next one: a run ended
+            // by a match, or replaced by the player's own choice, is asked
+            // for again; a drawn or failed one is passed over.
+            let row = self.next_unpictured;
             self.next_unpictured += 1;
             if matches!(record.source, SkirmishScenarioSource::Online(_))
                 || crate::map::rmg::is_seed_selection(&record.file_name)
@@ -185,9 +189,18 @@ impl MapPictures {
             log::info!("Drawing the picture of {map} ahead of its showing");
             let request = self.menus_request(mods, map, sha256, output, encrypted);
             want(self, request);
+            self.next_unpictured = row;
             break;
         }
         self.next_unpictured < records.len()
+    }
+
+    /// RA2 HD fork: the catalog was replaced; look at its rows from the first.
+    pub fn catalog_replaced(&mut self) {
+        #[cfg(not(target_os = "android"))]
+        {
+            self.next_unpictured = 0;
+        }
     }
 
     /// Whether the mod or the loaded assets use encrypted content, latched

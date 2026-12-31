@@ -695,7 +695,7 @@ pub fn render_menu_page(
     movie::sync_wide_backdrop(renderer, shell_art, main_menu, &layout, page.wide_page());
     // RA2 HD fork, phase 2: the HD radar scene beside the panel, as on the
     // main menu.
-    let scene_area = movie::encode_hd_scene(renderer, main_menu, settings, &layout, encoder);
+    let scene_area = movie::encode_hd_scene(renderer, main_menu, &layout, encoder);
     let status_key = page.status_key(dialogs);
     let panel = page_panel_state(
         shell_art,

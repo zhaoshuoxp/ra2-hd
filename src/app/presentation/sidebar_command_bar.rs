@@ -23,6 +23,35 @@ pub fn layout_and_slots(
     rules: Option<&crate::rules::ruleset::RuleSet>,
     settings: &RetailOptionsProfile,
 ) -> Option<(CommandBarLayout, Vec<Option<usize>>)> {
+    let closed = match_state
+        .match_presentation
+        .sidebar()
+        .gadgets()
+        .command_bar_closed;
+    laid_out(platform, renderer, screen, match_state, rules, settings, closed)
+}
+
+/// RA2 HD fork (topic 29): the bar as it lies open, folded or not.
+pub fn open_layout_and_slots(
+    platform: &PlatformState,
+    renderer: &RendererState,
+    screen: &GameScreen,
+    match_state: PresentationMatch<'_>,
+    rules: Option<&crate::rules::ruleset::RuleSet>,
+    settings: &RetailOptionsProfile,
+) -> Option<(CommandBarLayout, Vec<Option<usize>>)> {
+    laid_out(platform, renderer, screen, match_state, rules, settings, false)
+}
+
+fn laid_out(
+    platform: &PlatformState,
+    renderer: &RendererState,
+    screen: &GameScreen,
+    match_state: PresentationMatch<'_>,
+    rules: Option<&crate::rules::ruleset::RuleSet>,
+    settings: &RetailOptionsProfile,
+    closed: bool,
+) -> Option<(CommandBarLayout, Vec<Option<usize>>)> {
     let art = &current_sidebar_chrome(match_state, rules)?.command_bar;
     let layout = layout_on_frame(
         art,
@@ -33,10 +62,7 @@ pub fn layout_and_slots(
             screen,
             match_state.match_presentation.sidebar_layout_spec(),
         ),
-        match_state
-            .match_presentation
-            .sidebar().gadgets()
-            .command_bar_closed,
+        closed,
     )?;
     let multiplayer = !match_state.session_mode().is_single_player();
     Some((layout, art.slots[usize::from(multiplayer)].clone()))

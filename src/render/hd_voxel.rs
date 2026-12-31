@@ -536,7 +536,11 @@ impl HdVoxels {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner),
         );
-        if self.opening.is_none() && !demand.is_empty() && super::picture_stream::THREADS {
+        if self.opening.is_none()
+            && !demand.is_empty()
+            && super::picture_stream::THREADS
+            && self.stream.hooks() < super::picture_stream::OPENING_HOOKS
+        {
             self.opening =
                 Some(std::time::Instant::now() + super::picture_stream::OPENING);
         }

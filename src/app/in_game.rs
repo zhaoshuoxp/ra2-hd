@@ -719,6 +719,7 @@ impl App {
             match_state.input.cancel_tactical_drag();
             crate::app::input::chrome_input::cancel(&mut match_state.match_presentation);
             match_state.cheat_panel_mut().cancel_gesture();
+            match_state.input.ra2hd_trainer_mut().cancel_press();
         }
         if next == InGameMenuState::Menu {
             match_state

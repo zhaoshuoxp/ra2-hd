@@ -375,6 +375,7 @@ impl App {
         crate::app::mobile_hud::cancel_aim_radar_touch();
         crate::app::input::chrome_input::cancel(&mut match_state.match_presentation);
         match_state.cheat_panel_mut().cancel_gesture();
+        match_state.input.ra2hd_trainer_mut().cancel_press();
         match_state
             .match_presentation
             .dialog_ui_mut()

@@ -69,7 +69,14 @@ pub fn bar_cells(
     layout: CommandBarLayout,
     slots: &[Option<usize>],
 ) -> Vec<BarCell> {
-    if !strip_shown(match_state, settings) {
+    // VERA's factory queues lie on the same tiles where they show.
+    if !strip_shown(match_state, settings)
+        || match_state
+            .match_presentation
+            .sidebar()
+            .per_factory_bar()
+            .on_command_bar()
+    {
         return Vec::new();
     }
     let used = slots
@@ -86,11 +93,7 @@ pub fn bar_cells(
     let tabs = free > TABS;
     let page = ui.page();
     let group = GROUPS[page];
-    let settings_now = match_state
-        .sim_runtime
-        .runtime()
-        .map(|runtime| runtime.simulation.ra2hd_trainer_settings())
-        .unwrap_or_default();
+    let settings_now = running(match_state);
     let mut cells = Vec::new();
     let mut slot = first;
     let mut anchor = None;
@@ -158,9 +161,18 @@ pub fn bar_cells(
     cells
 }
 
+/// The trainer's settings as the match runs them.
+pub fn running(match_state: PresentationMatch<'_>) -> TrainerSettings {
+    match_state
+        .sim_runtime
+        .runtime()
+        .map(|runtime| runtime.simulation.ra2hd_trainer_settings())
+        .unwrap_or_default()
+}
+
 /// Whether the bar has the Cheat Panel's switch, so that the panel needs no
 /// button of its own on the battlefield: the switch shows with a picture, or
-/// the player has folded the bar away.
+/// would on a bar the player has folded away.
 pub fn has_panel_switch(
     platform: &PlatformState,
     renderer: &RendererState,
@@ -178,7 +190,7 @@ pub fn has_panel_switch(
         return false;
     };
     let Some((layout, slots)) =
-        crate::app::presentation::sidebar_build::command_bar::layout_and_slots(
+        crate::app::presentation::sidebar_build::command_bar::open_layout_and_slots(
             platform,
             renderer,
             screen,
@@ -189,8 +201,18 @@ pub fn has_panel_switch(
     else {
         return false;
     };
-    if match_state.match_presentation.sidebar().gadgets().command_bar_closed {
-        return true;
+    // A defeat folds the bar for good while the match goes on.
+    if match_state
+        .match_presentation
+        .sidebar()
+        .gadgets()
+        .command_bar_closed
+        && match_state
+            .sim_runtime
+            .runtime()
+            .is_some_and(|runtime| runtime.simulation.local_player_defeated())
+    {
+        return false;
     }
     bar_cells(match_state, settings, layout, &slots)
         .iter()
@@ -304,6 +326,7 @@ pub fn tooltips(
     settings: &RetailOptionsProfile,
     popup: bool,
 ) -> Vec<crate::ui::tooltips::TipRegion> {
+    let running = running(match_state);
     cells_in_frame(
         platform,
         renderer,
@@ -320,7 +343,7 @@ pub fn tooltips(
             crate::ui::tooltips::TipRegion::new(
                 TIP_ID_BASE + index as u32,
                 crate::ui::tooltips::TipRect::new(x, y, w, h),
-                tip_text(cell, settings),
+                tip_text(cell, settings, &running),
             )
         },
     )
@@ -328,7 +351,11 @@ pub fn tooltips(
 }
 
 /// A cell's tip: its name, and a switch's state.
-pub fn tip_text(cell: BarCell, settings: &RetailOptionsProfile) -> String {
+pub fn tip_text(
+    cell: BarCell,
+    settings: &RetailOptionsProfile,
+    running: &TrainerSettings,
+) -> String {
     match cell.hit {
         BarHit::Tab(index) => tr(GROUPS[index].label_key()),
         BarHit::Panel => tr("VERA:RA2HDTrainerPanelTip"),
@@ -337,9 +364,16 @@ pub fn tip_text(cell: BarCell, settings: &RetailOptionsProfile) -> String {
             &[("group", &tr(GROUPS[index].label_key()))],
         ),
         BarHit::Item(item) => {
-            let name = item_label(item, settings);
+            // A pressed button is lit too: whether the switch is on is the
+            // match's to say, but for capture, which only the bar knows.
+            let on = if item == TrainerItem::Capture {
+                cell.lit
+            } else {
+                toggle_on(item, running, false)
+            };
+            let name = item_label(item, settings, on.then_some(running));
             if item.is_toggle() {
-                let state = tr(if cell.lit {
+                let state = tr(if on {
                     "VERA:RA2HDTrainerOn"
                 } else {
                     "VERA:RA2HDTrainerOff"
@@ -352,8 +386,14 @@ pub fn tip_text(cell: BarCell, settings: &RetailOptionsProfile) -> String {
     }
 }
 
-/// A function's name with the amount it uses.
-pub fn item_label(item: TrainerItem, settings: &RetailOptionsProfile) -> String {
+/// A function's name with the amount it uses: a switch that is on runs with
+/// `running`'s, which the Cheat Panel may have set, the others will use the
+/// Options page's.
+pub fn item_label(
+    item: TrainerItem,
+    settings: &RetailOptionsProfile,
+    running: Option<&TrainerSettings>,
+) -> String {
     let options = settings.ra2hd_trainer_options();
     let amount = match item {
         TrainerItem::AddCredits => Some(TrainerAmount::AddCredits),
@@ -366,7 +406,12 @@ pub fn item_label(item: TrainerItem, settings: &RetailOptionsProfile) -> String 
         Some(amount) => format!(
             "{}: {}",
             tr(item.label_key()),
-            amount.label(options.get(amount))
+            amount.label(match (item, running) {
+                (TrainerItem::KeepMinimum, Some(now)) => now.flags.money_target,
+                (TrainerItem::DamageBoost, Some(now)) => i32::from(now.flags.damage_scale),
+                (TrainerItem::FastUnits, Some(now)) => i32::from(now.fast_units_seconds),
+                _ => options.get(amount),
+            })
         ),
         None => tr(item.label_key()),
     }

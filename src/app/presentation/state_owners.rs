@@ -378,7 +378,7 @@ impl MatchAtlases {
         self.sidebar_cameo_atlas.as_ref()
     }
 
-    pub(crate) fn sidebar_cameo_atlas_mut(&mut self) -> Option<&mut SidebarCameoAtlas> {
+    pub fn sidebar_cameo_atlas_mut(&mut self) -> Option<&mut SidebarCameoAtlas> {
         self.sidebar_cameo_atlas.as_mut()
     }
 

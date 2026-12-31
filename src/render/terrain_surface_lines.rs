@@ -350,9 +350,10 @@ fn raster_draw(
                         source_y: source[1],
                         ..Default::default()
                     };
+                    let owner = ideal_pixel(primary, ideal, viewport.clip);
                     emit(&[(
-                        primary,
-                        line_shape(operation, primary, ideal, viewport.zoom, line_offset),
+                        owner,
+                        line_shape(operation, owner, ideal, viewport.zoom, line_offset),
                     )]);
                     return;
                 }
@@ -430,11 +431,15 @@ fn raster_draw(
             mode,
             ..Default::default()
         };
-        let operation = match ideal {
-            Some(ideal) => line_shape(operation, pixel.point, ideal, viewport.zoom, line_offset),
-            None => operation,
+        let (owner, operation) = match ideal {
+            Some(ideal) => {
+                let owner = ideal_pixel(pixel.point, ideal, viewport.clip);
+                let shaped = line_shape(operation, owner, ideal, viewport.zoom, line_offset);
+                (owner, shaped)
+            }
+            None => (pixel.point, operation),
         };
-        emit(&[(pixel.point, operation)]);
+        emit(&[(owner, operation)]);
     };
     if mode == 0 {
         rasterize(
@@ -652,6 +657,8 @@ pub(super) struct SurfaceLineGpu {
     #[cfg(any(test, feature = "test-support"))]
     test_operation_limit: Option<usize>,
     work: Vec<([i32; 2], Operation)>,
+    /// Smooth: [`smooth_blocks`]'s scratch, kept between uploads.
+    blocks: Vec<([i32; 2], u32)>,
     /// The operations `work` uploads as: smooth, each store once for every
     /// block it lands in ([`smooth_cost`]).
     work_cost: usize,
@@ -815,6 +822,7 @@ impl SurfaceLineGpu {
             #[cfg(any(test, feature = "test-support"))]
             test_operation_limit: None,
             work: Vec::new(),
+            blocks: Vec::new(),
             work_cost: 0,
             written: Default::default(),
             operations: Vec::new(),
@@ -862,7 +870,12 @@ impl SurfaceLineGpu {
         // order ([`smooth_blocks`]).
         let mut groups: Vec<([i32; 2], std::ops::Range<usize>)> = Vec::new();
         if self.smooth && !zoomed_out {
-            smooth_blocks(&self.work, &mut self.operations, &mut groups);
+            smooth_blocks(
+                &self.work,
+                &mut self.blocks,
+                &mut self.operations,
+                &mut groups,
+            );
         } else {
             self.work.sort_by_key(|(point, _)| (point[1], point[0]));
             let mut start = 0;
@@ -1044,31 +1057,59 @@ fn smooth_cost(operation: &Operation) -> usize {
 /// and so every target pixel has one writer. Blocks go row by row.
 fn smooth_blocks(
     work: &[([i32; 2], Operation)],
+    blocks: &mut Vec<([i32; 2], u32)>,
     operations: &mut Vec<Operation>,
     groups: &mut Vec<([i32; 2], std::ops::Range<usize>)>,
 ) {
-    let mut blocks: std::collections::BTreeMap<[i32; 2], Vec<usize>> = Default::default();
+    blocks.clear();
     for (index, (point, operation)) in work.iter().enumerate() {
-        for dy in -1..=1 {
-            for dx in -1..=1 {
-                let reaches = match operation.shape {
-                    SHAPE_ROW => dx == 0,
-                    SHAPE_COLUMN => dy == 0,
-                    SHAPE_DOT => true,
-                    _ => (dx, dy) == (0, 0),
-                };
-                if reaches {
-                    let block = [point[1].saturating_add(dy), point[0].saturating_add(dx)];
-                    blocks.entry(block).or_default().push(index);
-                }
+        let (wide, high) = match operation.shape {
+            SHAPE_ROW => (0, 1),
+            SHAPE_COLUMN => (1, 0),
+            SHAPE_DOT => (1, 1),
+            _ => (0, 0),
+        };
+        for dy in -high..=high {
+            for dx in -wide..=wide {
+                let block = [point[1].saturating_add(dy), point[0].saturating_add(dx)];
+                blocks.push((block, index as u32));
             }
         }
     }
-    for ([y, x], indices) in blocks {
+    // By block, then by the store's place in `work`: its order.
+    blocks.sort_unstable();
+    for run in blocks.chunk_by(|a, b| a.0 == b.0) {
+        let [y, x] = run[0].0;
         let start = operations.len();
-        operations.extend(indices.iter().map(|&index| work[index].1));
+        operations.extend(run.iter().map(|&(_, index)| work[index as usize].1));
         groups.push(([x, y], start..operations.len()));
     }
+}
+
+/// The pixel of `point`'s column (row) the ideal line passes through, inside
+/// `clip`: a walk clipped at the view's edge starts at the crossing's whole
+/// pixel, up to a pixel off the line, and the blocks around the walked pixel
+/// would then not hold all of the line's width. A pixel the line does pass
+/// through stays.
+fn ideal_pixel(
+    point: [i32; 2],
+    (from, to, x_major): ([f32; 2], [f32; 2], bool),
+    clip: [i32; 4],
+) -> [i32; 2] {
+    let (major, minor) = if x_major { (0, 1) } else { (1, 0) };
+    if from[major] == to[major] {
+        return point;
+    }
+    let along = (point[major] as f32 + 0.5 - from[major]) / (to[major] - from[major]);
+    let passes = from[minor] + along * (to[minor] - from[minor]);
+    if (passes - (point[minor] as f32 + 0.5)).abs() <= 0.5 {
+        return point;
+    }
+    let passes = passes.floor() as i32;
+    let last = clip[minor].saturating_add(clip[minor + 2]).saturating_sub(1);
+    let mut pixel = point;
+    pixel[minor] = passes.clamp(clip[minor], last.max(clip[minor]));
+    pixel
 }
 
 impl TerrainDrawRenderer {

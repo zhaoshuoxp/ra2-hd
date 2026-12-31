@@ -162,6 +162,14 @@ impl ShellArt {
         }
     }
 
+    /// RA2 HD fork (topic 17): whether the main menu's chrome is there, packed
+    /// as the HD menus switch says now.
+    pub fn main_menu_chrome_fits(&self, renderer: &RendererState) -> bool {
+        self.main_menu_chrome
+            .as_ref()
+            .is_some_and(|atlas| atlas.hd == renderer.batch_renderer.hd_menus())
+    }
+
     /// The main menu's chrome atlas, built here unless it is there.
     /// `Ok(false)` without the process asset manager; a failed build's error
     /// otherwise, which the caller shows (`App::ensure_main_menu_shell_chrome`).
@@ -170,7 +178,7 @@ impl ShellArt {
         renderer: &RendererState,
         process_assets: &ProcessAssets,
     ) -> anyhow::Result<bool> {
-        if self.main_menu_chrome.is_some() {
+        if self.main_menu_chrome_fits(renderer) {
             return Ok(true);
         }
         let Some(assets) = process_assets.manager() else {

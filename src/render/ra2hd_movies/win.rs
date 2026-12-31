@@ -49,6 +49,8 @@ pub struct FrameReader {
     com: bool,
     /// `MFStartup` succeeded, so `Drop` owes it an `MFShutdown`.
     mf: bool,
+    /// The track's own end was read.
+    ended: bool,
 }
 
 const VIDEO_STREAM: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
@@ -70,6 +72,7 @@ impl FrameReader {
                 bottom_up: false,
                 com,
                 mf: false,
+                ended: false,
             };
             MFStartup(MF_VERSION, MFSTARTUP_FULL).map_err(|e| e.to_string())?;
             this.mf = true;
@@ -134,6 +137,12 @@ impl FrameReader {
         }
     }
 
+    /// Why the pictures ended before the track did, once [`Self::next_frame`]
+    /// has answered `None`; `None` at the track's own end.
+    pub fn failure(&self) -> Option<String> {
+        (!self.ended).then(|| "a picture could not be read".into())
+    }
+
     /// The next picture, or `None` at the end of the track or on an error.
     pub fn next_frame(&mut self) -> Option<DecodedFrame> {
         let reader = self.reader.as_ref()?;
@@ -157,6 +166,7 @@ impl FrameReader {
                 let ended = MF_SOURCE_READERF_ENDOFSTREAM.0 as u32;
                 let failed = MF_SOURCE_READERF_ERROR.0 as u32;
                 if flags & (ended | failed) != 0 {
+                    self.ended = flags & failed == 0;
                     return None;
                 }
                 let Some(sample) = sample else { continue };

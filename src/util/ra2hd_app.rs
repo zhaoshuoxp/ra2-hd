@@ -122,9 +122,27 @@ pub fn plays() -> bool {
     data().is_some_and(|data| holds_play(&data, std::process::id()))
 }
 
+/// Whether this process is the edition picker: 0 until it is known (before
+/// [`prepare_data_folder`]), 1 the picker, 2 not. The event loop asks on
+/// every pass, so the markers are read once.
+static PICKER: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+fn settle(picker: bool) {
+    PICKER.store(if picker { 1 } else { 2 }, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Whether this process is the RA2HD app's edition picker.
 pub fn picks() -> bool {
-    running() && !plays()
+    match PICKER.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => running() && !plays(),
+        settled => settled == 1,
+    }
+}
+
+/// A launch that goes straight to a match or a replay (`-SPAWN`, a replay on
+/// the command line) picks no edition.
+pub fn starts_playing() {
+    settle(false);
 }
 
 fn holds_play(data: &Path, pid: u32) -> bool {
@@ -174,7 +192,9 @@ pub fn prepare_data_folder() {
     let Some(data) = data() else {
         return;
     };
-    match claim_play(&data, std::process::id()) {
+    let claimed = claim_play(&data, std::process::id());
+    settle(!matches!(claimed, Ok(true)));
+    match claimed {
         Ok(true) => log::info!("RA2HD app: the game copy"),
         Ok(false) => log::info!("RA2HD app: the edition picker"),
         Err(error) => log::warn!("RA2HD app: could not read the play marker: {error}"),

@@ -97,6 +97,7 @@ impl SmoothSource {
             if hd_art
                 && let Some(Some(name)) = self.names.get(index)
                 && !lettered.is_empty()
+                && faces.letters(&name.text)
             {
                 // A retail cameo's own name is covered first.
                 if !hd {

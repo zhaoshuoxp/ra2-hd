@@ -2276,10 +2276,18 @@ pub(super) fn build_sidebar_instances(
             rules,
             settings,
         );
+        let trainer = command_bar.as_ref().map_or_else(Vec::new, |(layout, slots)| {
+            crate::app::input::ra2hd_trainer_bar::bar_cells(
+                match_state.as_view(),
+                settings,
+                *layout,
+                slots,
+            )
+        });
         match_state
             .match_presentation
             .unit_panel_mut()
-            .reserve_strip(frame, command_bar.as_ref());
+            .reserve_strip(frame, command_bar.as_ref(), &trainer);
         let render_size = renderer.render_size(screen);
         crate::app::presentation::per_factory_bar::build_instances(
             renderer,

@@ -44,6 +44,8 @@ const DOUBLE_CLICK_MS: u64 = 400;
 #[derive(Default)]
 pub struct PerFactoryBarState {
     layout: BarLayout,
+    /// RA2 HD fork (topic 29): it lies on the command bar's free tiles.
+    on_command_bar: bool,
     huds: BarHuds,
     /// Last non-lent factory snapshot, kept for frames whose cache is empty
     /// so the bar never flickers.
@@ -80,6 +82,12 @@ impl MatchPresentationState {
 }
 
 impl PerFactoryBarState {
+    /// RA2 HD fork (topic 29): whether the strip shows on the command bar's
+    /// free tiles, where the trainer's buttons would lie.
+    pub fn on_command_bar(&self) -> bool {
+        self.on_command_bar && self.layout.visible
+    }
+
     pub(super) fn occupied_area(&self) -> Option<Rect> {
         self.layout.visible.then_some(self.layout.area)
     }
@@ -654,6 +662,7 @@ fn refresh_layout(renderer: &RendererState, parts: &mut BarParts<'_>) {
             kind_icon,
         })
     };
+    let mut on_command_bar = matches!(placement, BarPlacement::CommandBar(_));
     let mut layout = layout_at(placement, bar.scroll);
     // Too narrow a free part (a small screen, many command buttons): the
     // strip above the command bar instead.
@@ -661,9 +670,11 @@ fn refresh_layout(renderer: &RendererState, parts: &mut BarParts<'_>) {
         && let Some(above) = above
     {
         layout = layout_at(above, bar.scroll);
+        on_command_bar = false;
     }
     bar.scroll = bar.scroll.min(layout.max_scroll);
     bar.layout = layout;
+    bar.on_command_bar = on_command_bar;
     bar.cached_slots = slots;
 }
 

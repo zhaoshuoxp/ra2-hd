@@ -75,6 +75,11 @@ impl ResultBanner {
             return;
         }
         let build = |name: &str, text: &str, win: bool| -> Option<BatchTexture> {
+            // A text the face cannot letter whole keeps the game's own banner.
+            let (data, index) = face_for(text)?;
+            if !has_all_letters(swash::FontRef::from_index(&data, index)?, text) {
+                return None;
+            }
             let path = crate::render::hd_art::pack_subdir(FOLDER)?.join(format!("{name}.png"));
             let picture = crate::render::ra2hd_packed_image::open(&path).ok()?.into_rgba8();
             let [w, h] = LOGICAL.map(|side| (side * DENSITY) as u32);
@@ -166,6 +171,13 @@ pub fn face_for(text: &str) -> Option<(std::borrow::Cow<'static, [u8]>, usize)> 
         return Some((Cow::Owned(data), index));
     }
     ra2hd_cjk_face::bundled().map(|data| (Cow::Borrowed(data), 0))
+}
+
+/// Whether `font` has a glyph for every letter of `text`.
+pub(super) fn has_all_letters(font: swash::FontRef<'_>, text: &str) -> bool {
+    let map = font.charmap();
+    text.chars()
+        .all(|c| c.is_whitespace() || c.is_control() || map.map(c) != 0)
 }
 
 /// The lettering's coverage on a `w` x `h` canvas: `text` at `size` px,

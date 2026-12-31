@@ -523,6 +523,7 @@ pub(crate) fn apply_pause_menu_options_output(
         );
         let mut sounds = UiSounds::default();
         match_state.cheat_panel_mut().cancel_gesture();
+        match_state.input.ra2hd_trainer_mut().cancel_press();
         let frontend_view = frontend.presentation_view(match_state.session_mode());
         crate::app::input::layout_edit::start(
             platform,

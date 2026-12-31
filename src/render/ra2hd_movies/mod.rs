@@ -173,6 +173,8 @@ pub struct HdMovie {
     uploaded: u32,
     late: u32,
     stats_at_ten: bool,
+    /// Set by the decoder thread when it stopped before the film's end.
+    failed: std::sync::Arc<AtomicBool>,
 }
 
 impl Drop for HdMovie {
@@ -232,6 +234,8 @@ impl HdMovie {
         let (sender, pictures) = std::sync::mpsc::sync_channel::<Picture>(2);
         let (opened, first) = std::sync::mpsc::channel::<Result<(u32, u32), String>>();
         let file = entry.file.clone();
+        let failed = std::sync::Arc::new(AtomicBool::new(false));
+        let (stopped, film) = (failed.clone(), stem.to_owned());
         let spawned = std::thread::Builder::new()
             .name(format!("hd-movie-{stem}"))
             .spawn(move || {
@@ -259,6 +263,9 @@ impl HdMovie {
                 }
                 if !announced {
                     let _ = opened.send(Err("the movie has no pictures".into()));
+                } else if let Some(reason) = reader.failure() {
+                    log::warn!("HD movies: {film}: {reason}; back to Bink");
+                    stopped.store(true, Ordering::Release);
                 }
             });
         if let Err(error) = spawned {
@@ -307,6 +314,7 @@ impl HdMovie {
             uploaded: 1,
             late: 0,
             stats_at_ten: true,
+            failed,
         })
     }
 
@@ -317,11 +325,16 @@ impl HdMovie {
     /// Upload the last picture due at `seconds` on the original's clock.
     /// A decoder that has not caught up leaves the picture it showed,
     /// unless `wait` (a shell capture pinning a frame) waits for it.
-    pub fn show(&mut self, gpu: &GpuContext, seconds: f64, wait: bool) {
+    ///
+    /// False once the decoder failed and its last picture has been shown:
+    /// the film goes on with Bink's own pictures.
+    pub fn show(&mut self, gpu: &GpuContext, seconds: f64, wait: bool) -> bool {
         // A quarter picture early still counts as due: presentation times
         // and the Bink clock round differently.
         let due = seconds + 0.25 / self.fps;
         let mut latest = None;
+        // Read before the pictures: whatever a failed decoder sent is there.
+        let failed = self.failed.load(Ordering::Acquire);
         loop {
             let picture = match self.next.take() {
                 Some(picture) => picture,
@@ -347,7 +360,9 @@ impl HdMovie {
                 self.late += 1;
             }
         }
-        let Some(picture) = latest else { return };
+        let Some(picture) = latest else {
+            return !failed || self.next.is_some();
+        };
         self.uploaded += 1;
         if self.stats_at_ten && picture.seconds >= 10.0 {
             self.stats_at_ten = false;
@@ -360,7 +375,7 @@ impl HdMovie {
         }
         let (width, height) = self.size;
         if picture.rgba.len() < (width * height * 4) as usize {
-            return;
+            return true;
         }
         gpu.queue().write_texture(
             wgpu::TexelCopyTextureInfo {
@@ -381,6 +396,7 @@ impl HdMovie {
                 depth_or_array_layers: 1,
             },
         );
+        true
     }
 }
 

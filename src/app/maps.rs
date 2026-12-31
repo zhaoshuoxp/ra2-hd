@@ -109,6 +109,7 @@ impl Maps {
     /// Install the catalog and game types loaded after the first frame.
     pub fn install_startup(&mut self, catalog: ScenarioCatalog, modes: Vec<SkirmishGameMode>) {
         self.catalog = catalog;
+        self.pictures.catalog_replaced();
         self.modes = SkirmishModes { rows: modes };
     }
 
@@ -186,6 +187,7 @@ impl Maps {
             records.push(sentinel);
         }
         self.catalog = ScenarioCatalog::from_records(records);
+        self.pictures.catalog_replaced();
     }
 
     /// Starts the library's reads once the player is online, and takes the

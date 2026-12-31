@@ -203,7 +203,9 @@ Each topic: what it is for, where it lives, and how to check it still works.
     (`render/hd_menu_scene.rs`). The pictures are the mod's
     `hd_art/ui/menu/{ra2,yr}-{dark,lit,logo}.png`, baked from RA2 HD's art
     by `phase2/tools/convert_menu_scene.py` (outside this repository);
-    without them the page stays upstream's. The RA2HD app's first VERA.INI
+    without them the page stays upstream's. The edition is the one this
+    start plays (`ra2_launch::enabled`), `-ra2` included, and a page wider
+    than about 3:1 keeps the whole logo. The RA2HD app's first VERA.INI
     turns the Widescreen Menus on (topic 9). Hooks:
     `app/frontend/main_menu_shell_render.rs` (`render_main_menu`,
     `encode_hd_scene`, `hd_scene_draws`), `app/frontend/menu_page_render.rs`
@@ -261,8 +263,9 @@ Each topic: what it is for, where it lives, and how to check it still works.
     The loading art goes through the same hook: `convert_ui.py loading`
     lays RA2 HD's unit picture for each country into its 800x600 loading
     art (Yuri: RA2 HD's whole background), at 2x, from pieces dumped by one
-    spawn per country. Art RA2 HD never drew (the main menu's own buttons,
-    panels and warning light) stays retail. The HD sidebar, the cursor (`mouse.png`) and the
+    spawn per country. Art RA2 HD never drew (the main menu's panels and
+    warning light) stays retail. The main menu's atlas is packed again when
+    the HD interface is switched on or off. The HD sidebar, the cursor (`mouse.png`) and the
     score pictures (`widescreen/`) come from the same tool and need no
     engine change. Hooks: `render/chrome_atlas.rs` (`pack_chrome_atlas`),
     `render/ra2hd_shell_art.rs`, `render/mod.rs`. Check: tests
@@ -401,7 +404,9 @@ Each topic: what it is for, where it lives, and how to check it still works.
     full screen as VERA.INI says, the EA logo and the splash, and no
     edition switch on the main menu. Leaving the game copy the ordinary
     way (Exit Game) starts the picker again; closing the picker quits. The
-    system's Quit (Cmd+Q) ends either copy at once
+    system's Quit (Cmd+Q) ends either copy at once. A launch that plays at
+    once (`-SPAWN`, a replay on the command line) is never the picker
+    (`starts_playing`)
     (`app/ra2hd_edition_page.rs`, `util/ra2hd_app.rs`: `picks`, `plays`,
     `queue_play`). Hooks: `app/frontend/frontend_owners.rs` (the field),
     `app/initialize.rs` (`EditionPage::at_startup`; the picker's window
@@ -466,6 +471,10 @@ Each topic: what it is for, where it lives, and how to check it still works.
     or units at game pixels first (a slower PC switched a few frames in).
     Files of at most 96 frames decode whole (`WHOLE_FILE_FRAMES`), so a
     buildup or an animation does not flicker between game pixels and HD.
+    The 5 s start within the match's first 600 hooks (`OPENING_HOOKS`) or
+    not at all: HD art switched on, or the first zoom in, later in a battle
+    streams as usual. A file made on the spot (topic 55's leaned pictures)
+    is asked for the drawn frame only.
     Hooks: `render/picture_stream.rs`, `render/hd_voxel.rs`.
     Check: tests `picture_stream`, `hd_voxel`.
 26. **Menu fixes** (phase 2, owner 2026-12-08). The saved-game browser's
@@ -647,7 +656,14 @@ Each topic: what it is for, where it lives, and how to check it still works.
       a tile is left for it. The panel's own CHEATS button on the
       battlefield is hidden where the bar has the switch or is folded
       away (owner 2026-12-31; `has_panel_switch`,
-      `ra2hd_set_bar_switch`), and shows without a bar or the icon.
+      `ra2hd_set_bar_switch`), and shows without a bar or the icon, where a
+      folded bar would have no room for it, and while VERA's per-factory
+      queues lie on the bar's free tiles (`PerFactoryQueues=yes`), which
+      then have no trainer buttons. VERA's unit panel docks right of the
+      buttons (`reserve_strip`). A right release is the trainer's only when
+      its press was, so a map drag may end over a button; a menu or a lost
+      focus drops a held press (`TrainerUi::cancel_press`). The tip of a
+      switch that is on shows the amount it runs with.
       The pop-up buttons stand outside the bar's surface, so the screen-fixed
       pass draws them from the bar's chrome (`ra2hd_trainer_popup`), and
       their tips register ahead of the tactical view's. A toggle that is
@@ -816,9 +832,9 @@ Each topic: what it is for, where it lives, and how to check it still works.
     `app/loading/render.rs` (`ra2hd_shaped_briefing`).
     Check: tests `app::loading::ra2hd_briefing_wrap`; `--shell-capture
     campaign-all1-loading-first-frame` at 800x600 with `VERA20K_HD_ART=1`,
-    English and Simplified Chinese. (`campaign-sov1-loading-first-frame`
-    fails with `--mod RA2HD` before this change too: emblem press not
-    admitted.)
+    English and Simplified Chinese. With Ares's rules on (`Ares=Auto` and
+    `--mod RA2HD`) `campaign-sov1-loading-first-frame` presses the emblem
+    slot Ares moves the Soviet campaign to (`campaign_slot`).
 
 34. **Campaign mission browser** (phase 3, W2.3, 2026-12-09; laid out
     as the Electron browser 2026-12-09). The campaign page gains a Select
@@ -891,6 +907,7 @@ Each topic: what it is for, where it lives, and how to check it still works.
     menu's Experimental page; default on) switches it off for movies that
     start next. The log names each movie the pack plays, its first ten
     seconds' and its whole count of pictures shown and skipped as late.
+    A decoder that fails part-way gives the picture back to Bink.
     Code: `render/ra2hd_movies/{mod,mac,win}.rs`,
     `app/presentation/ra2hd_radar_movie.rs`. Hooks: `render/bink_movie.rs`
     (`ra2hd`, `batch_texture`, `ra2hd_show`), `app/movie_playback.rs` (a
@@ -1130,7 +1147,10 @@ Each topic: what it is for, where it lives, and how to check it still works.
     it, the mod as a real `Mods\RA2HD` folder and `RA2HD-Movies` beside the
     program. Red Alert 2 Mode's `expand90.mix` is a link inside the app
     and a copy in the Windows folder (a zip keeps no links there).
-    `build_full.sh` refuses a program of another `VERSION`. Build the macOS
+    `build_full.sh` refuses a program of another `VERSION`. Every Windows
+    package carries `dxcompiler.dll` and its license beside the program, as
+    upstream's do; the workflow fetches the pinned release into the
+    artifact, and both package scripts refuse an exe without them. Build the macOS
     program first (`cargo build --profile shipping --bin vera20k`), and
     pass `--mod`: `ra2hd/config.toml` may name an older mod.
 
@@ -1334,7 +1354,8 @@ Each topic: what it is for, where it lives, and how to check it still works.
     level picture unleaned). An airframe tilted by its flight fell back to
     the voxel. `presentation/instances/units.rs` now leans the level picture
     by the flight's tilt (`hd_units.rs` `flight_affine`), as a vehicle's
-    leans until its slope picture is made (topic 55). Stock YR rules give
+    leans until its slope picture is made (topic 55); a helicopter's rotors
+    lean with it. Stock YR rules give
     every `Fly` aircraft `PitchAngle=0` and no bank, so nothing changes
     there; it shows with rules that set them.
     Check: test `a_banking_aircraft_leans_its_level_picture`; a map giving
@@ -1364,6 +1385,9 @@ Each topic: what it is for, where it lives, and how to check it still works.
     `terrain_surface_lines.wgsl`). Off, each store fills its block as
     upstream's. A whole zoom (topic 4) draws at 1 or above
     also when the view is zoomed out, so lines are softened there too.
+    A store goes under the block its ideal line passes through
+    (`ideal_pixel`), since a walk clipped at the view's edge can start a
+    pixel off it.
     Order, rally and range lines are another shader
     (`surface_strokes.wgsl`) and stay in whole game pixels, as in the
     source.
@@ -1652,3 +1676,13 @@ problem), often differently.
   it is used here).
 - 2026-12-31: `VERSION` 1.2.1, for full packages with topics 56 to 59 and
   the bar's Cheat Panel switch.
+- 2026-12-31: a second full scan before 1.2.1. Fixed: main menu buttons at
+  1x until after a match (topic 17), build icons' names in the old language
+  after a change in a match (topic 21), HD banner and icon names with a
+  letter the font lacks, a map drag ended over a trainer button holding the
+  mouse, trainer buttons under the per-factory queues and the unit panel,
+  healed buildings that kept their damaged look, a failed HD movie decoder
+  freezing the picture, a new map's picture not made next, thin line pieces
+  at the view's edge, slow grouping of many lines, rotors beside a leaned
+  body, the shader compiler missing from the Windows packages, the RA2
+  logo's top cut on a 32:9 screen, and Yuri's scene after a `-ra2` start.

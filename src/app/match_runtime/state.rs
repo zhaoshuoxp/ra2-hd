@@ -645,6 +645,7 @@ impl MatchState {
         if locked {
             self.match_presentation.cancel_unit_panel_gesture();
             self.cheat_panel.cancel_gesture();
+            self.input.ra2hd_trainer_mut().cancel_press();
         }
         let frontend_view = frontend.presentation_view(self.session_mode());
         self.presentation_mut().apply_lock_effect(

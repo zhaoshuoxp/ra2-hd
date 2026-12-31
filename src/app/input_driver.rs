@@ -2308,6 +2308,7 @@ fn handle_mouse_input_inner(state: &mut AppState, button: MouseButton, btn_state
             state.match_state.input.cancel_tactical_drag();
             crate::app::input::chrome_input::cancel(&mut state.match_state.match_presentation);
             state.match_state.cheat_panel_mut().cancel_gesture();
+            state.match_state.input.ra2hd_trainer_mut().cancel_press();
         }
         match state.match_state.menus.in_game_menu() {
             crate::ui::pause_menu::InGameMenuState::SavedGame(_) => {
@@ -2375,6 +2376,7 @@ fn handle_mouse_input_inner(state: &mut AppState, button: MouseButton, btn_state
     // Scenario input lock is active; capture cancellation already ran in46.
     if state.match_state.is_input_locked() {
         state.match_state.cheat_panel_mut().cancel_gesture();
+        state.match_state.input.ra2hd_trainer_mut().cancel_press();
         return;
     }
     // Release a held unit key or grip before picking the overlay under

@@ -72,7 +72,11 @@ pub fn cell_center(state: &AppState, index: usize) -> Option<(f32, f32, String)>
     Some((
         x as f32 + w as f32 / 2.0,
         y as f32 + h as f32 / 2.0,
-        bar::tip_text(cell, &state.settings),
+        bar::tip_text(
+            cell,
+            &state.settings,
+            &bar::running(state.match_state.presentation_view()),
+        ),
     ))
 }
 
@@ -363,8 +367,8 @@ fn run(state: &mut AppState, item: TrainerItem) -> Result<String, &'static str> 
 
 /// What the message line says after `item` ran.
 fn feedback(state: &AppState, item: TrainerItem) -> String {
-    let name = item_label(item, &state.settings);
     if !item.is_toggle() {
+        let name = item_label(item, &state.settings, None);
         return tr_fill("VERA:RA2HDTrainerDone", &[("name", &name)]);
     }
     let settings = state
@@ -378,6 +382,7 @@ fn feedback(state: &AppState, item: TrainerItem) -> String {
         &settings,
         state.match_state.input.ra2hd_trainer().capture(),
     );
+    let name = item_label(item, &state.settings, on.then_some(&settings));
     tr_fill(
         if on {
             "VERA:RA2HDTrainerTurnedOn"
@@ -448,12 +453,26 @@ pub fn mouse_button(
             }
             return true;
         }
-        // Where the tabs do not fit: the next group, opened.
-        (MouseButton::Right, true, Some(BarHit::Page(_))) => {
-            state.match_state.input.ra2hd_trainer_mut().next_page();
+        // A press elsewhere: one whose release never came is over.
+        (MouseButton::Left, true, None) => {
+            state.match_state.input.ra2hd_trainer_mut().set_pressed(None);
+        }
+        (MouseButton::Right, true, Some(hit)) => {
+            let ui = state.match_state.input.ra2hd_trainer_mut();
+            ui.press_right();
+            // Where the tabs do not fit: the next group, opened.
+            if matches!(hit, BarHit::Page(_)) {
+                ui.next_page();
+            }
             return true;
         }
-        (MouseButton::Right, _, Some(_)) => return true,
+        // A right drag of the map may end over a cell: its release goes on
+        // to the map, which holds the mouse until then.
+        (MouseButton::Right, false, _)
+            if state.match_state.input.ra2hd_trainer_mut().release_right() =>
+        {
+            return true;
+        }
         _ => {}
     }
     if !state.match_state.input.ra2hd_trainer().capture() {
@@ -473,7 +492,10 @@ pub fn mouse_button(
             post(state, &tr("VERA:RA2HDTrainerCaptureCancelled"));
             true
         }
-        (MouseButton::Left | MouseButton::Right, false) => true,
+        // The map's own press, from before the mode, still ends there.
+        (MouseButton::Left | MouseButton::Right, false) => {
+            !state.match_state.input.tactical_mouse().is_captured()
+        }
         _ => false,
     }
 }

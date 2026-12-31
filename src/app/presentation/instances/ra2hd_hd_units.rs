@@ -36,6 +36,9 @@ pub(super) fn push_rotors<S: Copy>(
     mut entry: impl FnMut(&UnitSpriteKey) -> Option<(UnitSpriteEntry, S)>,
     mut push: impl FnMut(S, SpriteInstance),
 ) {
+    // The body's lean (topic 56) is about the draw point; the shader leans a
+    // quad about its own corner, so the corner is leaned here.
+    let [a, b, c, d] = template.affine;
     for section in (0..64).filter(|section| sections & 1 << section != 0) {
         let key = UnitSpriteKey {
             turret_index: crate::render::ra2hd_rotors::key_index(section),
@@ -45,10 +48,14 @@ pub(super) fn push_rotors<S: Copy>(
             ..body.clone()
         };
         if let Some((rotor, source)) = entry(&key) {
+            let (x, y) = (rotor.offset_x, rotor.offset_y);
             push(
                 source,
                 SpriteInstance {
-                    position: [center[0] + rotor.offset_x, center[1] + rotor.offset_y],
+                    position: [
+                        center[0] + x + a * x + b * y,
+                        center[1] + y + c * x + d * y,
+                    ],
                     size: rotor.pixel_size,
                     uv_origin: rotor.uv_origin,
                     uv_size: rotor.uv_size,

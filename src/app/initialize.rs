@@ -310,6 +310,9 @@ impl App {
         own_game_folder: Option<std::path::PathBuf>,
     ) -> Result<InitializationStep> {
         crate::app::startup_timing::mark("initialization start");
+        if external_launch {
+            crate::util::ra2hd_app::starts_playing();
+        }
         // One parsed retail profile snapshot yields two ordered products: the
         // independent frontend size selected after the early Video read, and the later
         // full-read profile `AppState::settings` keeps. Capture is a sealed

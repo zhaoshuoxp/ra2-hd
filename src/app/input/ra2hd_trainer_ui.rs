@@ -32,6 +32,9 @@ pub struct TrainerUi {
     capture: bool,
     /// The bar cell a left press went down on.
     pressed: Option<BarHit>,
+    /// A right press went down on a cell: its release is the trainer's too,
+    /// wherever it lands, and no other right release is.
+    right_pressed: bool,
     /// Functions the hotkey dispatch handed over (a key, or a layout's
     /// button bound to a trainer command), for the frame's service, which
     /// has the whole client state they run on.
@@ -78,6 +81,23 @@ impl TrainerUi {
 
     pub fn set_pressed(&mut self, pressed: Option<BarHit>) {
         self.pressed = pressed;
+    }
+
+    /// A right press on a cell.
+    pub fn press_right(&mut self) {
+        self.right_pressed = true;
+    }
+
+    /// A right release: whether its press began on a cell.
+    pub fn release_right(&mut self) -> bool {
+        std::mem::take(&mut self.right_pressed)
+    }
+
+    /// The match lost the pointer (a menu, the focus): the press is off, and
+    /// a later release elsewhere is not its own.
+    pub fn cancel_press(&mut self) {
+        self.pressed = None;
+        self.right_pressed = false;
     }
 
     /// Hand `item` to the frame's service (`input::ra2hd_trainer::service`).
@@ -219,6 +239,22 @@ pub fn cursor(
 mod tests {
     use super::*;
     use crate::ui::main_menu_dialogs::options::ra2hd_trainer::TrainerAmount;
+
+    /// A right release is the trainer's only when its press was, and a menu
+    /// that opens in between drops both presses.
+    #[test]
+    fn releases_go_to_the_owner_of_their_press() {
+        let mut ui = TrainerUi::default();
+        assert!(!ui.release_right());
+        ui.press_right();
+        assert!(ui.release_right());
+        assert!(!ui.release_right());
+        ui.press_right();
+        ui.set_pressed(Some(BarHit::Panel));
+        ui.cancel_press();
+        assert_eq!(ui.pressed(), None);
+        assert!(!ui.release_right());
+    }
 
     /// Only a change on the Options page reaches a running switch, so the
     /// Cheat Panel's amounts are not overwritten.

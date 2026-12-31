@@ -366,6 +366,8 @@ struct Scene {
 const SCENE_SIZE: vec2<f32> = vec2<f32>(1672.0, 941.0);
 // The radar's centre in the scene, which the sweep turns about.
 const CENTRE: vec2<f32> = vec2<f32>(836.0, 438.0);
+// A little above both editions' logos.
+const LOGO_TOP: f32 = 145.0;
 // The sweep's leading edge at turn 0, in degrees clockwise from +x (y down).
 const LEAD_START: f32 = 170.0;
 const TAIL: f32 = 120.0;
@@ -389,7 +391,11 @@ fn vs_main(@builtin(vertex_index) index: u32) -> VertexOut {
 @fragment
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let cover = max(scene.size.x / SCENE_SIZE.x, scene.size.y / SCENE_SIZE.y);
-    let point = (in.position.xy - scene.size * 0.5) / cover + SCENE_SIZE * 0.5;
+    // Centred, but on a page wider than about 3:1 no lower than the logo.
+    let shown = scene.size / cover;
+    var corner = (SCENE_SIZE - shown) * 0.5;
+    corner.y = min(corner.y, LOGO_TOP);
+    let point = in.position.xy / cover + corner;
     let uv = point / SCENE_SIZE;
     let dark = textureSample(dark_plate, picture_sampler, uv).rgb;
     let lit = textureSample(lit_plate, picture_sampler, uv).rgb;

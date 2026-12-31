@@ -244,12 +244,14 @@ impl BinkMovieSurface {
     pub fn ra2hd_show(&mut self, gpu: &GpuContext, running: f64, wait: bool) {
         let fps = self.fps();
         let shown = self.current_frame.saturating_sub(1);
-        if let Some(hd) = &mut self.ra2hd {
-            hd.show(
+        if let Some(hd) = &mut self.ra2hd
+            && !hd.show(
                 gpu,
                 crate::render::ra2hd_movies::clock_seconds(shown, running, fps),
                 wait,
-            );
+            )
+        {
+            self.ra2hd = None;
         }
     }
 

@@ -883,7 +883,7 @@ fn render_main_menu(
     let page = layout.page();
     sync_wide_backdrop(renderer, shell_art, main_menu, &page, WidePage::MainMenu);
     // RA2 HD fork, phase 2: the HD radar scene (`encode_hd_scene`).
-    let scene_area = encode_hd_scene(renderer, main_menu, settings, &page, encoder);
+    let scene_area = encode_hd_scene(renderer, main_menu, &page, encoder);
     let hd_scene = scene_area.is_some();
     // The teardown slide starts with a full dialog repaint (`0x00622C4F`)
     // that covers the children, and the engine pumps no messages until it
@@ -1029,7 +1029,6 @@ fn render_main_menu(
 pub(super) fn encode_hd_scene(
     renderer: &RendererState,
     main_menu: &mut MainMenuOwner,
-    settings: &RetailOptionsProfile,
     page: &MenuPageLayout,
     encoder: &mut wgpu::CommandEncoder,
 ) -> Option<crate::ui::shell::geom::RectPx> {
@@ -1038,7 +1037,8 @@ pub(super) fn encode_hd_scene(
         return None;
     }
     let area = crate::ui::shell::geom::RectPx::new(0, 0, page.right_panel.top.x, page.lower_strip.y);
-    let edition = if settings.ra2_mode() {
+    // What this start plays, `-ra2` on the command line included.
+    let edition = if crate::util::ra2_launch::enabled() {
         Edition::RedAlert2
     } else {
         Edition::YurisRevenge

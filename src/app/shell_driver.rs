@@ -461,6 +461,15 @@ pub(crate) fn refresh_string_key_labels(
 ) {
     if let Some(csf) = strings.apply_language() {
         maps.relabel(csf);
+        // RA2 HD fork (Q6): the running match's build icons.
+        if let Some(rules) = match_state.sim_runtime.rules()
+            && let Some(atlas) = match_state
+                .match_presentation
+                .atlases_mut()
+                .sidebar_cameo_atlas_mut()
+        {
+            crate::app::loading::init_helpers::name_sidebar_cameos(atlas, rules, Some(csf));
+        }
     }
     let choices = crate::i18n::choices();
     let selected = crate::i18n::selected_language();

@@ -377,7 +377,7 @@ fn an_extended_button_list_and_collapsed_thumb_stay_clickable() {
             .flush_left();
             let mut slots: Vec<_> = (0..11).map(Some).collect();
             slots[5] = None;
-            view.panel.reserve_strip(frame, Some(&(bar, slots)));
+            view.panel.reserve_strip(frame, Some(&(bar, slots)), &[]);
             let layout = view.panel.place(frame).unwrap();
             assert!(layout.scale >= 1. && layout.width() >= docking::MIN_DOCK_WIDTH - 1.);
             if width == 1024 {

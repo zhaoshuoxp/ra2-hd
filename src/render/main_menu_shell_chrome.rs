@@ -34,6 +34,8 @@ pub type MainMenuShellChromeEntry = ChromeAtlasEntry;
 
 pub struct MainMenuShellChromeAtlas {
     pub texture: BatchTexture,
+    /// RA2 HD fork: whether it was packed for the HD menus (topic 17).
+    pub hd: bool,
     /// SDBTNANM.SHP frames 0..=16, indexed by frame number, for the first-paint
     /// slide ramp. Shared by the 0xE2 and 0x100 shell renderers (both reuse this
     /// atlas). `None` where the SHP lacks that frame.
@@ -172,6 +174,7 @@ pub fn build_main_menu_shell_chrome_atlas(
     let button_wave_frames = labels.frames("sdbtnanm.shp:wave");
     let first = |label: &str| labels.frame(label, 0);
     Ok(MainMenuShellChromeAtlas {
+        hd: batch.hd_menus(),
         texture,
         button_wave_frames,
         right_panel_top_sdtp: first("sdtp.shp"),

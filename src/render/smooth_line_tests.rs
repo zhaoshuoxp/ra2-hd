@@ -103,10 +103,9 @@ fn smooth_ideal_lines_pass_through_their_stores() {
                 intensity,
             },
         ] {
-            // A clipped walk starts at the clip's rounded crossing, which
-            // may lie off the line by up to a pixel (`clip_line`).
-            let inside = |p: [i32; 2]| (0..40).contains(&p[0]) && (0..30).contains(&p[1]);
-            let reach = if inside(from) && inside(to) { 0.5 } else { 1.0 };
+            // Clipped walks too: a store goes under the pixel the line
+            // passes through, not the rounded crossing's (`ideal_pixel`).
+            let reach = 0.5;
             for (point, op) in stores_in(line(from, to, blend), viewport, true) {
                 assert_ne!(op.shape, 0, "{from:?}->{to:?} {blend:?}");
                 assert!(
@@ -152,7 +151,7 @@ fn smooth_blocks_take_line_stores_around_their_pixel() {
         ([20, 20], column),
     ];
     let (mut operations, mut groups) = (Vec::new(), Vec::new());
-    smooth_blocks(&work, &mut operations, &mut groups);
+    smooth_blocks(&work, &mut Vec::new(), &mut operations, &mut groups);
     let zs = |point: [i32; 2]| {
         let (_, range) = groups.iter().find(|(p, _)| *p == point).unwrap();
         operations[range.clone()].iter().map(|op| op.z).collect::<Vec<_>>()
