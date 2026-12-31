@@ -98,10 +98,19 @@ fn control_setting(element: UiElement) -> Option<&'static SettingSpec> {
 /// `veraprofile.json`, may still carry it.
 fn ini_only(spec: &SettingSpec) -> bool {
     use crate::ui::main_menu_dialogs::options::{ROWS, Setting};
+    // RA2 HD fork: VERA's own cheats are not offered (topic 29).
+    if spec.skirmish_control == Some(HIDDEN_CHEATS) {
+        return true;
+    }
     ROWS.iter().any(|row| {
         row.id == spec.key && matches!(row.setting, Setting::Checkbox(id) if id.ini_only())
     })
 }
+
+/// RA2 HD fork: the menu switch of VERA's own cheats, which the editor leaves
+/// out: the offline trainer takes their place (topic 29).
+const HIDDEN_CHEATS: crate::util::play_profiles::SkirmishControlKey =
+    crate::util::play_profiles::SkirmishControlKey::SkirmishCheats;
 
 fn profile_rows() -> Vec<ProfileRow> {
     let mut rows = Vec::new();
@@ -120,6 +129,9 @@ fn profile_rows() -> Vec<ProfileRow> {
     for &section in SECTIONS {
         rows.push(ProfileRow::Group(section));
         for &element in section.iter().flat_map(|group| group.elements()) {
+            if element == UiElement::Rule(HIDDEN_CHEATS) {
+                continue;
+            }
             rows.push(ProfileRow::Control(element, control_setting(element)));
         }
     }
@@ -476,11 +488,13 @@ mod tests {
                     .iter()
                     .filter(|row| matches!(row, ProfileRow::Control(e,_) if *e == element))
                     .count(),
-                1,
+                usize::from(element != UiElement::Rule(HIDDEN_CHEATS)),
                 "{element:?}"
             );
         }
-        const INI_ONLY: [&str; 4] = [
+        const INI_ONLY: [&str; 5] = [
+            // RA2 HD fork: VERA's own cheats (topic 29).
+            "SkirmishCheats",
             "CommanderFeedback",
             "CustomEndGameBanner",
             "CustomEndGameScore",

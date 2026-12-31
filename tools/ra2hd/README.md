@@ -77,8 +77,9 @@ Each topic: what it is for, where it lives, and how to check it still works.
    `app/presentation/sidebar_surface.rs`,
    `presentation/render/{mod,draw_passes}.rs`.
    Check: test `upscale_pass`; no shimmer while scrolling at 178%.
-5. **Edge smoothing**. FXAA over the tactical view and the sub-pixel
-   camera shift (`render/edge_smooth.rs`, `VERA20K_EDGE_SMOOTH=1`).
+5. **Edge smoothing**. FXAA over the tactical view
+   (`render/edge_smooth.rs`, `VERA20K_EDGE_SMOOTH=1`). Since v0.5.4 upstream
+   scrolls by parts of a pixel itself; the fork's own shift is gone.
    Hooks: `render/batch.rs`, `presentation/render/draw_passes.rs`.
    Check: a capture with and without it (no unit tests yet).
 6. **VSync-off pacing**. An offline battle with VSync off (the default)
@@ -88,13 +89,8 @@ Each topic: what it is for, where it lives, and how to check it still works.
    `app/persistence/options_profile.rs` (VSync default).
    Check: tests `redraw_gate`, `frame_pacer`, `options_profile`; the bench's
    `uncapped` pass.
-7. **HD building guns**. A building's voxel gun (Patriot `SAM`, flak
-   `FLAKTUR`, Grand Cannon `GTGCANTUR`+`GTGCANBARL`, ...) draws its voxel
-   picture, baked from RA2 HD's building turret packs, in place of its
-   voxel images (`app/presentation/instances/hd_building_guns.rs`).
-   Hooks: `app/presentation/instances/{mod,shp,building_voxel_tests}.rs`.
-   Check: building voxel tests; the guns sharp in a 178% capture of
-   `phase1/work/maps/guns.map`.
+7. **HD building guns**: upstream's since v0.5.4, the fork's code deleted.
+   Check: the guns sharp in a 178% capture of `phase1/work/maps/guns.map`.
 8. **Bench switches**. `VERA20K_SPAWN_HIDDEN_SIZE`, `_FOCUS`,
    `_SKIP_MOVIES`, `_CAMERA_PAN` (`rx,ry,still` holds the view on the
    cell, for captures comparing an object's frames), `_SHOT_FRAMES`,
@@ -611,7 +607,10 @@ Each topic: what it is for, where it lives, and how to check it still works.
       Game Options (`ui/skirmish_shell/game_options.rs`: the control is
       not built, so its place takes no hover or click, and it is last in
       its column so nothing leaves a gap), and the Cheat Panel's row in
-      the keyboard list (`app/input/keyboard.rs`). The `SkirmishCheats`
+      the keyboard list (`app/input/keyboard.rs`), and since v0.5.4 the
+      play profiles: their editor has no row for it (`app/play_profiles.rs`)
+      and a profile file does not turn it on
+      (`app/persistence/play_profiles.rs`). The `SkirmishCheats`
       key of VERA.INI is no longer read
       (`app/persistence/options_profile.rs`): a yes saved by an older
       build must not stay on with no box to turn it off. Only a
@@ -900,6 +899,7 @@ Each topic: what it is for, where it lives, and how to check it still works.
     (`x86_64-pc-windows-msvc`); its first run is the owner's.
 
 36. **Wide mission loading pages** (phase 3, 2026-12-09, owner item 3).
+    Since v0.5.4 the fallback for windows topic 53 does not cover.
     A mission's 800x600 loading page stood between black bars in a wide
     window. As the Electron build does, with the HD menus on, the HD pack's
     band for the page (`hd_art/pack/shell/<hash>.wide.png`, named by the
@@ -1169,9 +1169,10 @@ Each topic: what it is for, where it lives, and how to check it still works.
       movies in a hidden run (by default every movie still ends at once).
 48. **HD helicopters with turning rotors** (phase 4, owner 2026-12-11).
     `render/ra2hd_rotors.rs` and `instances/ra2hd_hd_units.rs`
-    (`rotor_body`, `push_rotors`), with hooks in `instances/units.rs`
-    (`ModelFacts::ra2hd_rotor_body`, the composite and turret arms) and
-    `render/unit_atlas.rs` (the rotor keys and their single-limb raster).
+    (`rotor_sections`, `push_rotors`), with hooks in `instances/units.rs`
+    (`ModelFacts::ra2hd_rotors`, the composite and turret arms),
+    `instances/unit_shadows.rs` and `render/unit_atlas{,_frames}.rs` (the
+    rotor keys and their single-limb raster).
     - The Siege Chopper `SCHP` and the Nighthawk `SHAD` draw their HD
       airframe picture, as the Electron edition did; `hd_units::still`
       refused them because their HVA animates. The limbs the HVA moves
@@ -1338,7 +1339,7 @@ that needs beyond the conflicts:
    another); the merge message names the tag. The fork's `README.md`
    (Simplified Chinese, the front page) and `README.en.md` (English) are
    kept as they are and upstream's translated READMEs, `README.zh-CN.md`
-   among them, stay deleted, whatever upstream changed in them (owner,
+   and (since v0.5.4) `docs/readme/` among them, stay deleted, whatever upstream changed in them (owner,
    2026-12-10). We merge rather than rebase: one resolution per sync
    instead of one per fork commit per sync, and the fork's commits keep
    their hashes.

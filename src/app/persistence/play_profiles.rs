@@ -2186,9 +2186,8 @@ pub fn write_live_setting(
             }
         }
         "SkirmishCheats" => {
-            if let Some(on) = value.as_bool() {
-                options.tick_box(C::AllowCheats, on);
-            }
+            // RA2 HD fork: VERA's own cheats are not offered, so a profile
+            // does not turn them on either (topic 29).
         }
         "BuildingProductionQueue" => {
             if let Some(on) = value.as_bool() {
