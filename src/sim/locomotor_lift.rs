@@ -912,14 +912,16 @@ impl Simulation {
             );
             // RA2 HD fork (tools/ra2hd/README.md, topic 29): the trainer's
             // protection also spares a crushed victim.
-            if self.substrate.entities.get(victim).is_some_and(|v| {
-                crate::sim::cheats::ra2hd_trainer::spared_from_crush(
-                    &self.session,
-                    &self.debug_tools,
-                    &self.houses,
-                    v,
-                )
-            }) {
+            if let CellObjectMember::Entity(victim) = member
+                && self.substrate.entities.get(victim).is_some_and(|v| {
+                    crate::sim::cheats::ra2hd_trainer::spared_from_crush(
+                        &self.session,
+                        &self.debug_tools,
+                        &self.houses,
+                        v,
+                    )
+                })
+            {
                 continue;
             }
             let Some((owner, owner_status)) = self.substrate.entities.get_with_status(id) else {

@@ -143,6 +143,7 @@ pub fn capture_target(
         sidebar_layout_spec,
         settings,
         over_chrome,
+        pick.sim_runtime,
     )?;
     let target = super::commands::visible_object_under_point(pick, rules, x, y)?;
     let runtime = pick.sim_runtime.runtime()?;
@@ -181,6 +182,7 @@ pub fn cursor(
         sidebar_layout_spec,
         settings,
         facts.pointer_over_chrome,
+        pick.sim_runtime,
     )?;
     Some(
         match capture_target(

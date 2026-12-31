@@ -1655,7 +1655,6 @@ pub(crate) fn shp_visitor_with_smooth<'a>(
                         )
                     },
                     &mut building_pieces,
-                    hd_gun,
                 );
             }
         }
@@ -2145,7 +2144,6 @@ fn emit_building_turret_vxl(
         super::hd_units::BuildingGun<crate::render::sprite_atlas::ShpSpriteEntry>,
     >,
     pieces: &mut Vec<PlannedBuildingPieceInstance>,
-    hd_gun: Option<crate::render::sprite_atlas::ShpSpriteEntry>,
 ) {
     let frame_count = |layer| unit_atlas.frame_count(type_id, layer, 0);
     let turret_frames = frame_count(VxlLayer::Turret);
