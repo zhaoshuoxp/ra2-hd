@@ -18,6 +18,7 @@ use crate::app::persistence::options_profile::RetailOptionsProfile;
 use crate::app::renderer_state::RendererState;
 use crate::app::types::CursorFeedbackKind;
 use crate::ui::game_screen::GameScreen;
+use crate::ui::main_menu_dialogs::options::ra2hd_trainer::TrainerOptions;
 use crate::ui::sidebar::SidebarChromeLayoutSpec;
 
 /// The trainer's client state in a match.
@@ -35,6 +36,8 @@ pub struct TrainerUi {
     /// button bound to a trainer command), for the frame's service, which
     /// has the whole client state they run on.
     queued: Vec<TrainerItem>,
+    /// The Options page's amounts at the last look, to tell a change.
+    options: Option<TrainerOptions>,
 }
 
 impl TrainerUi {
@@ -87,6 +90,14 @@ impl TrainerUi {
         std::mem::take(&mut self.queued)
     }
 
+    /// Note the Options page's amounts; the ones noted before when they
+    /// changed since.
+    pub fn see_options(&mut self, options: TrainerOptions) -> Option<TrainerOptions> {
+        self.options
+            .replace(options)
+            .filter(|before| *before != options)
+    }
+
     /// A tab opens its group's pop-up; the open one's tab closes it.
     pub fn click_tab(&mut self, index: usize) {
         self.open = !(self.open && self.page == index);
@@ -114,6 +125,8 @@ pub enum BarHit {
     /// next page, or with the right button the previous one.
     Page(usize),
     Item(TrainerItem),
+    /// Opens and closes VERA's Cheat Panel.
+    Panel,
 }
 
 /// Whether a match is one the trainer can run in: an offline skirmish or
@@ -200,4 +213,24 @@ pub fn cursor(
             None => CursorFeedbackKind::NoEnter,
         },
     )
+}
+
+#[cfg(all(test, tests_app_input_d_z))]
+mod tests {
+    use super::*;
+    use crate::ui::main_menu_dialogs::options::ra2hd_trainer::TrainerAmount;
+
+    /// Only a change on the Options page reaches a running switch, so the
+    /// Cheat Panel's amounts are not overwritten.
+    #[test]
+    fn options_are_reported_only_when_they_change() {
+        let mut ui = TrainerUi::default();
+        let before = TrainerOptions::default();
+        assert_eq!(ui.see_options(before), None);
+        assert_eq!(ui.see_options(before), None);
+        let mut after = before;
+        after.set(TrainerAmount::Credits, i32::MAX);
+        assert_eq!(ui.see_options(after), Some(before));
+        assert_eq!(ui.see_options(after), None);
+    }
 }

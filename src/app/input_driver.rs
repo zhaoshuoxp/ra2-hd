@@ -731,7 +731,8 @@ fn ready_skirmish_cheats(state: &mut AppState) -> Result<(), &'static str> {
         return Err("VERA:CheatUnavailable");
     }
     if !state.settings.skirmish_cheats() {
-        return Err("VERA:CheatDisabled");
+        // RA2 HD fork: the switch is the trainer's (topic 29).
+        return Err("VERA:RA2HDTrainerDisabled");
     }
     crate::app::match_runtime::sim_tick_driver::finish_threaded_frame(state);
     skirmish_input_available(&state.match_state)
@@ -931,11 +932,13 @@ fn skirmish_ai_difficulty(
     if !trainer_ready {
         return Err("VERA:CheatUnavailable");
     }
-    let modified = match_state
-        .sim_runtime
-        .home_runtime()
-        .is_some_and(|home| home.simulation.trainer_modified());
-    if !modified {
+    // RA2 HD fork: also a log of the trainer's commands (topic 29).
+    let ends_log = match_state.sim_runtime.home_runtime().is_some_and(|home| {
+        match_state
+            .match_diagnostics
+            .ra2hd_cheat_ends_log(&home.simulation)
+    });
+    if ends_log {
         sim_tick::close_home_replay_segment_for_new_timeline(
             &match_state.sim_runtime,
             &mut match_state.match_diagnostics,
@@ -1003,7 +1006,8 @@ fn skirmish_edit_trainer_flags(
     if flags == current {
         return Ok(message);
     }
-    if !sim.trainer_modified() {
+    // RA2 HD fork: also a log of the trainer's commands (topic 29).
+    if match_state.match_diagnostics.ra2hd_cheat_ends_log(sim) {
         sim_tick::close_home_replay_segment_for_new_timeline(
             &match_state.sim_runtime,
             &mut match_state.match_diagnostics,
@@ -1157,7 +1161,8 @@ fn skirmish_promote_selected(
     if !sim.trainer_can_promote_selected() {
         return Ok("No selected units to promote".to_owned());
     }
-    if !sim.trainer_modified() {
+    // RA2 HD fork: also a log of the trainer's commands (topic 29).
+    if match_state.match_diagnostics.ra2hd_cheat_ends_log(sim) {
         sim_tick::close_home_replay_segment_for_new_timeline(
             &match_state.sim_runtime,
             &mut match_state.match_diagnostics,
@@ -1389,7 +1394,12 @@ fn place_skirmish_spawn(state: &mut AppState) -> Result<String, &'static str> {
             target_house.as_deref(),
             &home.resources.rules,
         )?;
-        if !home.simulation.trainer_modified() {
+        // RA2 HD fork: also a log of the trainer's commands (topic 29).
+        if state
+            .match_state
+            .match_diagnostics
+            .ra2hd_cheat_ends_log(&home.simulation)
+        {
             sim_tick::close_home_replay_segment_for_new_timeline(
                 &state.match_state.sim_runtime,
                 &mut state.match_state.match_diagnostics,

@@ -3,8 +3,8 @@
 //! `MatchDiagnosticsState`).
 //!
 //! Strictly offline-only: active only in `SessionMode::Skirmish` or
-//! `SessionMode::Campaign` when `[VERA] SkirmishCheats=` ("Allow cheat codes")
-//! is enabled, never during network sessions (LAN/WOL), live network
+//! `SessionMode::Campaign` when `[VERA] SkirmishCheats=` ("Allow cheat codes";
+//! RA2 HD fork: the trainer's switch, `RA2HDTrainer=`) is enabled, never during network sessions (LAN/WOL), live network
 //! transports, replays, or observer watching. Lives at `Layer::Input` and takes
 //! explicit sub-owners so it never reaches up to `AppState` or `MatchState`.
 //!
@@ -461,7 +461,17 @@ pub fn service(
     } else {
         Vec::new()
     };
+    // RA2 HD fork (topic 29).
+    let ra2hd = crate::app::cheat_panel::ra2hd_tab::Facts {
+        fast_units_seconds: rt.simulation.ra2hd_trainer_settings().fast_units_seconds,
+        fast_units_amount: settings
+            .ra2hd_trainer_options()
+            .get(crate::ui::main_menu_dialogs::options::ra2hd_trainer::TrainerAmount::FastUnits),
+        capture: input.ra2hd_trainer().capture(),
+        protected: rt.simulation.ra2hd_protected_count(),
+    };
     panel.sync_snapshot(CheatPanelSnapshot {
+        ra2hd,
         theme,
         flags,
         credits,
@@ -884,7 +894,8 @@ fn close_unmodified_recording(ctx: &mut CheatApplyContext<'_>) {
     if ctx
         .sim_runtime
         .home_runtime()
-        .is_some_and(|runtime| !runtime.simulation.trainer_modified())
+        // RA2 HD fork: also a log of the trainer's commands (topic 29).
+        .is_some_and(|runtime| ctx.match_diagnostics.ra2hd_cheat_ends_log(&runtime.simulation))
     {
         sim_tick::close_home_replay_segment_for_new_timeline(
             ctx.sim_runtime,
@@ -1383,15 +1394,28 @@ fn apply_action(ctx: &mut CheatApplyContext<'_>, action: CheatPanelAction) {
                 ctx.panel.set_status(tr("VERA:CheatTargetCancelled"));
             }
         }
+        // RA2 HD fork: the trainer runs it this frame, on its recorded path
+        // (topic 29).
+        CheatPanelAction::Ra2hd(item) => ctx.input.ra2hd_trainer_mut().queue(item),
         CheatPanelAction::ResetAll => {
-            let Some(rt) = ctx.sim_runtime.write_sim(SimWrite::Debug) else {
-                return;
-            };
-            let _ = rt.simulation.set_cheat_flags(CheatFlags::default());
-            let _ = rt
-                .simulation
-                .trainer_clear_granted_superweapons(&rt.resources.rules);
-            rt.simulation.apply_debug_tools(&rt.resources.rules);
+            // RA2 HD fork: the trainer's own switches and protection end as
+            // well (topic 29). A log that carries every change so far takes
+            // that Reset alone: none of VERA's unrecorded cheats ran, so
+            // there is no granted power to clear outside it.
+            let recorded = ctx.match_diagnostics.ra2hd_trainer_recorded();
+            ctx.input.ra2hd_trainer_mut().queue(
+                crate::app::input::hotkeys::ra2hd_trainer::TrainerItem::Reset,
+            );
+            if !recorded {
+                let Some(rt) = ctx.sim_runtime.write_sim(SimWrite::Debug) else {
+                    return;
+                };
+                let _ = rt.simulation.set_cheat_flags(CheatFlags::default());
+                let _ = rt
+                    .simulation
+                    .trainer_clear_granted_superweapons(&rt.resources.rules);
+                rt.simulation.apply_debug_tools(&rt.resources.rules);
+            }
             if !ctx.spectator_map_view {
                 *ctx.sandbox_full_visibility = ctx.watching_whole_map;
             }
@@ -1404,6 +1428,7 @@ fn apply_action(ctx: &mut CheatApplyContext<'_>, action: CheatPanelAction) {
                 .targeting_mode()
                 .and_then(TargetingMode::as_super_weapon)
                 .map(str::to_owned)
+                && let Some(rt) = ctx.sim_runtime.runtime()
                 && !is_local_superweapon_active(&rt.simulation, &rt.resources.rules, &armed)
             {
                 ctx.input.clear_targeting_mode();

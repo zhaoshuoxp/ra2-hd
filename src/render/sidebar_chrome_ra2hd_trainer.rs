@@ -10,8 +10,8 @@
 use super::*;
 
 /// Every icon, in the order [`super::CommandBarArt::ra2hd_trainer`] holds
-/// them: the five group tabs, then the functions.
-pub const ICONS: [&str; 28] = [
+/// them: the five group tabs, then the functions, then the Cheat Panel's.
+pub const ICONS: [&str; 29] = [
     "group_economy",
     "group_units",
     "group_build",
@@ -40,6 +40,7 @@ pub const ICONS: [&str; 28] = [
     "fast_recharge",
     "win",
     "reset",
+    "panel",
 ];
 
 /// The index of `name` in [`ICONS`].
@@ -68,7 +69,15 @@ pub(super) fn load(
         .iter()
         .map(|name| {
             dir.as_ref()
-                .and_then(|dir| load_icon(&dir.join(format!("{name}.png"))))
+                .and_then(|dir| {
+                    load_icon(&dir.join(format!("{name}.png"))).or_else(|| {
+                        // A mod made before the Cheat Panel's button: the
+                        // Game tab's picture stands in.
+                        (*name == "panel")
+                            .then(|| load_icon(&dir.join("group_game.png")))
+                            .flatten()
+                    })
+                })
                 .unwrap_or([None, None])
         })
         .collect()

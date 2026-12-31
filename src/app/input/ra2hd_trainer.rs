@@ -5,7 +5,9 @@
 //! commands the way VERA's skirmish cheats go (recorded in the replay log at
 //! the boundary where they change the world), lays its buttons out on the
 //! command bar's free tiles, owns the capture cursor mode, and carries its
-//! state through saves.
+//! state through saves. The master switch admits VERA's own cheats with it
+//! (the Cheat Panel, the chat commands, the RPC), and the panel's RA2 HD tab
+//! hands its buttons to this file.
 //!
 //! This is the client root's part, which takes the whole `AppState`:
 //! admission, commands, the pointer's buttons and saves. The state the
@@ -143,8 +145,14 @@ pub fn service(state: &mut AppState) {
     admit(state);
     // What the hotkey dispatch handed over (a key, or a layout's button
     // bound to a trainer command): run with the whole state at hand.
+    // The Cheat Panel's buttons for these functions come this way too, and
+    // its status line says the same.
     for item in state.match_state.input.ra2hd_trainer_mut().take_queued() {
-        activate(state, item);
+        let message = activate(state, item);
+        let panel = state.match_state.cheat_panel_mut();
+        if panel.is_open() && !message.is_empty() {
+            panel.set_status(message);
+        }
     }
 }
 
@@ -161,20 +169,6 @@ pub fn keeps_session(settings: &RetailOptionsProfile, match_state: &MatchState) 
 }
 
 fn admit(state: &mut AppState) {
-    // VERA's own cheats came on in a game the log follows: they change it
-    // unrecorded, so the log ends here, at what it can still play back.
-    if state.settings.skirmish_cheats()
-        && state.match_state.match_diagnostics.ra2hd_trainer_recorded()
-    {
-        use crate::app::match_runtime::{sim_tick, sim_tick_driver};
-        sim_tick_driver::finish_threaded_frame(state);
-        let match_state = &mut state.match_state;
-        sim_tick::close_home_replay_segment_for_new_timeline(
-            &match_state.sim_runtime,
-            &mut match_state.match_diagnostics,
-            match_state.control.frame_stopped(),
-        );
-    }
     let match_state = &mut state.match_state;
     if match_state.match_diagnostics.is_replay_playback() {
         match_state.input.ra2hd_trainer_mut().set_capture(false);
@@ -191,24 +185,10 @@ fn admit(state: &mut AppState) {
     let protected = sim.ra2hd_protected_count() != 0;
     if !state.settings.ra2hd_trainer() {
         state.match_state.input.ra2hd_trainer_mut().set_capture(false);
-        // The switch went off with effects running: end them through the
-        // recorded path, as the Reset button does. With VERA's own cheats
-        // on, its switches are the Cheat Panel's to keep: only the
-        // trainer's own end.
-        if state.settings.skirmish_cheats() {
-            let own = TrainerSettings {
-                flags: settings.flags,
-                ..TrainerSettings::default()
-            };
-            if (own != settings || protected) && can_send(state) {
-                if own != settings {
-                    let _ = send(state, TrainerCommand::Settings(own));
-                }
-                if protected {
-                    let _ = send(state, TrainerCommand::ClearProtection);
-                }
-            }
-        } else if (settings != TrainerSettings::default() || protected) && can_send(state) {
+        // The switch went off with effects running, the bar's or the Cheat
+        // Panel's: end them through the recorded path, as the Reset button
+        // does. The panel's granted powers go with the context's drop.
+        if (settings != TrainerSettings::default() || protected) && can_send(state) {
             let _ = send(state, TrainerCommand::Reset);
         }
     } else if state.match_state.input.ra2hd_trainer().capture()
@@ -217,7 +197,22 @@ fn admit(state: &mut AppState) {
         state.match_state.input.ra2hd_trainer_mut().set_capture(false);
     }
     // A running switch takes an amount changed on the Options page at once,
-    // not only when it is next turned on.
+    // not only when it is next turned on. Only a change is taken: the Cheat
+    // Panel sets the credits target and the damage scale as well, and its
+    // amounts stay until the page's change.
+    if refusal(&state.match_state, &state.settings).is_some() {
+        return;
+    }
+    let options = state.settings.ra2hd_trainer_options();
+    let Some(seen) = state
+        .match_state
+        .input
+        .ra2hd_trainer_mut()
+        .see_options(options)
+    else {
+        return;
+    };
+    let changed = |amount| seen.get(amount) != options.get(amount);
     let Some(current) = state
         .match_state
         .sim_runtime
@@ -226,24 +221,17 @@ fn admit(state: &mut AppState) {
     else {
         return;
     };
-    let options = state.settings.ra2hd_trainer_options();
     let mut wanted = current;
-    if wanted.fast_units_seconds != 0 {
+    if wanted.fast_units_seconds != 0 && changed(TrainerAmount::FastUnits) {
         wanted.fast_units_seconds = options.get(TrainerAmount::FastUnits) as u8;
     }
-    if wanted.flags.infinite_money {
+    if wanted.flags.infinite_money && changed(TrainerAmount::Credits) {
         wanted.flags.money_target = options.get(TrainerAmount::Credits);
     }
-    if wanted.flags.damage_scale > 1 {
+    if wanted.flags.damage_scale > 1 && changed(TrainerAmount::Damage) {
         wanted.flags.damage_scale = options.get(TrainerAmount::Damage) as u16;
     }
-    // With VERA's own cheats on as well, the Cheat Panel's amounts are not
-    // overwritten: the trainer's apply when one of its switches is pressed.
-    if state.settings.ra2hd_trainer()
-        && !state.settings.skirmish_cheats()
-        && wanted != current
-        && refusal(&state.match_state, &state.settings).is_none()
-    {
+    if wanted != current {
         let _ = send(state, TrainerCommand::Settings(wanted));
     }
 }
@@ -281,13 +269,12 @@ fn send(state: &mut AppState, command: TrainerCommand) -> Result<(), &'static st
         &state.process_assets,
     );
     // The first change of a world no trainer touched: from here the log
-    // carries every change, unless VERA's own cheats, which it does not
-    // record, can come in between.
-    if !state.settings.skirmish_cheats()
-        && match_state
-            .sim_runtime
-            .runtime()
-            .is_some_and(|runtime| !runtime.simulation.trainer_modified())
+    // carries every change, until one of VERA's own cheats, which it does
+    // not record, ends it (`MatchDiagnosticsState::ra2hd_cheat_ends_log`).
+    if match_state
+        .sim_runtime
+        .runtime()
+        .is_some_and(|runtime| !runtime.simulation.trainer_modified())
     {
         match_state.match_diagnostics.ra2hd_note_trainer_recorded();
     }
@@ -371,7 +358,13 @@ fn run(state: &mut AppState, item: TrainerItem) -> Result<String, &'static str> 
                     options.get(TrainerAmount::FastUnits) as u8
                 };
             }
-            TrainerItem::FastRecharge => settings.fast_recharge = !settings.fast_recharge,
+            // One switch with the Cheat Panel's instant recharge. The
+            // fork's own flag stays for the saves and replays that hold it.
+            TrainerItem::FastRecharge => {
+                let on = settings.fast_recharge || flags.instant_superweapons;
+                flags.instant_superweapons = !on;
+                settings.fast_recharge = false;
+            }
             _ => {}
         }
         settings
@@ -490,6 +483,14 @@ pub fn mouse_button(
                     Some(BarHit::Item(item)) => {
                         activate(state, item);
                     }
+                    Some(BarHit::Panel) => {
+                        let screen = state.frontend.chrome.screen();
+                        let refused =
+                            toggle_panel(&mut state.match_state, screen, &state.settings);
+                        if let Some(reason) = refused {
+                            post(state, &tr(reason));
+                        }
+                    }
                     None => {}
                 }
             }
@@ -523,6 +524,22 @@ pub fn mouse_button(
         (MouseButton::Left | MouseButton::Right, false) => true,
         _ => false,
     }
+}
+
+/// The bar's Cheat Panel button: what Ctrl+Alt+C does; why not, when it
+/// cannot.
+fn toggle_panel(
+    match_state: &mut MatchState,
+    screen: &crate::ui::game_screen::GameScreen,
+    settings: &RetailOptionsProfile,
+) -> Option<&'static str> {
+    let reason = refusal(match_state, settings);
+    if reason.is_none() {
+        let facts = match_state.cheat_admission_facts();
+        let panel = match_state.cheat_panel_mut();
+        crate::app::cheat_panel_runtime::toggle_open(screen, facts, panel, settings);
+    }
+    reason
 }
 
 /// Take `target` in capture mode and leave the mode; what the message line

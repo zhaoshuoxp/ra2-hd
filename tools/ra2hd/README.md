@@ -598,43 +598,56 @@ Each topic: what it is for, where it lives, and how to check it still works.
       running effects through a recorded Reset. A running switch takes a
       changed amount (fast units' seconds, the minimum credits, the damage
       multiplier) at once, not only when next turned on.
-    - VERA's own cheats (`SkirmishCheats`: the Cheat Panel and the chat
-      commands) are not offered since 1.1.0; the trainer is the fork's
-      one cheat tool. Hidden, each by one marked hunk: the "Allow cheat
-      codes" box of Options (`Setting::available` in
-      `ui/main_menu_dialogs/options.rs`, and its place on the launcher
-      page, `options/shell/launcher_pages.rs`), the box of the skirmish
-      Game Options (`ui/skirmish_shell/game_options.rs`: the control is
-      not built, so its place takes no hover or click, and it is last in
-      its column so nothing leaves a gap), and the Cheat Panel's row in
-      the keyboard list (`app/input/keyboard.rs`), and since v0.5.4 the
-      play profiles: their editor has no row for it (`app/play_profiles.rs`)
-      and a profile file does not turn it on
-      (`app/persistence/play_profiles.rs`). The `SkirmishCheats`
-      key of VERA.INI is no longer read
-      (`app/persistence/options_profile.rs`): a yes saved by an older
-      build must not stay on with no box to turn it off. Only a
-      launcher's `launch_cheats` override can still turn them on; the
-      rules below are for that case.
-    - Beside VERA's own cheats: they share the trainer's switches.
-      With both on, the trainer's master switch going off ends only what
-      is the trainer's alone (fast units, fast recharge, protection) and
-      leaves the panel's switches; the trainer does not push its amounts
-      over the panel's every frame; and the replay log ends at the frame
-      VERA's cheats come on, since VERA does not record them. Still the
-      fork's in either case: Instant Build covers buildings only (units
-      are Fast Units), and Full Power adds 100,000.
+      The amounts are pushed only when the Options page's value changes
+      (`TrainerUi::see_options`), so the Cheat Panel's own credits target
+      and damage scale stay.
+    - One cheat tool made of both (owner 2026-12-31; 1.1.0 and 1.1.1 hid
+      VERA's): the master switch `RA2HDTrainer=` admits VERA's cheats too
+      (the Cheat Panel with its chip and Ctrl+Alt+C, the chat commands,
+      the JSON-RPC), through one hunk,
+      `RetailOptionsProfile::skirmish_cheats`. A launcher's
+      `launch_cheats` sets both for the match until the switch is ticked.
+      The "Allow cheat codes" box would be a second switch for the same
+      thing and stays hidden, each place by one marked hunk: Options
+      (`Setting::available` in `ui/main_menu_dialogs/options.rs`, and its
+      place on the launcher page, `options/shell/launcher_pages.rs`), the
+      skirmish Game Options (`ui/skirmish_shell/game_options.rs`: the
+      control is not built, so its place takes no hover or click, and it
+      is last in its column so nothing leaves a gap; `app/shell_skirmish.rs`
+      carries the hidden box, not the shared answer, or closing the dialog
+      would tick it for good) and the play profiles (`app/play_profiles.rs`,
+      `app/persistence/play_profiles.rs`). The `SkirmishCheats` key of
+      VERA.INI is not read (`app/persistence/options_profile.rs`).
+    - The Cheat Panel's sixth tab, RA2 HD (`app/cheat_panel/ra2hd_tab.rs`),
+      has what VERA's tabs lack: heal, protect and unprotect the selected,
+      clear all protection, capture, fast units, instant win, reset. A
+      button queues its `TrainerItem` for `ra2hd_trainer::service`, the
+      bar's recorded path. Six tabs share the row of five with a width
+      each (`TAB_WIDTHS`). The panel's Reset All also sends the trainer's
+      Reset. No Recharge Wait and the panel's instant recharge are one
+      switch (`CheatFlags::instant_superweapons`; the trainer's older
+      `fast_recharge` is still read from saves and replays).
+    - Still the fork's in either place: Instant Build covers buildings
+      only (units are Fast Units), and Full Power adds 100,000.
     - Replay: a game only the trainer changed keeps recording
       (`MatchDiagnosticsState::ra2hd_trainer_recorded`, set by the
       trainer's first command on an untouched world). Upstream drops the
       log of any game `trainer_modified()`, which before v0.5.0 was
       compiled out of the fork's build.
+      VERA does not record its panel's cheats, so the first of them ends
+      the log where it still plays back
+      (`MatchDiagnosticsState::ra2hd_cheat_ends_log`, asked at each place
+      upstream asks `trainer_modified()` before such a cheat); having the
+      switch on or the panel open does not end it.
     - UI: the buttons sit in the bottom command bar right of its own
       buttons (`app/presentation/sidebar_command_bar.rs`), in five groups
       as tabs when the bar has room, else behind one group button (right
       click for the next group). A group's buttons pop up above its tab
       in columns of five (owner 2026-12-08); clicking the tab again closes
-      them. They stand outside the bar's surface, so the screen-fixed
+      them. After the tabs, where a tile is left, one more button opens
+      the Cheat Panel (`BarHit::Panel`, icon `panel`; a mod without it
+      shows the Game tab's picture, so run `make_trainer_icons.py` for the
+      next package). They stand outside the bar's surface, so the screen-fixed
       pass draws them from the bar's chrome (`ra2hd_trainer_popup`), and
       their tips register ahead of the tactical view's. A toggle that is
       on and the open group's tab draw lit. Icons are
@@ -1534,12 +1547,15 @@ problem), often differently.
     (topic 7), HD units on slopes (#6734, #6853). `OriginalAI` is gone
     upstream (#6706, the opponent is picked per player), so the first
     settings no longer write it (topic 44).
-  - New with it: topics 53 and 54, and VERA's cheats kept out of the play
-    profiles (topic 29).
+  - New with it: topics 53 and 54, the "Allow cheat codes" box kept out of
+    the play profiles, and VERA's cheats and the trainer made one tool
+    under the trainer's switch (topic 29).
   - **Not compiled yet.** The session had no access to crates.io. Checked
     without it: the architecture guards built with `rustc` alone (76
     passed), `tools.group_tests check`, and `rustc`'s name and type errors
     crate by crate compared with a clean v0.5.4. Still to do: the build,
     the whole library suite, fidelity, and the captures (HD units on a
     slope, building guns, helicopters' rotors, the campaign loading page at
-    16:9 and 16:10, HD Font off).
+    16:9 and 16:10, HD Font off, the bar's Cheat Panel button and the
+    panel's RA2 HD tab: `run_trainer.sh` steps `ClickTrainer:5` and
+    `CheatPanel:5`).

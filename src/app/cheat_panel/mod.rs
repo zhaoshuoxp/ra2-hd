@@ -6,6 +6,8 @@
 //! references and returns typed [`CheatPanelAction`] values for
 //! `app::cheat_panel_runtime` to validate and apply against the simulation.
 
+// RA2 HD fork: the trainer's own functions (tools/ra2hd/README.md, topic 29).
+pub mod ra2hd_tab;
 pub mod view;
 
 use winit::event::MouseButton;
@@ -110,15 +112,18 @@ pub enum CheatTab {
     Superweapons,
     Spawn,
     Ai,
+    // RA2 HD fork (topic 29).
+    Ra2hd,
 }
 
 impl CheatTab {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::General,
         Self::Combat,
         Self::Superweapons,
         Self::Spawn,
         Self::Ai,
+        Self::Ra2hd,
     ];
 
     pub fn label(self) -> String {
@@ -128,6 +133,7 @@ impl CheatTab {
             Self::Superweapons => "VERA:Superweapons",
             Self::Spawn => "VERA:CheatSpawner",
             Self::Ai => "VERA:CheatAi",
+            Self::Ra2hd => "VERA:RA2HDTrainerTab",
         })
     }
 }
@@ -300,6 +306,8 @@ pub enum PanelButton {
     CopyRpcToken,
     CancelSpawn,
     AiDifficulty(usize, HouseDifficulty),
+    // RA2 HD fork (topic 29).
+    Ra2hd(crate::app::input::hotkeys::ra2hd_trainer::TrainerItem),
     ResetAll,
 }
 
@@ -374,6 +382,8 @@ pub struct CheatPanelSnapshot {
     pub superweapons: Vec<SuperweaponStatusEntry>,
     /// Living, non-observer computer houses the AI tab can retune.
     pub ai_computers: Vec<AiComputerEntry>,
+    /// RA2 HD fork: what the RA2 HD tab shows (topic 29).
+    pub ra2hd: ra2hd_tab::Facts,
     /// Tactical battlefield area in window pixels (used to anchor the collapsed
     /// `[CHEATS]` chip next to the sidebar and default panel placement).
     pub viewport: PanelRect,
@@ -398,6 +408,7 @@ impl Default for CheatPanelSnapshot {
             houses: Vec::new(),
             superweapons: Vec::new(),
             ai_computers: Vec::new(),
+            ra2hd: ra2hd_tab::Facts::default(),
             viewport: PanelRect::new(0.0, 0.0, 800.0, 600.0),
             frame_bounds: PanelRect::new(0.0, 0.0, 800.0, 600.0),
             window_size: [800.0, 600.0],
@@ -448,6 +459,8 @@ pub enum CheatPanelAction {
         display_name: String,
         difficulty: HouseDifficulty,
     },
+    // RA2 HD fork (topic 29).
+    Ra2hd(crate::app::input::hotkeys::ra2hd_trainer::TrainerItem),
     ResetAll,
 }
 
@@ -462,7 +475,7 @@ pub struct PanelLayout {
     pub title_bar: PanelRect,
     pub credits_meter: PanelRect,
     pub close_btn: PanelRect,
-    pub tabs: [(CheatTab, PanelRect); 5],
+    pub tabs: [(CheatTab, PanelRect); 6],
     // General tab
     pub money_group: PanelRect,
     pub money_group_header: PanelRect,
@@ -538,6 +551,8 @@ pub struct PanelLayout {
     pub ai_rows: [PanelRect; AI_VISIBLE_ROWS],
     /// Difficulty buttons: `[row][index into AI_DIFFICULTY_ORDER]`.
     pub ai_difficulty_btns: [[PanelRect; 3]; AI_VISIBLE_ROWS],
+    // RA2 HD fork: the RA2 HD tab (topic 29).
+    pub ra2hd: ra2hd_tab::TabLayout,
     // Shared overlays/footer
     pub spawn_banner: PanelRect,
     pub cancel_spawn_btn: PanelRect,
@@ -670,6 +685,15 @@ impl CheatPanelState {
 
     pub fn toggle_open(&mut self) -> bool {
         self.data.toggle_open()
+    }
+
+    /// RA2 HD fork: open the panel on `tab`, for the test switch's captures
+    /// (topic 29). Whether it shows.
+    pub fn ra2hd_show_tab(&mut self, tab: CheatTab) -> bool {
+        self.data.set_open(true);
+        let _ = self.data.activate(HitTarget::Tab(tab));
+        self.data.touch();
+        self.data.open
     }
 
     pub fn cancel_gesture(&mut self) {
@@ -1488,17 +1512,13 @@ impl CheatPanelData {
         let tabs_y = title_bar.bottom() + 4.0 * s;
         let tab_h = 26.0 * s;
         let tab_gap = 5.0 * s;
-        let tab_w = (inner_w - 4.0 * tab_gap) / 5.0;
+        // RA2 HD fork: six tabs in the row of five, each its own width.
+        let mut tab_x = inner_x;
         let tabs = std::array::from_fn(|i| {
-            (
-                CheatTab::ALL[i],
-                PanelRect::new(
-                    inner_x + i as f32 * (tab_w + tab_gap),
-                    tabs_y,
-                    tab_w,
-                    tab_h,
-                ),
-            )
+            let tab_w = ra2hd_tab::TAB_WIDTHS[i] * s;
+            let rect = PanelRect::new(tab_x, tabs_y, tab_w, tab_h);
+            tab_x += tab_w + tab_gap;
+            (CheatTab::ALL[i], rect)
         });
 
         let body_y = tabs_y + tab_h + 8.0 * s; // panel.y + 72 * s
@@ -1896,6 +1916,7 @@ impl CheatPanelData {
             ai_group_header,
             ai_rows,
             ai_difficulty_btns,
+            ra2hd: ra2hd_tab::layout(inner_x, body_y, inner_w, s),
             spawn_banner,
             cancel_spawn_btn,
             footer,
@@ -2163,6 +2184,13 @@ impl CheatPanelData {
                                 AI_DIFFICULTY_ORDER[index],
                             )));
                         }
+                    }
+                }
+            }
+            CheatTab::Ra2hd => {
+                for &(item, rect) in &layout.ra2hd.buttons {
+                    if rect.contains(px, py) {
+                        return Some(HitTarget::Button(PanelButton::Ra2hd(item)));
                     }
                 }
             }
@@ -2786,6 +2814,7 @@ impl CheatPanelData {
                     self.damage_input = "1".to_owned();
                     Some(CheatPanelAction::ResetAll)
                 }
+                PanelButton::Ra2hd(item) => Some(CheatPanelAction::Ra2hd(item)),
                 PanelButton::ToggleRpc => Some(CheatPanelAction::ToggleRpc),
                 PanelButton::CopyRpcToken => Some(CheatPanelAction::CopyRpcToken),
             },
@@ -2803,7 +2832,7 @@ fn next_field(tab: CheatTab, current: TextFieldId) -> TextFieldId {
             _ => TextFieldId::SpawnSearch,
         },
         // The AI tab has no text field, so Tab keeps the current focus.
-        CheatTab::Ai => current,
+        CheatTab::Ai | CheatTab::Ra2hd => current,
     }
 }
 
@@ -3289,6 +3318,28 @@ RechargeTime=1
         state.pointer_button(clear_btn.x + 4.0, clear_btn.y + 4.0, MouseButton::Left, false);
         assert!(state.data.spawn_search.is_empty());
         assert_eq!(state.data.filtered_indices.len(), 4);
+    }
+
+    /// RA2 HD fork (topic 29): the tabs keep to the row, and a button of the
+    /// RA2 HD tab hands its function over.
+    #[test]
+    fn ra2hd_tab_buttons_emit_their_trainer_item() {
+        let mut state = open_state();
+        let layout = state.layout();
+        assert!(layout.tabs.windows(2).all(|pair| pair[0].1.right() <= pair[1].1.x));
+        assert!(layout.tabs[5].1.right() <= layout.panel.right());
+        let tab = layout.tabs[5].1;
+        state.pointer_button(tab.x + 4.0, tab.y + 4.0, MouseButton::Left, true);
+        state.pointer_button(tab.x + 4.0, tab.y + 4.0, MouseButton::Left, false);
+        assert_eq!(state.active_tab(), CheatTab::Ra2hd);
+        for (item, rect) in state.layout().ra2hd.buttons {
+            state.pointer_button(rect.x + 4.0, rect.y + 4.0, MouseButton::Left, true);
+            assert_eq!(
+                state.pointer_button(rect.x + 4.0, rect.y + 4.0, MouseButton::Left, false),
+                (true, Some(CheatPanelAction::Ra2hd(item)))
+            );
+        }
+        assert!(state.layout().ra2hd.group.bottom() <= state.layout().footer.y);
     }
 
     #[test]

@@ -1068,6 +1068,13 @@ impl MatchDiagnosticsState {
         self.ra2hd_trainer_recorded
     }
 
+    /// RA2 HD fork (topic 29): whether one of VERA's own cheats, which the
+    /// replay log does not record, must end the log before it runs: the
+    /// world is untouched, or the log carries every change so far.
+    pub fn ra2hd_cheat_ends_log(&self, sim: &crate::sim::world::Simulation) -> bool {
+        !sim.trainer_modified() || self.ra2hd_trainer_recorded
+    }
+
     /// RA2 HD fork (topic 29): the fork trainer's first command on a world
     /// no trainer changed yet, sent through the open log.
     pub fn ra2hd_note_trainer_recorded(&mut self) {

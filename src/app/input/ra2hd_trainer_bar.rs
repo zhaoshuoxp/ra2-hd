@@ -142,6 +142,18 @@ pub fn bar_cells(
             }
         }
     }
+    // The Cheat Panel's button follows the tabs where a tile is left (its
+    // chip on the battlefield and Ctrl+Alt+C open it as well). Last in the
+    // list, so the test switch's cell numbers stay.
+    if let Some(rect) = layout.slot(slot) {
+        cells.push(BarCell {
+            hit: BarHit::Panel,
+            rect,
+            icon: crate::render::sidebar_chrome::ra2hd_trainer_icon("panel").unwrap_or(0),
+            lit: ui.pressed() == Some(BarHit::Panel),
+            popup: false,
+        });
+    }
     cells
 }
 
@@ -159,7 +171,7 @@ pub fn toggle_on(item: TrainerItem, settings: &TrainerSettings, capture: bool) -
         TrainerItem::AllTech => flags.tech_all,
         TrainerItem::TechBoost => flags.tech_boost,
         TrainerItem::BuildAnywhere => flags.build_anywhere,
-        TrainerItem::FastRecharge => settings.fast_recharge,
+        TrainerItem::FastRecharge => settings.fast_recharge || flags.instant_superweapons,
         _ => false,
     }
 }
@@ -275,6 +287,7 @@ pub fn tooltips(
 pub fn tip_text(cell: BarCell, settings: &RetailOptionsProfile) -> String {
     match cell.hit {
         BarHit::Tab(index) => tr(GROUPS[index].label_key()),
+        BarHit::Panel => tr("VERA:RA2HDTrainerPanelTip"),
         BarHit::Page(index) => tr_fill(
             "VERA:RA2HDTrainerPageTip",
             &[("group", &tr(GROUPS[index].label_key()))],

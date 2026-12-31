@@ -377,13 +377,22 @@ def g_reset(p):
     p.line([(CX, 8.6), (CX, 16.6)], 2.3)
 
 
+def g_panel(p):
+    # The Cheat Panel: a window with a title bar and two columns of switches.
+    p.rect(17.5, 8.5, 34.5, 24.5)
+    p.rect(19.0, 13.0, 33.0, 23.0, 0)
+    for y in (15.0, 19.0):
+        p.rect(20.5, y, 25.0, y + 2.4)
+        p.rect(27.0, y, 31.5, y + 2.4)
+
+
 ICONS = [
     "group_economy", "group_units", "group_build", "group_powers", "group_game",
     "add_credits", "set_credits", "keep_minimum", "full_power", "heal_selected",
     "heal_all", "protect", "unprotect", "clear_protection", "invincible",
     "damage_boost", "veteran_all", "capture", "instant_build", "fast_units",
     "all_tech", "tech_boost", "build_anywhere", "reveal", "superweapons_ready",
-    "fast_recharge", "win", "reset",
+    "fast_recharge", "win", "reset", "panel",
 ]
 
 

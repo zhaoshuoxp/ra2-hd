@@ -1511,8 +1511,9 @@ impl Setting {
             Self::List(LauncherComboId::GraphicsApi) => HAS_GRAPHICS_API,
             Self::List(LauncherComboId::AudioOutput) => HAS_AUDIO_OUTPUT,
             Self::Checkbox(LauncherCheckboxId::HdMapPreviews) => HAS_HD_MAP_PREVIEWS,
-            // RA2 HD fork: VERA's own cheats (the Cheat Panel and the chat
-            // codes) are not offered; the offline trainer is (topic 29).
+            // RA2 HD fork: the trainer's switch admits VERA's own cheats (the
+            // Cheat Panel and the chat codes) as well, so their box is not
+            // offered (topic 29).
             Self::Checkbox(LauncherCheckboxId::AllowCheats) => false,
             Self::List(LauncherComboId::Copilot)
             | Self::Checkbox(LauncherCheckboxId::AutomationAllowed) => false,

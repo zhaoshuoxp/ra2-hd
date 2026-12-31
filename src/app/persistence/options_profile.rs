@@ -1126,9 +1126,9 @@ impl RetailOptionsProfile {
             );
             self.terrain_deformation =
                 vera.read_bool("TerrainDeformation", self.terrain_deformation);
-            // RA2 HD fork: VERA's own cheats are not offered (topic 29), so a
-            // `SkirmishCheats=yes` an earlier version saved must not stay on
-            // with no box left to turn it off.
+            // RA2 HD fork: `RA2HDTrainer=` admits VERA's own cheats too (topic
+            // 29), so a `SkirmishCheats=yes` an earlier version saved must not
+            // stay on with no box left to turn it off.
             let _ = vera.read_bool("SkirmishCheats", self.skirmish_cheats);
             self.cheat_rpc = vera.read_bool("CheatRpc", self.cheat_rpc);
             self.superweapon_limit = crate::rules::personal_rules::admitted_superweapon_limit(
@@ -2084,8 +2084,10 @@ impl RetailOptionsProfile {
     pub fn terrain_deformation(&self) -> bool {
         self.terrain_deformation
     }
+    /// RA2 HD fork: VERA's cheats run under the trainer's master switch
+    /// (topic 29), so one switch admits both.
     pub fn skirmish_cheats(&self) -> bool {
-        self.launch_cheats.unwrap_or(self.skirmish_cheats)
+        self.ra2hd_trainer()
     }
     pub fn cheat_rpc_default(&self) -> bool {
         self.skirmish_cheats() && self.cheat_rpc
@@ -2259,9 +2261,12 @@ impl RetailOptionsProfile {
     pub fn building_production_queue(&self) -> bool {
         self.building_production_queue
     }
-    /// RA2 HD fork: the offline trainer's master switch (topic 29).
+    /// RA2 HD fork: the offline trainer's master switch (topic 29), which
+    /// VERA's own cheats share. A launcher's choice for the match wins until
+    /// the switch is ticked in the game; the `AllowCheats` box is on no page.
     pub fn ra2hd_trainer(&self) -> bool {
-        self.ra2hd_trainer
+        self.launch_cheats
+            .unwrap_or(self.ra2hd_trainer || self.skirmish_cheats)
     }
     /// RA2 HD fork: the HD movie pack's pictures over the Bink movies
     /// (topic 35).
@@ -2573,6 +2578,10 @@ impl RetailOptionsProfile {
     pub fn tick_box(&mut self, id: LauncherCheckboxId, on: bool) {
         if let Some(stored) = self.stored_box_mut(id) {
             *stored = on;
+        }
+        // RA2 HD fork: the trainer's switch ends a launcher's choice (topic 29).
+        if id == LauncherCheckboxId::Ra2hdTrainer {
+            self.launch_cheats = None;
         }
     }
 
@@ -4333,8 +4342,8 @@ ScoreVolume=0.3\nIsScoreShuffle=yes\nSoundLatency=4\nInGameMusic=no\n[VERA]\nZoo
         profile.skirmish_cheats = true;
         let written = profile.transform_settings(b"");
         let enabled = read(&written);
-        // RA2 HD fork: VERA's own cheats are not offered, so a saved yes is
-        // not read back (topic 29).
+        // RA2 HD fork: the trainer's switch admits VERA's own cheats, so a
+        // saved yes is not read back (topic 29).
         assert!(enabled.terrain_deformation && !enabled.skirmish_cheats);
         assert!(enabled.fix_original_bugs);
         assert!(enabled.unit_rebalance);
@@ -4352,6 +4361,23 @@ ScoreVolume=0.3\nIsScoreShuffle=yes\nSoundLatency=4\nInGameMusic=no\n[VERA]\nZoo
         assert!(!disabled.unit_rebalance);
         assert!(!disabled.dropship_loadout);
         assert!(!disabled.retail_pathfinding);
+    }
+
+    /// RA2 HD fork (topic 29): one switch admits the trainer and VERA's
+    /// cheats; a launcher's choice holds until the switch is ticked.
+    #[test]
+    fn the_trainer_switch_admits_veras_cheats() {
+        let mut profile = RetailOptionsProfile::default();
+        assert!(!profile.ra2hd_trainer() && !profile.skirmish_cheats());
+        profile.tick_box(LauncherCheckboxId::Ra2hdTrainer, true);
+        assert!(profile.ra2hd_trainer() && profile.skirmish_cheats());
+        profile.use_launch_cheats(Some(false));
+        assert!(!profile.ra2hd_trainer() && !profile.skirmish_cheats());
+        profile.tick_box(LauncherCheckboxId::Ra2hdTrainer, false);
+        profile.use_launch_cheats(Some(true));
+        assert!(profile.ra2hd_trainer() && profile.skirmish_cheats());
+        profile.tick_box(LauncherCheckboxId::Ra2hdTrainer, false);
+        assert!(!profile.ra2hd_trainer() && !profile.skirmish_cheats());
     }
 
     #[test]

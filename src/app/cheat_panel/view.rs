@@ -656,6 +656,7 @@ fn build_view(
         CheatTab::Superweapons => draw_superweapons_tab(view, state, layout, font, &pal),
         CheatTab::Spawn => draw_spawn_tab(view, state, layout, font, &pal),
         CheatTab::Ai => draw_ai_tab(view, state, layout, font, &pal),
+        CheatTab::Ra2hd => draw_ra2hd_tab(view, state, layout, font, &pal),
     }
 
     // Active map-spawn banner (visible across all tabs while armed).
@@ -1593,6 +1594,30 @@ fn draw_ai_tab(
             );
         }
     }
+}
+
+/// RA2 HD fork: the trainer's own functions (topic 29).
+fn draw_ra2hd_tab(
+    view: &mut CheatPanelView,
+    state: &CheatPanelData,
+    layout: &PanelLayout,
+    font: &BitFont,
+    pal: &ConsolePalette,
+) {
+    use crate::app::input::hotkeys::ra2hd_trainer::{CATEGORY_KEY, TrainerItem};
+    let tab = &layout.ra2hd;
+    let facts = state.snapshot.ra2hd;
+    view.group_box(font, tab.group, tab.header, &tr(CATEGORY_KEY), pal);
+    for &(item, rect) in &tab.buttons {
+        let tone = match item {
+            _ if facts.is_on(item) => ButtonTone::Primary,
+            TrainerItem::Win | TrainerItem::Reset => ButtonTone::Danger,
+            _ => ButtonTone::Normal,
+        };
+        let target = HitTarget::Button(PanelButton::Ra2hd(item));
+        draw_button(view, font, rect, &facts.label(item), target, state, pal, tone);
+    }
+    view.text_at(font, tab.hint, &tr("VERA:RA2HDTrainerTabHint"), TEXT_MUTED, false);
 }
 
 fn draw_owner_pill(

@@ -310,8 +310,6 @@ pub fn command_rows(rules: Option<&RuleSet>, strings: &Strings) -> Vec<KeyboardC
     registered_commands()
         .iter()
         .enumerate()
-        // RA2 HD fork: VERA's Cheat Panel is not offered (topic 29).
-        .filter(|(_, metadata)| metadata.command != hotkeys::HotkeyCommand::CheatPanel)
         .filter(|(_, metadata)| {
             ares || !hotkeys::catalog::is_ares_command(metadata.command)
                 || (offline_power && metadata.command == hotkeys::HotkeyCommand::TogglePower)

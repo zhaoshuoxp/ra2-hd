@@ -703,7 +703,11 @@ fn open_skirmish_game_options(
         unit_rebalance: options_profile.unit_rebalance(),
         dropship_loadout: options_profile.dropship_loadout(),
         retail_pathfinding: options_profile.retail_pathfinding(),
-        skirmish_cheats: options_profile.skirmish_cheats(),
+        // RA2 HD fork: the hidden box itself, not the trainer's switch, which
+        // also admits VERA's cheats (topic 29).
+        skirmish_cheats: options_profile.box_ticked(
+            crate::ui::main_menu_dialogs::options::LauncherCheckboxId::AllowCheats,
+        ),
         building_production_queue: options_profile.building_production_queue(),
         auto_repair: options_profile.auto_repair(),
         session: *skirmish_shell.session(),
@@ -774,7 +778,9 @@ pub fn close_skirmish_game_options(
         rules.building_production_queue,
     );
     let mut changed = shared_rules_changed
-        || settings.skirmish_cheats() != rules.skirmish_cheats
+        || settings.box_ticked(
+            crate::ui::main_menu_dialogs::options::LauncherCheckboxId::AllowCheats,
+        ) != rules.skirmish_cheats
         || settings.auto_repair() != rules.auto_repair;
     settings.keep_skirmish_rules(
         rules.superweapon_limit,

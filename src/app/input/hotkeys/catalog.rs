@@ -260,7 +260,8 @@ const SHORTCUT_COMMANDS: [CommandMetadata; 27] = [
         "CheatPanel",
         "VERA:CheatPanel",
         "VERA:HotkeyCategory",
-        "VERA:CheatPanelDesc",
+        // RA2 HD fork: opened by the trainer's switch (topic 29).
+        "VERA:RA2HDTrainerPanelTip",
         None
     ),
     command!(

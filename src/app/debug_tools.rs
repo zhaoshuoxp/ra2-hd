@@ -101,7 +101,8 @@ fn close_unmodified_recording(
 ) {
     if sim_runtime
         .runtime()
-        .is_some_and(|runtime| !runtime.simulation.trainer_modified())
+        // RA2 HD fork: also a log of the trainer's commands (topic 29).
+        .is_some_and(|runtime| match_diagnostics.ra2hd_cheat_ends_log(&runtime.simulation))
     {
         crate::app::match_runtime::sim_tick::close_home_replay_segment_for_new_timeline(
             sim_runtime,

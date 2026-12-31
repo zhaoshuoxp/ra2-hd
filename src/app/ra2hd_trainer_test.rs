@@ -15,6 +15,8 @@
 //! `PlaceAt:<type>/<rx>/<ry>` (the same, nearest that cell), `PointTrainer:<n>`
 //! (move the pointer onto the bar's n-th trainer button, for its tooltip),
 //! `ClickTrainer:<n>` (the same, then a left click on it),
+//! `CheatPanel:<n>` (open VERA's Cheat Panel on its n-th tab, 5 the RA2 HD
+//! tab), `PanelItem:<name>` (press that function's button there),
 //! `Launch:<super weapon>` (fire it at the first capture target's cell),
 //! `Select:<type>[/<n>]` (select the objects of a type the player
 //! commands: the local house's and, in a campaign, those of the houses in
@@ -59,6 +61,9 @@ enum Step {
     PlaceAt(String, u16, u16),
     PointTrainer(usize),
     ClickTrainer(usize),
+    // RA2 HD fork: VERA's Cheat Panel, for captures.
+    CheatPanel(usize),
+    PanelItem(TrainerItem),
     Launch(String),
     Deploy,
     DeployScan,
@@ -102,6 +107,15 @@ fn parse_step(name: &str) -> Option<Step> {
     }
     if let Some(index) = name.strip_prefix("PointTrainer:") {
         return index.parse().ok().map(Step::PointTrainer);
+    }
+    if let Some(index) = name.strip_prefix("CheatPanel:") {
+        return index.parse().ok().map(Step::CheatPanel);
+    }
+    if let Some(item) = name.strip_prefix("PanelItem:") {
+        return match parse_step(item) {
+            Some(Step::Item(item)) => Some(Step::PanelItem(item)),
+            _ => None,
+        };
     }
     if let Some(type_id) = name.strip_prefix("Launch:") {
         return Some(Step::Launch(type_id.to_owned()));
@@ -620,6 +634,21 @@ fn run(state: &mut AppState, step: &Step, progress: &mut Progress) -> String {
             let down = crate::app::input::ra2hd_trainer::mouse_button(state, left, true);
             let up = crate::app::input::ra2hd_trainer::mouse_button(state, left, false);
             format!("{pointed}, click taken {down}/{up}")
+        }
+        Step::CheatPanel(index) => {
+            let panel = state.match_state.cheat_panel_mut();
+            let shown = crate::app::cheat_panel::CheatTab::ALL
+                .get(*index)
+                .is_some_and(|&tab| panel.ra2hd_show_tab(tab));
+            format!("cheat panel shown {shown}")
+        }
+        Step::PanelItem(item) => {
+            // The path a click on the tab's button takes from there on.
+            state
+                .match_state
+                .cheat_panel_mut()
+                .queue_action(crate::app::cheat_panel::CheatPanelAction::Ra2hd(*item));
+            "queued".to_owned()
         }
         Step::Strip => strip_note(&state.match_state),
         Step::Census(house) => state
