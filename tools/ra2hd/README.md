@@ -1580,8 +1580,9 @@ problem), often differently.
     button and the panel's RA2 HD tab in both languages, HD Font off, zooms
     0.8 and 0.25. `run_trainer.sh` with `MasterSwitch:0`: every effect
     ends, a save's load brings its own back; `--replay-verify` passes on
-    the log the first cheat closed. Not looked at: helicopters' rotors in
-    flight, `campaign-sov1-loading-first-frame` (topic 33).
+    the log the first cheat closed. Helicopters in flight: HD, the
+    rotor at another angle each frame. `campaign-sov1-loading-first-frame`
+    still fails as in topic 33.
   - A review of the whole fork diff before packaging found and fixed: far
     zoom-outs composed at up to eleven times the window (`WholeZoom`, now
     at most twice), HD art flashing to 1x while the wheel eased below 1
