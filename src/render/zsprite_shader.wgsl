@@ -28,6 +28,12 @@ struct Camera {
 };
 @group(0) @binding(0) var<uniform> camera: Camera;
 
+// `pad1`'s flags (`BatchRenderer::update_cameras`): 1 the depth view, 2
+// VERA's smooth shadows (RA2 HD fork, tools/ra2hd/README.md, topic 57).
+fn smooth_shadows() -> bool {
+    return (u32(camera.pad1) & 2u) != 0u;
+}
+
 // The source page bindings are supplied by sprite_source.wgsl.
 
 // BUILDNGZ's remapped R8 canvas, or four raw overlay files in RGBA channels.
@@ -268,7 +274,7 @@ fn apply_fx(color: vec4f, _flags: u32, params: vec4f) -> vec4f {
     return vec4f(color.rgb, color.a * params.x);
 }
 
-// RA2_DEBUG_DEPTH_VIEW (camera.pad1 > 0.5): depth as grey, wrapping every
+// RA2_DEBUG_DEPTH_VIEW (camera.pad1 flag 1): depth as grey, wrapping every
 // 128 world rows, so depth ordering can be read off a screenshot.
 fn debug_depth_color(depth: f32) -> vec4f {
     let rows: f32 = world_row_from_native_depth(depth,
@@ -328,7 +334,7 @@ fn zsprite_store(input: VertexOutput, src: FilteredSource, index: u32, z: i32) -
         input.fx_params,
     );
     output.depth = frag_depth;
-    if (camera.pad1 > 0.5) {
+    if ((u32(camera.pad1) & 1u) != 0u) {
         output.color = debug_depth_color(frag_depth);
     }
     return output;

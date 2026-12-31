@@ -303,6 +303,7 @@ pub fn render_game<S>(
     // zoom whole; the world pixels it covers are the same.
     let frame_scale = state.renderer.composition_scale(state.frontend.screen);
     let (target_width, target_height) = state.renderer.composition_size(state.frontend.screen);
+    let world_zoom = state.match_state.input.zoom_level() * frame_scale;
     state.renderer.batch_renderer.update_match_camera(
         state.renderer.gpu.queue(),
         [target_width as f32, target_height as f32],
@@ -310,9 +311,11 @@ pub fn render_game<S>(
             state.match_state.input.camera_x(),
             state.match_state.input.camera_y(),
         ],
-        state.match_state.input.zoom_level() * frame_scale,
+        world_zoom,
         frame_scale,
         crate::app::presentation::instances::depth_axis(state.match_state.match_presentation),
+        // Smooth shadows (RA2 HD fork, tools/ra2hd/README.md, topic 57).
+        crate::render::hd_art::twins_on(state.renderer.gpu.device(), world_zoom, hd_art_on),
     );
     update_native_z_origin(
         state.platform,

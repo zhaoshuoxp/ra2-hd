@@ -3380,6 +3380,7 @@ impl BatchRenderer {
             zoom,
             1.0,
             depth_axis,
+            false,
         );
     }
 
@@ -3389,6 +3390,9 @@ impl BatchRenderer {
     /// `frame_scale`, and the UI camera scales frame pixels by `frame_scale`
     /// (whole frame pixels, as the world camera snaps world pixels). With no
     /// Options zoom (`frame_scale` 1) this is `update_camera`.
+    /// `smooth_shadows`: HD art draws shadows' outlines at the target's
+    /// pixels (`zsprite_shader.wgsl` `smooth_shadows`; RA2 HD fork,
+    /// tools/ra2hd/README.md, topic 57).
     pub fn update_match_camera(
         &self,
         queue: &wgpu::Queue,
@@ -3397,8 +3401,17 @@ impl BatchRenderer {
         zoom: f32,
         frame_scale: f32,
         depth_axis: DepthAxis,
+        smooth_shadows: bool,
     ) {
-        self.update_cameras(queue, screen, camera, zoom, frame_scale, depth_axis);
+        self.update_cameras(
+            queue,
+            screen,
+            camera,
+            zoom,
+            frame_scale,
+            depth_axis,
+            smooth_shadows,
+        );
     }
 
     /// Upload the world camera, and its UI camera at `ui_zoom` target pixels
@@ -3411,6 +3424,7 @@ impl BatchRenderer {
         zoom: f32,
         ui_zoom: f32,
         depth_axis: DepthAxis,
+        smooth_shadows: bool,
     ) {
         // Round camera to integer world pixels so adjacent terrain tiles,
         // native Z rows and the A plane stay on one exact world lattice. When
@@ -3435,7 +3449,9 @@ impl BatchRenderer {
             zoom,
             world_origin_y: depth_axis.origin_y,
             world_height: depth_axis.world_height.max(1.0),
-            _pad: debug_depth_view,
+            // Flags the Z-tested shaders read: 1 the depth view, 2 smooth
+            // shadows (`zsprite_shader.wgsl` `smooth_shadows`).
+            _pad: debug_depth_view + if smooth_shadows { 2.0 } else { 0.0 },
 
             native_z_origin_y: 0.0,
             native_z_pan: 0.0,

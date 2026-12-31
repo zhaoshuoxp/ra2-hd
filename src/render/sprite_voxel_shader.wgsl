@@ -87,7 +87,7 @@ struct VertexOutput {
     @location(11) @interpolate(flat) palette_light: vec4u,
     @location(12) @interpolate(flat) source_palette: u32,
     // The voxel sprite's UV rectangle (uv_origin, uv_size) for per-slot
-    // zoom-out filtering clamping.
+    // zoom-out filtering clamping and the smooth shadows' stencil bounds.
     @location(13) @interpolate(flat) source_rect: vec4f,
 };
 
@@ -627,7 +627,7 @@ fn apply_fx(color: vec4f, _flags: u32, params: vec4f) -> vec4f {
 // Palette and stored-depth mechanisms are supplied by tactical_shader::source.
 
 
-// RA2_DEBUG_DEPTH_VIEW (camera.pad1 > 0.5): depth as grey, wrapping every
+// RA2_DEBUG_DEPTH_VIEW (camera.pad1 flag 1): depth as grey, wrapping every
 // 128 world rows, so depth ordering can be read off a screenshot.
 fn debug_depth_color(depth: f32) -> vec4f {
     let rows: f32 = world_row_from_native_depth(depth,
@@ -641,7 +641,62 @@ struct FragOutput {
     @builtin(frag_depth) depth: f32,
 };
 
+// RA2 HD fork (tools/ra2hd/README.md, topic 57), from jhaizhou-ops/ra2-hd
+// (GPL-3.0): whether the point `f` (0..1 each way) of a cell between four
+// stencil texel centres lies inside the outline marching squares draws through their `corners` (1 lit, 0 not:
+// top-left, top-right, bottom-left, bottom-right). Edges cross between the
+// centres at their midpoints and join straight, so a staircase of whole
+// pixels becomes its diagonal; two lit corners across a cell join.
+fn voxel_marching_cover(corners: vec4f, f: vec2f) -> bool {
+    let lit = corners.x + corners.y + corners.z + corners.w;
+    if lit < 0.5 { return false; }
+    if lit > 3.5 { return true; }
+    // Manhattan distance to each corner.
+    let far = vec4f(f.x + f.y, 1.0 - f.x + f.y, f.x + 1.0 - f.y, 2.0 - f.x - f.y);
+    if lit < 1.5 { return dot(corners, step(far, vec4f(0.5))) > 0.5; }
+    if lit > 2.5 { return dot(1.0 - corners, step(vec4f(0.5), far)) > 0.5; }
+    if corners.x == corners.w {
+        // Lit across the cell: outside only near either unlit corner.
+        return dot(1.0 - corners, 1.0 - step(vec4f(0.5), far)) < 0.5;
+    }
+    let along = mix(mix(corners.x, corners.y, f.x), mix(corners.z, corners.w, f.x), f.y);
+    return along >= 0.5;
+}
+
 fn voxel_byte(in: VertexOutput) -> u32 {
+    // VERA-only (RA2 HD fork, tools/ra2hd/README.md, topic 57): with camera flag 2, a
+    // ground shadow's outline is the one marching squares draws between its
+    // stencil texels' centres, the HD page's where the sprite is on one.
+    // Texels past the sprite's own rectangle read
+    // as holes: a pose page is laid out again every frame
+    // (`unit_pose_cache`), so what lies beside a sprite there can be the
+    // last frame's.
+    if ((in.fx_flags & 64u) != 0u && (u32(camera.pad1) & 2u) != 0u) {
+        var dims = vec2f(textureDimensions(atlas));
+        let rect = vec4f(in.source_rect.xy, in.source_rect.xy + in.source_rect.zw);
+        // Only the top rows of an HD page may be allocated (`voxel_byte_at`).
+        let hd = voxel_has_hd()
+            && i32(round(rect.w * dims.y * 2.0)) <= i32(textureDimensions(atlas_hd).y);
+        if hd { dims = dims * 2.0; }
+        let at = in.atlas_uv * dims - 0.5;
+        let base = vec2i(floor(at));
+        let first = vec2i(round(rect.xy * dims));
+        let end = vec2i(round(rect.zw * dims));
+        var corners = vec4f(0.0);
+        for (var k = 0; k < 4; k++) {
+            let texel = base + vec2i(k & 1, k >> 1u);
+            if all(texel >= first) && all(texel < end) {
+                var byte = 0u;
+                if hd {
+                    byte = textureLoad(atlas_hd, texel, 0).r;
+                } else {
+                    byte = textureLoad(atlas, texel, 0).r;
+                }
+                corners[k] = select(0.0, 1.0, byte != 0u);
+            }
+        }
+        return select(0u, 1u, voxel_marching_cover(corners, at - floor(at)));
+    }
     return voxel_byte_at(in.atlas_uv);
 }
 
@@ -730,7 +785,7 @@ fn voxel_pixel(in: VertexOutput, byte: u32, z: i32, span_xy: vec2f) -> FragOutpu
     );
     color = apply_fx(color, in.fx_flags, in.fx_params);
     out.color = color;
-    if (camera.pad1 > 0.5) {
+    if ((u32(camera.pad1) & 1u) != 0u) {
         out.color = debug_depth_color(out.depth);
     }
     return out;

@@ -77,6 +77,7 @@ fn match_camera_draws_world_and_frame_ui_at_the_window_pixels() {
         2.0,
         2.0,
         DepthAxis::NONE,
+        false,
     );
     assert_eq!(batch.camera_uniform().zoom, 2.0);
     assert_eq!(batch.ui_camera_uniform().zoom, 2.0);

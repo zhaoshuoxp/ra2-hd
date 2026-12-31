@@ -125,7 +125,7 @@ fn vs_main(
 }
 
 
-// RA2_DEBUG_DEPTH_VIEW (camera.pad1 > 0.5): depth as grey, wrapping every
+// RA2_DEBUG_DEPTH_VIEW (camera.pad1 flag 1): depth as grey, wrapping every
 // 128 world rows, so depth ordering can be read off a screenshot.
 fn debug_depth_color(depth: f32) -> vec4f {
     let rows: f32 = world_row_from_native_depth(depth,
@@ -300,7 +300,7 @@ fn fs_main(input: VertexOutput) -> FragOutput {
         color.a,
     );
     output.depth = frag_depth;
-    if (camera.pad1 > 0.5) {
+    if ((u32(camera.pad1) & 1u) != 0u) {
         output.color = debug_depth_color(frag_depth);
     }
     return output;

@@ -201,6 +201,51 @@ fn source_texel(uv: vec2f) -> vec2i {
     return vec2i(clamp(uv * dims, vec2f(0.0), dims - 1.0));
 }
 
+// RA2 HD fork (tools/ra2hd/README.md, topic 57), from jhaizhou-ops/ra2-hd
+// (GPL-3.0): whether the point `f` (0..1 each way) of a cell between four
+// stencil texel centres lies inside the outline marching squares draws through their `corners` (1 lit, 0 not:
+// top-left, top-right, bottom-left, bottom-right). Edges cross between the
+// centres at their midpoints and join straight, so a staircase of whole
+// pixels becomes its diagonal; two lit corners across a cell join.
+fn marching_cover(corners: vec4f, f: vec2f) -> bool {
+    let lit = corners.x + corners.y + corners.z + corners.w;
+    if lit < 0.5 { return false; }
+    if lit > 3.5 { return true; }
+    // Manhattan distance to each corner.
+    let far = vec4f(f.x + f.y, 1.0 - f.x + f.y, f.x + 1.0 - f.y, 2.0 - f.x - f.y);
+    if lit < 1.5 { return dot(corners, step(far, vec4f(0.5))) > 0.5; }
+    if lit > 2.5 { return dot(1.0 - corners, step(vec4f(0.5), far)) > 0.5; }
+    if corners.x == corners.w {
+        // Lit across the cell: outside only near either unlit corner.
+        return dot(1.0 - corners, 1.0 - step(vec4f(0.5), far)) < 0.5;
+    }
+    let along = mix(mix(corners.x, corners.y, f.x), mix(corners.z, corners.w, f.x), f.y);
+    return along >= 0.5;
+}
+
+// VERA-only (RA2 HD fork, tools/ra2hd/README.md, topic 57): whether a shadow's index
+// plane covers `uv`. `smoothed` (HD art zoomed in): inside the outline
+// marching squares draws between its texels' centres (`marching_cover`), at
+// the target's own pixels instead of along whole texels' edges; else where
+// the nearest texel is nonzero. Sprites sit apart on pages that are never
+// laid out again, so their neighbours read as holes (the pose pages, which
+// are, take the voxel branch of `voxel_byte`).
+fn shadow_covers(uv: vec2f, smoothed: bool) -> bool {
+    if !smoothed {
+        return textureLoad(source_indices, source_texel(uv), 0).r != 0u;
+    }
+    let dims = vec2f(textureDimensions(source_indices));
+    let at = uv * dims - 0.5;
+    let base = vec2i(floor(at));
+    let last = vec2i(dims) - 1;
+    var corners = vec4f(0.0);
+    for (var k = 0; k < 4; k++) {
+        let texel = clamp(base + vec2i(k & 1, k >> 1u), vec2i(0), last);
+        corners[k] = select(0.0, 1.0, textureLoad(source_indices, texel, 0).r != 0u);
+    }
+    return marching_cover(corners, at - floor(at));
+}
+
 // An indexed page's encoded colour for `index`: its palette row's entry, with
 // index 0 transparent because the SHP blitters skip it (`ShpFile::frame_to_rgba`).
 fn indexed_color(index: u32, source_palette: u32) -> vec4f {
