@@ -583,6 +583,11 @@ pub fn render_game<S>(
                 .into_iter()
                 .flat_map(|frame| frame.scene.alpha_shapes.iter().cloned()),
         );
+        // Smooth shroud (RA2 HD fork, tools/ra2hd/README.md, topic 59).
+        shroud_buf.set_smooth_a(
+            state.renderer.gpu.queue(),
+            crate::render::hd_art::twins_on(state.renderer.gpu.device(), world_zoom, hd_art_on),
+        );
         shroud_buf.rebuild_if_needed(
             state.renderer.gpu.device(),
             state.renderer.gpu.queue(),

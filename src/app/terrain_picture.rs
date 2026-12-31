@@ -196,7 +196,16 @@ impl GroundShift {
     /// blocks' edges by fractions of a pixel. HD art's twins, sampled
     /// linearly, also need the GPU to interpolate a moved quad's UVs alike,
     /// or a rare pixel's colour rounds one step apart.
-    fn for_cameras(tactical: [u32; 4], kept: &CameraUniform, now: &CameraUniform) -> Option<Self> {
+    ///
+    /// `trim` (the smooth shroud, `ShroudBuffer::smooth_a`): the kept
+    /// ground's game pixels along its old edge read the plane's edge past
+    /// it, so the strips take them too.
+    fn for_cameras(
+        tactical: [u32; 4],
+        kept: &CameraUniform,
+        now: &CameraUniform,
+        trim: bool,
+    ) -> Option<Self> {
         let unmoved = |camera: &CameraUniform| CameraUniform {
             camera_pos: [0.0; 2],
             native_z_pan: 0.0,
@@ -231,34 +240,51 @@ impl GroundShift {
             zoom,
             now.native_z_origin_row()
                 .wrapping_sub(kept.native_z_origin_row()),
+            trim,
         )
     }
 
     /// The shift for a camera moved by `moved` world pixels at the whole
     /// zoom `zoom` over the tactical rect, if the kept ground still shows at
-    /// least three quarters of it.
+    /// least three quarters of it; with `trim` less the game pixels along
+    /// its old edge that the view now shows inside.
     #[cfg(test)]
     fn between(
         tactical: [u32; 4],
         moved: [i32; 2],
         zoom: i32,
         rows: i32,
+        trim: bool,
     ) -> Option<Self> {
-        Self::between_pixels(tactical, moved.map(|world| world.saturating_mul(zoom)), zoom, rows)
+        Self::between_pixels(
+            tactical,
+            moved.map(|world| world.saturating_mul(zoom)),
+            zoom,
+            rows,
+            trim,
+        )
     }
 
     /// The shift for a target-pixel delta `[dx, dy]` at whole `zoom` over the
     /// tactical rect, if the kept ground still shows at least three quarters
-    /// of it.
+    /// of it; `trim` as [`GroundShift::for_cameras`] takes it.
     fn between_pixels(
         [x, y, width, height]: [u32; 4],
         [dx, dy]: [i32; 2],
         zoom: i32,
         rows: i32,
+        trim: bool,
     ) -> Option<Self> {
         let (width, height) = (width as i32, height as i32);
-        let (left, right) = (dx.saturating_neg().max(0), width - dx.max(0));
-        let (top, bottom) = (dy.saturating_neg().max(0), height - dy.max(0));
+        let edge = |moved: i32| if trim && moved != 0 { zoom } else { 0 };
+        let (left, right) = (
+            dx.saturating_neg().max(0) + if dx < 0 { edge(dx) } else { 0 },
+            width - dx.max(0) - if dx > 0 { edge(dx) } else { 0 },
+        );
+        let (top, bottom) = (
+            dy.saturating_neg().max(0) + if dy < 0 { edge(dy) } else { 0 },
+            height - dy.max(0) - if dy > 0 { edge(dy) } else { 0 },
+        );
         if right <= left || bottom <= top {
             return None;
         }
@@ -411,7 +437,8 @@ impl KeptGround {
         {
             return None;
         }
-        let shift = GroundShift::for_cameras(inputs.tactical, &self.camera, &inputs.camera)?;
+        let trim = ground.a_plane.is_some_and(|plane| plane.smooth_a());
+        let shift = GroundShift::for_cameras(inputs.tactical, &self.camera, &inputs.camera, trim)?;
         let camera = inputs.camera.camera_pos;
         let area = shift.world_area(camera, inputs.camera.subpixel_offset);
         // A plane rounded apart from the camera addresses one pixel over at
@@ -703,7 +730,7 @@ mod tests {
     #[test]
     fn a_camera_move_shows_the_kept_ground_and_exposes_strips() {
         let tactical = [10, 20, 100, 100];
-        let shift = GroundShift::between(tactical, [10, -5], 1, 0).unwrap();
+        let shift = GroundShift::between(tactical, [10, -5], 1, 0, false).unwrap();
         assert_eq!(shift.overlap, [10, 25, 90, 95]);
         assert_eq!(shift.offset, [10, -5]);
         assert_eq!(shift.strips, [[100, 20, 10, 100], [10, 20, 90, 5]]);
@@ -712,18 +739,18 @@ mod tests {
             [1010, 525, 1100, 620]
         );
 
-        let shift = GroundShift::between(tactical, [-3, 7], 1, 0).unwrap();
+        let shift = GroundShift::between(tactical, [-3, 7], 1, 0, false).unwrap();
         assert_eq!(shift.overlap, [13, 20, 97, 93]);
         assert_eq!(shift.strips, [[10, 20, 3, 100], [13, 113, 97, 7]]);
 
-        let unmoved = GroundShift::between(tactical, [0, 0], 1, 0).unwrap();
+        let unmoved = GroundShift::between(tactical, [0, 0], 1, 0, false).unwrap();
         assert_eq!(unmoved.overlap, tactical);
         assert_eq!(unmoved.strips.map(|strip| strip[2] * strip[3]), [0, 0]);
 
         // Exactly a quarter exposed still reuses it; more draws it in full.
-        assert!(GroundShift::between(tactical, [25, 0], 1, 0).is_some());
-        assert!(GroundShift::between(tactical, [26, 0], 1, 0).is_none());
-        assert!(GroundShift::between(tactical, [0, -100], 1, 0).is_none());
+        assert!(GroundShift::between(tactical, [25, 0], 1, 0, false).is_some());
+        assert!(GroundShift::between(tactical, [26, 0], 1, 0, false).is_none());
+        assert!(GroundShift::between(tactical, [0, -100], 1, 0, false).is_none());
     }
 
     #[test]
@@ -740,6 +767,7 @@ mod tests {
             tactical,
             &camera([100.0, 200.0], 3.0),
             &camera([102.0, 199.0], 3.0),
+            false,
         )
         .expect("a scroll at a whole zoom reuses the ground");
         assert_eq!(shift.offset, [6, -3]);
@@ -751,12 +779,25 @@ mod tests {
             shift.world_area([102.0, 199.0], [0.0, 0.0]),
             [102, 200, 134, 219]
         );
+        // With the smooth shroud the kept ground's old right and top game
+        // pixels, which read the plane's edge, are drawn again.
+        let trimmed = GroundShift::for_cameras(
+            tactical,
+            &camera([100.0, 200.0], 3.0),
+            &camera([102.0, 199.0], 3.0),
+            true,
+        )
+        .expect("a scroll at a whole zoom reuses the ground");
+        assert_eq!(trimmed.offset, [6, -3]);
+        assert_eq!(trimmed.overlap, [1, 6, 91, 54]);
+        assert_eq!(trimmed.strips, [[92, 0, 9, 60], [1, 0, 91, 6]]);
         // At 150% the blocks' edges move by half pixels: drawn in full.
         assert!(
             GroundShift::for_cameras(
                 tactical,
                 &camera([100.0, 200.0], 1.5),
                 &camera([102.0, 199.0], 1.5),
+                false,
             )
             .is_none()
         );
@@ -772,6 +813,7 @@ mod tests {
             [0, 0, 100, 60],
             &camera_sub([300.0, 200.0], 4.0, [0.0, 0.0]),
             &camera_sub([300.0, 200.0], 4.0, [-1.0, 2.0]),
+            false,
         )
         .expect("whole-target-pixel subpixel shift reuses kept ground");
         assert_eq!(sub_shift.offset, [1, -2]);
@@ -791,6 +833,7 @@ mod tests {
             [0, 0, 100, 60],
             &camera_sub([300.0, 200.0], 4.0, [-2.0, 0.0]),
             &camera_sub([301.0, 200.0], 4.0, [2.0, 0.0]),
+            false,
         )
         .expect("half-world crossing at zoom 4.0 is zero shift");
         assert_eq!(crossing.offset, [0, 0]);
@@ -801,6 +844,7 @@ mod tests {
                 [0, 0, 100, 60],
                 &camera_sub([300.0, 200.0], 4.0, [0.0, 0.0]),
                 &camera_sub([300.0, 200.0], 4.0, [0.5, 0.0]),
+                false,
             )
             .is_none()
         );

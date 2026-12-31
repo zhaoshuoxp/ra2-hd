@@ -5,7 +5,8 @@
 // The authoritative A plane every world blitter, surface line and A-gated
 // store reads. World origin belongs to ShroudBuffer; camera rounding belongs
 // to BatchRenderer. Sampling texel centers through floor preserves native
-// pixels at fractional zoom/scroll.
+// pixels at fractional zoom/scroll (`tactical_a_gate`; smooth shroud
+// interpolates between them, `tactical_a_at`).
 @group(0) @binding(1) var tactical_a: texture_2d<f32>;
 
 // VERA-only, experimental (docs/en/zoom-one-pass.md): at zoom != 1 a world
@@ -54,12 +55,37 @@ fn tactical_a_pixel(position: vec2f) -> vec2i {
     return pixel;
 }
 
-fn tactical_a_at(position: vec2f) -> u32 {
+// The A of the game pixel under target point `position`, as the original
+// reads it: what gates (`surface_strokes.wgsl`) test.
+fn tactical_a_gate(position: vec2f) -> u32 {
     if tactical_a_source.scale == 0.0 { return 127u; }
     let pixel = tactical_a_pixel(position);
     if any(pixel < vec2i(0)) || any(pixel >= vec2i(textureDimensions(tactical_a))) { return 127u; }
     let a = u32(round(textureLoad(tactical_a, pixel, 0).r * 255.0));
     return fog_lifted_a(a, tactical_a_source.fog_strength);
+}
+
+// The A that darkens target point `position`: its game pixel's, or with
+// VERA's smooth shroud (RA2 HD fork, tools/ra2hd/README.md, topic 59) the
+// plane interpolated between its pixels' centres, a pixel past its edge
+// reading the edge's own.
+fn tactical_a_at(position: vec2f) -> u32 {
+    if tactical_a_source.smooth_a == 0u || tactical_a_source.scale != 1.0 {
+        return tactical_a_gate(position);
+    }
+    let world = block_world(position) + camera.camera_pos - tactical_a_source.origin;
+    let at = world - 0.5;
+    let base = vec2i(floor(at));
+    let f = at - floor(at);
+    let last = vec2i(textureDimensions(tactical_a)) - 1;
+    var a = 0.0;
+    for (var k = 0; k < 4; k++) {
+        let corner = vec2i(k & 1, k >> 1u);
+        let value = textureLoad(tactical_a, clamp(base + corner, vec2i(0), last), 0).r * 255.0;
+        let w = mix(1.0 - f.x, f.x, f32(corner.x)) * mix(1.0 - f.y, f.y, f32(corner.y));
+        a += w * value;
+    }
+    return fog_lifted_a(u32(round(a)), tactical_a_source.fog_strength);
 }
 
 // Smooth sub-cell lepton lightmap shared on bind group 0 for world shaders.

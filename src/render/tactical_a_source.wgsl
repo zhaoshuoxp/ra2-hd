@@ -7,11 +7,13 @@
 // translucent-fog strength. 1000 keeps the native A; 500 lifts it halfway to
 // the neutral 127, as ShroudBuffer's readback lifts it. The second block
 // offsets the two interior noise layers independently of the camera.
+// `smooth_a` 1: VERA's smooth shroud (RA2 HD fork, tools/ra2hd/README.md, topic 59).
 struct TacticalASource {
     origin: vec2f,
     scale: f32,
     fog_strength: u32,
     mist_drift: vec4f,
+    smooth_a: u32,
 };
 fn fog_lifted_a(a: u32, strength: u32) -> u32 {
     if strength == 1000u { return a; }

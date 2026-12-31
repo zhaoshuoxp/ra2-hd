@@ -170,11 +170,12 @@ fn vs_stroke_block(@builtin(vertex_index) index: u32, piece: Piece) -> Store {
 }
 
 // The gate keeps a pixel where the live A is nonzero (1) or zero (2); the
-// store is the word as the retail surface presents it. `tactical_a_at`
-// divides by the zoom, so a block's fragments all test its world pixel's A.
+// store is the word as the retail surface presents it. `tactical_a_gate`
+// divides by the zoom, so a block's fragments all test its world pixel's A
+// (smooth shroud or not).
 @fragment
 fn fs_stroke(input: Store) -> @location(0) vec4f {
-    let a = tactical_a_at(input.position.xy);
+    let a = tactical_a_gate(input.position.xy);
     if (input.gate == 1u && a == 0u) || (input.gate == 2u && a != 0u) {
         discard;
     }
