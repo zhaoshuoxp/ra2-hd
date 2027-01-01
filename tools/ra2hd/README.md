@@ -1689,3 +1689,15 @@ problem), often differently.
   Also upstream's map picture run, which drew nothing on macOS 27: AppKit
   has no arrow cursor in a process without an application, and the run
   panicked on it (`app/input/mac_pointer.rs`, `set_system_arrow`).
+- 2026-12-31: a new macOS data folder starts with `Ares=Off`, as the Windows
+  packages do (`util/ra2hd_app.rs`, `FIRST_SETTINGS`; owner): `Auto` turned
+  Ares on where the game folder holds ares.mix, as the full edition's does,
+  so the two systems played by different rules. A settings file already
+  there is left as it is.
+- The 1.2.1 release (2026-12-31): programs only, as 1.1.1; the notes are
+  `ra2hd/docs/release-notes-v1.2.1.md`. v1.0.0's mod volumes `.001` and
+  `.004` were replaced again (owner): `hd_art/pack/sidebar.mix` and
+  `hd_art/ui/trainer/*.mix` gained the Cheat Panel's icon and lost nothing;
+  `.002` and `.003` came out byte-identical. A campaign and a skirmish save
+  of 1.1.1, converted, play on in 1.2.1. 1.2.0 was a full package for the
+  owner only.

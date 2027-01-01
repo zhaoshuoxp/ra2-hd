@@ -1,5 +1,14 @@
 # RA2 HD 1.0.0
 
+> **2026-12-31 更新 / Updated:** 高清美术分卷 `RA2HD-1.0.0-Mod.7z.001` 和 `.004` 再次替换（`.002`、`.003` 不变），
+> 加入 [1.2.1](https://github.com/zhaoshuoxp/ra2-hd/releases/tag/v1.2.1) 底栏修改器开关的图标，也包含 2026-12-21 的修复。
+> `.001` 和 `.004` 要一起用新的，不能一新一旧。程序请用 1.2.1。
+>
+> HD art volumes `.001` and `.004` were replaced again (`.002` and `.003` are the
+> same files): they add the icon of 1.2.1's Cheat Panel switch on the bottom bar,
+> and include the fix of 2026-12-21. Use the new `.001` and `.004` together, never
+> one new and one old. For the program, take 1.2.1.
+>
 > **2026-12-21 更新 / Updated:** 高清美术分卷 `RA2HD-1.0.0-Mod.7z.001` 和 `.004` 已替换（`.002`、`.003` 不变）：光棱坦克开火蓄力时、
 > 多功能步兵车载员后不再变回原版像素。`.001` 和 `.004` 要一起用新的，不能一新一旧。已经装好的不用重下，
 > 用 [v1.1.1 的高清补丁](https://github.com/zhaoshuoxp/ra2-hd/releases/tag/v1.1.1)替换一个文件即可。

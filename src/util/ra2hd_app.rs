@@ -207,7 +207,10 @@ pub fn prepare_data_folder() {
 /// the match on RA2 HD's 900-pixel height (`app::display_scale`). Phase 2,
 /// W1.4 item 4.4: the radar at the sidebar's whole multiple (RA2 HD's sharp
 /// radar), presenting in step with the display, and a save every ten
-/// minutes of play. Every other setting keeps its default.
+/// minutes of play. Ares stays off, as the Windows package sets it: with a
+/// mod selected, upstream's `Auto` turns it on for a game folder that holds
+/// ares.mix, and the two systems would then play by different rules (owner
+/// decision, 1.2.1). Every other setting keeps its default.
 const FIRST_SETTINGS: &str = "\
 ; RA2 HD fork: the RA2HD app's first settings (src/util/ra2hd_app.rs).
 [Paths]
@@ -220,6 +223,7 @@ WideMainMenu=yes
 HdRadar=yes
 VSync=yes
 AutosaveMinutes=10
+Ares=Off
 ";
 
 #[cfg(unix)]
@@ -449,6 +453,8 @@ mod tests {
         let lines: Vec<&str> = FIRST_SETTINGS.lines().map(str::trim).collect();
         let paths = lines.iter().position(|line| *line == "[Paths]").unwrap();
         assert_eq!(lines[paths + 1], format!("Mod={MOD}"), "{FIRST_SETTINGS}");
+        // As the Windows package writes it, so that the two play together.
+        assert!(lines.contains(&"Ares=Off"), "{FIRST_SETTINGS}");
     }
 
     #[cfg(unix)]

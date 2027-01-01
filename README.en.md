@@ -46,10 +46,10 @@ Online and LAN play come from VERA20K and have not been tested with the HD art.
 1. Download:
    - the program for your system, from the
      [latest release](https://github.com/zhaoshuoxp/ra2-hd/releases/latest):
-     `RA2HD-1.1.1-macOS-arm64.zip` (Apple Silicon) or `RA2HD-1.1.1-Windows-x64.zip`;
+     `RA2HD-1.2.1-macOS-arm64.zip` (Apple Silicon) or `RA2HD-1.2.1-Windows-x64.zip`;
    - every HD art volume, `RA2HD-1.0.0-Mod.7z.001` to `.004`, shared by both systems, from the
      [v1.0.0 release](https://github.com/zhaoshuoxp/ra2-hd/releases/tag/v1.0.0) (`.001`
-     and `.004` were updated 2026-12-21: use both new ones together);
+     and `.004` were updated 2026-12-31: use both new ones together);
    - optionally the HD movie volumes, `RA2HD-1.0.0-Movies.7z.001` to `.003`, in the v1.0.0
      release too;
    - each release's `SHA256SUMS.txt`, to check the downloads.
@@ -89,14 +89,14 @@ Online and LAN play come from VERA20K and have not been tested with the HD art.
 Settings, saves and logs live in `RA2HD-Play` on Windows and in
 `~/Library/Application Support/RA2HD` on macOS.
 
-### Upgrading from 1.1.0 or 1.0.0
+### Upgrading from 1.1.1, 1.1.0 or 1.0.0
 
-Replace the program and leave `RA2HD-Movies` where it is. Your settings carry over. If your
-`RA2HD-Mod` was downloaded before 2026-12-21, give it the HD hotfix too: download
-`RA2HD-1.1.1-HD-Hotfix.zip` from the
-[v1.1.1 release](https://github.com/zhaoshuoxp/ra2-hd/releases/tag/v1.1.1) and put its
-`voxels.mix` over the one in `RA2HD-Mod/hd_art/pack/` (the Prism Tank and the IFV no longer
-turn to their original pixels).
+Replace the program, then update the HD art, and leave `RA2HD-Movies` where it is. Your
+settings carry over. Only the HD art volumes `.001` and `.004` changed: if you still have the
+old `.002` and `.003`, download those two again, else all four. Unpack them and put the new
+`RA2HD-Mod` in the old one's place. The game also plays without the new art: the Cheat Panel's
+switch then stays in the top right corner instead of the bottom bar, and art downloaded before
+2026-12-21 lacks the Prism Tank and IFV fix.
 
 - **macOS**: replace the old `RA2HD.app` with the new one and run the `xattr` command above
   once more.
@@ -104,8 +104,9 @@ turn to their original pixels).
   folder in it), then double-click `RA2HD.cmd` once: it puts the new program into
   `RA2HD-Play`, and the desktop shortcut starts the new version from then on.
 
-Saves from 1.1.0 keep working; saves from 1.0.0 may not load. LAN and online games need the
-same version on both sides.
+A save from 1.1.1 has to be converted once: select it on the load page and choose
+**Convert**, and the game saves a new copy. Older saves, and replays from any older version,
+may not work. LAN and online games need the same version on both sides.
 
 ## Build from source
 
