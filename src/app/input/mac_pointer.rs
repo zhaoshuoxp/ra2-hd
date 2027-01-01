@@ -27,8 +27,17 @@ pub fn set_arrow_hidden(held: &mut bool, hidden: bool) {
 
 /// Put the system arrow up now, not when the pointer next moves.
 pub fn set_system_arrow() {
-    if MainThreadMarker::new().is_some() {
-        NSCursor::arrowCursor().set();
+    if MainThreadMarker::new().is_none() {
+        return;
+    }
+    // RA2 HD fork: AppKit has no arrow in a process without an application,
+    // the map picture run (macOS 27); `NSCursor::arrowCursor` panics on that.
+    // SAFETY: `+[NSCursor arrowCursor]` takes nothing and returns a cursor or
+    // nil, on the main thread here.
+    let arrow: Option<Retained<NSCursor>> =
+        unsafe { objc2::msg_send![objc2::class!(NSCursor), arrowCursor] };
+    if let Some(arrow) = arrow {
+        arrow.set();
     }
 }
 

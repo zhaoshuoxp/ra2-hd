@@ -1686,3 +1686,6 @@ problem), often differently.
   at the view's edge, slow grouping of many lines, rotors beside a leaned
   body, the shader compiler missing from the Windows packages, the RA2
   logo's top cut on a 32:9 screen, and Yuri's scene after a `-ra2` start.
+  Also upstream's map picture run, which drew nothing on macOS 27: AppKit
+  has no arrow cursor in a process without an application, and the run
+  panicked on it (`app/input/mac_pointer.rs`, `set_system_arrow`).
